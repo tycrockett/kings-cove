@@ -1,15 +1,19 @@
 //! The authoritative King's Cove server: HTTP + JSON, long-polled.
 //!
 //! `KC_ADDR` (default `0.0.0.0:8787`) is where it listens; `KC_DATA`
-//! (default `kings-cove-data.json`) is where matches are saved after every
-//! change, so a restarted server resumes them. Once a second it withdraws
-//! bot trade offers nobody answered in time.
+//! (default `kings-cove-data.json`) is where matches are saved asynchronously
+//! after changes, so a restarted server resumes them. Once a second it
+//! withdraws bot trade offers nobody answered in time and prunes stale ended
+//! matches.
 
 use std::{
-    collections::hash_map::RandomState,
+    collections::{HashMap, hash_map::RandomState},
     hash::{BuildHasher, Hasher},
     io::Read,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -21,10 +25,65 @@ use kings_cove_server::Store;
 use serde::{Serialize, de::DeserializeOwned};
 use tiny_http::{Header, Method, Request, Response, Server};
 
+/// Cap on concurrent HTTP worker threads (including active long-polls).
+const MAX_CONCURRENT_REQUESTS: usize = 256;
+
+/// Per-room wakeup channel: carries the room's latest version so `/poll`
+/// threads only wake for their own match.
+type RoomSignal = Arc<(Mutex<u64>, Condvar)>;
+
 struct Shared {
     store: Mutex<Store>,
-    changed: Condvar,
+    rooms: Mutex<HashMap<String, RoomSignal>>,
+    dirty: Mutex<bool>,
+    save_wake: Condvar,
     data_path: String,
+    active_requests: AtomicUsize,
+}
+
+impl Shared {
+    fn room(&self, code: &str) -> RoomSignal {
+        let mut rooms = self.rooms.lock().expect("rooms lock");
+        rooms.entry(code.to_owned()).or_insert_with(|| Arc::new((Mutex::new(0), Condvar::new()))).clone()
+    }
+
+    fn notify_room(&self, code: &str, version: u64) {
+        let room = { self.rooms.lock().expect("rooms lock").get(code).cloned() };
+        if let Some(room) = room {
+            let mut ver = room.0.lock().expect("room version lock");
+            if version > *ver {
+                *ver = version;
+            }
+            drop(ver);
+            room.1.notify_all();
+        }
+    }
+
+    fn remove_rooms(&self, codes: &[String]) {
+        if codes.is_empty() {
+            return;
+        }
+        let mut rooms = self.rooms.lock().expect("rooms lock");
+        for code in codes {
+            rooms.remove(code);
+        }
+    }
+
+    fn mark_dirty(&self) {
+        let mut dirty = self.dirty.lock().expect("dirty lock");
+        if !*dirty {
+            *dirty = true;
+            self.save_wake.notify_one();
+        }
+    }
+}
+
+struct RequestGuard(Arc<Shared>);
+
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        self.0.active_requests.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 fn main() {
@@ -34,25 +93,81 @@ fn main() {
         Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| panic!("{data_path}: {e}")),
         Err(_) => Store::new(random_seed()),
     };
-    let shared = Arc::new(Shared { store: Mutex::new(store), changed: Condvar::new(), data_path });
+    let shared = Arc::new(Shared {
+        store: Mutex::new(store),
+        rooms: Mutex::new(HashMap::new()),
+        dirty: Mutex::new(false),
+        save_wake: Condvar::new(),
+        data_path,
+        active_requests: AtomicUsize::new(0),
+    });
+
+    // Background persistence thread: coalesces rapid mutations and keeps
+    // disk I/O off the store mutex and HTTP request latency path.
+    let saver = shared.clone();
+    std::thread::spawn(move || {
+        loop {
+            let mut dirty = saver.dirty.lock().expect("dirty lock");
+            while !*dirty {
+                dirty = saver.save_wake.wait(dirty).expect("dirty lock");
+            }
+            *dirty = false;
+            drop(dirty);
+            let serialized = {
+                let store = saver.store.lock().expect("store lock");
+                serde_json::to_string(&*store)
+            };
+            match serialized {
+                Ok(saved) => {
+                    let tmp = format!("{}.tmp", saver.data_path);
+                    if let Err(e) = std::fs::write(&tmp, saved).and_then(|()| std::fs::rename(&tmp, &saver.data_path)) {
+                        eprintln!("save {}: {e}", saver.data_path);
+                    }
+                }
+                Err(e) => eprintln!("serialize store: {e}"),
+            }
+        }
+    });
+
+    // Background ticker: expires unanswered bot offers and prunes stale
+    // ended/finished matches.
     let ticker = shared.clone();
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_secs(1));
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-            let mut store = ticker.store.lock().expect("store lock");
-            if store.expire_bot_offers(now) {
-                save(&ticker, &store);
-                drop(store);
-                ticker.changed.notify_all();
+            let (changed, pruned) = {
+                let mut store = ticker.store.lock().expect("store lock");
+                let changed = store.expire_bot_offers(now);
+                let pruned = store.prune_stale(now);
+                (changed, pruned)
+            };
+            if !changed.is_empty() || !pruned.is_empty() {
+                ticker.mark_dirty();
             }
+            for (code, version) in changed {
+                ticker.notify_room(&code, version);
+            }
+            ticker.remove_rooms(&pruned);
         }
     });
+
     let server = Server::http(&addr).unwrap_or_else(|e| panic!("listen on {addr}: {e}"));
     println!("King's Cove server listening on http://{addr}");
     for request in server.incoming_requests() {
-        let shared = shared.clone();
-        std::thread::spawn(move || handle(&shared, request));
+        let prev = shared.active_requests.fetch_add(1, Ordering::Relaxed);
+        if prev >= MAX_CONCURRENT_REQUESTS {
+            shared.active_requests.fetch_sub(1, Ordering::Relaxed);
+            let json = Header::from_bytes("Content-Type", "application/json").expect("static header");
+            let body = serde_json::to_string(&ErrorBody { error: "Server busy".to_owned() }).expect("json");
+            let _ = request.respond(with_cors(Response::from_string(body).with_status_code(503).with_header(json)));
+            continue;
+        }
+        let guard = RequestGuard(shared.clone());
+        std::thread::spawn(move || {
+            handle(&guard.0, request);
+            drop(guard);
+        });
     }
 }
 
@@ -75,27 +190,41 @@ fn handle(shared: &Shared, mut request: Request) {
         return;
     }
     let result = match (request.method(), path) {
-        (Method::Post, "/create") => with_body(&body, |r: CreateRequest| mutate(shared, |s| s.create(&r.name))),
+        (Method::Post, "/create") => with_body(&body, |r: CreateRequest| {
+            mutate(shared, |s| s.create(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
+        }),
         // Practice matches are for development: debug builds only.
-        (Method::Post, "/practice") if cfg!(debug_assertions) => {
-            with_body(&body, |r: CreateRequest| mutate(shared, |s| s.practice(&r.name)))
-        }
-        (Method::Post, "/configure") => with_body(&body, |r: ConfigureRequest| mutate(shared, |s| s.configure(&r))),
-        (Method::Post, "/react") => {
-            with_body(&body, |r: ReactRequest| mutate(shared, |s| s.react(&r.code, &r.token, r.reaction)))
-        }
-        (Method::Post, "/join") => with_body(&body, |r: JoinRequest| mutate(shared, |s| s.join(&r.code, &r.name))),
-        (Method::Post, "/start") => {
-            with_body(&body, |r: SessionRequest| mutate(shared, |s| s.start(&r.code, &r.token)))
-        }
-        (Method::Post, "/add-bot") => {
-            with_body(&body, |r: AddBotRequest| mutate(shared, |s| s.add_bot(&r.code, &r.token, r.style)))
-        }
-        (Method::Post, "/action") => {
-            with_body(&body, |r: ActionRequest| mutate(shared, |s| s.act(&r.code, &r.token, r.action)))
-        }
-        (Method::Post, "/undo") => with_body(&body, |r: SessionRequest| mutate(shared, |s| s.undo(&r.code, &r.token))),
-        (Method::Post, "/end") => with_body(&body, |r: SessionRequest| mutate(shared, |s| s.end(&r.code, &r.token))),
+        (Method::Post, "/practice") if cfg!(debug_assertions) => with_body(&body, |r: CreateRequest| {
+            mutate(shared, |s| s.practice(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
+        }),
+        (Method::Post, "/configure") => with_body(&body, |r: ConfigureRequest| {
+            mutate(shared, |s| s.configure(&r).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/react") => with_body(&body, |r: ReactRequest| {
+            mutate(shared, |s| s.react(&r.code, &r.token, r.reaction).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/join") => with_body(&body, |r: JoinRequest| {
+            mutate(shared, |s| {
+                let sess = s.join(&r.code, &r.name)?;
+                let ver = s.version(&sess.code).unwrap_or(1);
+                Ok((sess.code.clone(), ver, sess))
+            })
+        }),
+        (Method::Post, "/start") => with_body(&body, |r: SessionRequest| {
+            mutate(shared, |s| s.start(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/add-bot") => with_body(&body, |r: AddBotRequest| {
+            mutate(shared, |s| s.add_bot(&r.code, &r.token, r.style).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/action") => with_body(&body, |r: ActionRequest| {
+            mutate(shared, |s| s.act(&r.code, &r.token, r.action).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/undo") => with_body(&body, |r: SessionRequest| {
+            mutate(shared, |s| s.undo(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/end") => with_body(&body, |r: SessionRequest| {
+            mutate(shared, |s| s.end(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
         (Method::Get, "/poll") => poll(shared, query),
         (Method::Get, "/") => Ok("\"King's Cove\"".to_owned()),
         _ => Err((404, "Not found".to_owned())),
@@ -128,28 +257,16 @@ fn with_body<T: DeserializeOwned>(body: &str, f: impl FnOnce(T) -> Answer) -> An
     f(request)
 }
 
-/// Runs a change, saves the store and wakes the long polls.
-fn mutate<T: Serialize>(shared: &Shared, f: impl FnOnce(&mut Store) -> Result<T, String>) -> Answer {
-    let mut store = shared.store.lock().expect("store lock");
-    let value = f(&mut store).map_err(|e| (409, e))?;
-    save(shared, &store);
-    drop(store);
-    shared.changed.notify_all();
+/// Runs a change, queues a background save, and wakes only pollers in that
+/// room. Serializes the HTTP response after releasing the store lock.
+fn mutate<T: Serialize>(shared: &Shared, f: impl FnOnce(&mut Store) -> Result<(String, u64, T), String>) -> Answer {
+    let (code, version, value) = {
+        let mut store = shared.store.lock().expect("store lock");
+        f(&mut store).map_err(|e| (409, e))?
+    };
+    shared.mark_dirty();
+    shared.notify_room(&code, version);
     Ok(serde_json::to_string(&value).expect("json"))
-}
-
-/// Writes the store aside, then renames it over the data file: a crash
-/// mid-write never leaves a torn file.
-fn save(shared: &Shared, store: &Store) {
-    match serde_json::to_string(store) {
-        Ok(saved) => {
-            let tmp = format!("{}.tmp", shared.data_path);
-            if let Err(e) = std::fs::write(&tmp, saved).and_then(|()| std::fs::rename(&tmp, &shared.data_path)) {
-                eprintln!("save {}: {e}", shared.data_path);
-            }
-        }
-        Err(e) => eprintln!("serialize store: {e}"),
-    }
 }
 
 fn poll(shared: &Shared, query: &str) -> Answer {
@@ -160,13 +277,39 @@ fn poll(shared: &Shared, query: &str) -> Answer {
     let token = param("token").unwrap_or_default();
     let since: u64 = param("since").and_then(|s| s.parse().ok()).unwrap_or(0);
     let deadline = Instant::now() + Duration::from_secs(POLL_SECONDS);
-    let mut store = shared.store.lock().expect("store lock");
-    loop {
-        let view = store.view(&code, &token).map_err(|e| (404, e))?;
-        let now = Instant::now();
-        if view.version > since || now >= deadline {
+
+    // Register the room channel before checking the store so a concurrent
+    // mutation between unlocking `store` and waiting cannot be missed.
+    let room = shared.room(&code);
+    {
+        let store = shared.store.lock().expect("store lock");
+        let version = store.poll_check(&code, &token).map_err(|e| (404, e))?;
+        if version > since {
+            let view = store.view(&code, &token).map_err(|e| (404, e))?;
+            drop(store);
             return Ok(serde_json::to_string(&view).expect("json"));
         }
-        store = shared.changed.wait_timeout(store, deadline - now).expect("store lock").0;
+        let mut ver = room.0.lock().expect("room version lock");
+        if version > *ver {
+            *ver = version;
+        }
     }
+
+    // Sleep on this room's condvar alone — no global store lock held and no
+    // wakeups from unrelated matches.
+    let mut ver = room.0.lock().expect("room version lock");
+    while *ver <= since {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        ver = room.1.wait_timeout(ver, deadline - now).expect("room version lock").0;
+    }
+    drop(ver);
+
+    let view = {
+        let store = shared.store.lock().expect("store lock");
+        store.view(&code, &token).map_err(|e| (404, e))?
+    };
+    Ok(serde_json::to_string(&view).expect("json"))
 }

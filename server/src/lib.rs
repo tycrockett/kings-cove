@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use kings_cove_engine::{
     Action, Event, Game, Phase, PlayerId, Rng, balance,
-    balance::{Amount, MapShape, MapSize, Settings},
+    balance::Settings,
     bot::{self, Style},
 };
 use kings_cove_protocol::{ConfigureRequest, MatchView, RECENT_REACTIONS, Reaction, SentReaction, Session};
@@ -21,6 +21,9 @@ const MAX_NAME: usize = 16;
 /// How long a bot waits on a person to answer its trade offer before it
 /// withdraws it and plays on.
 pub const BOT_OFFER_MS: u64 = 30_000;
+/// How long an ended or finished match stays in memory and on disk before
+/// being pruned (24 hours).
+pub const MATCH_RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Seat {
@@ -55,23 +58,16 @@ pub struct Match {
     /// The host ended it: nothing more happens in it.
     #[serde(default)]
     pub ended: bool,
-    /// The goal its game is played to.
-    #[serde(default = "classic_goal")]
-    pub victory_points: u32,
-    /// The size of the island its game is played on.
-    #[serde(default)]
-    pub map_size: MapSize,
-    #[serde(default)]
-    pub map_shape: MapShape,
-    #[serde(default)]
-    pub shrines: Amount,
-    #[serde(default)]
-    pub mines: Amount,
-    #[serde(default)]
-    pub mills: Amount,
+    /// Its goal, island size/shape and structures.
+    #[serde(flatten)]
+    pub settings: Settings,
     /// Its settings are drawn as it starts, to suit its players.
     #[serde(default)]
     pub random: bool,
+    /// When the match was last active, in Unix ms; 0 means active since the
+    /// last tick (stamped lazily so [`Store`] methods stay deterministic).
+    #[serde(default)]
+    last_active_ms: u64,
     /// The latest reactions, oldest first: not saved.
     #[serde(skip)]
     reactions: Vec<SentReaction>,
@@ -99,11 +95,6 @@ struct Undo {
     rng: Rng,
 }
 
-/// The goal of matches saved before goals could be chosen.
-fn classic_goal() -> u32 {
-    10
-}
-
 impl Match {
     fn seat_of(&self, token: &str) -> Result<PlayerId, String> {
         self.seats
@@ -111,6 +102,15 @@ impl Match {
             .position(|s| s.token == token)
             .map(|i| PlayerId(i as u8))
             .ok_or_else(|| "You are not seated in this match".to_owned())
+    }
+
+    fn bump(&mut self) {
+        self.version += 1;
+        self.last_active_ms = 0;
+    }
+
+    fn is_over(&self) -> bool {
+        self.ended || self.game.as_ref().is_some_and(|g| g.winner().is_some())
     }
 
     pub fn view(&self, seat: PlayerId) -> MatchView {
@@ -125,12 +125,7 @@ impl Match {
                 g
             }),
             ended: self.ended,
-            victory_points: self.victory_points,
-            map_size: self.map_size,
-            map_shape: self.map_shape,
-            shrines: self.shrines,
-            mines: self.mines,
-            mills: self.mills,
+            settings: self.settings,
             random: self.random,
             reactions: self.reactions.clone(),
             bots: self.seats.iter().map(|s| (s.bot && !s.passive).then_some(s.style)).collect(),
@@ -256,13 +251,9 @@ impl Store {
                 rng,
                 version: 1,
                 ended: false,
-                victory_points: balance::DEFAULT_VICTORY_POINTS,
-                map_size: MapSize::default(),
-                map_shape: MapShape::default(),
-                shrines: Amount::Off,
-                mines: Amount::Off,
-                mills: Amount::Off,
+                settings: Settings::default(),
                 random: false,
+                last_active_ms: 0,
                 reactions: Vec::new(),
                 reaction_seq: 0,
                 bot_offer: None,
@@ -290,7 +281,7 @@ impl Store {
             return Err("That name is taken in this match".to_owned());
         }
         m.seats.push(Seat::person(name, token.clone()));
-        m.version += 1;
+        m.bump();
         Ok(Session { code, token, seat: PlayerId(m.seats.len() as u8 - 1) })
     }
 
@@ -323,7 +314,7 @@ impl Store {
             .find(|n| !m.seats.iter().any(|s| s.name.eq_ignore_ascii_case(n)))
             .expect("a free name among more names than seats");
         m.seats.push(Seat { name, token: bot_token, bot: true, passive: false, style });
-        m.version += 1;
+        m.bump();
         Ok(m.view(seat))
     }
 
@@ -343,24 +334,12 @@ impl Store {
             return Err(format!("At least {} players are needed", balance::MIN_PLAYERS));
         }
         let names: Vec<String> = m.seats.iter().map(|s| s.name.clone()).collect();
-        let settings = if m.random {
-            Settings::random(names.len(), &mut m.rng)
-        } else {
-            Settings {
-                victory_points: m.victory_points,
-                map_size: m.map_size,
-                map_shape: m.map_shape,
-                shrines: m.shrines,
-                mines: m.mines,
-                mills: m.mills,
-            }
-        };
-        let Settings { victory_points, map_size, map_shape, shrines, mines, mills } = settings;
-        (m.victory_points, m.map_size, m.map_shape, m.shrines, m.mines, m.mills) =
-            (victory_points, map_size, map_shape, shrines, mines, mills);
-        m.game = Some(Game::new(&names, &settings, &mut m.rng));
+        if m.random {
+            m.settings = Settings::random(names.len(), &mut m.rng);
+        }
+        m.game = Some(Game::new(&names, &m.settings, &mut m.rng));
         m.undo = None;
-        m.version += 1;
+        m.bump();
         Ok(m.view(seat))
     }
 
@@ -371,17 +350,22 @@ impl Store {
             return Err(ENDED.to_owned());
         }
         let game = m.game.as_mut().ok_or("The match has not started")?;
-        let (before, before_rng, before_seq) = (game.clone(), m.rng.clone(), game.event_seq);
+        let before_seq = game.event_seq;
+        let maybe_undo = action.is_undoable_kind().then(|| (game.clone(), m.rng.clone()));
         let taken = action.clone();
         game.apply(seat, action, &mut m.rng).map_err(|e| e.to_string())?;
         let after_apply = game.event_seq;
-        let events: Vec<Event> = game.events.iter().filter(|e| e.seq > before_seq).map(|e| e.event.clone()).collect();
+        let undo_ok = maybe_undo.is_some() && {
+            let events: Vec<Event> =
+                game.events.iter().filter(|e| e.seq > before_seq).map(|e| e.event.clone()).collect();
+            taken.undoable(&events)
+        };
         m.play_bots();
         let game = m.game.as_ref().expect("a game was just played");
         let quiet = game.event_seq == after_apply;
         let mine = matches!(game.phase, Phase::Playing) && game.current == seat;
-        m.undo = (taken.undoable(&events) && quiet && mine).then_some(Undo { seat, game: before, rng: before_rng });
-        m.version += 1;
+        m.undo = if undo_ok && quiet && mine { maybe_undo.map(|(game, rng)| Undo { seat, game, rng }) } else { None };
+        m.bump();
         Ok(m.view(seat))
     }
 
@@ -404,7 +388,7 @@ impl Store {
         let Undo { game, rng, .. } = undo;
         m.game = Some(Game { event_seq: seq, ..game });
         m.rng = rng;
-        m.version += 1;
+        m.bump();
         Ok(m.view(seat))
     }
 
@@ -425,28 +409,28 @@ impl Store {
             if !balance::VICTORY_POINT_GOALS.contains(&goal) {
                 return Err(format!("Play to one of {:?} victory points", balance::VICTORY_POINT_GOALS));
             }
-            m.victory_points = goal;
+            m.settings.victory_points = goal;
         }
         if let Some(size) = change.map_size {
-            m.map_size = size;
+            m.settings.map_size = size;
         }
         if let Some(shape) = change.map_shape {
-            m.map_shape = shape;
+            m.settings.map_shape = shape;
         }
         if let Some(shrines) = change.shrines {
-            m.shrines = shrines;
+            m.settings.shrines = shrines;
         }
         if let Some(mines) = change.mines {
-            m.mines = mines;
+            m.settings.mines = mines;
         }
         if let Some(mills) = change.mills {
-            m.mills = mills;
+            m.settings.mills = mills;
         }
         if let Some(random) = change.random {
             m.random = random;
         }
         m.undo = None;
-        m.version += 1;
+        m.bump();
         Ok(m.view(seat))
     }
 
@@ -462,7 +446,7 @@ impl Store {
         if m.reactions.len() > RECENT_REACTIONS {
             m.reactions.remove(0);
         }
-        m.version += 1;
+        m.bump();
         Ok(m.view(seat))
     }
 
@@ -476,17 +460,21 @@ impl Store {
         if !m.ended {
             m.ended = true;
             m.undo = None;
-            m.version += 1;
+            m.bump();
         }
         Ok(m.view(seat))
     }
 
     /// Withdraws bot trade offers left unanswered for [`BOT_OFFER_MS`],
     /// and lets those bots play on. `now_ms` is Unix time in milliseconds;
-    /// true when a match changed.
-    pub fn expire_bot_offers(&mut self, now_ms: u64) -> bool {
-        let mut changed = false;
-        for m in self.matches.values_mut() {
+    /// returns the codes and new versions of matches that changed.
+    pub fn expire_bot_offers(&mut self, now_ms: u64) -> Vec<(String, u64)> {
+        let mut changed = Vec::new();
+        for (code, m) in self.matches.iter_mut() {
+            if m.is_over() || m.game.is_none() {
+                m.bot_offer = None;
+                continue;
+            }
             let Some((from, seq)) = m.open_bot_offer() else {
                 m.bot_offer = None;
                 continue;
@@ -501,13 +489,38 @@ impl Store {
                     m.bot_offer = None;
                     m.undo = None;
                     m.play_bots();
-                    m.version += 1;
-                    changed = true;
+                    m.bump();
+                    changed.push((code.clone(), m.version));
                 }
                 _ => m.bot_offer = Some((seq, now_ms)),
             }
         }
         changed
+    }
+
+    /// Stamps newly-active matches and prunes ended or finished matches idle
+    /// for [`MATCH_RETENTION_MS`]. Returns codes removed.
+    pub fn prune_stale(&mut self, now_ms: u64) -> Vec<String> {
+        let mut stale = Vec::new();
+        for (code, m) in self.matches.iter_mut() {
+            if m.last_active_ms == 0 {
+                m.last_active_ms = now_ms;
+            } else if m.is_over() && now_ms.saturating_sub(m.last_active_ms) >= MATCH_RETENTION_MS {
+                stale.push(code.clone());
+            }
+        }
+        for code in &stale {
+            self.matches.remove(code);
+        }
+        stale
+    }
+
+    /// Checks that `token` is seated in `code` and returns the match's
+    /// current version without cloning [`Game`].
+    pub fn poll_check(&self, code: &str, token: &str) -> Result<u64, String> {
+        let m = self.matches.get(code).ok_or("No match with that code")?;
+        m.seat_of(token)?;
+        Ok(m.version)
     }
 
     pub fn view(&self, code: &str, token: &str) -> Result<MatchView, String> {
@@ -528,7 +541,10 @@ fn clean_name(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kings_cove_engine::{Phase, SetupPlacing, VertexId};
+    use kings_cove_engine::{
+        Phase, SetupPlacing, VertexId,
+        balance::{Amount, MapShape, MapSize},
+    };
 
     #[test]
     fn saved_island_sizes_keep_their_tiles_across_the_rename() {
@@ -545,7 +561,10 @@ mod tests {
         let mut store = Store::new(7);
         let host = store.create("Ada").unwrap();
         let lobby = store.view(&host.code, &host.token).unwrap();
-        assert_eq!((lobby.victory_points, lobby.map_size), (balance::DEFAULT_VICTORY_POINTS, MapSize::default()));
+        assert_eq!(
+            (lobby.settings.victory_points, lobby.settings.map_size),
+            (balance::DEFAULT_VICTORY_POINTS, MapSize::default())
+        );
         let guest = store.join(&host.code.to_lowercase(), "Bo").unwrap();
         assert_eq!(guest.seat, PlayerId(1));
         assert!(store.start(&host.code, &guest.token).is_err(), "only the host starts");
@@ -602,7 +621,11 @@ mod tests {
         assert!(store.configure(&goal(&host.token, 12)).is_err(), "only the offered goals");
         let before = store.version(&host.code).unwrap();
         let view = store.configure(&goal(&host.token, 30)).unwrap();
-        assert_eq!((view.victory_points, view.map_size), (30, MapSize::default()), "absent fields stay");
+        assert_eq!(
+            (view.settings.victory_points, view.settings.map_size),
+            (30, MapSize::default()),
+            "absent fields stay"
+        );
         assert_eq!(store.version(&host.code).unwrap(), before + 1, "waiting polls wake");
         let view = store
             .configure(&change(&host.code, &host.token, |c| {
@@ -612,10 +635,18 @@ mod tests {
                 c.mines = Some(Amount::Few);
             }))
             .unwrap();
-        assert_eq!((view.victory_points, view.map_size), (30, MapSize::Large));
+        assert_eq!((view.settings.victory_points, view.settings.map_size), (30, MapSize::Large));
         let seen = store.view(&host.code, &guest.token).unwrap();
         assert_eq!(
-            (seen.victory_points, seen.map_size, seen.map_shape, seen.shrines, seen.mines, seen.mills, seen.random),
+            (
+                seen.settings.victory_points,
+                seen.settings.map_size,
+                seen.settings.map_shape,
+                seen.settings.shrines,
+                seen.settings.mines,
+                seen.settings.mills,
+                seen.random
+            ),
             (30, MapSize::Large, MapShape::Wild, Amount::Many, Amount::Few, Amount::Off, false)
         );
         let started = store.start(&host.code, &host.token).unwrap().game.unwrap();
@@ -643,11 +674,16 @@ mod tests {
                 let view = store.start(&host.code, &host.token).unwrap();
                 let game = view.game.as_ref().unwrap();
                 assert!(view.random);
-                assert!(MapSize::for_players(players).contains(&view.map_size), "{players} players");
-                assert!(view.map_size.fitting_goals().contains(&view.victory_points));
-                assert_eq!((game.victory_points, game.board.tiles.len()), (view.victory_points, view.map_size.tiles()));
+                assert!(MapSize::for_players(players).contains(&view.settings.map_size), "{players} players");
+                assert!(view.settings.map_size.fitting_goals().contains(&view.settings.victory_points));
+                assert_eq!(
+                    (game.victory_points, game.board.tiles.len()),
+                    (view.settings.victory_points, view.settings.map_size.tiles())
+                );
                 let tiles = game.board.tiles.len();
-                let structures = view.shrines.count(tiles) + view.mines.count(tiles) + view.mills.count(tiles);
+                let structures = view.settings.shrines.count(tiles)
+                    + view.settings.mines.count(tiles)
+                    + view.settings.mills.count(tiles);
                 assert_eq!(game.structures.len(), structures);
             }
         }
@@ -781,15 +817,29 @@ mod tests {
     fn a_bot_withdraws_an_offer_left_unanswered_and_plays_on() {
         let (mut store, host) = bot_offers_the_host(4);
         let before = store.version(&host.code).unwrap();
-        assert!(!store.expire_bot_offers(1_000), "the server first sees the offer");
-        assert!(!store.expire_bot_offers(1_000 + BOT_OFFER_MS - 1));
+        assert!(store.expire_bot_offers(1_000).is_empty(), "the server first sees the offer");
+        assert!(store.expire_bot_offers(1_000 + BOT_OFFER_MS - 1).is_empty());
         assert_eq!(store.version(&host.code).unwrap(), before);
-        assert!(store.expire_bot_offers(1_000 + BOT_OFFER_MS));
+        assert!(!store.expire_bot_offers(1_000 + BOT_OFFER_MS).is_empty());
         assert_eq!(store.version(&host.code).unwrap(), before + 1, "waiting polls wake");
         let after = store.view(&host.code, &host.token).unwrap().game.unwrap();
         assert_eq!((after.current, after.trade), (PlayerId(0), None), "withdrawn, and the bot finished its turn");
         assert_eq!(after.players[1].resources.wood, 3);
-        assert!(!store.expire_bot_offers(10 * BOT_OFFER_MS), "nothing left to withdraw");
+        assert!(store.expire_bot_offers(10 * BOT_OFFER_MS).is_empty(), "nothing left to withdraw");
+    }
+
+    #[test]
+    fn stale_ended_matches_are_pruned_after_retention() {
+        let mut store = Store::new(19);
+        let active = store.create("Ada").unwrap();
+        let ended = store.create("Bo").unwrap();
+        store.end(&ended.code, &ended.token).unwrap();
+        assert!(store.prune_stale(1_000).is_empty(), "stamps last_active_ms first");
+        assert!(store.prune_stale(1_000 + MATCH_RETENTION_MS - 1).is_empty());
+        let removed = store.prune_stale(1_000 + MATCH_RETENTION_MS);
+        assert_eq!(removed, vec![ended.code.clone()]);
+        assert!(!store.matches.contains_key(&ended.code));
+        assert!(store.matches.contains_key(&active.code), "active match stays");
     }
 
     #[test]
@@ -854,7 +904,7 @@ mod tests {
     fn only_the_latest_plain_action_is_undoable() {
         let (mut store, me, edge) = rolled_practice(1);
         store.act(&me.code, &me.token, Action::BuildRoad(edge)).unwrap();
-        let bought = store.act(&me.code, &me.token, Action::BuyCard(kings_cove_engine::UnitKind::Knight)).unwrap();
+        let bought = store.act(&me.code, &me.token, Action::BuyKnight).unwrap();
         assert!(bought.can_undo);
         let back = store.undo(&me.code, &me.token).unwrap().game.unwrap();
         assert!(back.roads[edge.index()].is_some(), "the road before it stays");

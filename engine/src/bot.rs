@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, Answer, Blockade, BuildingKind, EdgeId, Event, Game, ItemKind, Phase, PlayerId, Resource, Resources, Rng,
-    RuleError, SetupPlacing, Spell, StructureKind, Target, TileId, Unit, UnitKind, VertexId, balance,
+    RuleError, SetupPlacing, Spell, StructureKind, Target, TileId, Unit, VertexId, balance,
 };
 
 /// What a corner a town may still rise on is worth beyond its production.
@@ -62,22 +62,21 @@ impl Style {
         }
     }
 
-    /// It works against `rival`.
-    fn opposes(self, g: &Game, me: PlayerId, rival: PlayerId) -> bool {
-        let theirs = g.points(rival);
+    /// It works against `rival`, given their points `theirs` and the bot's `mine`.
+    fn opposes_points(self, g: &Game, mine: u32, theirs: u32) -> bool {
         match self {
             Style::Friendly => theirs + 1 >= g.victory_points,
-            Style::Balanced => theirs > g.points(me) || theirs + 3 >= g.victory_points,
+            Style::Balanced => theirs > mine || theirs + 3 >= g.victory_points,
             Style::Ruthless => true,
         }
     }
 
     /// What a resource `rival` loses is worth to it.
-    fn rival_weight(self, g: &Game, me: PlayerId, rival: PlayerId) -> i64 {
-        if !self.opposes(g, me, rival) {
+    fn rival_weight(self, g: &Game, mine: u32, theirs: u32) -> i64 {
+        if !self.opposes_points(g, mine, theirs) {
             return 0;
         }
-        let weight = 1 + i64::from(g.points(rival));
+        let weight = 1 + i64::from(theirs);
         if self == Style::Ruthless { 2 * weight } else { weight }
     }
 
@@ -295,10 +294,11 @@ struct Stakes {
 
 impl Stakes {
     fn new(g: &Game, me: PlayerId, style: Style) -> Stakes {
+        let mine = g.points(me);
         let weights = g
             .players
             .iter()
-            .map(|p| if p.id == me { -style.own_weight() } else { style.rival_weight(g, me, p.id) })
+            .map(|p| if p.id == me { -style.own_weight() } else { style.rival_weight(g, mine, g.points(p.id)) })
             .collect();
         Stakes { me, weights }
     }
@@ -437,14 +437,19 @@ fn plans(g: &Game, player: PlayerId) -> Vec<(Action, Resources)> {
     match best(&outposts, |&v| spot_value(g, &touched, v)) {
         Some(v) => plans.push((Action::BuildOutpost(v), balance::OUTPOST_COST)),
         None => {
-            let roads: Vec<EdgeId> = g
+            let best_road = g
                 .board
                 .edges
                 .iter()
                 .map(|e| e.id)
-                .filter(|&e| open(g.can_build_road(player, e)) && road_value(g, player, &touched, e) > 0)
-                .collect();
-            if let Some(e) = best(&roads, |&e| road_value(g, player, &touched, e)) {
+                .filter(|&e| open(g.can_build_road(player, e)))
+                .filter_map(|e| {
+                    let score = road_value(g, player, &touched, e);
+                    (score > 0).then_some((e, score))
+                })
+                .reduce(|a, b| if b.1 > a.1 { b } else { a })
+                .map(|(e, _)| e);
+            if let Some(e) = best_road {
                 plans.push((Action::BuildRoad(e), balance::ROAD_COST));
             }
         }
@@ -490,7 +495,7 @@ fn knight_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<
         None => {}
     }
     if g.structure_at(unit.tile).is_some() {
-        return (stakes.harm(g, unit.tile) >= BLOCKADE_MIN).then_some(Action::LayBlockade { unit: unit.id });
+        return None;
     }
     let attack_value = |target: Target| -> i64 {
         match target {
@@ -508,7 +513,14 @@ fn knight_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<
         }
     };
     let targets = g.attack_targets(stakes.me, unit.id);
-    if let Some(target) = best(&targets, |&t| attack_value(t)).filter(|&t| attack_value(t) > 0) {
+    if let Some((target, _)) = targets
+        .into_iter()
+        .filter_map(|t| {
+            let v = attack_value(t);
+            (v > 0).then_some((t, v))
+        })
+        .reduce(|a, b| if b.1 > a.1 { b } else { a })
+    {
         return Some(Action::Attack { unit: unit.id, target });
     }
     let stay = stakes.harm(g, unit.tile);
@@ -589,7 +601,7 @@ fn recruit(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
     let on_board = g.units.iter().filter(|u| u.owner == player).count() as u32;
     let wanted = style.knights();
     if !goals.is_empty() && on_board + g.players[player.index()].cards.knights < wanted {
-        let _ = g.apply(player, Action::BuyCard(UnitKind::Knight), rng);
+        let _ = g.apply(player, Action::BuyKnight, rng);
     }
     for _ in on_board..wanted {
         if g.players[player.index()].cards.knights == 0 {
@@ -600,7 +612,7 @@ fn recruit(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
         let Some(tile) = best(&tiles, |&t| near(t)) else {
             return;
         };
-        if g.apply(player, Action::Deploy { kind: UnitKind::Knight, tile }, rng).is_err() {
+        if g.apply(player, Action::Deploy { tile }, rng).is_err() {
             return;
         }
     }
@@ -609,39 +621,52 @@ fn recruit(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
 /// Casts the spell worth most to the bot, when it is free (a castle or a
 /// scroll) and worth anything, or worth paying for.
 fn cast_spell(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
+    let me = &g.players[player.index()];
+    if g.round < me.mana_ready_round && me.scrolls.is_empty() {
+        return;
+    }
+    let castle = g.has_city(player);
     let stakes = Stakes::new(g, player, style);
     let producing = |t: TileId| g.robber_at(t).is_none() && !g.blockaded(t) && g.enchantment_at(t).is_none();
-    let mut options: Vec<(Spell, Vec<TileId>, i64)> = Vec::new();
+
+    let mut chosen: Option<(Spell, [TileId; 2], usize, i64)> = None;
+    let mut consider = |spell: Spell, tiles: &[TileId], value: i64| {
+        if value <= 0 || chosen.is_some_and(|(_, _, _, best)| value < best) {
+            return;
+        }
+        let free = castle || me.scrolls.contains(&spell);
+        if (free || value >= PAID_SPELL_MIN) && g.can_cast(player, spell, tiles).is_ok() {
+            let mut buf = [TileId(0); 2];
+            buf[..tiles.len()].copy_from_slice(tiles);
+            chosen = Some((spell, buf, tiles.len(), value));
+        }
+    };
+
     for t in g.board.tile_ids().filter(|&t| producing(t)) {
         let harm = stakes.harm(g, t);
-        options.push((Spell::Frost, vec![t], harm));
-        options.push((Spell::Bounty, vec![t], -harm));
-        options.push((Spell::Luck, vec![t], -harm / 2));
+        consider(Spell::Frost, &[t], harm);
+        consider(Spell::Bounty, &[t], -harm);
+        consider(Spell::Luck, &[t], -harm / 2);
     }
-    let free: Vec<TileId> = g.board.tile_ids().filter(|&t| !g.occupied(t)).collect();
-    if let Some(to) = best(&free, |&t| stakes.bandit_score(g, t)) {
-        for r in &g.robbers {
-            options.push((Spell::Lure, vec![r.tile, to], 2 * (stakes.harm(g, to) - stakes.harm(g, r.tile))));
+    if !g.robbers.is_empty() {
+        let free: Vec<TileId> = g.board.tile_ids().filter(|&t| !g.occupied(t)).collect();
+        if let Some(to) = best(&free, |&t| stakes.bandit_score(g, t)) {
+            for r in &g.robbers {
+                consider(Spell::Lure, &[r.tile, to], 2 * (stakes.harm(g, to) - stakes.harm(g, r.tile)));
+            }
         }
     }
     let mut resources = touched(g, player);
     resources.sort();
     resources.dedup();
-    options.push((Spell::Windfall, Vec::new(), WINDFALL_PER_RESOURCE * resources.len() as i64));
+    consider(Spell::Windfall, &[], WINDFALL_PER_RESOURCE * resources.len() as i64);
     for t in g.board.tile_ids() {
-        options.push((Spell::Ward, vec![t], ward_value(g, &stakes, t)));
+        consider(Spell::Ward, &[t], ward_value(g, &stakes, t));
     }
 
-    let me = &g.players[player.index()];
-    let castle = g.has_city(player);
-    let worth_casting = |&(spell, ref tiles, value): &(Spell, Vec<TileId>, i64)| {
-        let free = castle || me.scrolls.contains(&spell);
-        value > 0 && (free || value >= PAID_SPELL_MIN) && g.can_cast(player, spell, tiles).is_ok()
-    };
-    let Some((spell, tiles, _)) = options.into_iter().filter(worth_casting).max_by_key(|o| o.2) else {
-        return;
-    };
-    let _ = g.apply(player, Action::CastSpell { spell, tiles }, rng);
+    if let Some((spell, buf, len, _)) = chosen {
+        let _ = g.apply(player, Action::CastSpell { spell, tiles: buf[..len].to_vec() }, rng);
+    }
 }
 
 /// What a ward on `t` is worth to the bot: the bandits it fells (on the
@@ -725,5 +750,15 @@ fn road_value(g: &Game, player: PlayerId, touched: &[Resource], e: EdgeId) -> u3
 
 /// The item scoring highest, the first of equals.
 fn best<T: Copy, S: Ord>(items: &[T], score: impl Fn(&T) -> S) -> Option<T> {
-    items.iter().copied().reduce(|a, b| if score(&b) > score(&a) { b } else { a })
+    let (&first, rest) = items.split_first()?;
+    let mut best_item = first;
+    let mut best_score = score(&first);
+    for &item in rest {
+        let s = score(&item);
+        if s > best_score {
+            best_item = item;
+            best_score = s;
+        }
+    }
+    Some(best_item)
 }

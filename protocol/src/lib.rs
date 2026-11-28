@@ -18,7 +18,7 @@
 
 use kings_cove_engine::{
     Action, Game, PlayerId,
-    balance::{Amount, MapShape, MapSize},
+    balance::{Amount, MapShape, MapSize, Settings},
     bot::Style,
 };
 use serde::{Deserialize, Serialize};
@@ -191,21 +191,10 @@ pub struct MatchView {
     /// The host ended the match; it takes no more actions.
     #[serde(default)]
     pub ended: bool,
-    /// Victory points that win the match, known from the lobby on (drawn
-    /// at the start when `random`).
-    #[serde(default)]
-    pub victory_points: u32,
-    /// The island's size, known from the lobby on.
-    #[serde(default)]
-    pub map_size: MapSize,
-    #[serde(default)]
-    pub map_shape: MapShape,
-    #[serde(default)]
-    pub shrines: Amount,
-    #[serde(default)]
-    pub mines: Amount,
-    #[serde(default)]
-    pub mills: Amount,
+    /// Victory points, island size/shape and structures, known from the
+    /// lobby on (drawn at the start when `random`).
+    #[serde(flatten)]
+    pub settings: Settings,
     /// The settings are drawn when the match starts; until then the ones
     /// above mean nothing.
     #[serde(default)]

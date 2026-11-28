@@ -102,13 +102,11 @@ pub fn ellipse(p: Painter, (x, y): (f32, f32), rx: f32, ry: f32, rotation: f32) 
 }
 
 /// The corners of a pointy-top hexagon of corner radius `r` round `c`.
-pub fn hex_points((cx, cy): (f32, f32), r: f32) -> Vec<(f32, f32)> {
-    (0..6)
-        .map(|i| {
-            let a = -PI / 2.0 + i as f32 * PI / 3.0;
-            (cx + r * a.cos(), cy + r * a.sin())
-        })
-        .collect()
+pub fn hex_points((cx, cy): (f32, f32), r: f32) -> [(f32, f32); 6] {
+    std::array::from_fn(|i| {
+        let a = -PI / 2.0 + i as f32 * PI / 3.0;
+        (cx + r * a.cos(), cy + r * a.sin())
+    })
 }
 
 pub fn rrect(p: Painter, (x, y): (f32, f32), w: f32, h: f32, r: f32) -> Painter {
@@ -148,13 +146,11 @@ pub fn text_at(p: Painter, label: &str, (x, y): (f32, f32), size: f32, color: u3
 
 /// A five-pointed star.
 pub fn star(p: Painter, (x, y): (f32, f32), r: f32) -> Painter {
-    let pts: Vec<(f32, f32)> = (0..10)
-        .map(|i| {
-            let a = -PI / 2.0 + i as f32 * PI / 5.0;
-            let rr = if i % 2 == 0 { r } else { r * 0.45 };
-            (x + rr * a.cos(), y + rr * a.sin())
-        })
-        .collect();
+    let pts: [(f32, f32); 10] = std::array::from_fn(|i| {
+        let a = -PI / 2.0 + i as f32 * PI / 5.0;
+        let rr = if i % 2 == 0 { r } else { r * 0.45 };
+        (x + rr * a.cos(), y + rr * a.sin())
+    });
     poly(p, &pts)
 }
 
@@ -307,7 +303,7 @@ pub fn building(p: Painter, (x, y): (f32, f32), kind: BuildingKind, color: u32, 
             p.fill_color(window).fill_rect(x + 0.48 * u, y + 0.2 * u, 0.42 * u, 0.4 * u)
         }
         BuildingKind::City => {
-            let shape: Vec<(f32, f32)> = [
+            let shape = [
                 (-2.0, 1.25),
                 (-2.0, -2.2),
                 (-1.6, -2.2),
@@ -325,9 +321,7 @@ pub fn building(p: Painter, (x, y): (f32, f32), kind: BuildingKind, color: u32, 
                 (2.0, -2.2),
                 (2.0, 1.25),
             ]
-            .iter()
-            .map(|&(dx, dy)| at(dx, dy))
-            .collect();
+            .map(|(dx, dy)| at(dx, dy));
             p = poly(p, &shape).fill_color(hex(color)).fill();
             p = poly(p, &[at(0.8, -0.6), at(0.8, 1.25), at(2.0, 1.25), at(2.0, -2.2), at(0.8, -2.2)])
                 .fill_color(hex(dark))

@@ -114,11 +114,18 @@ impl Camera {
     /// the HUD leaves clear; an island too big to fit readably is centred at
     /// the farthest zoom instead ([`MIN_SCALE`]).
     pub fn fit(g: &Game, w: f32, (top, usable_h): (f32, f32)) -> Camera {
-        let pts: Vec<(f32, f32)> = g.board.vertices.iter().map(|v| lattice(v.x, v.y)).collect();
-        let min_x = pts.iter().map(|p| p.0).fold(f32::MAX, f32::min) - S * 0.4;
-        let max_x = pts.iter().map(|p| p.0).fold(f32::MIN, f32::max) + S * 0.4;
-        let min_y = pts.iter().map(|p| p.1).fold(f32::MAX, f32::min) - S * 0.4;
-        let max_y = pts.iter().map(|p| p.1).fold(f32::MIN, f32::max) + S * 0.4;
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for v in &g.board.vertices {
+            let (x, y) = lattice(v.x, v.y);
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        min_x -= S * 0.4;
+        max_x += S * 0.4;
+        min_y -= S * 0.4;
+        max_y += S * 0.4;
         let scale = ((w - 16.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(MIN_SCALE);
         Camera {
             x: w / 2.0 - (min_x + max_x) / 2.0 * scale,
@@ -270,16 +277,19 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
             .map(|v| opt(Spot::Vertex(v), Action::UpgradeCity(v)))
             .collect(),
         // A rival's ward would fell the knight: asked first, in red.
-        Mode::Deploy(kind) => g
-            .deploy_tiles(seat)
-            .into_iter()
-            .filter(|&t| g.can_deploy(seat, kind, t).is_ok())
-            .map(|t| Opt {
-                spot: Spot::Tile(t),
-                then: Then::Send(Action::Deploy { kind, tile: t }),
-                hostile: g.warded_against(t, seat),
-            })
-            .collect(),
+        Mode::Deploy => {
+            if g.players[seat.index()].cards.knights == 0 {
+                return Vec::new();
+            }
+            g.deploy_tiles(seat)
+                .into_iter()
+                .map(|t| Opt {
+                    spot: Spot::Tile(t),
+                    then: Then::Send(Action::Deploy { tile: t }),
+                    hostile: g.warded_against(t, seat),
+                })
+                .collect()
+        }
         Mode::Cast(spell, first) => {
             let tiles = || g.board.tile_ids();
             let cast = |picked: Vec<TileId>| Action::CastSpell { spell, tiles: picked };
@@ -288,10 +298,18 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
                     .filter(|&t| g.can_cast(seat, spell, &[t]).is_ok())
                     .map(|t| opt(Spot::Tile(t), cast(vec![t])))
                     .collect(),
-                (2, None) => tiles()
-                    .filter(|&a| tiles().any(|b| g.can_cast(seat, spell, &[a, b]).is_ok()))
-                    .map(|a| Opt { spot: Spot::Tile(a), then: Then::Pick(Mode::Cast(spell, Some(a))), hostile: false })
-                    .collect(),
+                (2, None) => {
+                    if !g.has_spell_target(seat, spell) {
+                        return Vec::new();
+                    }
+                    let pick =
+                        |a| Opt { spot: Spot::Tile(a), then: Then::Pick(Mode::Cast(spell, Some(a))), hostile: false };
+                    match spell {
+                        Spell::Lure => g.robbers.iter().map(|r| pick(r.tile)).collect(),
+                        Spell::Swap => tiles().filter(|&a| g.structure_at(a).is_none()).map(pick).collect(),
+                        _ => Vec::new(),
+                    }
+                }
                 (2, Some(a)) => tiles()
                     .filter(|&b| g.can_cast(seat, spell, &[a, b]).is_ok())
                     .map(|b| opt(Spot::Tile(b), cast(vec![a, b])))
@@ -739,15 +757,18 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     let mut p = world(s, Painter::new());
 
     // Each spell's seal, counting the rolls it has left.
-    for (e, t) in spelled(g) {
+    for (e, t) in spelled(g).filter(|&(_, t)| on_screen(s, tile_pos(g, t), 1.4 * S)) {
         p = spell_seal(p, g, e, t, px1);
     }
 
     // Tile highlights.
     for o in s.opts {
         if let Spot::Tile(t) = o.spot {
-            let color = if o.hostile { palette::DANGER } else { palette::GOLD };
             let c = tile_pos(g, t);
+            if !on_screen(s, c, S) {
+                continue;
+            }
+            let color = if o.hostile { palette::DANGER } else { palette::GOLD };
             p = poly(p, &hex_points(c, S * 0.88))
                 .fill_color(hexa(color, 0.28))
                 .fill()
@@ -774,7 +795,11 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     for e in g.enchantments.iter().filter(|e| e.spell == Spell::Ward) {
         let (_, deep, glow) = art::spell_colors(Spell::Ward);
         for t in std::iter::once(e.tile).chain(g.board.tile(e.tile).neighbors.iter().copied()) {
-            let ring = hex_points(tile_pos(g, t), S * 0.93);
+            let c = tile_pos(g, t);
+            if !on_screen(s, c, S) {
+                continue;
+            }
+            let ring = hex_points(c, S * 0.93);
             p = poly(p, &ring).fill_color(hexa(glow, 0.12)).fill();
             p = poly(p, &ring).stroke_color(hexa(deep, 0.75)).line_width(2.5 * px1).stroke();
         }
@@ -783,21 +808,25 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     // Structures: a held one rings its tile in the holder's colour and
     // flies it; a bandit's flies dark. Never smaller on screen than a badge.
     let u = (0.24 * S).max(7.0 * px1);
-    for s in &g.structures {
-        let holder = g.structure_holder(s.tile);
+    for st in &g.structures {
+        let c = tile_pos(g, st.tile);
+        if !on_screen(s, c, S) {
+            continue;
+        }
+        let holder = g.unit_at(st.tile).map(|unit| unit.owner);
         if let Some(owner) = holder {
-            p = poly(p, &hex_points(tile_pos(g, s.tile), S * 0.9))
+            p = poly(p, &hex_points(c, S * 0.9))
                 .stroke_color(hex(palette::player(owner)))
                 .line_width(4.0 * px1)
                 .stroke();
         }
         let mark = match holder {
             Some(owner) => palette::player(owner),
-            None if g.robber_at(s.tile).is_some() => 0x2b2b2e,
+            None if g.robber_at(st.tile).is_some() => 0x2b2b2e,
             None => palette::GOLD,
         };
-        let at = structure_pos(g, s.tile);
-        p = match s.kind {
+        let at = structure_pos(g, st.tile);
+        p = match st.kind {
             StructureKind::Shrine => art::shrine(p, at, u, mark, px1),
             StructureKind::Mine => art::mine(p, at, u, mark, px1),
             StructureKind::LumberMill => art::lumber_mill(p, at, u, mark, px1),
@@ -808,12 +837,20 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     for (i, owner) in g.roads.iter().enumerate() {
         if let Some(owner) = owner {
             let (a, b) = edge_ends(g, EdgeId(i as u16));
+            let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            if !on_screen(s, mid, 0.7 * S) {
+                continue;
+            }
             p = art::road(p, lerp(a, b, 0.17), lerp(a, b, 0.83), palette::player(*owner), 0.2 * S);
         }
     }
     for o in s.opts {
         if let Spot::Edge(e) = o.spot {
             let (a, b) = edge_ends(g, e);
+            let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            if !on_screen(s, mid, 0.7 * S) {
+                continue;
+            }
             let (a, b) = (lerp(a, b, 0.2), lerp(a, b, 0.8));
             p = p
                 .begin_path()
@@ -835,15 +872,22 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     for (i, b) in g.buildings.iter().enumerate() {
         if let Some(b) = b {
             let at = vertex_pos(g, VertexId(i as u16));
+            if !on_screen(s, at, 0.7 * S) {
+                continue;
+            }
             p = art::building(p, at, b.kind, palette::player(b.owner), 0.155 * S, 2.0 * px1);
         }
     }
     for o in s.opts {
         if let Spot::Vertex(v) = o.spot {
+            let at = vertex_pos(g, v);
+            if !on_screen(s, at, 0.6 * S) {
+                continue;
+            }
             let color = if o.hostile { palette::DANGER } else { palette::GOLD };
             let built = g.building(v).is_some();
             let r = if built { 0.44 * S } else { 0.17 * S };
-            p = circle(p, vertex_pos(g, v), r)
+            p = circle(p, at, r)
                 .fill_color(hexa(0xffffff, if built { 0.0 } else { 0.85 }))
                 .fill()
                 .stroke_color(hex(color))
@@ -856,6 +900,9 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     // with the rounds it has left.
     for item in &g.items {
         let at = piece_pos(g, item.tile);
+        if !on_screen(s, at, 0.8 * S) {
+            continue;
+        }
         // As big as a knight, shrinking with the board when zoomed out to a
         // few points; its badge, off its upper right, stays readable.
         let u = (0.25 * S).max(5.0 * px1);
@@ -879,11 +926,17 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             .unwrap_or(to)
     };
     for r in &g.robbers {
-        p = art::bandit(p, slide_pos(&Piece::Robber(r.id), piece_pos(g, r.tile)), 0.22 * S, 1.6 * px1);
+        let at = slide_pos(&Piece::Robber(r.id), piece_pos(g, r.tile));
+        if on_screen(s, at, 0.7 * S) {
+            p = art::bandit(p, at, 0.22 * S, 1.6 * px1);
+        }
     }
     let my_turn = g.is_active(s.seat) && g.dice.is_some();
     for u in &g.units {
         let at = slide_pos(&Piece::Unit(u.id), piece_pos(g, u.tile));
+        if !on_screen(s, at, S) {
+            continue;
+        }
         if let Some(b) = u.blockade {
             p = palisade(p, g, u.tile, u.owner, b, px1);
         }
@@ -911,7 +964,10 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     // A robber waiting to be placed: a faint one on every tile it may go.
     for o in s.opts {
         if let (Spot::Tile(t), Then::Send(Action::PlaceRobber { .. })) = (o.spot, &o.then) {
-            p = art::bandit(p.global_alpha(0.45), piece_pos(g, t), 0.22 * S, 1.6 * px1).global_alpha(1.0);
+            let at = piece_pos(g, t);
+            if on_screen(s, at, 0.7 * S) {
+                p = art::bandit(p.global_alpha(0.45), at, 0.22 * S, 1.6 * px1).global_alpha(1.0);
+            }
         }
     }
 
@@ -1627,12 +1683,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             Tap::Inspect(i) => {
                 if !matches!(
                     app.mode.get_untracked(),
-                    Mode::Road
-                        | Mode::Outpost
-                        | Mode::UpgradeTown
-                        | Mode::UpgradeCity
-                        | Mode::Deploy(_)
-                        | Mode::Cast(..)
+                    Mode::Road | Mode::Outpost | Mode::UpgradeTown | Mode::UpgradeCity | Mode::Deploy | Mode::Cast(..)
                 ) {
                     app.mode.set(Mode::Idle);
                 }
@@ -1698,41 +1749,46 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         });
     };
 
+    // Memoized so `ground` only redraws when the set of wobbling tiles
+    // changes, not on every Pop/Slide/Gain animation.
+    let jelly = computed(move || app.anims.with(|a| jelly_tiles(a)));
     // Three layers, each redrawn only for what it shows. The ground (most of
     // the drawing) follows the game and the camera; the spells layer the
     // shimmer of spells and wobbling tiles; the pieces the player's choices,
-    // and every frame only while an animation runs.
+    // and every frame only while a piece animation runs.
     let ground = canvas(move || {
         let (w, h) = size.get();
-        let skip = app.anims.with(|a| jelly_tiles(a));
-        app.view
-            .with(|v| {
-                let v = v.as_ref()?;
-                Some(draw_ground(&Scene::bare(v.game.as_ref()?, v.seat, drawn.get()?, (w, h)), &skip))
-            })
-            .unwrap_or_else(|| {
-                let (pad_x, pad_y) = overscan((w, h));
-                Painter::new().fill_color(hex(palette::TABLE)).fill_rect(0.0, 0.0, w + 2.0 * pad_x, h + 2.0 * pad_y)
-            })
+        jelly.with(|skip| {
+            app.view
+                .with(|v| {
+                    let v = v.as_ref()?;
+                    Some(draw_ground(&Scene::bare(v.game.as_ref()?, v.seat, drawn.get()?, (w, h)), skip))
+                })
+                .unwrap_or_else(|| {
+                    let (pad_x, pad_y) = overscan((w, h));
+                    Painter::new().fill_color(hex(palette::TABLE)).fill_rect(0.0, 0.0, w + 2.0 * pad_x, h + 2.0 * pad_y)
+                })
+        })
     })
     .absolute()
     .inset_0()
     .pointer_events(PointerEvents::None);
     let spells = canvas(move || {
         let size = size.get();
-        let anims = app.anims.get();
-        let wobbling = anims.iter().any(|a| matches!(a.kind, AnimKind::Jelly { .. }));
-        app.view
-            .with(|v| {
-                let v = v.as_ref()?;
-                let g = v.game.as_ref()?;
-                if !wobbling && !g.spells_on_board() {
-                    return None;
-                }
-                let now = app.clock.get();
-                Some(draw_spells(&Scene { anims: &anims, now, ..Scene::bare(g, v.seat, drawn.get()?, size) }))
-            })
-            .unwrap_or_default()
+        let wobbling = jelly.with(|j| !j.is_empty());
+        app.anims.with(|anims| {
+            app.view
+                .with(|v| {
+                    let v = v.as_ref()?;
+                    let g = v.game.as_ref()?;
+                    if !wobbling && !g.spells_on_board() {
+                        return None;
+                    }
+                    let now = app.clock.get();
+                    Some(draw_spells(&Scene { anims, now, ..Scene::bare(g, v.seat, drawn.get()?, size) }))
+                })
+                .unwrap_or_default()
+        })
     })
     .absolute()
     .inset_0()
@@ -1745,18 +1801,20 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     });
     let pieces = canvas(move || {
         let size = size.get();
-        let anims = app.anims.get();
-        let now = if anims.is_empty() { now_ms() } else { app.clock.get() };
         let mode = app.mode.get();
         let inspect = app.inspect.get();
-        opts.with(|opts| {
-            app.view.with(|v| {
-                let v = v.as_ref()?;
-                let base = Scene::bare(v.game.as_ref()?, v.seat, drawn.get()?, size);
-                Some(draw_pieces(&Scene { opts, mode, inspect, anims: &anims, now, ..base }))
+        app.anims.with(|anims| {
+            let has_piece_anims = anims.iter().any(|a| !matches!(a.kind, AnimKind::Jelly { .. }));
+            let now = if has_piece_anims { app.clock.get() } else { now_ms() };
+            opts.with(|opts| {
+                app.view.with(|v| {
+                    let v = v.as_ref()?;
+                    let base = Scene::bare(v.game.as_ref()?, v.seat, drawn.get()?, size);
+                    Some(draw_pieces(&Scene { opts, mode, inspect, anims, now, ..base }))
+                })
             })
+            .unwrap_or_default()
         })
-        .unwrap_or_default()
     })
     .absolute()
     .inset_0()

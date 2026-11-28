@@ -1,7 +1,7 @@
 use kings_cove_engine::{
     Action, Board, Building, BuildingKind, Event, Game, Item, ItemKind, Market, Phase, PlayerId, Resource, Resources,
     Rng, Robber, RobberId, RuleError, SetupPlacing, Spell, Structure, StructureKind, Target, TileId, Unit, UnitId,
-    UnitKind, VertexId, balance,
+    VertexId, balance,
     balance::{Amount, MapShape, MapSize, Settings},
     suggest_offer,
 };
@@ -34,8 +34,8 @@ fn put(g: &mut Game, v: VertexId, owner: PlayerId, kind: BuildingKind) {
     g.buildings[v.index()] = Some(Building { owner, kind });
 }
 
-fn unit(g: &mut Game, id: u32, owner: PlayerId, kind: UnitKind, tile: TileId) -> UnitId {
-    g.units.push(Unit { id: UnitId(id), owner, kind, tile, ready: true, relics: 0, blockade: None });
+fn unit(g: &mut Game, id: u32, owner: PlayerId, tile: TileId) -> UnitId {
+    g.units.push(Unit { id: UnitId(id), owner, tile, ready: true, relics: 0, blockade: None });
     UnitId(id)
 }
 
@@ -376,7 +376,7 @@ fn only_the_active_player_acts_and_must_roll_first() {
     let mut r = rng();
     assert_eq!(g.apply(P1, Action::Roll, &mut r), Err(RuleError::NotYourTurn));
     assert_eq!(g.apply(P0, Action::EndTurn, &mut r), Err(RuleError::MustRollFirst));
-    assert_eq!(g.apply(P0, Action::BuyCard(UnitKind::Knight), &mut r), Err(RuleError::MustRollFirst));
+    assert_eq!(g.apply(P0, Action::BuyKnight, &mut r), Err(RuleError::MustRollFirst));
     g.apply(P0, Action::Roll, &mut r).unwrap();
     assert_eq!(g.apply(P0, Action::Roll, &mut r), Err(RuleError::AlreadyRolled));
     g.apply(P0, Action::EndTurn, &mut r).unwrap();
@@ -506,23 +506,23 @@ fn cards_deploy_only_next_to_own_towns_and_cities() {
     let t = centre(&g);
     let vs = g.board.tile(t).vertices;
     g.players[0].cards.knights = 0;
-    assert_eq!(g.apply(P0, Action::Deploy { kind: UnitKind::Knight, tile: t }, &mut r), Err(RuleError::NoCard));
+    assert_eq!(g.apply(P0, Action::Deploy { tile: t }, &mut r), Err(RuleError::NoCard));
     g.players[0].resources = balance::KNIGHT_CARD_COST;
-    g.apply(P0, Action::BuyCard(UnitKind::Knight), &mut r).unwrap();
+    g.apply(P0, Action::BuyKnight, &mut r).unwrap();
     assert_eq!(g.players[0].resources, Resources::ZERO);
     assert_eq!(g.players[0].cards.knights, 1);
 
     put(&mut g, vs[0], P0, BuildingKind::Outpost);
     assert_eq!(
-        g.apply(P0, Action::Deploy { kind: UnitKind::Knight, tile: t }, &mut r),
+        g.apply(P0, Action::Deploy { tile: t }, &mut r),
         Err(RuleError::NotNextToYourTown),
         "outposts cannot deploy"
     );
     put(&mut g, vs[0], P0, BuildingKind::Town);
     robber(&mut g, 9, t);
-    assert_eq!(g.apply(P0, Action::Deploy { kind: UnitKind::Knight, tile: t }, &mut r), Err(RuleError::TileOccupied));
+    assert_eq!(g.apply(P0, Action::Deploy { tile: t }, &mut r), Err(RuleError::TileOccupied));
     g.robbers.clear();
-    g.apply(P0, Action::Deploy { kind: UnitKind::Knight, tile: t }, &mut r).unwrap();
+    g.apply(P0, Action::Deploy { tile: t }, &mut r).unwrap();
     let knight = g.unit_at(t).unwrap().clone();
     assert!(!knight.ready, "new units wait for the owner's next turn");
     let to = g.board.tile(t).neighbors[0];
@@ -537,7 +537,7 @@ fn units_move_one_adjacent_unoccupied_tile_and_then_rest() {
     let mut g = playing(2);
     let mut r = rng();
     let t = centre(&g);
-    let k = unit(&mut g, 1, P0, UnitKind::Knight, t);
+    let k = unit(&mut g, 1, P0, t);
     let ns = g.board.tile(t).neighbors.clone();
     let far = g.board.tile_ids().find(|&x| x != t && !ns.contains(&x)).unwrap();
     assert_eq!(g.apply(P0, Action::MoveUnit { unit: k, to: far }, &mut r), Err(RuleError::NotAdjacent));
@@ -568,10 +568,10 @@ fn knights_fall_with_the_robber_or_knight_they_attack() {
     let mut r = rng();
     let t = centre(&g);
     let ns = g.board.tile(t).neighbors.clone();
-    let k = unit(&mut g, 1, P0, UnitKind::Knight, t);
+    let k = unit(&mut g, 1, P0, t);
     let rob = robber(&mut g, 2, ns[0]);
-    let enemy = unit(&mut g, 4, P1, UnitKind::Knight, ns[2]);
-    let mine = unit(&mut g, 5, P0, UnitKind::Knight, ns[3]);
+    let enemy = unit(&mut g, 4, P1, ns[2]);
+    let mine = unit(&mut g, 5, P0, ns[3]);
     let targets = g.attack_targets(P0, k);
     assert!(targets.contains(&Target::Robber(rob)));
     assert!(targets.contains(&Target::Unit(enemy)));
@@ -581,7 +581,7 @@ fn knights_fall_with_the_robber_or_knight_they_attack() {
     assert!(g.robbers.is_empty() && g.unit(k).is_none(), "the knight falls with the robber");
 
     // Another knight meets the enemy knight: both fall.
-    let k2 = unit(&mut g, 6, P0, UnitKind::Knight, t);
+    let k2 = unit(&mut g, 6, P0, t);
     g.apply(P0, Action::Attack { unit: k2, target: Target::Unit(enemy) }, &mut r).unwrap();
     assert!(g.unit(enemy).is_none() && g.unit(k2).is_none(), "knights destroy each other");
 }
@@ -802,7 +802,7 @@ fn items_may_appear_next_to_towns_but_never_on_occupied_or_item_tiles() {
     assert!(g.item_may_appear(c));
     let neighbours = g.board.tile(c).neighbors.clone();
     let (knight_tile, robber_tile, item_tile) = (neighbours[0], neighbours[1], neighbours[2]);
-    unit(&mut g, 1, P1, UnitKind::Knight, knight_tile);
+    unit(&mut g, 1, P1, knight_tile);
     let id = robber(&mut g, 2, robber_tile);
     g.robbers.iter_mut().find(|r| r.id == id).unwrap().frozen_through_round = 99;
     g.robbers_quiet_until = 99;
@@ -868,7 +868,7 @@ fn items_vanish_after_their_rounds_and_a_knight_guards_its_tile() {
     let far = g.board.tile_ids().find(|x| !near.contains(x)).unwrap();
     let last = g.round + balance::ITEM_ROUNDS;
     item(&mut g, far, ItemKind::IronOre, last);
-    unit(&mut g, 1, P1, UnitKind::Knight, far);
+    unit(&mut g, 1, P1, far);
     let present = |g: &Game| g.items.iter().any(|i| i.tile == far && i.last_round == last);
     for _ in 0..balance::ITEM_ROUNDS {
         g.end_round(&mut Rng::new(7));
@@ -885,7 +885,7 @@ fn knights_take_items_by_walking_onto_them_and_drop_relics_when_they_fall() {
     let mut r = rng();
     let t = centre(&g);
     let ns = g.board.tile(t).neighbors.clone();
-    let k = unit(&mut g, 1, P0, UnitKind::Knight, t);
+    let k = unit(&mut g, 1, P0, t);
     item(&mut g, ns[0], ItemKind::IronOre, 9);
     g.apply(P0, Action::MoveUnit { unit: k, to: ns[0] }, &mut r).unwrap();
     assert_eq!(g.players[0].resources, balance::IRON_ORE_FIND);
@@ -910,7 +910,7 @@ fn knights_take_items_by_walking_onto_them_and_drop_relics_when_they_fall() {
     let v = g.board.tile(ns[1]).vertices[0];
     put(&mut g, v, P0, BuildingKind::Town);
     g.players[0].cards.knights = 1;
-    assert_eq!(g.can_deploy(P0, UnitKind::Knight, ns[1]), Err(RuleError::TileOccupied));
+    assert_eq!(g.can_deploy(P0, ns[1]), Err(RuleError::TileOccupied));
 }
 
 #[test]
@@ -963,7 +963,7 @@ fn a_blockade_starves_its_tile_and_takes_two_full_rounds_to_lift() {
     let v = g.board.tile(t).vertices[0];
     put(&mut g, v, P1, BuildingKind::Outpost);
     let ns = g.board.tile(t).neighbors.clone();
-    let k = unit(&mut g, 1, P0, UnitKind::Knight, t);
+    let k = unit(&mut g, 1, P0, t);
     g.apply(P0, Action::LayBlockade { unit: k }, &mut r).unwrap();
     g.produce(6);
     assert_eq!(g.players[1].resources.total(), 0, "the blockaded tile yields nothing");
@@ -994,7 +994,7 @@ fn a_tile_ringed_with_roads_and_buildings_and_a_castle_pays_every_turn() {
         put(&mut g, v, P0, BuildingKind::Outpost);
     }
     // A knight without a blockade keeps bandits off and blocks nothing.
-    unit(&mut g, 9, P1, UnitKind::Knight, t);
+    unit(&mut g, 9, P1, t);
     let pass = |g: &mut Game, r: &mut Rng| {
         g.apply(P0, Action::EndTurn, r).unwrap();
         g.dice = Some((1, 2));
@@ -1115,7 +1115,7 @@ fn the_island_always_has_a_robber() {
 fn a_slain_robber_returns_after_two_quiet_rounds() {
     let mut g = playing(2);
     let t = centre(&g);
-    let k = unit(&mut g, 1, P0, UnitKind::Knight, t);
+    let k = unit(&mut g, 1, P0, t);
     let next = g.board.tile(t).neighbors[0];
     let rb = robber(&mut g, 2, next);
     g.apply(P0, Action::Attack { unit: k, target: Target::Robber(rb) }, &mut rng()).unwrap();
@@ -1138,7 +1138,7 @@ fn robbers_wander_to_an_adjacent_free_tile_each_round() {
     let rb = robber(&mut g, 1, t);
     let ns = g.board.tile(t).neighbors.clone();
     for (i, &n) in ns.iter().enumerate().skip(1) {
-        unit(&mut g, 10 + i as u32, P1, UnitKind::Knight, n);
+        unit(&mut g, 10 + i as u32, P1, n);
     }
     g.end_round(&mut rng());
     assert_eq!(g.robber(rb).unwrap().tile, ns[0], "the only free neighbour");
@@ -1146,7 +1146,7 @@ fn robbers_wander_to_an_adjacent_free_tile_each_round() {
     let mut g = playing(2);
     let rb = robber(&mut g, 1, t);
     for (i, &n) in ns.iter().enumerate() {
-        unit(&mut g, 10 + i as u32, P1, UnitKind::Knight, n);
+        unit(&mut g, 10 + i as u32, P1, n);
     }
     g.end_round(&mut rng());
     assert_eq!(g.robber(rb).unwrap().tile, t);
@@ -1168,7 +1168,7 @@ fn rolling_seven_relocates_a_robber_which_then_rests_a_full_round() {
     };
     assert!(g.robber_relocation);
     let t = centre(&g);
-    unit(&mut g, 7, P1, UnitKind::Knight, TileId(1));
+    unit(&mut g, 7, P1, TileId(1));
     assert_eq!(
         g.apply(P0, Action::RelocateRobber { robber: RobberId(1), to: TileId(1) }, &mut r),
         Err(RuleError::TileOccupied)
@@ -1328,7 +1328,7 @@ fn a_knight_scores_a_shrine_only_while_it_stands_on_it() {
     let shrine = centre(&g);
     structure(&mut g, StructureKind::Shrine, shrine);
     let from = g.board.tile(shrine).neighbors[0];
-    let k = unit(&mut g, 1, P0, UnitKind::Knight, from);
+    let k = unit(&mut g, 1, P0, from);
     let mut r = rng();
     assert_eq!(g.points(P0), 0);
     g.apply(P0, Action::MoveUnit { unit: k, to: shrine }, &mut r).unwrap();
@@ -1346,7 +1346,7 @@ fn a_knight_scores_a_shrine_only_while_it_stands_on_it() {
     let mut g = playing(2);
     structure(&mut g, StructureKind::Shrine, shrine);
     g.victory_points = balance::SHRINE_POINTS;
-    let k = unit(&mut g, 1, P0, UnitKind::Knight, from);
+    let k = unit(&mut g, 1, P0, from);
     g.apply(P0, Action::MoveUnit { unit: k, to: shrine }, &mut r).unwrap();
     assert_eq!(g.winner(), Some(P0));
 }
@@ -1357,8 +1357,8 @@ fn mines_and_lumber_mills_pay_the_holder_at_the_start_of_their_turns() {
     let (mine, mill) = (tile_at(&g, 0, 0), tile_at(&g, 2, 0));
     structure(&mut g, StructureKind::Mine, mine);
     structure(&mut g, StructureKind::LumberMill, mill);
-    unit(&mut g, 1, P0, UnitKind::Knight, mine);
-    unit(&mut g, 2, P0, UnitKind::Knight, mill);
+    unit(&mut g, 1, P0, mine);
+    unit(&mut g, 2, P0, mill);
     // A structure's tile has no number for a tile spell to work on.
     for spell in [Spell::Frost, Spell::Bounty, Spell::Luck] {
         assert_eq!(g.can_cast(P0, spell, &[mine]), Err(RuleError::SpellTarget), "{spell:?}");
@@ -1379,7 +1379,7 @@ fn mines_and_lumber_mills_pay_the_holder_at_the_start_of_their_turns() {
         .filter_map(|seed| {
             let mut g = playing(2);
             structure(&mut g, StructureKind::Mine, mine);
-            unit(&mut g, 1, P0, UnitKind::Knight, mine);
+            unit(&mut g, 1, P0, mine);
             let mut r = Rng::new(seed);
             g.apply(P0, Action::EndTurn, &mut r).unwrap();
             g.dice = Some((1, 2));
@@ -1429,7 +1429,7 @@ fn the_nearest_bandit_alone_runs_to_an_empty_structure_and_holds_it() {
 
     // A guarded structure draws nobody.
     let mut guarded = base.clone();
-    unit(&mut guarded, 1, P1, UnitKind::Knight, target);
+    unit(&mut guarded, 1, P1, target);
     let strayed = (0..40).any(|seed| {
         let mut g = guarded.clone();
         g.end_round(&mut Rng::new(seed));
@@ -1447,11 +1447,11 @@ fn a_ward_fells_bandits_and_rival_knights_around_its_tile_and_spares_the_casters
     let c = centre(&g);
     let around = g.board.tile(c).neighbors.clone();
     robber(&mut g, 100, around[0]);
-    let rival = unit(&mut g, 1, P1, UnitKind::Knight, around[1]);
-    let on_it = unit(&mut g, 2, P1, UnitKind::Knight, c);
-    let mine = unit(&mut g, 3, P0, UnitKind::Knight, around[2]);
+    let rival = unit(&mut g, 1, P1, around[1]);
+    let on_it = unit(&mut g, 2, P1, c);
+    let mine = unit(&mut g, 3, P0, around[2]);
     let outside = g.board.tile_ids().find(|&t| apart(&g, t, c) == 2).unwrap();
-    let beyond = unit(&mut g, 4, P1, UnitKind::Knight, outside);
+    let beyond = unit(&mut g, 4, P1, outside);
     g.apply(P0, Action::CastSpell { spell: Spell::Ward, tiles: vec![c] }, &mut rng()).unwrap();
     assert_eq!(g.players[0].resources, Resources::ZERO, "it costs its price");
     assert!(g.robbers.is_empty(), "the bandit next to it fell");
@@ -1473,9 +1473,9 @@ fn a_ward_fells_rivals_and_bandits_coming_in_until_it_fades() {
     // A rival knight may step or deploy into it, and falls there; the
     // caster's walk in safely.
     let mut g = base.clone();
-    let rival = unit(&mut g, 1, P1, UnitKind::Knight, edge);
+    let rival = unit(&mut g, 1, P1, edge);
     let other_edge = g.board.tile_ids().find(|&t| apart(&g, t, c) == 2 && t != edge).unwrap();
-    let own = unit(&mut g, 2, P0, UnitKind::Knight, other_edge);
+    let own = unit(&mut g, 2, P0, other_edge);
     let corner = g.board.tile(into).vertices[0];
     put(&mut g, corner, P1, BuildingKind::Town);
     g.players[1].cards.knights = 1;
@@ -1484,7 +1484,7 @@ fn a_ward_fells_rivals_and_bandits_coming_in_until_it_fades() {
     g.apply(P1, Action::MoveUnit { unit: rival, to: into }, &mut r).unwrap();
     assert!(g.unit(rival).is_none(), "it stepped in and fell");
     assert!(g.events.iter().any(|e| e.event == Event::WardStruck { caster: P0, tile: into, knight: Some(P1) }));
-    g.apply(P1, Action::Deploy { kind: UnitKind::Knight, tile: into }, &mut r).unwrap();
+    g.apply(P1, Action::Deploy { tile: into }, &mut r).unwrap();
     assert!(g.unit_at(into).is_none() && g.players[1].cards.knights == 0, "deployed in, it fell at once");
     g.current = P0;
     let step = *g.board.tile(other_edge).neighbors.iter().find(|&&t| apart(&g, t, c) == 1 && !g.occupied(t)).unwrap();

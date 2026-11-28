@@ -182,16 +182,27 @@ pub const MILL_YIELD: u32 = 1;
 /// Tiles a bandit drawn to an empty structure covers at the end of a round.
 pub const STRUCTURE_BANDIT_STEPS: u32 = 1;
 
+/// The goal of games saved before goals could be chosen.
+pub const fn classic_goal() -> u32 {
+    10
+}
+
 /// What a match is played with: its goal, its island and the structures
 /// on it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     /// One of [`VICTORY_POINT_GOALS`].
+    #[serde(default = "classic_goal")]
     pub victory_points: u32,
+    #[serde(default)]
     pub map_size: MapSize,
+    #[serde(default)]
     pub map_shape: MapShape,
+    #[serde(default)]
     pub shrines: Amount,
+    #[serde(default)]
     pub mines: Amount,
+    #[serde(default)]
     pub mills: Amount,
 }
 

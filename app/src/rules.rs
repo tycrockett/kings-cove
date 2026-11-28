@@ -483,11 +483,16 @@ pub fn structure_title(kind: StructureKind) -> &'static str {
     }
 }
 
+/// A player's display name, falling back to their seat number.
+pub fn player_name(names: &[String], p: PlayerId) -> String {
+    names.get(p.index()).cloned().unwrap_or_else(|| format!("Player {}", p.0 + 1))
+}
+
 /// What sending `player`'s knight onto `tile` does when a rival's ward holds
 /// it: a title, a sentence and the ward's caster.
 pub fn ward_outcome(g: &Game, names: &[String], player: PlayerId, tile: TileId) -> Option<(String, String, PlayerId)> {
     let caster = g.wards_over(tile).find(|e| e.caster != player)?.caster;
-    let name = names.get(caster.index()).cloned().unwrap_or_else(|| format!("Player {}", caster.0 + 1));
+    let name = player_name(names, caster);
     Some(("Into a ward".to_owned(), format!("{name}'s ward fells your knight the moment it gets there."), caster))
 }
 
@@ -519,7 +524,6 @@ pub fn structure_rule(kind: StructureKind) -> String {
 
 /// What an attack will do, before it is made: a title and a sentence.
 pub fn attack_outcome(g: &Game, names: &[String], unit: UnitId, target: Target) -> Option<(String, String)> {
-    let name = |p: PlayerId| names.get(p.index()).cloned().unwrap_or_else(|| format!("Player {}", p.0 + 1));
     let attacker = g.unit(unit)?;
     let mut outcome = match target {
         Target::Robber(r) => {
@@ -531,9 +535,10 @@ pub fn attack_outcome(g: &Game, names: &[String], unit: UnitId, target: Target) 
         }
         Target::Unit(u) => {
             let defender = g.unit(u)?;
-            let mut text = format!("Both knights fall: yours and {}'s.", name(defender.owner));
+            let defender_name = player_name(names, defender.owner);
+            let mut text = format!("Both knights fall: yours and {defender_name}'s.");
             if let Some(kind) = g.structure_at(defender.tile) {
-                text += &format!(" {} loses the {} ({}).", name(defender.owner), kind.name(), structure_gain(kind));
+                text += &format!(" {defender_name} loses the {} ({}).", kind.name(), structure_gain(kind));
             }
             ("Knight vs knight".to_owned(), text)
         }

@@ -71,28 +71,6 @@ pub struct Building {
     pub kind: BuildingKind,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum UnitKind {
-    /// Fights robbers and enemy knights.
-    Knight,
-}
-
-impl UnitKind {
-    pub const ALL: [UnitKind; 1] = [UnitKind::Knight];
-
-    pub fn card_cost(self) -> Resources {
-        match self {
-            UnitKind::Knight => balance::KNIGHT_CARD_COST,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            UnitKind::Knight => "knight",
-        }
-    }
-}
-
 /// A spell a player casts on their turn. All share the caster's mana; each
 /// has its own price, which a caster with a city does not pay.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -304,7 +282,6 @@ pub enum Blockade {
 pub struct Unit {
     pub id: UnitId,
     pub owner: PlayerId,
-    pub kind: UnitKind,
     pub tile: TileId,
     /// May move or attack this turn.
     pub ready: bool,
@@ -324,24 +301,10 @@ pub struct Robber {
     pub frozen_through_round: u32,
 }
 
-/// Unit cards in a player's hand.
+/// Knight tokens in a player's hand.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cards {
     pub knights: u32,
-}
-
-impl Cards {
-    pub fn get(&self, kind: UnitKind) -> u32 {
-        match kind {
-            UnitKind::Knight => self.knights,
-        }
-    }
-
-    fn get_mut(&mut self, kind: UnitKind) -> &mut u32 {
-        match kind {
-            UnitKind::Knight => &mut self.knights,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -472,9 +435,8 @@ pub enum Action {
     UpgradeTown(VertexId),
     /// Town → city.
     UpgradeCity(VertexId),
-    BuyCard(UnitKind),
+    BuyKnight,
     Deploy {
-        kind: UnitKind,
         tile: TileId,
     },
     MoveUnit {
@@ -734,18 +696,15 @@ pub enum Event {
     },
     CardBought {
         player: PlayerId,
-        kind: UnitKind,
     },
     Deployed {
         player: PlayerId,
         unit: UnitId,
-        kind: UnitKind,
         tile: TileId,
     },
     UnitMoved {
         player: PlayerId,
         unit: UnitId,
-        kind: UnitKind,
         from: TileId,
         to: TileId,
     },
@@ -862,6 +821,25 @@ pub enum Event {
 }
 
 impl Action {
+    /// Whether this kind of action may ever be undone (before checking what
+    /// events it produced). Lets callers skip snapshotting non-undoable moves.
+    pub fn is_undoable_kind(&self) -> bool {
+        match self {
+            Action::BuildRoad(_)
+            | Action::BuildOutpost(_)
+            | Action::UpgradeTown(_)
+            | Action::UpgradeCity(_)
+            | Action::BuyKnight
+            | Action::TradeWithBank { .. }
+            | Action::LayBlockade { .. }
+            | Action::LiftBlockade { .. }
+            | Action::Deploy { .. }
+            | Action::MoveUnit { .. } => true,
+            Action::CastSpell { spell, .. } => !matches!(spell, Spell::Ward | Spell::Lure),
+            _ => false,
+        }
+    }
+
     /// Whether a player may take this action back, given the `events` it
     /// produced. Only plain turn actions qualify: building, buying, bank
     /// trades, blockades, deploying, moving, and any spell but Ward and
@@ -878,21 +856,7 @@ impl Action {
     ///   a piece fell, perhaps another player's;
     /// - `Won`: the game is over.
     pub fn undoable(&self, events: &[Event]) -> bool {
-        let kind_ok = match self {
-            Action::BuildRoad(_)
-            | Action::BuildOutpost(_)
-            | Action::UpgradeTown(_)
-            | Action::UpgradeCity(_)
-            | Action::BuyCard(_)
-            | Action::TradeWithBank { .. }
-            | Action::LayBlockade { .. }
-            | Action::LiftBlockade { .. }
-            | Action::Deploy { .. }
-            | Action::MoveUnit { .. } => true,
-            Action::CastSpell { spell, .. } => !matches!(spell, Spell::Ward | Spell::Lure),
-            _ => false,
-        };
-        kind_ok
+        self.is_undoable_kind()
             && events.iter().all(|e| {
                 matches!(
                     e,
@@ -953,7 +917,7 @@ pub struct Game {
     #[serde(default)]
     pub structures: Vec<Structure>,
     /// Victory points that win this match.
-    #[serde(default = "classic_goal")]
+    #[serde(default = "balance::classic_goal")]
     pub victory_points: u32,
     pub trade: Option<TradeOffer>,
     /// This round's bank rates; `None` (matches saved before markets) is
@@ -1027,7 +991,7 @@ impl Game {
             luck: None,
             items: Vec::new(),
             structures: Vec::new(),
-            victory_points: classic_goal(),
+            victory_points: balance::classic_goal(),
             trade: None,
             market: None,
             next_piece_id: 1,
@@ -1162,7 +1126,7 @@ impl Game {
         let shrines = self
             .structures
             .iter()
-            .filter(|s| s.kind == StructureKind::Shrine && self.structure_holder(s.tile) == Some(player))
+            .filter(|s| s.kind == StructureKind::Shrine && self.unit_at(s.tile).is_some_and(|u| u.owner == player))
             .count() as u32;
         buildings + relics * balance::RELIC_POINTS + shrines * balance::SHRINE_POINTS
     }
@@ -1257,9 +1221,9 @@ impl Game {
         self.board.vertex_neighbors(v).any(|n| self.building(n).is_some_and(|b| b.kind.is_settlement()))
     }
 
-    pub fn can_buy_card(&self, player: PlayerId, kind: UnitKind) -> Result<(), RuleError> {
+    pub fn can_buy_knight(&self, player: PlayerId) -> Result<(), RuleError> {
         self.require_main_action(player)?;
-        self.require_funds(player, &kind.card_cost())
+        self.require_funds(player, &balance::KNIGHT_CARD_COST)
     }
 
     /// Unoccupied tiles without an item touching one of the player's towns
@@ -1278,9 +1242,9 @@ impl Game {
         tiles
     }
 
-    pub fn can_deploy(&self, player: PlayerId, kind: UnitKind, tile: TileId) -> Result<(), RuleError> {
+    pub fn can_deploy(&self, player: PlayerId, tile: TileId) -> Result<(), RuleError> {
         self.require_main_action(player)?;
-        if self.players[player.index()].cards.get(kind) == 0 {
+        if self.players[player.index()].cards.knights == 0 {
             return Err(RuleError::NoCard);
         }
         if tile.index() >= self.board.tiles.len() {
@@ -1289,10 +1253,77 @@ impl Game {
         if self.occupied(tile) || self.item_at(tile).is_some() {
             return Err(RuleError::TileOccupied);
         }
-        if !self.deploy_tiles(player).contains(&tile) {
+        let next_to_settlement = self
+            .board
+            .tile(tile)
+            .vertices
+            .iter()
+            .any(|&v| self.building(v).is_some_and(|b| b.owner == player && b.kind.is_settlement()));
+        if !next_to_settlement {
             return Err(RuleError::NotNextToYourTown);
         }
         Ok(())
+    }
+
+    /// Fast short-circuiting existence checks for UI and nudge gating.
+    pub fn has_road_spot(&self, player: PlayerId) -> bool {
+        self.board.edges.iter().any(|e| self.can_build_road(player, e.id).is_ok())
+    }
+
+    pub fn has_outpost_spot(&self, player: PlayerId) -> bool {
+        self.board.vertices.iter().any(|v| self.can_build_outpost(player, v.id).is_ok())
+    }
+
+    pub fn has_upgrade_spot(&self, player: PlayerId, to: BuildingKind) -> bool {
+        self.board.vertices.iter().any(|v| self.can_upgrade(player, v.id, to).is_ok())
+    }
+
+    pub fn has_deploy_spot(&self, player: PlayerId) -> bool {
+        if self.require_main_action(player).is_err() || self.players[player.index()].cards.knights == 0 {
+            return false;
+        }
+        self.board
+            .vertices
+            .iter()
+            .filter(|v| self.building(v.id).is_some_and(|b| b.owner == player && b.kind.is_settlement()))
+            .flat_map(|v| v.tiles.iter().copied())
+            .any(|t| !self.occupied(t) && self.item_at(t).is_none())
+    }
+
+    /// Whether `player` has at least one legal target for `spell` (after
+    /// checking turn, mana/scroll, and funds). O(T) even for two-tile spells.
+    pub fn has_spell_target(&self, player: PlayerId, spell: Spell) -> bool {
+        if self.require_main_action(player).is_err() {
+            return false;
+        }
+        let me = &self.players[player.index()];
+        let scroll = me.scrolls.contains(&spell);
+        if !scroll
+            && (self.round < me.mana_ready_round
+                || self.require_funds(player, &self.spell_price(player, spell)).is_err())
+        {
+            return false;
+        }
+        match spell {
+            Spell::Windfall => !me.windfall,
+            Spell::Ward => !self.board.tiles.is_empty(),
+            Spell::Frost | Spell::Bounty | Spell::Luck => self.board.tile_ids().any(|t| self.structure_at(t).is_none()),
+            Spell::Lure => !self.robbers.is_empty() && self.board.tile_ids().any(|t| !self.occupied(t)),
+            Spell::Swap => {
+                let mut first: Option<u8> = None;
+                for t in &self.board.tiles {
+                    if self.structure_at(t.id).is_some() {
+                        continue;
+                    }
+                    match first {
+                        None => first = Some(t.number),
+                        Some(n) if n != t.number => return true,
+                        _ => {}
+                    }
+                }
+                false
+            }
+        }
     }
 
     fn ready_unit(&self, player: PlayerId, id: UnitId) -> Result<&Unit, RuleError> {
@@ -1344,18 +1375,20 @@ impl Game {
         self.unit_at(tile).is_some_and(|u| u.blockade.is_some())
     }
 
+    /// The player who rings `tile` (roads on all six sides and buildings on
+    /// all six corners), if anyone.
+    pub fn ring_owner(&self, tile: TileId) -> Option<PlayerId> {
+        let t = self.board.tile(tile);
+        let owner = self.road(t.edges[0])?;
+        (t.edges[1..].iter().all(|&e| self.road(e) == Some(owner))
+            && t.vertices.iter().all(|&v| self.building(v).is_some_and(|b| b.owner == owner)))
+        .then_some(owner)
+    }
+
     /// Tiles the player rings: their roads on all six sides and their
     /// buildings on all six corners.
     pub fn ringed_tiles(&self, player: PlayerId) -> Vec<TileId> {
-        self.board
-            .tiles
-            .iter()
-            .filter(|t| {
-                t.edges.iter().all(|&e| self.road(e) == Some(player))
-                    && t.vertices.iter().all(|&v| self.building(v).is_some_and(|b| b.owner == player))
-            })
-            .map(|t| t.id)
-            .collect()
+        self.board.tile_ids().filter(|&t| self.ring_owner(t) == Some(player)).collect()
     }
 
     /// A city stands on one of the tile's corners: a ring around it pays.
@@ -1649,19 +1682,19 @@ impl Game {
             Action::UpgradeTown(v) => self.upgrade(player, v, BuildingKind::Town),
             Action::UpgradeCity(v) => self.upgrade(player, v, BuildingKind::City),
             Action::CastSpell { spell, tiles } => self.cast(player, spell, &tiles),
-            Action::BuyCard(kind) => {
-                self.can_buy_card(player, kind)?;
-                self.pay(player, &kind.card_cost());
-                *self.players[player.index()].cards.get_mut(kind) += 1;
-                self.log(Event::CardBought { player, kind });
+            Action::BuyKnight => {
+                self.can_buy_knight(player)?;
+                self.pay(player, &balance::KNIGHT_CARD_COST);
+                self.players[player.index()].cards.knights += 1;
+                self.log(Event::CardBought { player });
                 Ok(())
             }
-            Action::Deploy { kind, tile } => {
-                self.can_deploy(player, kind, tile)?;
-                *self.players[player.index()].cards.get_mut(kind) -= 1;
+            Action::Deploy { tile } => {
+                self.can_deploy(player, tile)?;
+                self.players[player.index()].cards.knights -= 1;
                 let id = UnitId(self.next_id());
-                self.units.push(Unit { id, owner: player, kind, tile, ready: false, relics: 0, blockade: None });
-                self.log(Event::Deployed { player, unit: id, kind, tile });
+                self.units.push(Unit { id, owner: player, tile, ready: false, relics: 0, blockade: None });
+                self.log(Event::Deployed { player, unit: id, tile });
                 if !self.ward_fells_knight(player, id, tile) {
                     self.arrived(player, id, tile);
                 }
@@ -1673,8 +1706,7 @@ impl Game {
                 let from = u.tile;
                 u.tile = to;
                 u.ready = false;
-                let kind = u.kind;
-                self.log(Event::UnitMoved { player, unit, kind, from, to });
+                self.log(Event::UnitMoved { player, unit, from, to });
                 if self.ward_fells_knight(player, unit, to) {
                     return Ok(());
                 }
@@ -2233,8 +2265,12 @@ impl Game {
             *self.players[player.index()].resources.get_mut(resource) += amount;
             self.log(Event::RingPaid { player, tile, resource, amount });
         }
-        let held: Vec<Structure> =
-            self.structures.iter().copied().filter(|s| self.structure_holder(s.tile) == Some(player)).collect();
+        let held: Vec<Structure> = self
+            .structures
+            .iter()
+            .copied()
+            .filter(|s| self.unit_at(s.tile).is_some_and(|u| u.owner == player))
+            .collect();
         for Structure { kind, tile } in held {
             let (resource, amount) = match kind {
                 StructureKind::Shrine => continue,
@@ -2409,21 +2445,16 @@ impl Game {
         let mut best: Option<(usize, Vec<TileId>)> = None;
         for _ in 0..STRUCTURE_LAYOUTS {
             let mut layout = vec![rng.pick(&tiles).expect("an island has tiles")];
+            let mut closest = usize::MAX;
             while layout.len() < count {
                 let distances = self.tile_distances(&layout);
                 let most = tiles.iter().map(|t| distances[t.index()]).max().unwrap_or(0);
+                // Farthest-point insertion is monotonically non-increasing in
+                // distance, so the final step's `most` is the closest pair.
+                closest = most;
                 let far: Vec<TileId> = tiles.iter().copied().filter(|t| distances[t.index()] == most).collect();
                 layout.push(rng.pick(&far).expect("a farthest tile"));
             }
-            let closest = layout
-                .iter()
-                .enumerate()
-                .map(|(i, &s)| {
-                    let from = self.tile_distances(&[s]);
-                    layout[i + 1..].iter().map(|o| from[o.index()]).min().unwrap_or(usize::MAX)
-                })
-                .min()
-                .unwrap_or(usize::MAX);
             if best.as_ref().is_none_or(|(spread, _)| closest > *spread) {
                 best = Some((closest, layout));
             }
@@ -2441,6 +2472,9 @@ impl Game {
             .iter()
             .filter(|r| r.frozen_through_round < self.round && self.structure_at(r.tile).is_none())
             .collect();
+        if movable.is_empty() {
+            return Vec::new();
+        }
         let mut pairs: Vec<(usize, TileId, RobberId)> = Vec::new();
         for target in self.structures.iter().map(|s| s.tile).filter(|&t| !self.occupied(t)) {
             let distances = self.tile_distances(&[target]);
@@ -2520,11 +2554,6 @@ impl Game {
 
 /// How many structure layouts are drawn for the best spread of them.
 const STRUCTURE_LAYOUTS: usize = 8;
-
-/// The goal of games saved before goals could be chosen.
-fn classic_goal() -> u32 {
-    10
-}
 
 /// The bank's rate in events saved before markets.
 fn classic_bank_rate() -> u32 {

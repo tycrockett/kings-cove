@@ -11,7 +11,7 @@ pub use board::{Board, Edge, Tile, Vertex};
 pub use game::{
     Action, Answer, Blockade, Building, BuildingKind, Cards, Enchantment, Event, Game, Item, ItemKind, LoggedEvent,
     Market, Phase, Player, Robber, RuleError, SetupPlacing, Spell, Structure, StructureKind, Target, TradeOffer, Unit,
-    UnitKind, suggest_offer,
+    suggest_offer,
 };
 pub use rng::Rng;
 pub use types::{EdgeId, PlayerId, Resource, Resources, RobberId, TileId, UnitId, VertexId};

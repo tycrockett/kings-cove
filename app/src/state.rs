@@ -4,9 +4,7 @@
 
 use std::time::Duration;
 
-use kings_cove_engine::{
-    Action, Event, Game, Phase, PlayerId, Resources, RobberId, Spell, TileId, UnitId, UnitKind, bot::Style,
-};
+use kings_cove_engine::{Action, Event, Game, Phase, PlayerId, Resources, RobberId, Spell, TileId, UnitId, bot::Style};
 use kings_cove_protocol::{
     ActionRequest, AddBotRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest, MatchView, ReactRequest,
     Reaction, SentReaction, Session, SessionRequest,
@@ -96,7 +94,7 @@ pub enum Mode {
     Outpost,
     UpgradeTown,
     UpgradeCity,
-    Deploy(UnitKind),
+    Deploy,
     /// Aiming a spell: for two-tile spells, the first tile once picked.
     Cast(Spell, Option<kings_cove_engine::TileId>),
     Unit(UnitId),
@@ -612,7 +610,7 @@ impl AppState {
         };
         let (seen, pending) = (self.seen_nudges.get(), self.pending_nudges.get());
         let showing = self.nudge.get_untracked();
-        let fresh: Vec<Nudge> = nudge::fresh(before, after, seat, &seen)
+        let fresh: Vec<Nudge> = nudge::fresh(before, after, seat, &on_offer, &seen)
             .into_iter()
             .filter(|n| !pending.contains(n) && showing != Some(*n))
             .collect();
@@ -777,7 +775,7 @@ impl AppState {
         let turns: Vec<usize> =
             events.iter().enumerate().filter(|(_, e)| matches!(e, Event::TurnStarted { .. })).map(|(i, _)| i).collect();
         let events = &events[turns.len().checked_sub(2).map_or(0, |i| turns[i] + 1)..];
-        let name = |p: PlayerId| names.get(p.index()).cloned().unwrap_or_else(|| format!("Player {}", p.0 + 1));
+        let name = |p: PlayerId| crate::rules::player_name(names, p);
         let banner = |player: PlayerId, round: u32, start: f64| {
             let mine = player == seat;
             let subtitle = match after.phase {

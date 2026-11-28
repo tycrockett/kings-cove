@@ -476,7 +476,7 @@ pub fn cue(cue: Cue) -> Vec<f32> {
             }
             finish(out, 0.4, 0.6)
         }
-        Cue::Clash | Cue::Trap | Cue::Bandit => {
+        Cue::Omen => {
             // The find's chimes turned dark: falling down D minor (A3, F3,
             // D3), slower, the bright partials gone and muffled, the last
             // note damped short. Each is stilled as the next is struck: low

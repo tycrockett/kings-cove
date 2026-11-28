@@ -4,8 +4,7 @@
 //! from the first turn.
 
 use kings_cove_engine::{
-    Action, Building, BuildingKind, Game, Phase, PlayerId, Rng, RuleError, TileId, Unit, UnitId, UnitKind, VertexId,
-    balance,
+    Action, Building, BuildingKind, Game, Phase, PlayerId, Rng, RuleError, TileId, Unit, UnitId, VertexId, balance,
     balance::{Amount, Settings},
 };
 
@@ -93,7 +92,7 @@ fn deploy(g: &mut Game, owner: PlayerId, tiles: &[TileId], rng: &mut Rng) {
     let id = UnitId(g.next_piece_id);
     g.next_piece_id += 1;
     let ready = g.current == owner;
-    g.units.push(Unit { id, owner, kind: UnitKind::Knight, tile, ready, relics: 0, blockade: None });
+    g.units.push(Unit { id, owner, tile, ready, relics: 0, blockade: None });
 }
 
 /// The rival's turn: it rolls and passes.

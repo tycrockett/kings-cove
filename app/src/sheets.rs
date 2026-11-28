@@ -1,0 +1,514 @@
+//! Modal sheets and full-screen overlays: spellbook, item card, attack/ward
+//! confirmation, rulebook, winner card, game menu, and ended-match notice.
+
+use kings_cove_engine::{Action, BuildingKind, PlayerId, Spell, Target};
+use nsh_core::prelude::*;
+
+use crate::{
+    art::Glyph,
+    hud::{
+        MENU_WIDTH, Use, bold, cost_row, glyph_icon, item_blocker, item_use, label, mana_state, panel, pill,
+        sound_settings, spell_blocker, star_icon,
+    },
+    palette::{self, hex, hexa},
+    rules,
+    state::{AppState, Menu, Mode},
+    trade,
+};
+
+/// The widest the rulebook grows.
+const RULEBOOK_WIDTH: f32 = 640.0;
+
+/// A dimmed screen with a card in the middle while `open`. Made once per
+/// opening, so the card zooms in only then; what it shows (`content`)
+/// updates in place. The card swallows its own taps; `dismiss` hears the
+/// taps outside it.
+fn sheet(
+    open: Memo<bool>,
+    dismiss: impl Fn() + Copy + 'static,
+    content: impl Fn() -> Option<View> + Copy + 'static,
+) -> impl IntoElement {
+    when(open, move || {
+        view()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .px(px(24.0))
+            .bg(hexa(0x000000, 0.5))
+            .on_press(dismiss)
+            .child(
+                panel()
+                    .w_full()
+                    .max_w(px(MENU_WIDTH))
+                    .px(px(20.0))
+                    .py(px(20.0))
+                    .border_2()
+                    .border_color(hex(palette::GOLD))
+                    .on_press(|| {})
+                    .bind_motion(&motion().entering(MotionPreset::ZoomIn))
+                    .child(dynamic(content)),
+            )
+    })
+}
+
+/// The spellbook: every spell with its price and what it does; pick one to
+/// read it in full and cast it.
+pub fn spellbook(app: AppState) -> impl IntoElement {
+    let chosen = signal(Spell::Frost);
+    let close = move || app.spellbook_open.set(false);
+    // Made once per opening, so it rises into view only then; the mana line
+    // and the spells update in place, so picking one does not flash.
+    when(app.spellbook_open, move || {
+        let status = dynamic(move || {
+            let (mana, castle) = app.view.with(|v| {
+                let v = v.as_ref()?;
+                let g = v.game.as_ref()?;
+                Some((mana_state(g, v.seat), g.has_city(v.seat)))
+            })?;
+            Some(view().child(label(format!("Mana: {mana}"), 12.0, palette::MUTED)).child(label(
+                if castle { "Free: you have a castle" } else { "Free once you have a castle" },
+                12.0,
+                palette::MUTED,
+            )))
+        });
+        let rows = dynamic(move || {
+            let picked = chosen.get();
+            let busy = app.busy.get();
+            app.view.with(|v| {
+                let view_ = v.as_ref()?;
+                let g = view_.game.as_ref()?;
+                let seat = view_.seat;
+                let have = g.players[seat.index()].resources;
+                let castle = g.has_city(seat);
+                let rows: Vec<View> = Spell::ALL
+                    .into_iter()
+                    .map(|spell| {
+                        let open = spell == picked;
+                        let free = g.players[seat.index()].scrolls.iter().filter(|&&s| s == spell).count();
+                        let head = view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(glyph_icon(Glyph::Spell(spell), palette::player(seat), 40.0, 40.0))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .gap(px(1.0))
+                                    .child(bold(rules::spell_title(spell), 15.0, palette::INK))
+                                    .child(label(rules::spell_summary(spell), 12.0, palette::MUTED))
+                                    .child((free > 0).then(|| {
+                                        bold(
+                                            format!("{free} free scroll{}", if free == 1 { "" } else { "s" }),
+                                            12.0,
+                                            palette::GO,
+                                        )
+                                    })),
+                            )
+                            .child(if castle || free > 0 {
+                                view().child(bold("Free", 13.0, palette::GO))
+                            } else {
+                                cost_row(&spell.cost(), Some(&have), 16.0, 12.0)
+                            });
+                        let row = view()
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .gap(px(8.0))
+                            .rounded(px(14.0))
+                            .bg(hex(if open { 0xfff4d6 } else { 0xfffdf6 }))
+                            .border_2()
+                            .border_color(hex(if open { palette::GOLD } else { palette::PAPER_DIM }))
+                            .on_press(move || chosen.set(spell))
+                            .child(head);
+                        if !open {
+                            return row;
+                        }
+                        let blocker = spell_blocker(g, seat, spell);
+                        let lines: Vec<Text> = rules::spell_rules(spell)
+                            .into_iter()
+                            .chain([rules::mana_rule()])
+                            .map(|l| label(l, 13.0, palette::INK))
+                            .collect();
+                        let cast = pill(
+                            format!("Cast {}", spell.name()),
+                            palette::GO,
+                            0xffffff,
+                            blocker.is_none() && !busy,
+                            move || {
+                                app.spellbook_open.set(false);
+                                if spell.targets() == 0 {
+                                    app.send(Action::CastSpell { spell, tiles: Vec::new() });
+                                } else {
+                                    app.mode.set(Mode::Cast(spell, None));
+                                }
+                            },
+                        );
+                        row.child(view().gap(px(5.0)).child(lines))
+                            .child(blocker.map(|why| bold(why, 13.0, palette::DANGER).self_center()))
+                            // A scroll casts it free: nothing to trade for.
+                            .child(
+                                (free == 0)
+                                    .then(|| trade::trade_for(app, g, seat, g.spell_price(seat, spell), close))
+                                    .flatten(),
+                            )
+                            .child(cast)
+                    })
+                    .collect();
+                Some(view().px(px(12.0)).pb(px(16.0)).gap(px(8.0)).child(rows))
+            })
+        });
+        view()
+            .absolute()
+            .inset_0()
+            .bg(hexa(0x000000, 0.55))
+            .pt_safe_area_plus(px(16.0))
+            .pb_safe_area_plus(px(16.0))
+            .px(px(12.0))
+            .on_press(close)
+            .child(
+                panel()
+                    .flex_1()
+                    .border_2()
+                    .border_color(hex(palette::GOLD))
+                    .on_press(|| {})
+                    .bind_motion(&motion().entering(MotionPreset::FadeInUp))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .px(px(16.0))
+                            .pt(px(14.0))
+                            .pb(px(10.0))
+                            .child(glyph_icon(Glyph::Spellbook, 0, 36.0, 40.0))
+                            .child(view().flex_1().child(bold("Spells", 22.0, palette::INK)).child(status))
+                            .child(pill("Close", palette::INK, 0xffffff, true, close)),
+                    )
+                    .child(scroll().flex_1().child(rows)),
+            )
+    })
+}
+
+/// An item's card: what it is, what it costs, what it does, and the button
+/// that buys it (or why it cannot be bought now).
+pub fn item_card(app: AppState) -> impl IntoElement {
+    let open = computed(move || app.item_card.with(Option::is_some));
+    let close = move || app.item_card.set(None);
+    sheet(open, close, move || {
+        let item = app.item_card.get()?;
+        let busy = app.busy.get();
+        app.view.with(|v| {
+            let view_ = v.as_ref()?;
+            let g = view_.game.as_ref()?;
+            let seat = view_.seat;
+            let have = g.players[seat.index()].resources;
+            let blocker = item_blocker(g, seat, item);
+            let lines: Vec<Text> = item.rules().into_iter().map(|l| label(l, 14.0, palette::INK)).collect();
+            let buy = pill(item.verb(), palette::GO, 0xffffff, blocker.is_none() && !busy, move || {
+                app.item_card.set(None);
+                match item_use(item) {
+                    Use::Place(mode) => app.mode.set(mode),
+                    Use::BuyKnight => app.send(Action::BuyKnight),
+                }
+            });
+            Some(
+                view()
+                    .gap(px(12.0))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(glyph_icon(item.glyph(), palette::player(seat), 72.0, 52.0))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .gap(px(2.0))
+                                    .child(bold(item.title(), 22.0, palette::INK))
+                                    .child(label(item.summary(), 13.0, palette::MUTED)),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(bold("Cost", 13.0, palette::MUTED))
+                            .child(cost_row(&item.cost(), Some(&have), 22.0, 15.0)),
+                    )
+                    .child(view().gap(px(6.0)).child(lines))
+                    .child(blocker.map(|why| bold(why, 13.0, palette::DANGER).self_center()))
+                    .child(trade::trade_for(app, g, seat, item.cost(), close))
+                    .child(buy)
+                    .child(pill("Close", 0x8a8070, 0xffffff, true, close)),
+            )
+        })
+    })
+}
+
+/// An attack the player tapped, or a knight sent into a rival's ward: what
+/// it will do, before it is done.
+pub fn attack_confirm(app: AppState) -> impl IntoElement {
+    let open = computed(move || app.confirm_attack.with(Option::is_some));
+    let cancel = move || app.confirm_attack.set(None);
+    sheet(open, cancel, move || {
+        let action = app.confirm_attack.get()?;
+        let busy = app.busy.get();
+        let (title, outcome, mover, victim, victim_color, verb) = app.view.with(|v| {
+            let view_ = v.as_ref()?;
+            let g = view_.game.as_ref()?;
+            match action {
+                Action::Attack { unit, target } => {
+                    let (title, outcome) = rules::attack_outcome(g, &view_.players, unit, target)?;
+                    let (victim, color) = match target {
+                        Target::Robber(_) => (Glyph::Robber, 0x2b2b2e),
+                        Target::Unit(u) => (Glyph::Knight, palette::player(g.unit(u)?.owner)),
+                    };
+                    Some((title, outcome, g.unit(unit)?.owner, victim, color, "Attack"))
+                }
+                Action::MoveUnit { to: tile, .. } | Action::Deploy { tile } => {
+                    let (title, outcome, caster) = rules::ward_outcome(g, &view_.players, view_.seat, tile)?;
+                    let verb = if matches!(action, Action::Deploy { .. }) { "Deploy anyway" } else { "Move anyway" };
+                    Some((title, outcome, view_.seat, Glyph::Spell(Spell::Ward), palette::player(caster), verb))
+                }
+                _ => None,
+            }
+        })?;
+        Some(
+            view()
+                .gap(px(12.0))
+                .items_center()
+                .child(bold(title, 22.0, palette::INK))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(glyph_icon(Glyph::Knight, palette::player(mover), 64.0, 52.0))
+                        .child(bold("vs", 18.0, palette::DANGER))
+                        .child(glyph_icon(victim, victim_color, 64.0, 52.0)),
+                )
+                .child(label(outcome, 15.0, palette::INK).text_center())
+                .child(
+                    pill(verb, palette::DANGER, 0xffffff, !busy, move || {
+                        app.confirm_attack.set(None);
+                        app.mode.set(Mode::Idle);
+                        app.send(action.clone());
+                    })
+                    .self_stretch(),
+                )
+                .child(pill("Cancel", 0x8a8070, 0xffffff, true, cancel).self_stretch()),
+        )
+    })
+}
+
+/// Every rule, piece and price, from the home screen or the game menu.
+pub fn rulebook(app: AppState) -> impl IntoElement {
+    // Made once per opening; the pages update in place, keeping the scroll.
+    when(app.rules_open, move || {
+        let pages = dynamic(move || {
+            let color = app.seat().map_or(palette::PLAYERS[0], palette::player);
+            let goal = app.view.with(|v| v.as_ref().map(|v| v.settings.victory_points).filter(|&g| g > 0));
+            let pages: Vec<View> = rules::rulebook(goal)
+                .into_iter()
+                .map(|s| {
+                    let lines: Vec<Text> = s.lines.into_iter().map(|l| label(l, 13.5, palette::INK)).collect();
+                    view()
+                        .gap(px(6.0))
+                        .pb(px(14.0))
+                        .border_b(px(1.0))
+                        .border_color(hexa(palette::INK, 0.1))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(s.glyph.map(|g| glyph_icon(g, color, 44.0, 32.0)))
+                                .child(bold(s.title, 17.0, palette::INK).flex_1())
+                                .child(s.cost.map(|c| cost_row(&c, None, 18.0, 13.0))),
+                        )
+                        .child(lines)
+                })
+                .collect();
+            Some(view().px(px(16.0)).pb(px(16.0)).gap(px(14.0)).child(pages))
+        });
+        view()
+            .absolute()
+            .inset_0()
+            .bg(hexa(0x000000, 0.55))
+            .pt_safe_area_plus(px(16.0))
+            .pb_safe_area_plus(px(16.0))
+            .px(px(12.0))
+            .items_center()
+            .child(
+                panel()
+                    .flex_1()
+                    .w_full()
+                    .max_w(px(RULEBOOK_WIDTH))
+                    .border_2()
+                    .border_color(hex(palette::GOLD))
+                    .bind_motion(&motion().entering(MotionPreset::FadeInUp))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .px(px(16.0))
+                            .pt(px(14.0))
+                            .pb(px(10.0))
+                            .child(bold("How to play", 22.0, palette::INK).flex_1())
+                            .child(pill("Close", palette::INK, 0xffffff, true, move || app.rules_open.set(false))),
+                    )
+                    .child(scroll().flex_1().child(pages)),
+            )
+    })
+}
+
+pub fn winner(app: AppState) -> impl IntoElement {
+    let won = computed(move || app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref()?.winner()).is_some()));
+    // Made once, so it bounces in once; the scores update in place.
+    when(won, move || {
+        let content = dynamic(move || {
+            app.view.with(|v| {
+                let view_ = v.as_ref()?;
+                let g = view_.game.as_ref()?;
+                let w = g.winner()?;
+                let me = w == view_.seat;
+                let color = palette::player(w);
+                let scores: Vec<View> = g
+                    .players
+                    .iter()
+                    .map(|p| {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                view()
+                                    .size(px(12.0))
+                                    .rounded(px(6.0))
+                                    .bg(hex(palette::player(p.id)))
+                                    .border_1()
+                                    .border_color(hex(palette::INK)),
+                            )
+                            .child(bold(p.name.clone(), 13.0, palette::INK))
+                            .child(star_icon(13.0))
+                            .child(bold(g.points(p.id).to_string(), 13.0, palette::INK))
+                    })
+                    .collect();
+                Some(
+                    view()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(glyph_icon(Glyph::Building(BuildingKind::City), color, 80.0, 60.0))
+                        .child(bold(
+                            if me {
+                                "You win!".to_owned()
+                            } else {
+                                format!("{} wins!", rules::player_name(&view_.players, w))
+                            },
+                            30.0,
+                            palette::INK,
+                        ))
+                        .child(view().flex_row().flex_wrap().justify_center().gap(px(10.0)).child(scores))
+                        .child(pill("Leave match", palette::INK, 0xffffff, true, move || app.leave())),
+                )
+            })
+        });
+        view().absolute().inset_0().items_center().justify_center().bg(hexa(0x000000, 0.5)).child(
+            panel()
+                .px(px(30.0))
+                .py(px(26.0))
+                .border_2()
+                .border_color(hex(palette::GOLD))
+                .bind_motion(&motion().entering(MotionPreset::BounceIn))
+                .child(content),
+        )
+    })
+}
+
+/// Leaving the match, or (for the host) ending it for everyone, each asked
+/// twice. Going from the menu to a question keeps the card.
+pub fn menu(app: AppState) -> impl IntoElement {
+    let open =
+        computed(move || app.menu.get() != Menu::Closed && app.view.with(|v| v.as_ref().is_some_and(|v| !v.ended)));
+    sheet(
+        open,
+        move || app.menu.set(Menu::Closed),
+        move || {
+            let choice = app.menu.get();
+            let (code, host) = app.view.with(|v| {
+                let v = v.as_ref()?;
+                Some((v.code.clone(), v.seat == PlayerId(0)))
+            })?;
+            let busy = app.busy.get();
+            let back = move || app.menu.set(Menu::Open);
+            let card = view().gap(px(12.0));
+            Some(match choice {
+                Menu::Open => card
+                    .child(bold(format!("Match {code}"), 20.0, palette::INK).self_center())
+                    .child(pill("Resume", palette::GO, 0xffffff, true, move || app.menu.set(Menu::Closed)))
+                    .child(pill("How to play", palette::INK, 0xffffff, true, move || {
+                        app.menu.set(Menu::Closed);
+                        app.rules_open.set(true);
+                    }))
+                    .child(sound_settings(app))
+                    .child(pill("Leave match", 0x8a8070, 0xffffff, true, move || app.menu.set(Menu::ConfirmLeave)))
+                    .child(host.then(|| {
+                        pill("End match for everyone", palette::DANGER, 0xffffff, true, move || {
+                            app.menu.set(Menu::ConfirmEnd)
+                        })
+                    })),
+                Menu::ConfirmLeave => card
+                    .child(bold("Leave this match?", 20.0, palette::INK))
+                    .child(label(
+                        if host {
+                            "Your seat stays and the others wait on your turns. To stop the game for everyone, end the match instead."
+                        } else {
+                            "Your seat stays and the others wait on your turns until the host ends the match."
+                        },
+                        14.0,
+                        palette::MUTED,
+                    ))
+                    .child(pill("Leave", palette::DANGER, 0xffffff, true, move || app.leave()))
+                    .child(pill("Back", 0x8a8070, 0xffffff, true, back)),
+                Menu::ConfirmEnd => card
+                    .child(bold("End the match for everyone?", 20.0, palette::INK))
+                    .child(label(
+                        "Every player goes back to the home screen. This can't be undone.",
+                        14.0,
+                        palette::MUTED,
+                    ))
+                    .child(pill("End match", palette::DANGER, 0xffffff, !busy, move || app.end_match()))
+                    .child(pill("Back", 0x8a8070, 0xffffff, true, back)),
+                Menu::Closed => return None,
+            })
+        },
+    )
+}
+
+/// The host ended the match: everyone heads home.
+pub fn ended(app: AppState) -> impl IntoElement {
+    let open = computed(move || app.view.with(|v| v.as_ref().is_some_and(|v| v.ended)));
+    sheet(
+        open,
+        || {},
+        move || {
+            let (by_me, host) = app.view.with(|v| {
+                let v = v.as_ref()?;
+                Some((v.seat == PlayerId(0), rules::player_name(&v.players, PlayerId(0))))
+            })?;
+            Some(
+                view()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(bold("Match ended", 26.0, palette::INK))
+                    .child(label(
+                        if by_me { "You ended the match.".to_owned() } else { format!("{host} ended the match.") },
+                        14.0,
+                        palette::MUTED,
+                    ))
+                    .child(pill("Back to home", palette::GO, 0xffffff, true, move || app.leave()).self_stretch()),
+            )
+        },
+    )
+}

@@ -36,7 +36,7 @@ id!(
     PlayerId(u8)
 );
 id!(
-    /// A deployed knight or ram.
+    /// A deployed knight.
     UnitId(u32)
 );
 id!(

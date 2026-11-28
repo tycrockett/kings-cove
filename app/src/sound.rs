@@ -26,11 +26,10 @@ pub enum Cue {
     TurnOther,
     Build,
     Coins,
-    Clash,
+    /// Combat, traps and bandits: dark falling chimes.
+    Omen,
     Magic,
     Item,
-    Trap,
-    Bandit,
     /// A knight deployed or marching.
     March,
     /// The match won.
@@ -38,7 +37,7 @@ pub enum Cue {
 }
 
 impl Cue {
-    const COUNT: usize = 14;
+    const COUNT: usize = 12;
     const ALL: [Cue; Self::COUNT] = [
         Cue::Tap,
         Cue::Dice,
@@ -47,20 +46,27 @@ impl Cue {
         Cue::TurnOther,
         Cue::Build,
         Cue::Coins,
-        Cue::Clash,
+        Cue::Omen,
         Cue::Magic,
         Cue::Item,
-        Cue::Trap,
-        Cue::Bandit,
         Cue::March,
         Cue::Fanfare,
     ];
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum BarsState {
+    Unloaded,
+    Loading,
+    Ready,
+    Unavailable,
 }
 
 /// The loaded sounds, and what plays them.
 struct Bank {
     effects: [Option<Sound>; Cue::COUNT],
     bars: Vec<Sound>,
+    bars_state: BarsState,
     effects_on: bool,
     /// Bumped to drop the effects waiting to play ([`play_in`]).
     generation: u64,
@@ -72,16 +78,18 @@ thread_local! {
     static BANK: RefCell<Bank> = RefCell::new(Bank {
         effects: Default::default(),
         bars: Vec::new(),
+        bars_state: BarsState::Unloaded,
         effects_on: true,
         generation: 0,
         music: None,
     });
 }
 
-/// Synthesizes every sound and loads it, the effects first. Where nothing
-/// plays sound, or a sound fails to load, the game goes on without it.
+/// Synthesizes and loads sound effects. Music bars are synthesized lazily
+/// only when music is first started, keeping startup fast when music is off.
 pub async fn load() {
     if !audio_available().await {
+        BANK.with(|b| b.borrow_mut().bars_state = BarsState::Unavailable);
         return;
     }
     for cue in Cue::ALL {
@@ -90,18 +98,52 @@ pub async fn load() {
             Err(e) => log::warn!("sound {cue:?} did not load: {}", e.message),
         }
     }
-    let mut band = synth::Band::new();
-    let mut bars = Vec::with_capacity(synth::BARS);
-    for i in 0..synth::BARS {
-        match load_sound(synth::wav(&band.bar(i))).await {
-            Ok(sound) => bars.push(sound),
-            Err(e) => {
-                log::warn!("music bar {i} did not load: {}", e.message);
-                return;
+}
+
+/// Synthesizes and loads the music bars once on demand.
+async fn ensure_bars() -> Option<Vec<Sound>> {
+    loop {
+        let state = BANK.with(|b| {
+            let mut b = b.borrow_mut();
+            match b.bars_state {
+                BarsState::Ready => Ok(Some(b.bars.clone())),
+                BarsState::Unavailable => Ok(None),
+                BarsState::Loading => Err(false),
+                BarsState::Unloaded => {
+                    b.bars_state = BarsState::Loading;
+                    Err(true)
+                }
+            }
+        });
+        match state {
+            Ok(bars) => return bars,
+            Err(false) => timer(Duration::from_millis(100)).await,
+            Err(true) => {
+                if !audio_available().await {
+                    BANK.with(|b| b.borrow_mut().bars_state = BarsState::Unavailable);
+                    return None;
+                }
+                let mut band = synth::Band::new();
+                let mut bars = Vec::with_capacity(synth::BARS);
+                for i in 0..synth::BARS {
+                    match load_sound(synth::wav(&band.bar(i))).await {
+                        Ok(sound) => bars.push(sound),
+                        Err(e) => {
+                            log::warn!("music bar {i} did not load: {}", e.message);
+                            BANK.with(|b| b.borrow_mut().bars_state = BarsState::Unavailable);
+                            return None;
+                        }
+                    }
+                }
+                BANK.with(|b| {
+                    let mut b = b.borrow_mut();
+                    b.bars = bars.clone();
+                    b.bars_state = BarsState::Ready;
+                });
+                return Some(bars);
             }
         }
     }
-    BANK.with(|b| b.borrow_mut().bars = bars);
 }
 
 /// Turns the effects on or off; off also silences those playing or waiting.
@@ -166,12 +208,12 @@ pub fn cue_for(event: &Event) -> Option<(Cue, f32, f32)> {
         Event::Built { .. } | Event::Upgraded { .. } => (Cue::Build, 0.4, 1.0),
         Event::BlockadeLaid { .. } => (Cue::Build, 0.35, 0.8),
         Event::Deployed { .. } | Event::UnitMoved { .. } => (Cue::March, 0.5, 1.0),
-        Event::KnightsClashed { .. } | Event::KnightKilledRobber { .. } => (Cue::Clash, 0.7, 1.0),
+        Event::KnightsClashed { .. } | Event::KnightKilledRobber { .. } => (Cue::Omen, 0.7, 1.0),
         Event::SpellCast { .. } => (Cue::Magic, 0.6, 1.0),
-        Event::ItemFound { kind: ItemKind::Trap, .. } => (Cue::Trap, 0.7, 1.0),
+        Event::ItemFound { kind: ItemKind::Trap, .. } => (Cue::Omen, 0.7, 1.0),
         Event::ItemFound { .. } | Event::StructureTaken { .. } => (Cue::Item, 0.6, 1.0),
         Event::RobberPlaced { .. } | Event::RobberRelocated { .. } | Event::RobberSpawned { .. } => {
-            (Cue::Bandit, 0.6, 1.0)
+            (Cue::Omen, 0.6, 1.0)
         }
         Event::Traded { .. } | Event::BankTraded { .. } | Event::CardBought { .. } => (Cue::Coins, 0.6, 1.0),
         _ => return None,
@@ -196,13 +238,8 @@ pub fn music(on: bool) {
         return;
     }
     let task = spawn(async {
-        // The bars may still be loading as the match opens.
-        let bars = loop {
-            let bars = BANK.with(|b| b.borrow().bars.clone());
-            if !bars.is_empty() {
-                break bars;
-            }
-            timer(Duration::from_millis(250)).await;
+        let Some(bars) = ensure_bars().await else {
+            return;
         };
         let bar = Duration::from_secs_f64(synth::BAR as f64 / synth::RATE as f64);
         let mut next = nsh_core::time::now();
@@ -215,7 +252,7 @@ pub fn music(on: bool) {
                 next = now;
             }
             bars[i].play(MUSIC_VOLUME, 1.0);
-            next = next + bar;
+            next += bar;
         }
     });
     BANK.with(|b| b.borrow_mut().music = Some(task));

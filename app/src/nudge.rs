@@ -3,15 +3,14 @@
 //! end the turn). The rules for when one is on offer live here; when one
 //! shows and hides is decided in `AppState`.
 
-use kings_cove_engine::{Game, Phase, PlayerId, Resource, Spell, UnitKind, balance};
+use kings_cove_engine::{Game, Phase, PlayerId, Resource, Spell, balance};
 use nsh_core::prelude::*;
 
 use crate::{
-    board,
     hud::{bold, item_blocker, spell_blocker, undo_shown},
     palette::{self, hex, hexa},
     rules::Item,
-    state::{AppState, Mode},
+    state::AppState,
 };
 
 /// How far the dock's content sits in from the screen's edge.
@@ -162,9 +161,12 @@ pub fn mark_row(app: AppState, row: Row, f: &Bounds<Points>) {
 
 /// Edits the spots, telling readers only when something moved.
 fn change(app: AppState, edit: impl FnOnce(&mut Spots)) {
-    let mut spots = app.spots.get_untracked();
-    edit(&mut spots);
-    if spots != app.spots.get_untracked() {
+    let updated = app.spots.with_untracked(|cur| {
+        let mut next = cur.clone();
+        edit(&mut next);
+        (next != *cur).then_some(next)
+    });
+    if let Some(spots) = updated {
         app.spots.set(spots);
     }
 }
@@ -213,7 +215,7 @@ pub fn available(g: &Game, seat: PlayerId) -> Vec<Nudge> {
         return out;
     }
     let me = &g.players[seat.index()];
-    let knight = me.cards.knights > 0 && !board::options(g, seat, Mode::Deploy(UnitKind::Knight)).is_empty();
+    let knight = g.has_deploy_spot(seat);
     let castable: Vec<Spell> = Spell::ALL.into_iter().filter(|&s| spell_blocker(g, seat, s).is_none()).collect();
     if knight {
         out.push(Nudge::DeployKnight);
@@ -258,12 +260,13 @@ pub fn available(g: &Game, seat: PlayerId) -> Vec<Nudge> {
 /// spell when its scroll arrives, free casting when the first castle is built.
 /// A new knight token (bought or found) brings Deploy Knight back, even when
 /// tokens were already held or it already showed this turn.
-pub fn fresh(before: &Game, after: &Game, seat: PlayerId, seen: &[Nudge]) -> Vec<Nudge> {
+pub fn fresh(before: &Game, after: &Game, seat: PlayerId, on_offer: &[Nudge], seen: &[Nudge]) -> Vec<Nudge> {
     let was = available(before, seat);
     let (b, a) = (&before.players[seat.index()], &after.players[seat.index()]);
     let new_token = a.cards.knights > b.cards.knights;
-    available(after, seat)
-        .into_iter()
+    on_offer
+        .iter()
+        .copied()
         .filter(|n| (*n == Nudge::DeployKnight && new_token) || (!was.contains(n) && !seen.contains(n)))
         .filter(|n| match n {
             // Rounds count one turn each, so this is the first turn it is ready.
@@ -290,7 +293,7 @@ pub fn layer(app: AppState) -> impl IntoElement {
             drawn.replace(None);
             return None;
         };
-        let text = app.game().map(|g| nudge.text(&g))?;
+        let text = app.view.with(|v| v.as_ref()?.game.as_ref().map(|g| nudge.text(g)))?;
         let anchor = nudge.anchor();
         let f = app.spots.get().frame(anchor)?;
         let hud = app.hud.get();

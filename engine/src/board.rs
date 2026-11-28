@@ -179,22 +179,17 @@ impl Board {
         for (&i, resource) in open.iter().zip(resources) {
             self.tiles[i].resource = resource;
         }
-        let mut numbers = deal(&balance::PRODUCTION_NUMBERS, open.len(), rng);
-        loop {
-            rng.shuffle(&mut numbers);
-            if self.place_numbers(&numbers, &open, rng) {
-                break;
-            }
-        }
+        let numbers = deal(&balance::PRODUCTION_NUMBERS, open.len(), rng);
+        while !self.place_numbers(&numbers, &open, rng) {}
     }
 
     /// Places `numbers` one per `open` tile (the rest get 0) so they are
     /// balanced, backtracking when a tile has no fitting number left; gives
     /// up (to be retried with another draw) when that takes too long.
     fn place_numbers(&mut self, numbers: &[u8], open: &[usize], rng: &mut Rng) -> bool {
-        let mut counts: BTreeMap<u8, usize> = BTreeMap::new();
+        let mut counts = [0usize; 13];
         for &n in numbers {
-            *counts.entry(n).or_default() += 1;
+            counts[n as usize] += 1;
         }
         for tile in &mut self.tiles {
             tile.number = 0;
@@ -204,22 +199,29 @@ impl Board {
     }
 
     /// Numbers the first of `open` and, recursively, the rest.
-    fn fill(&mut self, open: &[usize], counts: &mut BTreeMap<u8, usize>, rng: &mut Rng, budget: &mut u32) -> bool {
+    fn fill(&mut self, open: &[usize], counts: &mut [usize; 13], rng: &mut Rng, budget: &mut u32) -> bool {
         let Some((&i, rest)) = open.split_first() else { return true };
         if *budget == 0 {
             return false;
         }
         *budget -= 1;
-        let mut options: Vec<u8> = counts.iter().filter(|&(_, &c)| c > 0).map(|(&n, _)| n).collect();
-        rng.shuffle(&mut options);
-        for n in options {
+        let mut options = [0u8; 13];
+        let mut len = 0;
+        for (n, &c) in counts.iter().enumerate() {
+            if c > 0 {
+                options[len] = n as u8;
+                len += 1;
+            }
+        }
+        rng.shuffle(&mut options[..len]);
+        for &n in &options[..len] {
             if self.fits(TileId(i as u16), n) {
                 self.tiles[i].number = n;
-                *counts.get_mut(&n).expect("counted") -= 1;
+                counts[n as usize] -= 1;
                 if self.fill(rest, counts, rng, budget) {
                     return true;
                 }
-                *counts.get_mut(&n).expect("counted") += 1;
+                counts[n as usize] += 1;
                 self.tiles[i].number = 0;
             }
         }
@@ -401,23 +403,21 @@ fn wild_coords(n: usize, rng: &mut Rng) -> Vec<(i32, i32)> {
         }
         sea
     };
-    let sea = open_sea(&island);
+    let mut sea = open_sea(&island);
     let lakes: Vec<(i32, i32)> = area.iter().copied().filter(|c| !island.contains(c) && !sea.contains(c)).collect();
     island.extend(lakes);
     while island.len() > n {
-        let sea = open_sea(&island);
         let mut shore: Vec<(i32, i32)> =
             island.iter().copied().filter(|&c| neighbors_of(c).any(|nb| sea.contains(&nb))).collect();
         shore.sort_by(|a, b| higher(a, b));
         let cut = shore
             .into_iter()
-            .find(|c| {
-                let mut rest = island.clone();
-                rest.remove(c);
-                connected(&rest)
-            })
+            .find(|&c| connected_without(&island, c))
             .expect("a coast tile whose loss keeps the island whole");
         island.remove(&cut);
+        // With all lakes filled, every non-island cell is open sea, so a
+        // removed shore tile joins the sea without opening any hidden lake.
+        sea.insert(cut);
     }
 
     // Centre it on the world origin.
@@ -428,17 +428,17 @@ fn wild_coords(n: usize, rng: &mut Rng) -> Vec<(i32, i32)> {
     island.into_iter().map(|(q, r)| (q + dq, r + dr)).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-/// The tiles at `cells` form one piece.
-fn connected(cells: &BTreeSet<(i32, i32)>) -> bool {
-    let Some(&start) = cells.first() else { return true };
+/// The tiles at `cells`, minus `skip`, form one piece.
+fn connected_without(cells: &BTreeSet<(i32, i32)>, skip: (i32, i32)) -> bool {
+    let Some(&start) = cells.iter().find(|&&c| c != skip) else { return true };
     let mut seen = BTreeSet::from([start]);
     let mut queue = VecDeque::from([start]);
     while let Some(c) = queue.pop_front() {
         for nb in neighbors_of(c) {
-            if cells.contains(&nb) && seen.insert(nb) {
+            if nb != skip && cells.contains(&nb) && seen.insert(nb) {
                 queue.push_back(nb);
             }
         }
     }
-    seen.len() == cells.len()
+    seen.len() + 1 == cells.len()
 }
