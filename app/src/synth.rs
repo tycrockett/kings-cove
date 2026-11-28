@@ -253,21 +253,40 @@ fn metal(freq: f32, partials: &[(f32, f32, f32)], dur: f32, noise: &mut Noise) -
     out
 }
 
-/// A footstep on packed earth: a dull thud, and grit crunching under it.
+/// A footstep on packed earth: the heel, then the ball of the foot, each a
+/// dull thump that dies at once with a few pebbles knocking under it. No
+/// ring and no hiss, or it is a drum; no lone clicks, or it is static.
 fn step(noise: &mut Noise) -> Vec<f32> {
-    let modes = tune(&[(1.0, 1.0, 40.0), (1.8, 0.5, 60.0), (3.1, 0.25, 80.0)], 70.0, 0.05, 1.0, noise);
-    let mut out = ring(&strike(9.0, 0.3, noise), &modes, secs(0.18));
+    let mut out = Vec::new();
+    for (at, gain) in [(0.0, 1.0), (0.05, 0.5)] {
+        add(&mut out, &footfall(noise), secs(at), gain);
+    }
     normalize(&mut out, 1.0);
-    let mut grit: Vec<f32> = (0..secs(0.12))
-        .map(|i| {
-            let x = noise.next();
-            x * x * x * (-(i as f32 / SR) * 30.0).exp()
-        })
-        .collect();
-    highpass(&mut grit, 500.0);
-    lowpass(&mut grit, 2500.0);
-    normalize(&mut grit, 1.0);
-    add(&mut out, &grit, secs(0.005), 0.3);
+    out
+}
+
+/// A foot coming down: a soft, heavily damped low body, the muffled slap
+/// of the sole, and the pebbles it presses into knocking, most of them as
+/// the weight lands.
+fn footfall(noise: &mut Noise) -> Vec<f32> {
+    let modes = tune(&[(1.0, 1.0, 90.0), (1.7, 0.5, 140.0), (2.6, 0.2, 200.0)], 60.0, 0.08, 1.0, noise);
+    let mut out = ring(&strike(14.0, 0.4, noise), &modes, secs(0.08));
+    normalize(&mut out, 1.0);
+    let mut slap: Vec<f32> = (0..secs(0.05)).map(|i| noise.next() * (-(i as f32 / SR) * 70.0).exp()).collect();
+    lowpass(&mut slap, 350.0);
+    lowpass(&mut slap, 350.0);
+    normalize(&mut slap, 1.0);
+    add(&mut out, &slap, 0, 0.6);
+    normalize(&mut out, 1.0);
+    for _ in 0..10 {
+        let u = 0.5 * (noise.next() + 1.0);
+        let t = 0.035 * u * u;
+        let modes = tune(&[(1.0, 1.0, 600.0), (1.6, 0.4, 800.0)], 600.0 + 1000.0 * u.sqrt(), 0.1, 1.0, noise);
+        let mut pebble = ring(&strike(0.3, 0.3, noise), &modes, secs(0.015));
+        normalize(&mut pebble, 1.0);
+        let gain = (0.5 + 0.25 * (noise.next() + 1.0)) * (1.0 - t / 0.045);
+        add(&mut out, &pebble, secs(t), 0.2 * gain);
+    }
     out
 }
 
@@ -450,23 +469,32 @@ pub fn cue(cue: Cue) -> Vec<f32> {
             }
             finish(out, 0.25, 0.25)
         }
-        Cue::Clash => {
-            const BLADE: [(f32, f32, f32); 6] = [
-                (1.0, 1.0, 3.5),
-                (2.32, 0.7, 5.0),
-                (3.86, 0.5, 6.0),
-                (5.21, 0.35, 8.0),
-                (6.73, 0.2, 10.0),
-                (8.1, 0.12, 13.0),
-            ];
-            let mut scrape: Vec<f32> = (0..secs(0.3)).map(|i| n.next() * (-(i as f32 / SR) * 25.0).exp()).collect();
-            highpass(&mut scrape, 1200.0);
-            lowpass(&mut scrape, 4000.0);
-            normalize(&mut scrape, 1.0);
-            add(&mut out, &metal(330.0, &BLADE, 1.2, n), 0, 1.0);
-            add(&mut out, &scrape, 0, 0.3);
-            add(&mut out, &metal(370.0, &BLADE, 1.0, n), secs(0.09), 0.45);
-            finish(out, 0.35, 0.6)
+        Cue::Item => {
+            const CHIME: [(f32, f32, f32); 3] = [(1.0, 1.0, 4.0), (2.76, 0.3, 7.0), (5.40, 0.1, 10.0)];
+            for (t, degree) in [(0.0, 0), (0.08, 4), (0.16, 7)] {
+                add(&mut out, &metal(note(degree), &CHIME, 1.0, n), secs(t), 1.0);
+            }
+            finish(out, 0.4, 0.6)
+        }
+        Cue::Clash | Cue::Trap | Cue::Bandit => {
+            // The find's chimes turned dark: falling down D minor (A3, F3,
+            // D3), slower, the bright partials gone and muffled, the last
+            // note damped short. Each is stilled as the next is struck: low
+            // thirds ringing together beat, a wobble.
+            const CHIME: [(f32, f32, f32); 2] = [(1.0, 1.0, 4.0), (2.76, 0.15, 7.0)];
+            const DAMPED: [(f32, f32, f32); 2] = [(1.0, 1.0, 9.0), (2.76, 0.15, 14.0)];
+            const GAP: f32 = 0.11;
+            for (j, degree) in [-3, -5, -7].into_iter().enumerate() {
+                let last = j == 2;
+                let (partials, dur) = if last { (&DAMPED, 0.5) } else { (&CHIME, GAP + 0.04) };
+                let mut chime = metal(note(degree), partials, dur, n);
+                if !last {
+                    fade_out(&mut chime, secs(0.04));
+                }
+                add(&mut out, &chime, secs(GAP * j as f32), 1.0);
+            }
+            lowpass(&mut out, 1200.0);
+            finish(out, 0.35, 0.35)
         }
         Cue::Magic => {
             // Chimes rising over an octave and a half, on a rush of air.
@@ -487,30 +515,16 @@ pub fn cue(cue: Cue) -> Vec<f32> {
             add(&mut out, &air, 0, 0.35);
             finish(out, 0.6, 0.8)
         }
-        Cue::Item => {
-            const CHIME: [(f32, f32, f32); 3] = [(1.0, 1.0, 4.0), (2.76, 0.3, 7.0), (5.40, 0.1, 10.0)];
-            for (t, degree) in [(0.0, 0), (0.08, 4), (0.16, 7)] {
-                add(&mut out, &metal(note(degree), &CHIME, 1.0, n), secs(t), 1.0);
-            }
-            finish(out, 0.4, 0.6)
-        }
-        Cue::Trap => {
-            // A thud, and two low strings a semitone apart.
-            add(&mut out, &skin(48.0, 5.0, 8.0, n), 0, 1.0);
-            add(&mut out, &pluck(D2, 1.2, 0.2, n), 0, 0.6);
-            add(&mut out, &pluck(D2 * 2f32.powf(1.0 / 12.0), 1.2, 0.2, n), 0, 0.6);
-            finish(out, 0.3, 0.6)
-        }
-        Cue::Bandit => {
-            // Low strings falling a fifth, the second with a drum.
-            add(&mut out, &pluck(D2 * 1.5, 1.2, 0.2, n), 0, 0.8);
-            add(&mut out, &pluck(D2, 1.6, 0.2, n), secs(0.3), 1.0);
-            add(&mut out, &skin(48.0, 5.0, 8.0, n), secs(0.3), 0.7);
-            finish(out, 0.4, 0.6)
-        }
         Cue::March => {
+            // Two quick steps, and a third landing with the drum of
+            // another player's turn (TurnOther), the drum in its own hall.
+            let mut drum = skin(52.0, 3.0, 8.0, n);
+            drum.resize(drum.len() + secs(0.8), 0.0);
+            reverb(&mut drum, 0.5);
             add(&mut out, &step(n), 0, 1.0);
-            add(&mut out, &step(n), secs(0.32), 0.8);
+            add(&mut out, &step(n), secs(0.14), 0.8);
+            add(&mut out, &step(n), secs(0.42), 1.0);
+            add(&mut out, &drum, secs(0.42), 0.45);
             finish(out, 0.1, 0.2)
         }
         Cue::Fanfare => {
