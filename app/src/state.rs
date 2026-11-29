@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use kings_cove_engine::{Action, Event, Game, Phase, PlayerId, Resources, RobberId, Spell, TileId, UnitId, bot::Style};
+use kings_cove_engine::{
+    Action, Event, Game, Phase, PlayerId, Resources, Rng, RobberId, Spell, TileId, UnitId, bot::Style,
+};
 use kings_cove_protocol::{
     ActionRequest, AddBotRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest, MatchView, ReactRequest,
     Reaction, SentReaction, Session, SessionRequest,
@@ -167,6 +169,27 @@ impl Hud {
     }
 }
 
+/// A match mutation queued to run sequentially against the server.
+#[derive(Clone)]
+enum Queued {
+    Act(Action),
+    Undo,
+}
+
+/// Whether `action` is purely deterministic on the client (uses no server RNG
+/// and does not reveal a hidden item) so it can be applied optimistically.
+fn can_predict(g: &Game, action: &Action) -> bool {
+    match action {
+        Action::Roll | Action::EndTurn => false,
+        Action::MoveUnit { to, .. } => g.item_at(*to).is_none(),
+        Action::SetupRoad(_) => match g.phase {
+            Phase::Setup { step, .. } => step + 1 < g.players.len() * 2,
+            _ => false,
+        },
+        _ => true,
+    }
+}
+
 /// The game menu, and which choice it is asking the player to confirm.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Menu {
@@ -259,6 +282,13 @@ pub struct AppState {
     /// Tips about something that just happened, waiting for the showing one
     /// to go, highest priority first.
     pending_nudges: Stored<Vec<Nudge>>,
+    /// Latest authoritative view received from the server (used for rollback
+    /// and polling version tracking while optimistic actions are in flight).
+    server_view: Stored<Option<MatchView>>,
+    /// Queued player actions waiting to be sent sequentially to the server.
+    pending_actions: Stored<Vec<Queued>>,
+    /// Whether an action/undo HTTP request from `pending_actions` is in flight.
+    action_in_flight: Stored<bool>,
     last_seq: Stored<Option<u64>>,
     poll_generation: Stored<u64>,
     /// The interval ticking `clock`, with its period (ms).
@@ -325,6 +355,9 @@ impl AppState {
             anchors: Anchors::new(),
             seen_nudges: stored(Vec::new()),
             pending_nudges: stored(Vec::new()),
+            server_view: stored(None),
+            pending_actions: stored(Vec::new()),
+            action_in_flight: stored(false),
             last_seq: stored(None),
             poll_generation: stored(0),
             ticker: stored(None),
@@ -480,6 +513,10 @@ impl AppState {
         self.poll_generation.with(|g| *g += 1);
         self.session.set(None);
         self.view.set(None);
+        self.server_view.replace(None);
+        self.pending_actions.replace(Vec::new());
+        self.action_in_flight.replace(false);
+        self.busy.set(false);
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.focus.set(None);
@@ -565,32 +602,183 @@ impl AppState {
 
     // ----- Actions -----
 
-    /// Sends an action; the server validates it and the answer replaces the view.
-    /// Ending the turn takes the board back to the whole island.
+    /// Sends an action; deterministic actions apply optimistically at once so
+    /// the board and HUD respond on the same frame while the server validates
+    /// them in order. Ending the turn takes the board back to the whole island.
     pub fn send(&self, action: Action) {
-        let Some(s) = self.session.get_untracked() else {
+        if self.session.get_untracked().is_none() {
             return;
-        };
+        }
         if action == Action::EndTurn {
             self.look_at(None);
         }
-        let (this, base) = (*self, self.base());
-        let body = ActionRequest { code: s.code, token: s.token, action };
-        self.request(async move { post::<_, MatchView>(&base, "/action", &body).await }, move |v| this.receive(v));
+        let predicted = self.predict(&action);
+        if !predicted {
+            if self.busy.get_untracked() {
+                return;
+            }
+            self.busy.set(true);
+        }
+        self.pending_actions.with(|q| q.push(Queued::Act(action)));
+        self.drain_actions();
     }
 
     /// Takes back the player's last action: the server answers with the view
     /// from before it.
     pub fn undo(&self) {
-        let Some(s) = self.session.get_untracked() else {
+        if self.session.get_untracked().is_none() || self.busy.get_untracked() {
             return;
-        };
+        }
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.trade_open.set(false);
+        self.busy.set(true);
+        self.pending_actions.with(|q| q.push(Queued::Undo));
+        self.drain_actions();
+    }
+
+    /// Applies `action` locally when it is purely deterministic, updating the
+    /// view and playing its animations immediately. Returns `true` if applied.
+    fn predict(&self, action: &Action) -> bool {
+        let Some(mut mv) = self.view.with_untracked(|v| v.clone()) else {
+            return false;
+        };
+        let Some(before) = mv.game.clone() else {
+            return false;
+        };
+        if !can_predict(&before, action) {
+            return false;
+        }
+        let seat = mv.seat;
+        let before_seq = before.event_seq;
+        let mut after = before.clone();
+        let mut rng = Rng::new(0);
+        if after.apply(seat, action.clone(), &mut rng).is_err() {
+            return false;
+        }
+        let fresh: Vec<Event> = after.events.iter().filter(|e| e.seq > before_seq).map(|e| e.event.clone()).collect();
+        self.follow_trade(Some(&before), &after);
+        self.animate(Some(&before), &after, seat, &mv.players, &fresh);
+        self.follow_trade_events(Some(&before), &after, seat, &fresh);
+        self.follow_nudges(Some(&before), &after, seat, &fresh);
+        self.last_seq.replace(Some(after.event_seq));
+        if !after.is_active(seat) {
+            self.mode.set(Mode::Idle);
+        }
+        mv.can_undo = action.is_undoable_kind()
+            && action.undoable(&fresh)
+            && matches!(after.phase, Phase::Playing)
+            && after.current == seat;
+        let enchanted = after.spells_on_board();
+        mv.game = Some(after);
+        self.view.set(Some(mv));
+        if enchanted {
+            self.shimmer();
+        }
+        true
+    }
+
+    /// Sends queued actions and undos one at a time in FIFO order, reconciling
+    /// with the authoritative server view once the queue empties.
+    fn drain_actions(&self) {
+        if self.action_in_flight.get() {
+            return;
+        }
+        let Some(next) = self.pending_actions.with(|q| q.first().cloned()) else {
+            self.busy.set(false);
+            return;
+        };
+        let Some(s) = self.session.get_untracked() else {
+            self.pending_actions.replace(Vec::new());
+            self.busy.set(false);
+            return;
+        };
+        self.action_in_flight.replace(true);
         let (this, base) = (*self, self.base());
-        let body = SessionRequest { code: s.code, token: s.token };
-        self.request(async move { post::<_, MatchView>(&base, "/undo", &body).await }, move |v| this.receive(v));
+        let generation = self.poll_generation.get();
+        self.root.run(|| {
+            spawn(async move {
+                let result = match next {
+                    Queued::Act(action) => {
+                        let body = ActionRequest { code: s.code, token: s.token, action };
+                        post::<_, MatchView>(&base, "/action", &body).await
+                    }
+                    Queued::Undo => {
+                        let body = SessionRequest { code: s.code, token: s.token };
+                        post::<_, MatchView>(&base, "/undo", &body).await
+                    }
+                };
+                if this.poll_generation.get() != generation {
+                    return;
+                }
+                this.action_in_flight.replace(false);
+                match result {
+                    Ok(server_mv) => {
+                        this.pending_actions.with(|q| {
+                            if !q.is_empty() {
+                                q.remove(0);
+                            }
+                        });
+                        let stale =
+                            this.server_view.with(|v| v.as_ref().is_some_and(|cur| cur.version >= server_mv.version));
+                        if !stale {
+                            this.server_view.replace(Some(server_mv.clone()));
+                        }
+                        let remaining = this.pending_actions.with(|q| q.clone());
+                        if remaining.is_empty() {
+                            this.busy.set(false);
+                            if !stale {
+                                this.apply_server_view(server_mv);
+                            } else if let Some(latest) = this.server_view.with(|v| v.clone()) {
+                                this.apply_server_view(latest);
+                            }
+                        } else {
+                            this.reproject_remaining(&remaining);
+                            this.drain_actions();
+                        }
+                    }
+                    Err(e) => {
+                        this.pending_actions.replace(Vec::new());
+                        this.busy.set(false);
+                        this.rollback_optimistic();
+                        this.show_error(e);
+                    }
+                }
+            })
+        });
+    }
+
+    /// Re-applies still-queued predictable actions silently onto the latest
+    /// server view so intermediate server updates stay reflected in the UI.
+    fn reproject_remaining(&self, remaining: &[Queued]) {
+        let Some(mut mv) = self.server_view.with(|v| v.clone()) else {
+            return;
+        };
+        let Some(mut game) = mv.game.clone() else {
+            return;
+        };
+        let seat = mv.seat;
+        let mut rng = Rng::new(0);
+        for item in remaining {
+            let Queued::Act(action) = item else { return };
+            if !can_predict(&game, action) {
+                return;
+            }
+            if game.apply(seat, action.clone(), &mut rng).is_err() {
+                return;
+            }
+        }
+        mv.game = Some(game);
+        self.view.set(Some(mv));
+    }
+
+    /// Restores the last authoritative server view after a rejected action.
+    fn rollback_optimistic(&self) {
+        if let Some(sv) = self.server_view.with(|v| v.clone()) {
+            let seq = sv.game.as_ref().map(|g| g.event_seq);
+            self.last_seq.replace(seq);
+            self.view.set(Some(sv));
+        }
     }
 
     /// Points the board at `tile`, or at the whole island. The camera flies
@@ -732,7 +920,7 @@ impl AppState {
                     let Some(s) = this.session.get_untracked() else {
                         return;
                     };
-                    let since = this.view.with_untracked(|v| v.as_ref().map_or(0, |v| v.version));
+                    let since = this.server_view.with(|v| v.as_ref().map_or(0, |v| v.version));
                     let url = format!("{}/poll?code={}&token={}&since={since}", this.base(), s.code, s.token);
                     match get::<MatchView>(&url).await {
                         Ok(view) if this.poll_generation.get() == generation => {
@@ -761,12 +949,21 @@ impl AppState {
     }
 
     /// Takes a view from the server if it is newer than ours, animating the
-    /// events it brings.
+    /// events it brings. Defers UI replacement while optimistic actions are in
+    /// flight so a concurrent poll never clobbers a predicted state.
     fn receive(&self, view: MatchView) {
-        let current = self.view.with_untracked(|v| v.as_ref().map(|v| v.version));
+        let current = self.server_view.with(|v| v.as_ref().map(|v| v.version));
         if current.is_some_and(|c| c >= view.version) {
             return;
         }
+        self.server_view.replace(Some(view.clone()));
+        if self.action_in_flight.get() || self.pending_actions.with(|q| !q.is_empty()) {
+            return;
+        }
+        self.apply_server_view(view);
+    }
+
+    fn apply_server_view(&self, view: MatchView) {
         if let Some(game) = &view.game {
             let previous = self.game();
             self.follow_trade(previous.as_ref(), game);
@@ -871,21 +1068,22 @@ impl AppState {
         let turn_cue = |player: PlayerId| {
             if player == seat { (Cue::Horn, 0.25, 1.0) } else { (Cue::TurnOther, 0.5, 1.0) }
         };
+        // The player's own moves show at once (never waiting behind an earlier
+        // turn banner or dice harvest wave). Anyone else's, and what the
+        // round's end does (bandits wander, items come and go), play one
+        // after another so each can be followed.
+        let starts_mine = before.is_some_and(|b| b.current == seat);
+        let own =
+            starts_mine && after.current == seat && !events.iter().any(|e| matches!(e, Event::TurnStarted { .. }));
         // Effects play one after another, after those already queued; when
         // the queue falls far behind the game, what is stale is dropped.
-        let mut cursor = now.max(self.fx_cursor.get());
+        let mut cursor = if starts_mine { now } else { now.max(self.fx_cursor.get()) };
         if cursor - now > MAX_BACKLOG_MS {
             self.anims.update(|a| a.retain(|x| x.start <= now));
             self.fx.update(|f| f.retain(|x| x.start <= now));
             self.dice_until.replace(now);
             cursor = now;
         }
-        // The player's own moves show at once. Anyone else's, and what the
-        // round's end does (bandits wander, items come and go), play one
-        // after another so each can be followed.
-        let own = before.is_some_and(|b| b.current == seat)
-            && after.current == seat
-            && !events.iter().any(|e| matches!(e, Event::TurnStarted { .. }));
         // A turn's banner waits for the board to settle, so it hides none of it.
         let queued = self.anims.with_untracked(|a| a.iter().map(Anim::end).fold(0.0, f64::max));
         let calm = |anims: &[Anim]| anims.iter().map(Anim::end).fold(queued, f64::max) + SETTLE_MS;
@@ -1057,7 +1255,7 @@ impl AppState {
             cues.push((b.start, turn_cue(after.current)));
             effects.push(b);
         }
-        self.fx_cursor.replace(cursor);
+        self.fx_cursor.replace(if own { self.fx_cursor.get().max(cursor) } else { cursor });
         let now = now_ms();
         self.root.run(|| {
             for (start, (cue, volume, rate)) in cues {

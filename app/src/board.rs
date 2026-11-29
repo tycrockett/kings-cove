@@ -1788,18 +1788,30 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         });
     };
 
-    // Memoized so `ground` only redraws when the set of wobbling tiles
-    // changes, not on every Pop/Slide/Gain animation.
+    // Memoized so `ground` only redraws when something it actually draws
+    // changes (tile numbers, structures, robbers, or wobbling tiles), not on
+    // every road, building, unit move, trade, or turn change.
     let jelly = computed(move || app.anims.with(|a| jelly_tiles(a)));
+    let ground_key = computed(move || {
+        app.view.with(|v| {
+            let v = v.as_ref()?;
+            let g = v.game.as_ref()?;
+            let tiles: Vec<(u8, u8)> = g.board.tiles.iter().map(|t| (t.resource as u8, t.number)).collect();
+            let structures: Vec<u16> = g.structures.iter().map(|s| s.tile.0).collect();
+            let robbers: Vec<u16> = g.robbers.iter().map(|r| r.tile.0).collect();
+            Some((v.code.clone(), tiles, structures, robbers))
+        })
+    });
     // Three layers, each redrawn only for what it shows. The ground (most of
-    // the drawing) follows the game and the camera; the spells layer the
-    // shimmer of spells and wobbling tiles; the pieces the player's choices,
-    // and every frame only while a piece animation runs.
+    // the drawing) follows only terrain/token/robber state and the camera;
+    // the spells layer the shimmer of spells and wobbling tiles; the pieces
+    // the player's choices, and every frame only while a piece animation runs.
     let ground = canvas(move || {
         let (w, h) = size.get();
+        ground_key.with(|_| ());
         jelly.with(|skip| {
             app.view
-                .with(|v| {
+                .with_untracked(|v| {
                     let v = v.as_ref()?;
                     Some(draw_ground(&Scene::bare(v.game.as_ref()?, v.seat, drawn.get()?, (w, h)), skip))
                 })
