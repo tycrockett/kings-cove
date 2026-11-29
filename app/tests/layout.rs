@@ -355,3 +355,60 @@ fn turn_queue_sits_in_a_row_to_the_right_of_active_player_and_undo_sits_right_of
         "phone turn queue should not collide with dice corner"
     );
 }
+
+#[test]
+fn side_dock_tray_scrolls_only_when_items_overflow() {
+    let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
+    let session_json = serde_json::to_string(&session).unwrap();
+    let mut rng = Rng::new(42);
+    let game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
+    let view = MatchView {
+        code: "ABCD".into(),
+        version: 1,
+        seat: PlayerId(0),
+        players: vec!["Alice".into(), "Bob".into()],
+        game: Some(game),
+        ended: false,
+        settings: Settings::default(),
+        random: false,
+        reactions: vec![],
+        bots: vec![None, None],
+        can_undo: false,
+    };
+
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = WIDE;
+    cfg.storage =
+        Some(MemoryStorage::new([("session".to_owned(), session_json), ("dock-side".to_owned(), "right".to_owned())]));
+    cfg.network = Some(std::sync::Arc::new(StubNetwork::new([(
+        "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
+        json_ok(&view),
+    )])));
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Road").unwrap();
+    app.settle();
+
+    // Tall desktop viewport: all build items fit, so the tray is not scrollable.
+    let err = app.scroll("Road", px(60.0)).expect_err("tray should not scroll when all items fit");
+    assert!(err.contains("scrollable"), "expected scrollable=false error, got: {err}");
+
+    // Short viewport: build items overflow between inventory and footer, so the tray
+    // shrinks to keep the footer on-screen and becomes scrollable.
+    app.set_viewport(SHORT).unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    let menu_btn = parent_of(&nodes, by_text(&nodes, "Menu"));
+    assert!(
+        menu_btn.bounds.origin.y.0 + menu_btn.bounds.size.height.0 <= SHORT.height.0 + 1.0,
+        "footer should stay inside short viewport when tray overflows, got bottom={}",
+        menu_btn.bounds.origin.y.0 + menu_btn.bounds.size.height.0
+    );
+    app.scroll("Road", px(60.0)).expect("tray should scroll when items overflow on short viewport");
+
+    // Growing back to tall desktop disables scrolling again.
+    app.set_viewport(WIDE).unwrap();
+    app.settle();
+    let err = app.scroll("Road", px(60.0)).expect_err("tray should stop scrolling once items fit again");
+    assert!(err.contains("scrollable"), "expected scrollable=false error, got: {err}");
+}

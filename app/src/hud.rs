@@ -1206,9 +1206,38 @@ fn tray(app: AppState, side: DockSide) -> impl IntoElement {
         })
         .collect();
     if vertical {
-        view().flex_1().child(scroll().child(view().gap(px(5.0)).child(buttons)))
+        let view_h = signal(0.0_f32);
+        let content_h = signal(0.0_f32);
+        let overflows = computed(move || {
+            let (vh, ch) = (view_h.get(), content_h.get());
+            vh > 0.0 && ch > vh + 0.5
+        });
+        scroll()
+            .flex_1()
+            .min_h(px(0.0))
+            .scrollable(overflows)
+            .bounces(overflows)
+            .scrollbar(overflows)
+            .on_layout(move |f: &Bounds<Points>| {
+                let h = f.size.height.0;
+                if (view_h.get_untracked() - h).abs() >= 0.5 {
+                    view_h.set(h);
+                }
+            })
+            .child(
+                view()
+                    .gap(px(5.0))
+                    .on_layout(move |f: &Bounds<Points>| {
+                        let h = f.size.height.0;
+                        if (content_h.get_untracked() - h).abs() >= 0.5 {
+                            content_h.set(h);
+                        }
+                    })
+                    .child(buttons),
+            )
+            .into_element()
     } else {
-        view().child(scroll().horizontal().child(view().flex_row().gap(px(6.0)).child(buttons)))
+        view().child(scroll().horizontal().child(view().flex_row().gap(px(6.0)).child(buttons))).into_element()
     }
 }
 
