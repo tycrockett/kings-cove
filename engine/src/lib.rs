@@ -5,6 +5,7 @@ pub mod board;
 pub mod bot;
 pub mod game;
 pub mod rng;
+pub mod tournament;
 pub mod types;
 
 pub use board::{Board, Edge, Tile, Vertex};

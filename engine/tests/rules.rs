@@ -1511,3 +1511,36 @@ fn a_ward_fells_rivals_and_bandits_coming_in_until_it_fades() {
     assert_eq!(g.wards_over(c).count(), 0, "gone after the next one");
     assert!(g.events.iter().any(|e| e.event == Event::SpellFaded { tile: c, spell: Spell::Ward }));
 }
+
+
+#[test]
+fn forfeit_ends_two_player_game_and_skips_turns_in_three_player_game() {
+    // 2-player: forfeiting hands victory immediately to the other player.
+    let mut g = playing(2);
+    g.apply(P0, Action::Forfeit, &mut rng()).unwrap();
+    assert!(g.is_forfeited(P0));
+    assert_eq!(g.winner(), Some(P1));
+
+    // 3-player: forfeiting skips turns; second forfeit crowns last standing.
+    let p2 = PlayerId(2);
+    let mut g = playing(3);
+    let mut r = rng();
+    assert_eq!(g.current, P0);
+    g.apply(P1, Action::Forfeit, &mut r).unwrap();
+    assert!(g.is_forfeited(P1));
+    assert_eq!(g.winner(), None);
+    // Ending P0's turn skips forfeited P1 and goes straight to p2.
+    g.apply(P0, Action::EndTurn, &mut r).unwrap();
+    assert_eq!(g.current, p2);
+    g.apply(p2, Action::Roll, &mut r).unwrap();
+    // Ending p2's turn wraps round and returns to P0.
+    let round_before = g.round;
+    g.apply(p2, Action::EndTurn, &mut r).unwrap();
+    assert_eq!(g.current, P0);
+    assert_eq!(g.round, round_before + 1);
+    // Double forfeit rejected.
+    assert_eq!(g.apply(P1, Action::Forfeit, &mut r), Err(RuleError::AlreadyForfeited));
+    // Active player P0 forfeits -> p2 is last standing and wins.
+    g.apply(P0, Action::Forfeit, &mut r).unwrap();
+    assert_eq!(g.winner(), Some(p2));
+}

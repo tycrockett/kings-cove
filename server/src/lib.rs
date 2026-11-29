@@ -3,6 +3,7 @@
 //! token and lets the engine validate the action.
 
 pub mod practice;
+pub mod tournament;
 
 use std::collections::BTreeMap;
 
@@ -10,16 +11,18 @@ use kings_cove_engine::{
     Action, Event, Game, Phase, PlayerId, Rng, balance,
     balance::Settings,
     bot::{self, Style},
+    tournament as tourney,
 };
 use kings_cove_protocol::{
     ConfigureRequest, HANDOFF_SECONDS, Handoff, MatchView, RECENT_REACTIONS, Reaction, SentReaction, Session,
 };
 use serde::{Deserialize, Serialize};
+use tournament::Tournament;
 
 const CODE_LETTERS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
 const HANDOFF_CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const ENDED: &str = "The host ended this match";
-const MOVED: &str = "Moved to another device";
+pub(crate) const ENDED: &str = "The host ended this match";
+pub(crate) const MOVED: &str = "Moved to another device";
 const CODE_LEN: usize = 5;
 const HANDOFF_LEN: usize = 6;
 const MAX_NAME: usize = 16;
@@ -39,7 +42,7 @@ pub struct Seat {
     /// The token this seat held before moving to another device, kept in
     /// memory so the old device sees why it was signed out.
     #[serde(skip)]
-    previous_token: Option<String>,
+    pub(crate) previous_token: Option<String>,
     /// The server plays this seat: a bot the host added, or a practice
     /// match's rival.
     #[serde(default)]
@@ -100,10 +103,10 @@ pub struct Match {
 
 /// What `POST /undo` puts back.
 #[derive(Clone, Debug)]
-struct Undo {
-    seat: PlayerId,
-    game: Game,
-    rng: Rng,
+pub(crate) struct Undo {
+    pub(crate) seat: PlayerId,
+    pub(crate) game: Game,
+    pub(crate) rng: Rng,
 }
 
 impl Match {
@@ -143,6 +146,7 @@ impl Match {
             reactions: self.reactions.clone(),
             bots: self.seats.iter().map(|s| (s.bot && !s.passive).then_some(s.style)).collect(),
             can_undo: self.undo.as_ref().is_some_and(|u| u.seat == seat),
+            tournament: None,
         }
     }
 
@@ -157,6 +161,9 @@ impl Match {
         loop {
             for (i, seat) in seats.iter().enumerate().filter(|(_, s)| s.bot) {
                 let p = PlayerId(i as u8);
+                if game.is_forfeited(p) {
+                    continue;
+                }
                 if seat.passive {
                     let _ = game.apply(p, Action::DeclineTrade, rng);
                 } else {
@@ -168,9 +175,9 @@ impl Match {
                 break;
             };
             // Its own offer, until every person it was made to answers it.
-            let players = seats.len();
             let awaits_person = game.trade.as_ref().is_some_and(|t| {
-                t.from == p && t.recipients(players).any(|r| t.answer(r).is_none() && !seats[r.index()].bot)
+                t.from == p
+                    && game.trade_recipients(t).into_iter().any(|r| t.answer(r).is_none() && !seats[r.index()].bot)
             });
             if game.winner().is_some() || awaits_person {
                 break;
@@ -207,6 +214,8 @@ struct PendingHandoff {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Store {
     pub matches: BTreeMap<String, Match>,
+    #[serde(default)]
+    pub tournaments: BTreeMap<String, Tournament>,
     rng: Rng,
     /// Short-lived device handoff codes: not saved to disk.
     #[serde(skip)]
@@ -215,7 +224,12 @@ pub struct Store {
 
 impl Store {
     pub fn new(seed: u64) -> Self {
-        Store { matches: BTreeMap::new(), rng: Rng::new(seed), handoffs: BTreeMap::new() }
+        Store {
+            matches: BTreeMap::new(),
+            tournaments: BTreeMap::new(),
+            rng: Rng::new(seed),
+            handoffs: BTreeMap::new(),
+        }
     }
 
     fn token(&mut self) -> String {
@@ -226,7 +240,7 @@ impl Store {
         loop {
             let code: String =
                 (0..CODE_LEN).map(|_| CODE_LETTERS[self.rng.below(CODE_LETTERS.len())] as char).collect();
-            if !self.matches.contains_key(&code) {
+            if !self.matches.contains_key(&code) && !self.tournaments.contains_key(&code) {
                 return code;
             }
         }
@@ -243,13 +257,28 @@ impl Store {
     }
 
     fn prune_handoffs(&mut self, now_ms: u64) {
-        self.handoffs.retain(|_, h| h.expires_ms > now_ms && self.matches.get(&h.match_code).is_some_and(|m| !m.ended));
+        self.handoffs.retain(|_, h| {
+            h.expires_ms > now_ms
+                && (self.matches.get(&h.match_code).is_some_and(|m| !m.ended)
+                    || self.tournaments.get(&h.match_code).is_some_and(|t| !t.ended))
+        });
     }
 
     pub fn create(&mut self, name: &str) -> Result<Session, String> {
         let name = clean_name(name)?;
         let token = self.token();
         let code = self.open(vec![Seat::person(name, token.clone())], None);
+        Ok(Session { code, token, seat: PlayerId(0) })
+    }
+
+    /// Creates a new multi-round tournament lobby (4–16 seats).
+    pub fn create_tournament(&mut self, name: &str) -> Result<Session, String> {
+        let name = clean_name(name)?;
+        let token = self.token();
+        let code = self.new_code();
+        let rng = Rng::new(self.rng.next_u64());
+        let host = Seat::person(name, token.clone());
+        self.tournaments.insert(code.clone(), Tournament::new(code.clone(), host, rng));
         Ok(Session { code, token, seat: PlayerId(0) })
     }
 
@@ -306,6 +335,23 @@ impl Store {
         let name = clean_name(name)?;
         let code = code.trim().to_ascii_uppercase();
         let token = self.token();
+        if let Some(t) = self.tournaments.get_mut(&code) {
+            if t.ended {
+                return Err(ENDED.to_owned());
+            }
+            if t.started {
+                return Err("That tournament has already started".to_owned());
+            }
+            if t.seats.len() >= tourney::MAX_PLAYERS {
+                return Err("That tournament is full".to_owned());
+            }
+            if t.seats.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+                return Err("That name is taken in this tournament".to_owned());
+            }
+            t.seats.push(Seat::person(name, token.clone()));
+            t.bump();
+            return Ok(Session { code, token, seat: PlayerId(t.seats.len() as u8 - 1) });
+        }
         let m = self.matches.get_mut(&code).ok_or("No match with that code")?;
         if m.ended {
             return Err(ENDED.to_owned());
@@ -329,6 +375,33 @@ impl Store {
     /// `Friendly Bot 2`, …), by the first free name.
     pub fn add_bot(&mut self, code: &str, token: &str, style: Style) -> Result<MatchView, String> {
         let bot_token = self.token();
+        let kind = match style {
+            Style::Friendly => "Friendly Bot",
+            Style::Balanced => "Bot",
+            Style::Ruthless => "Ruthless Bot",
+        };
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let seat = t.seat_of(token)?;
+            if seat != t.host_seat() {
+                return Err("Only the host can add a bot".to_owned());
+            }
+            if t.ended {
+                return Err(ENDED.to_owned());
+            }
+            if t.started {
+                return Err("The tournament has already started".to_owned());
+            }
+            if t.seats.len() >= tourney::MAX_PLAYERS {
+                return Err("The tournament is full".to_owned());
+            }
+            let name = (1..)
+                .map(|i| format!("{kind} {i}"))
+                .find(|n| !t.seats.iter().any(|s| s.name.eq_ignore_ascii_case(n)))
+                .expect("a free name among more names than seats");
+            t.seats.push(Seat { name, token: bot_token, previous_token: None, bot: true, passive: false, style });
+            t.bump();
+            return Ok(t.view(seat, None));
+        }
         let m = self.matches.get_mut(code).ok_or("No match with that code")?;
         let seat = m.seat_of(token)?;
         if seat != PlayerId(0) {
@@ -343,11 +416,6 @@ impl Store {
         if m.seats.len() >= balance::MAX_PLAYERS {
             return Err("The match is full".to_owned());
         }
-        let kind = match style {
-            Style::Friendly => "Friendly Bot",
-            Style::Balanced => "Bot",
-            Style::Ruthless => "Ruthless Bot",
-        };
         let name = (1..)
             .map(|i| format!("{kind} {i}"))
             .find(|n| !m.seats.iter().any(|s| s.name.eq_ignore_ascii_case(n)))
@@ -358,6 +426,14 @@ impl Store {
     }
 
     pub fn start(&mut self, code: &str, token: &str) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let seat = t.seat_of(token)?;
+            if seat != t.host_seat() {
+                return Err("Only the host can start the tournament".to_owned());
+            }
+            t.start()?;
+            return Ok(t.view(seat, None));
+        }
         let m = self.matches.get_mut(code).ok_or("No match with that code")?;
         let seat = m.seat_of(token)?;
         if seat != PlayerId(0) {
@@ -382,7 +458,38 @@ impl Store {
         Ok(m.view(seat))
     }
 
+    /// The tournament host advances everyone to the next round once every map
+    /// in the current round has finished.
+    pub fn next_round(&mut self, code: &str, token: &str) -> Result<MatchView, String> {
+        let t = self.tournaments.get_mut(code).ok_or("No tournament with that code")?;
+        let seat = t.seat_of(token)?;
+        if seat != t.host_seat() {
+            return Err("Only the host can start the next round".to_owned());
+        }
+        t.start_next_round()?;
+        Ok(t.view(seat, None))
+    }
+
+    /// A seat leaves a room. In a started tournament, a Balanced bot takes
+    /// over so the map and bracket keep moving.
+    pub fn leave(&mut self, code: &str, token: &str) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let seat = t.seat_of(token)?;
+            t.leave(seat)?;
+            let view_seat = if seat.index() < t.seats.len() { seat } else { PlayerId(0) };
+            return Ok(t.view(view_seat, Some(0)));
+        }
+        let m = self.matches.get(code).ok_or("No match with that code")?;
+        let seat = m.seat_of(token)?;
+        Ok(m.view(seat))
+    }
+
     pub fn act(&mut self, code: &str, token: &str, action: Action) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let seat = t.seat_of(token)?;
+            t.act(seat, action)?;
+            return Ok(t.view(seat, None));
+        }
         let m = self.matches.get_mut(code).ok_or("No match with that code")?;
         let seat = m.seat_of(token)?;
         if m.ended {
@@ -411,6 +518,11 @@ impl Store {
     /// A seat takes back its own last action, while nothing else has happened.
     /// The event counter keeps climbing so clients animate what follows.
     pub fn undo(&mut self, code: &str, token: &str) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let seat = t.seat_of(token)?;
+            t.undo(seat)?;
+            return Ok(t.view(seat, None));
+        }
         let m = self.matches.get_mut(code).ok_or("No match with that code")?;
         let seat = m.seat_of(token)?;
         if m.ended {
@@ -433,6 +545,47 @@ impl Store {
 
     /// The host changes the settings before the game starts; absent fields stay.
     pub fn configure(&mut self, change: &ConfigureRequest) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get_mut(&change.code) {
+            let seat = t.seat_of(&change.token)?;
+            if seat != t.host_seat() {
+                return Err("Only the host can change the settings".to_owned());
+            }
+            if t.ended {
+                return Err(ENDED.to_owned());
+            }
+            if t.started {
+                return Err("The tournament has already started".to_owned());
+            }
+            if let Some(goal) = change.qualifier_victory_points {
+                if !balance::VICTORY_POINT_GOALS.contains(&goal) {
+                    return Err(format!("Play to one of {:?} victory points", balance::VICTORY_POINT_GOALS));
+                }
+                t.config.qualifier_victory_points = goal;
+            }
+            if let Some(goal) = change.final_victory_points {
+                if !balance::VICTORY_POINT_GOALS.contains(&goal) {
+                    return Err(format!("Play to one of {:?} victory points", balance::VICTORY_POINT_GOALS));
+                }
+                t.config.final_victory_points = goal;
+            }
+            if let Some(shape) = change.map_shape {
+                t.config.map_shape = shape;
+            }
+            if let Some(shrines) = change.shrines {
+                t.config.shrines = shrines;
+            }
+            if let Some(mines) = change.mines {
+                t.config.mines = mines;
+            }
+            if let Some(mills) = change.mills {
+                t.config.mills = mills;
+            }
+            if let Some(random) = change.random {
+                t.config.random = random;
+            }
+            t.bump();
+            return Ok(t.view(seat, None));
+        }
         let m = self.matches.get_mut(&change.code).ok_or("No match with that code")?;
         let seat = m.seat_of(&change.token)?;
         if seat != PlayerId(0) {
@@ -475,6 +628,11 @@ impl Store {
 
     /// A seat sends a quick reaction, lobby or game.
     pub fn react(&mut self, code: &str, token: &str, reaction: Reaction) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let seat = t.seat_of(token)?;
+            t.react(seat, reaction)?;
+            return Ok(t.view(seat, None));
+        }
         let m = self.matches.get_mut(code).ok_or("No match with that code")?;
         let seat = m.seat_of(token)?;
         if m.ended {
@@ -493,7 +651,13 @@ impl Store {
     /// device. Generating a fresh code replaces any pending code for that seat.
     pub fn handoff(&mut self, code: &str, token: &str, now_ms: u64) -> Result<Handoff, String> {
         self.prune_handoffs(now_ms);
-        let (match_code, seat) = {
+        let (match_code, seat) = if let Some(t) = self.tournaments.get(code) {
+            let seat = t.seat_of(token)?;
+            if t.ended {
+                return Err(ENDED.to_owned());
+            }
+            (t.code.clone(), seat)
+        } else {
             let m = self.matches.get(code).ok_or("No match with that code")?;
             let seat = m.seat_of(token)?;
             if m.ended {
@@ -517,6 +681,17 @@ impl Store {
         let key: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
         let pending = self.handoffs.remove(&key).ok_or("That switch code is invalid or expired")?;
         let new_token = self.token();
+        if let Some(t) = self.tournaments.get_mut(&pending.match_code) {
+            if t.ended {
+                return Err(ENDED.to_owned());
+            }
+            let seat_entry =
+                t.seats.get_mut(pending.seat.index()).filter(|s| !s.bot).ok_or("That seat is no longer available")?;
+            let old = std::mem::replace(&mut seat_entry.token, new_token.clone());
+            seat_entry.previous_token = Some(old);
+            t.bump();
+            return Ok(Session { code: t.code.clone(), token: new_token, seat: pending.seat });
+        }
         let m = self.matches.get_mut(&pending.match_code).ok_or("No match with that code")?;
         if m.ended {
             return Err(ENDED.to_owned());
@@ -531,6 +706,19 @@ impl Store {
 
     /// The host ends the match for everyone, in the lobby or mid-game.
     pub fn end(&mut self, code: &str, token: &str) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let seat = t.seat_of(token)?;
+            if seat != t.host_seat() {
+                return Err("Only the host can end the tournament".to_owned());
+            }
+            if !t.ended {
+                t.ended = true;
+                t.bump();
+            }
+            let view = t.view(seat, None);
+            self.handoffs.retain(|_, h| h.match_code != code);
+            return Ok(view);
+        }
         let m = self.matches.get_mut(code).ok_or("No match with that code")?;
         let seat = m.seat_of(token)?;
         if seat != PlayerId(0) {
@@ -576,6 +764,11 @@ impl Store {
                 _ => m.bot_offer = Some((seq, now_ms)),
             }
         }
+        for (code, t) in self.tournaments.iter_mut() {
+            if t.expire_bot_offers(now_ms) {
+                changed.push((code.clone(), t.version));
+            }
+        }
         changed
     }
 
@@ -593,6 +786,18 @@ impl Store {
         for code in &stale {
             self.matches.remove(code);
         }
+        let mut stale_t = Vec::new();
+        for (code, t) in self.tournaments.iter_mut() {
+            if t.last_active_ms == 0 {
+                t.last_active_ms = now_ms;
+            } else if t.is_over() && now_ms.saturating_sub(t.last_active_ms) >= MATCH_RETENTION_MS {
+                stale_t.push(code.clone());
+            }
+        }
+        for code in &stale_t {
+            self.tournaments.remove(code);
+        }
+        stale.extend(stale_t);
         self.prune_handoffs(now_ms);
         stale
     }
@@ -600,18 +805,29 @@ impl Store {
     /// Checks that `token` is seated in `code` and returns the match's
     /// current version without cloning [`Game`].
     pub fn poll_check(&self, code: &str, token: &str) -> Result<u64, String> {
+        if let Some(t) = self.tournaments.get(code) {
+            t.seat_of(token)?;
+            return Ok(t.version);
+        }
         let m = self.matches.get(code).ok_or("No match with that code")?;
         m.seat_of(token)?;
         Ok(m.version)
     }
 
     pub fn view(&self, code: &str, token: &str) -> Result<MatchView, String> {
+        self.view_with_watch(code, token, None)
+    }
+
+    pub fn view_with_watch(&self, code: &str, token: &str, watch: Option<u32>) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get(code) {
+            return Ok(t.view(t.seat_of(token)?, watch));
+        }
         let m = self.matches.get(code).ok_or("No match with that code")?;
         Ok(m.view(m.seat_of(token)?))
     }
 
     pub fn version(&self, code: &str) -> Option<u64> {
-        self.matches.get(code).map(|m| m.version)
+        self.matches.get(code).map(|m| m.version).or_else(|| self.tournaments.get(code).map(|t| t.version))
     }
 }
 
@@ -1052,5 +1268,113 @@ mod tests {
         store.end(&host.code, &host.token).unwrap();
         assert!(store.claim(&third.code, 500_500).is_err(), "match ended");
         assert!(store.handoff(&host.code, &host.token, 500_500).is_err(), "no handoff once ended");
+    }
+
+    #[test]
+    fn six_player_tournament_runs_three_qualifiers_into_three_player_final() {
+        let mut store = Store::new(41);
+        let host = store.create_tournament("Ada").unwrap();
+        let mut sessions = vec![host.clone()];
+        for name in ["Bo", "Cy", "Di", "Ed", "Fi"] {
+            sessions.push(store.join(&host.code, name).unwrap());
+        }
+        // Host configures qualifier vs final VP goals.
+        let mut cfg = ConfigureRequest::new(host.code.clone(), host.token.clone());
+        cfg.qualifier_victory_points = Some(10);
+        cfg.final_victory_points = Some(20);
+        cfg.map_shape = Some(MapShape::Wild);
+        let lobby = store.configure(&cfg).unwrap();
+        let tv = lobby.tournament.as_ref().unwrap();
+        assert_eq!(tv.config.qualifier_victory_points, 10);
+        assert_eq!(tv.config.final_victory_points, 20);
+        assert_eq!(tv.config.map_shape, MapShape::Wild);
+
+        let started = store.start(&host.code, &host.token).unwrap();
+        let tv = started.tournament.as_ref().unwrap();
+        assert!(tv.started);
+        assert_eq!(tv.rounds.len(), 2);
+        assert_eq!(tv.rounds[0].pods.len(), 3);
+        assert_eq!(tv.rounds[1].pods.len(), 1);
+        assert!(!tv.can_start_next_round);
+        // Each Round 1 pod is 2 players on ExtraSmall (10 VP qualifier).
+        for pod in &tv.rounds[0].pods {
+            assert_eq!(pod.players.len(), 2);
+            let s = pod.settings.unwrap();
+            assert_eq!(s.victory_points, 10);
+            assert_eq!(s.map_size, MapSize::ExtraSmall);
+        }
+
+        // Cannot start next round before all 3 maps finish.
+        assert!(store.next_round(&host.code, &host.token).is_err());
+
+        // Spectate another pod.
+        let other_pod_id = tv.rounds[0].pods.iter().find(|p| Some(p.id) != tv.my_pod).unwrap().id;
+        let spec = store.view_with_watch(&host.code, &host.token, Some(other_pod_id)).unwrap();
+        assert!(spec.tournament.as_ref().unwrap().spectating);
+        assert_eq!(spec.tournament.as_ref().unwrap().watching_pod, Some(other_pod_id));
+        assert!(spec.game.is_some());
+
+        // Forfeit one player in each Round 1 pod so all 3 pods finish.
+        let round1_pods = tv.rounds[0].pods.clone();
+        let mut expected_finalists = Vec::new();
+        for pod in &round1_pods {
+            let loser = pod.players[0].seat;
+            let winner = pod.players[1].seat;
+            expected_finalists.push(winner);
+            let s = &sessions[loser.index()];
+            store.act(&host.code, &s.token, Action::Forfeit).unwrap();
+        }
+
+        // All Round 1 pods finished: host can now start the Final.
+        let ready = store.view(&host.code, &host.token).unwrap();
+        assert!(ready.tournament.as_ref().unwrap().can_start_next_round);
+        // Non-host cannot advance.
+        assert!(store.next_round(&host.code, &sessions[1].token).is_err());
+
+        let final_view = store.next_round(&host.code, &host.token).unwrap();
+        let ftv = final_view.tournament.as_ref().unwrap();
+        assert_eq!(ftv.current_round, 1);
+        let final_pod = &ftv.rounds[1].pods[0];
+        assert_eq!(final_pod.players.len(), 3);
+        let fs = final_pod.settings.unwrap();
+        assert_eq!(fs.victory_points, 20);
+        assert_eq!(fs.map_size, MapSize::Medium);
+        let actual_finalists: Vec<PlayerId> = final_pod.players.iter().map(|p| p.seat).collect();
+        assert_eq!(actual_finalists, expected_finalists);
+
+        // First finalist forfeits in 3p final -> game continues with 2 remaining!
+        store.act(&host.code, &sessions[expected_finalists[0].index()].token, Action::Forfeit).unwrap();
+        let mid_final = store.view(&host.code, &host.token).unwrap();
+        assert_eq!(mid_final.tournament.as_ref().unwrap().champion, None);
+
+        // Second finalist forfeits -> third finalist is champion!
+        store.act(&host.code, &sessions[expected_finalists[1].index()].token, Action::Forfeit).unwrap();
+        let done = store.view(&host.code, &host.token).unwrap();
+        assert_eq!(done.tournament.as_ref().unwrap().champion, Some(expected_finalists[2]));
+    }
+
+    #[test]
+    fn tournament_leave_hands_seat_to_bot_and_odd_counts_use_three_player_pod() {
+        let mut store = Store::new(53);
+        let host = store.create_tournament("Ada").unwrap();
+        let p1 = store.join(&host.code, "Bo").unwrap();
+        for _ in 0..3 {
+            store.add_bot(&host.code, &host.token, Style::Balanced).unwrap();
+        }
+        // 5 players -> Round 1: [3, 2], Final: [2].
+        let started = store.start(&host.code, &host.token).unwrap();
+        let tv = started.tournament.as_ref().unwrap();
+        assert_eq!(tv.rounds[0].pods.len(), 2);
+        assert_eq!(tv.rounds[0].pods[0].players.len(), 3);
+        assert_eq!(tv.rounds[0].pods[1].players.len(), 2);
+
+        // Both humans leave: bots take over their seats and finish Round 1 on their own!
+        store.leave(&host.code, &p1.token).unwrap();
+        store.leave(&host.code, &host.token).unwrap();
+        let after = store.view(&host.code, &host.token).unwrap();
+        let tv = after.tournament.as_ref().unwrap();
+        assert!(tv.entrant_bots[0].is_some());
+        assert!(tv.entrant_bots[1].is_some());
+        assert!(tv.can_start_next_round, "all-bot pods finished automatically");
     }
 }

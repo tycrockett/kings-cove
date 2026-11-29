@@ -322,6 +322,9 @@ pub struct Player {
     /// Free casts from found scrolls, one per entry.
     #[serde(default)]
     pub scrolls: Vec<Spell>,
+    /// The player forfeited this map: their turns are skipped and they cannot win.
+    #[serde(default)]
+    pub forfeited: bool,
 }
 
 /// How a player answered an open offer.
@@ -495,6 +498,8 @@ pub enum Action {
         unit: UnitId,
     },
     EndTurn,
+    /// Withdraw from this map: turns are skipped; last non-forfeited player wins.
+    Forfeit,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,6 +539,7 @@ pub enum RuleError {
     SettlementTooClose,
     Blockading,
     NotBlockading,
+    AlreadyForfeited,
 }
 
 impl fmt::Display for RuleError {
@@ -574,6 +580,7 @@ impl fmt::Display for RuleError {
             RuleError::SettlementTooClose => "Towns and castles can't stand next to another town or castle",
             RuleError::Blockading => "That knight is holding a blockade",
             RuleError::NotBlockading => "That knight has no blockade to lift",
+            RuleError::AlreadyForfeited => "You already forfeited this map",
         })
     }
 }
@@ -814,6 +821,9 @@ pub enum Event {
     RoundEnded {
         round: u32,
     },
+    PlayerForfeited {
+        player: PlayerId,
+    },
     Won {
         player: PlayerId,
         points: u32,
@@ -972,6 +982,7 @@ impl Game {
                 mana_ready_round: 0,
                 windfall: false,
                 scrolls: Vec::new(),
+                forfeited: false,
             })
             .collect();
         Game {
@@ -1016,6 +1027,20 @@ impl Game {
 
     pub fn player(&self, id: PlayerId) -> Option<&Player> {
         self.players.get(id.index())
+    }
+
+    pub fn is_forfeited(&self, player: PlayerId) -> bool {
+        self.players.get(player.index()).is_some_and(|p| p.forfeited)
+    }
+
+    /// Players who have not forfeited this map.
+    pub fn active_players(&self) -> Vec<PlayerId> {
+        self.players.iter().filter(|p| !p.forfeited).map(|p| p.id).collect()
+    }
+
+    /// Non-forfeited players who may answer `offer`.
+    pub fn trade_recipients(&self, offer: &TradeOffer) -> Vec<PlayerId> {
+        offer.recipients(self.players.len()).filter(|&p| !self.is_forfeited(p)).collect()
     }
 
     pub fn building(&self, v: VertexId) -> Option<Building> {
@@ -1747,8 +1772,15 @@ impl Game {
                 if to.is_some_and(|p| p.index() >= self.players.len()) {
                     return Err(RuleError::NoSuchPlayer);
                 }
+                if to.is_some_and(|p| self.is_forfeited(p)) {
+                    return Err(RuleError::InvalidTrade);
+                }
+                let draft = TradeOffer { from: player, to, give, want, answers: Vec::new() };
+                if self.trade_recipients(&draft).is_empty() {
+                    return Err(RuleError::InvalidTrade);
+                }
                 self.require_funds(player, &give)?;
-                self.trade = Some(TradeOffer { from: player, to, give, want, answers: Vec::new() });
+                self.trade = Some(draft);
                 self.log(Event::TradeProposed { from: player, to, give, want });
                 Ok(())
             }
@@ -1772,7 +1804,7 @@ impl Game {
             Action::AcceptTrade => {
                 let offer = self.trade_for(player)?;
                 let (from, give, want) = (offer.from, offer.give, offer.want);
-                let single = offer.single_recipient(self.players.len());
+                let single = self.trade_recipients(offer).len() == 1;
                 if !self.players[from.index()].resources.covers(&give) {
                     return Err(RuleError::TraderCannotPay);
                 }
@@ -1815,11 +1847,13 @@ impl Game {
             }
             Action::DeclineTrade => {
                 self.trade_for(player)?;
-                let players = self.players.len();
                 let offer = self.trade.as_mut().expect("checked");
                 offer.set_answer(player, Answer::Decline);
-                let offer = &*offer;
-                if offer.recipients(players).all(|p| offer.answer(p) == Some(Answer::Decline)) {
+                let all_declined = {
+                    let offer = self.trade.as_ref().expect("checked");
+                    self.trade_recipients(offer).iter().all(|&p| offer.answer(p) == Some(Answer::Decline))
+                };
+                if all_declined {
                     self.trade = None;
                 }
                 self.log(Event::TradeDeclined { player });
@@ -1849,6 +1883,7 @@ impl Game {
                 self.end_turn(rng);
                 Ok(())
             }
+            Action::Forfeit => self.forfeit(player, rng),
         }
     }
 
@@ -1856,6 +1891,9 @@ impl Game {
     pub(crate) fn trade_for(&self, player: PlayerId) -> Result<&TradeOffer, RuleError> {
         if matches!(self.phase, Phase::Finished { .. }) {
             return Err(RuleError::GameOver);
+        }
+        if self.is_forfeited(player) {
+            return Err(RuleError::NotTradeRecipient);
         }
         let offer = self.trade.as_ref().ok_or(RuleError::NoTrade)?;
         if offer.from == player
@@ -1865,6 +1903,52 @@ impl Game {
             return Err(RuleError::NotTradeRecipient);
         }
         Ok(offer)
+    }
+
+    /// Withdraws `player` from this map: their turns are skipped and if only
+    /// one non-forfeited player remains, that player wins immediately.
+    fn forfeit(&mut self, player: PlayerId, rng: &mut Rng) -> Result<(), RuleError> {
+        if matches!(self.phase, Phase::Finished { .. }) {
+            return Err(RuleError::GameOver);
+        }
+        if self.is_forfeited(player) {
+            return Err(RuleError::AlreadyForfeited);
+        }
+        self.players[player.index()].forfeited = true;
+        self.log(Event::PlayerForfeited { player });
+        if let Some(offer) = self.trade.as_ref() {
+            if offer.from == player {
+                self.trade = None;
+            } else if offer.to.is_none_or(|to| to == player) {
+                if let Some(offer) = self.trade.as_mut() {
+                    offer.set_answer(player, Answer::Decline);
+                }
+                let done = self.trade.as_ref().is_some_and(|offer| {
+                    let recips = self.trade_recipients(offer);
+                    recips.is_empty() || recips.iter().all(|&p| offer.answer(p) == Some(Answer::Decline))
+                });
+                if done {
+                    self.trade = None;
+                }
+            }
+        }
+        let survivors = self.active_players();
+        if survivors.len() == 1 {
+            let winner = survivors[0];
+            let points = self.points(winner);
+            self.phase = Phase::Finished { winner };
+            self.trade = None;
+            self.log(Event::Won { player: winner, points });
+            return Ok(());
+        }
+        if self.current == player {
+            match self.phase {
+                Phase::Setup { step, .. } => self.advance_setup(step + 1, rng),
+                Phase::Playing => self.end_turn(rng),
+                Phase::Finished { .. } => {}
+            }
+        }
+        Ok(())
     }
 
     /// `from` gives `give` to `to` for `want`, and the offer closes.
@@ -1924,8 +2008,18 @@ impl Game {
         }
         self.roads[e.index()] = Some(player);
         self.log(Event::BuiltRoad { player, edge: e });
+        self.advance_setup(step + 1, rng);
+        Ok(())
+    }
+
+    /// Advances setup to the next step owned by a non-forfeited player, or
+    /// starts round 1 if setup is complete.
+    fn advance_setup(&mut self, from_step: usize, rng: &mut Rng) {
         let order = self.setup_order();
-        let next = step + 1;
+        let mut next = from_step;
+        while next < order.len() && self.is_forfeited(order[next]) {
+            next += 1;
+        }
         if next < order.len() {
             self.phase = Phase::Setup { step: next, placing: SetupPlacing::Building };
             self.current = order[next];
@@ -1936,9 +2030,9 @@ impl Game {
             self.phase = Phase::Playing;
             self.round = 1;
             self.open_market(rng);
-            self.begin_turn(PlayerId(0), rng);
+            let first = self.active_players().into_iter().next().unwrap_or(PlayerId(0));
+            self.begin_turn(first, rng);
         }
-        Ok(())
     }
 
     fn roll(&mut self, player: PlayerId, rng: &mut Rng) -> Result<(), RuleError> {
@@ -2224,13 +2318,24 @@ impl Game {
     }
 
     fn end_turn(&mut self, rng: &mut Rng) {
-        let next = (self.current.index() + 1) % self.players.len();
-        if next == 0 {
+        let n = self.players.len();
+        let mut idx = self.current.index();
+        let mut wrapped = false;
+        for _ in 0..n {
+            idx = (idx + 1) % n;
+            if idx == 0 {
+                wrapped = true;
+            }
+            if !self.players[idx].forfeited {
+                break;
+            }
+        }
+        if wrapped {
             self.end_round(rng);
             self.round += 1;
             self.open_market(rng);
         }
-        self.begin_turn(PlayerId(next as u8), rng);
+        self.begin_turn(PlayerId(idx as u8), rng);
     }
 
     /// The bank's rates for the round starting: one resource drawn to sell
@@ -2521,7 +2626,7 @@ impl Game {
     }
 
     fn check_victory(&mut self, player: PlayerId) {
-        if matches!(self.phase, Phase::Finished { .. }) {
+        if matches!(self.phase, Phase::Finished { .. }) || self.is_forfeited(player) {
             return;
         }
         let points = self.points(player);

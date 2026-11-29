@@ -197,6 +197,9 @@ fn handle(shared: &Shared, mut request: Request) {
         (Method::Post, "/create") => with_body(&body, |r: CreateRequest| {
             mutate(shared, |s| s.create(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
         }),
+        (Method::Post, "/create-tournament") => with_body(&body, |r: CreateRequest| {
+            mutate(shared, |s| s.create_tournament(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
+        }),
         // Practice matches are for development: debug builds only.
         (Method::Post, "/practice") if cfg!(debug_assertions) => with_body(&body, |r: CreateRequest| {
             mutate(shared, |s| s.practice(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
@@ -216,6 +219,12 @@ fn handle(shared: &Shared, mut request: Request) {
         }),
         (Method::Post, "/start") => with_body(&body, |r: SessionRequest| {
             mutate(shared, |s| s.start(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/next-round") => with_body(&body, |r: SessionRequest| {
+            mutate(shared, |s| s.next_round(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/leave") => with_body(&body, |r: SessionRequest| {
+            mutate(shared, |s| s.leave(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
         }),
         (Method::Post, "/add-bot") => with_body(&body, |r: AddBotRequest| {
             mutate(shared, |s| s.add_bot(&r.code, &r.token, r.style).map(|v| (v.code.clone(), v.version, v)))
@@ -294,6 +303,7 @@ fn poll(shared: &Shared, query: &str) -> Answer {
     let code = param("code").unwrap_or_default().to_ascii_uppercase();
     let token = param("token").unwrap_or_default();
     let since: u64 = param("since").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let watch: Option<u32> = param("watch").and_then(|s| s.parse().ok());
     let deadline = Instant::now() + Duration::from_secs(POLL_SECONDS);
 
     // Register the room channel before checking the store so a concurrent
@@ -303,7 +313,7 @@ fn poll(shared: &Shared, query: &str) -> Answer {
         let store = shared.store.lock().expect("store lock");
         let version = store.poll_check(&code, &token).map_err(|e| (404, e))?;
         if version > since {
-            let view = store.view(&code, &token).map_err(|e| (404, e))?;
+            let view = store.view_with_watch(&code, &token, watch).map_err(|e| (404, e))?;
             drop(store);
             return Ok(serde_json::to_string(&view).expect("json"));
         }
@@ -327,7 +337,7 @@ fn poll(shared: &Shared, query: &str) -> Answer {
 
     let view = {
         let store = shared.store.lock().expect("store lock");
-        store.view(&code, &token).map_err(|e| (404, e))?
+        store.view_with_watch(&code, &token, watch).map_err(|e| (404, e))?
     };
     Ok(serde_json::to_string(&view).expect("json"))
 }

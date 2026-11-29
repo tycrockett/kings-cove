@@ -79,6 +79,7 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
         reactions: vec![],
         bots: vec![None, None],
         can_undo: false,
+        tournament: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
@@ -172,6 +173,7 @@ fn side_dock_anchors_to_right_and_left_on_landscape() {
         reactions: vec![],
         bots: vec![None, None],
         can_undo: false,
+        tournament: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
@@ -275,6 +277,7 @@ fn turn_queue_sits_in_a_row_to_the_right_of_active_player_and_undo_sits_right_of
         reactions: vec![],
         bots: vec![None, None, None, None],
         can_undo: true,
+        tournament: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
@@ -374,6 +377,7 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
         reactions: vec![],
         bots: vec![None, None],
         can_undo: false,
+        tournament: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());

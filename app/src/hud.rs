@@ -284,6 +284,7 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
             format!("{} traded {rate} {} to the bank for 1 {}", n(*player), give.name(), get.name())
         }
         Event::RoundEnded { .. } => return None,
+        Event::PlayerForfeited { player } => format!("{} forfeited", n(*player)),
         Event::Won { player, points } => format!("{} wins with {points} points!", n(*player)),
     })
 }
@@ -467,9 +468,18 @@ fn player_chip(g: &Game, p: &kings_cove_engine::Player, me: bool, active: bool) 
             view()
                 .gap(px(1.0))
                 .child(
-                    bold(if me { format!("{} (you)", p.name) } else { p.name.clone() }, 11.5, palette::INK)
-                        .number_of_lines(1)
-                        .max_w(px(78.0)),
+                    bold(
+                        format!(
+                            "{}{}{}",
+                            p.name,
+                            if me { " (you)" } else { "" },
+                            if p.forfeited { " · out" } else { "" }
+                        ),
+                        11.5,
+                        if p.forfeited { palette::MUTED } else { palette::INK },
+                    )
+                    .number_of_lines(1)
+                    .max_w(px(88.0)),
                 )
                 .child(stats),
         );
@@ -482,9 +492,13 @@ fn players_bar(app: AppState) -> impl IntoElement {
         app.view.with(|v| {
             let mv = v.as_ref()?;
             let g = mv.game.as_ref()?;
+            let spec = mv.tournament.as_ref().is_some_and(|t| t.spectating);
             let finished = matches!(g.phase, Phase::Finished { .. });
-            let chips: Vec<View> =
-                g.players.iter().map(|p| player_chip(g, p, p.id == mv.seat, p.id == g.current && !finished)).collect();
+            let chips: Vec<View> = g
+                .players
+                .iter()
+                .map(|p| player_chip(g, p, !spec && p.id == mv.seat, p.id == g.current && !finished))
+                .collect();
             Some(view().gap(px(5.0)).items_start().child(chips))
         })
     };
@@ -509,9 +523,10 @@ fn players_bar(app: AppState) -> impl IntoElement {
                                 let mv = v.as_ref()?;
                                 let g = mv.game.as_ref()?;
                                 let finished = matches!(g.phase, Phase::Finished { .. });
+                                let spec = mv.tournament.as_ref().is_some_and(|t| t.spectating);
                                 let current = &g.players[g.current.index()];
                                 Some(
-                                    player_chip(g, current, current.id == mv.seat, !finished)
+                                    player_chip(g, current, !spec && current.id == mv.seat, !finished)
                                         .active(|s| s.opacity(0.8))
                                         .on_press(move || app.players_open.update(|o| *o = !*o)),
                                 )
@@ -671,22 +686,41 @@ fn top(app: AppState) -> impl IntoElement {
         .pointer_events(PointerEvents::BoxNone)
         .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.top = f.size.height.0))
         .child(view().flex_row().items_start().gap(px(6.0)).child(players_bar(app)).child(
-            view().items_end().gap(px(4.0)).child(dice(app)).child(dynamic(move || {
-                let (round, goal) =
-                    app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| (g.round, g.victory_points))))?;
-                let online = app.connected.get();
-                Some(bold(
-                    if !online {
-                        "reconnecting…".to_owned()
-                    } else if round == 0 {
-                        format!("SETUP · TO {goal}")
-                    } else {
-                        format!("ROUND {round} · TO {goal}")
-                    },
-                    10.0,
-                    if online { 0xe7dfcb } else { palette::GOLD },
-                ))
-            })),
+            view()
+                .items_end()
+                .gap(px(4.0))
+                .child(dice(app))
+                .child(dynamic(move || {
+                    let (round, goal) =
+                        app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| (g.round, g.victory_points))))?;
+                    let online = app.connected.get();
+                    Some(bold(
+                        if !online {
+                            "reconnecting…".to_owned()
+                        } else if round == 0 {
+                            format!("SETUP · TO {goal}")
+                        } else {
+                            format!("ROUND {round} · TO {goal}")
+                        },
+                        10.0,
+                        if online { 0xe7dfcb } else { palette::GOLD },
+                    ))
+                }))
+                .child(dynamic(move || {
+                    app.is_tournament().then(|| {
+                        view()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(12.0))
+                            .bg(hexa(palette::PAPER, 0.94))
+                            .border_1()
+                            .border_color(hex(palette::GOLD))
+                            .shadow_md()
+                            .active(|s| s.opacity(0.75))
+                            .on_press(move || app.open_bracket())
+                            .child(bold("Bracket", 11.5, palette::INK))
+                    })
+                })),
         ))
 }
 
@@ -1501,9 +1535,90 @@ fn side_action_bar(app: AppState, side: DockSide) -> impl IntoElement {
 
 fn bottom(app: AppState) -> impl IntoElement {
     let active = computed(move || {
-        app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| g.is_active(v.seat)))).unwrap_or(false)
+        !app.is_spectating()
+            && app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| g.is_active(v.seat)))).unwrap_or(false)
     });
     let dock = dynamic(move || {
+        if app.is_spectating() {
+            let (title, can_next, is_host) = app.view.with(|v| {
+                let Some(mv) = v.as_ref() else {
+                    return ("Spectating".to_owned(), false, false);
+                };
+                let forfeited = mv.game.as_ref().is_some_and(|g| g.is_forfeited(mv.seat));
+                let Some(tv) = mv.tournament.as_ref() else {
+                    return (
+                        if forfeited { "Forfeited · Spectating".to_owned() } else { "Spectating".to_owned() },
+                        false,
+                        false,
+                    );
+                };
+                let pod_label = tv
+                    .watching_pod
+                    .and_then(|id| tv.rounds.iter().flat_map(|r| &r.pods).find(|p| p.id == id))
+                    .map(|p| p.label.clone())
+                    .unwrap_or_else(|| "Map".to_owned());
+                let title = if forfeited && !tv.spectating {
+                    format!("Forfeited · {pod_label}")
+                } else {
+                    format!("Spectating · {pod_label}")
+                };
+                (title, tv.can_start_next_round, tv.my_seat == tv.host)
+            });
+            let side_border = move || px(if window().width.0 > MENU_WIDTH { 2.0 } else { 0.0 });
+            let busy = app.busy.get();
+            return Some(
+                view()
+                    .absolute()
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .items_center()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(
+                        view()
+                            .w_full()
+                            .max_w(px(MENU_WIDTH))
+                            .pointer_events(PointerEvents::BoxNone)
+                            .child(toast_banner(app))
+                            .child(action_bar(app, DockSide::Bottom))
+                            .child(
+                                view()
+                                    .bg_linear(deg(180.0))
+                                    .gradient_from(hex(0xfbf6ea))
+                                    .gradient_to(hex(0xe9dfc6))
+                                    .border_t(px(2.0))
+                                    .border_l(side_border)
+                                    .border_r(side_border)
+                                    .border_color(hex(palette::GOLD))
+                                    .shadow_lg()
+                                    .px(px(12.0))
+                                    .pt(px(10.0))
+                                    .pb_safe_area_plus(px(10.0))
+                                    .gap(px(8.0))
+                                    .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.dock = f.size.height.0))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
+                                            .child(bold(title, 14.0, palette::INK).flex_1())
+                                            .child(app.is_tournament().then(|| {
+                                                pill("Bracket", palette::GO, 0xffffff, true, move || {
+                                                    app.open_bracket()
+                                                })
+                                            }))
+                                            .child(menu_button(app, false)),
+                                    )
+                                    .child((can_next && is_host).then(|| {
+                                        pill("Start next round", palette::GO, 0xffffff, !busy, move || {
+                                            app.next_round()
+                                        })
+                                    })),
+                            ),
+                    ),
+            );
+        }
         let side = app.dock_side.get();
         let border_col = move || hex(if active.get() { palette::GOLD } else { 0xcbbf9f });
         match side {
@@ -1908,7 +2023,8 @@ fn reaction_bubbles(app: AppState, seat: impl Fn() -> Option<PlayerId> + 'static
 /// A gold frame that glows around the screen while it is the player's turn.
 fn turn_glow(app: AppState) -> impl IntoElement {
     let mine = computed(move || {
-        app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| g.is_active(v.seat)))).unwrap_or(false)
+        !app.is_spectating()
+            && app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| g.is_active(v.seat)))).unwrap_or(false)
     });
     dynamic(move || {
         mine.get().then(|| {

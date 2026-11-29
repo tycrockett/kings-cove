@@ -234,7 +234,7 @@ enum Queued {
 /// and does not reveal a hidden item) so it can be applied optimistically.
 fn can_predict(g: &Game, action: &Action) -> bool {
     match action {
-        Action::Roll | Action::EndTurn => false,
+        Action::Roll | Action::EndTurn | Action::Forfeit => false,
         Action::MoveUnit { to, .. } => g.item_at(*to).is_none(),
         Action::SetupRoad(_) => match g.phase {
             Phase::Setup { step, .. } => step + 1 < g.players.len() * 2,
@@ -250,6 +250,7 @@ pub enum Menu {
     Closed,
     Open,
     SwitchDevice,
+    ConfirmForfeit,
     ConfirmLeave,
     ConfirmEnd,
 }
@@ -380,6 +381,11 @@ pub struct AppState {
     pending_actions: Stored<Vec<Queued>>,
     /// Whether an action/undo HTTP request from `pending_actions` is in flight.
     action_in_flight: Stored<bool>,
+    /// Tournament view selection: `None` follows our active pod, `Some(0)`
+    /// shows the bracket screen, `Some(id)` spectates pod `id`.
+    pub watch_pod: Signal<Option<u32>>,
+    last_watching_pod: Stored<Option<u32>>,
+    last_tournament_round: Stored<Option<usize>>,
     last_seq: Stored<Option<u64>>,
     poll_generation: Stored<u64>,
     /// The interval ticking `clock`, with its period (ms).
@@ -453,6 +459,9 @@ impl AppState {
             server_view: stored(None),
             pending_actions: stored(Vec::new()),
             action_in_flight: stored(false),
+            watch_pod: signal(None),
+            last_watching_pod: stored(None),
+            last_tournament_round: stored(None),
             last_seq: stored(None),
             poll_generation: stored(0),
             ticker: stored(None),
@@ -499,6 +508,23 @@ impl AppState {
 
     pub fn seat(&self) -> Option<PlayerId> {
         self.view.with(|v| v.as_ref().map(|v| v.seat))
+    }
+
+    /// True when viewing a tournament room.
+    pub fn is_tournament(&self) -> bool {
+        self.view.with(|v| v.as_ref().is_some_and(|v| v.tournament.is_some()))
+    }
+
+    /// True when viewing a board read-only (spectating another pod or after
+    /// forfeiting the current pod).
+    pub fn is_spectating(&self) -> bool {
+        self.view.with(|v| {
+            let Some(v) = v.as_ref() else { return false };
+            if v.tournament.as_ref().is_some_and(|t| t.spectating) {
+                return true;
+            }
+            v.game.as_ref().is_some_and(|g| g.is_forfeited(v.seat))
+        })
     }
 
     /// Puts the room code on the clipboard, to paste into a message.
@@ -564,6 +590,16 @@ impl AppState {
         let (this, base) = (*self, self.base());
         let body = CreateRequest { name };
         self.request(async move { post::<_, Session>(&base, "/create", &body).await }, move |s| this.enter(s));
+    }
+
+    pub fn create_tournament(&self, name: String) {
+        self.remember_lobby_inputs(&name);
+        let (this, base) = (*self, self.base());
+        let body = CreateRequest { name };
+        self.request(
+            async move { post::<_, Session>(&base, "/create-tournament", &body).await },
+            move |s| this.enter(s),
+        );
     }
 
     /// A started match against a rival the server plays, set up mid-game:
@@ -647,6 +683,51 @@ impl AppState {
         self.request(async move { post::<_, MatchView>(&base, "/start", &body).await }, move |v| this.receive(v));
     }
 
+    /// The tournament host starts the next round once every map in the current
+    /// round has finished.
+    pub fn next_round(&self) {
+        let Some(s) = self.session.get_untracked() else {
+            return;
+        };
+        let (this, base) = (*self, self.base());
+        let body = SessionRequest { code: s.code, token: s.token };
+        self.request(async move { post::<_, MatchView>(&base, "/next-round", &body).await }, move |v| {
+            this.watch_pod.set(None);
+            this.receive(v);
+        });
+    }
+
+    /// Withdraws from the current map: turns are skipped and last standing wins.
+    pub fn forfeit(&self) {
+        self.menu.set(Menu::Closed);
+        self.send(Action::Forfeit);
+    }
+
+    /// Opens the tournament bracket screen.
+    pub fn open_bracket(&self) {
+        self.watch(Some(0));
+    }
+
+    /// Switches which tournament pod is shown (`None` = own active pod,
+    /// `Some(0)` = bracket screen, `Some(id)` = spectate pod `id`).
+    pub fn watch(&self, pod_id: Option<u32>) {
+        self.menu.set(Menu::Closed);
+        self.mode.set(Mode::Idle);
+        self.inspect.set(None);
+        self.focus.set(None);
+        self.trade_open.set(false);
+        self.history_open.set(false);
+        self.players_open.set(false);
+        self.reactions_open.set(false);
+        self.item_card.set(None);
+        self.spellbook_open.set(false);
+        self.confirm_attack.set(None);
+        self.watch_pod.set(pod_id);
+        if self.session.with_untracked(Option::is_some) {
+            self.poll();
+        }
+    }
+
     /// The host seats a bot of `style` the server plays.
     pub fn add_bot(&self, style: Style) {
         let Some(s) = self.session.get_untracked() else {
@@ -697,6 +778,23 @@ impl AppState {
         }
     }
 
+    /// Gives up this device's seat and goes back home. In a tournament, tells
+    /// the server so a bot takes over the seat (or removes it in the lobby).
+    pub fn leave_room(&self) {
+        if self.is_tournament()
+            && let Some(s) = self.session.get_untracked()
+        {
+            let base = self.base();
+            let body = SessionRequest { code: s.code, token: s.token };
+            self.root.run(|| {
+                spawn(async move {
+                    let _ = post::<_, MatchView>(&base, "/leave", &body).await;
+                })
+            });
+        }
+        self.leave();
+    }
+
     /// Gives up this device's seat and goes back home. The match goes on
     /// on the server; the host can end it.
     pub fn leave(&self) {
@@ -711,6 +809,9 @@ impl AppState {
         self.server_view.replace(None);
         self.pending_actions.replace(Vec::new());
         self.action_in_flight.replace(false);
+        self.watch_pod.set(None);
+        self.last_watching_pod.replace(None);
+        self.last_tournament_round.replace(None);
         self.busy.set(false);
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
@@ -808,7 +909,7 @@ impl AppState {
     /// the board and HUD respond on the same frame while the server validates
     /// them in order. Ending the turn takes the board back to the whole island.
     pub fn send(&self, action: Action) {
-        if self.session.get_untracked().is_none() {
+        if self.session.get_untracked().is_none() || self.is_spectating() {
             return;
         }
         if action == Action::EndTurn {
@@ -860,7 +961,7 @@ impl AppState {
         }
         let fresh: Vec<Event> = after.events.iter().filter(|e| e.seq > before_seq).map(|e| e.event.clone()).collect();
         self.follow_trade(Some(&before), &after);
-        self.animate(Some(&before), &after, seat, &mv.players, &fresh);
+        self.animate(Some(&before), &after, seat, &mv.players, &fresh, false);
         self.follow_trade_events(Some(&before), &after, seat, &fresh);
         self.follow_nudges(Some(&before), &after, seat, &fresh);
         self.last_seq.replace(Some(after.event_seq));
@@ -1122,8 +1223,28 @@ impl AppState {
                     let Some(s) = this.session.get_untracked() else {
                         return;
                     };
-                    let since = this.server_view.with(|v| v.as_ref().map_or(0, |v| v.version));
-                    let url = format!("{}/poll?code={}&token={}&since={since}", this.base(), s.code, s.token);
+                    let watch = this.watch_pod.get_untracked();
+                    let same_watch = this.server_view.with(|v| {
+                        v.as_ref().is_some_and(|v| {
+                            let cur = v.tournament.as_ref().and_then(|t| t.watching_pod);
+                            match watch {
+                                Some(0) => cur.is_none(),
+                                Some(id) => cur == Some(id),
+                                None => v.tournament.as_ref().is_none_or(|t| cur == t.my_pod),
+                            }
+                        })
+                    });
+                    let since = if same_watch {
+                        this.server_view.with(|v| v.as_ref().map_or(0, |v| v.version))
+                    } else {
+                        0
+                    };
+                    let url = match watch {
+                        Some(id) => {
+                            format!("{}/poll?code={}&token={}&since={since}&watch={id}", this.base(), s.code, s.token)
+                        }
+                        None => format!("{}/poll?code={}&token={}&since={since}", this.base(), s.code, s.token),
+                    };
                     match get::<MatchView>(&url).await {
                         Ok(view) if this.poll_generation.get() == generation => {
                             this.connected.set(true);
@@ -1138,6 +1259,7 @@ impl AppState {
                         Err(e)
                             if e.contains("not seated")
                                 || e.contains("No match")
+                                || e.contains("No tournament")
                                 || e.contains("Moved to another device") =>
                         {
                             this.show_error(e);
@@ -1154,12 +1276,20 @@ impl AppState {
         });
     }
 
-    /// Takes a view from the server if it is newer than ours, animating the
-    /// events it brings. Defers UI replacement while optimistic actions are in
-    /// flight so a concurrent poll never clobbers a predicted state.
+    /// Takes a view from the server if it is newer than ours (or switches the
+    /// watched tournament pod), animating the events it brings. Defers UI
+    /// replacement while optimistic actions are in flight so a concurrent poll
+    /// never clobbers a predicted state.
     fn receive(&self, view: MatchView) {
-        let current = self.server_view.with(|v| v.as_ref().map(|v| v.version));
-        if current.is_some_and(|c| c >= view.version) {
+        let stale = self.server_view.with(|v| {
+            v.as_ref().is_some_and(|cur| {
+                cur.version > view.version
+                    || (cur.version == view.version
+                        && cur.tournament.as_ref().and_then(|t| t.watching_pod)
+                            == view.tournament.as_ref().and_then(|t| t.watching_pod))
+            })
+        });
+        if stale {
             return;
         }
         self.server_view.replace(Some(view.clone()));
@@ -1170,6 +1300,33 @@ impl AppState {
     }
 
     fn apply_server_view(&self, view: MatchView) {
+        let mut jump_to_new_round = false;
+        let watching = view.tournament.as_ref().and_then(|t| t.watching_pod);
+        let spectating = view.tournament.as_ref().is_some_and(|t| t.spectating)
+            || view.game.as_ref().is_some_and(|g| g.is_forfeited(view.seat));
+        if let Some(tv) = &view.tournament {
+            let prev_round = self.last_tournament_round.replace(tv.started.then_some(tv.current_round));
+            if tv.started
+                && prev_round.is_some_and(|r| r != tv.current_round)
+                && tv.my_pod.is_some()
+                && self.watch_pod.get_untracked().is_some()
+            {
+                // A new round started and we're seated in it: pull us into our map!
+                jump_to_new_round = true;
+            }
+            let prev_pod = self.last_watching_pod.replace(watching);
+            if prev_pod != watching {
+                self.last_seq.replace(None);
+                self.last_reaction.replace(None);
+                self.anims.set(Vec::new());
+                self.fx.set(Vec::new());
+                self.fx_cursor.replace(0.0);
+                self.mode.set(Mode::Idle);
+                self.inspect.set(None);
+                self.focus.set(None);
+                self.nudge.set(None);
+            }
+        }
         if let Some(game) = &view.game {
             let previous = self.game();
             self.follow_trade(previous.as_ref(), game);
@@ -1178,19 +1335,21 @@ impl AppState {
                 // First sight of this match: show it as it is, animate nothing
                 // old, but say whose turn it is while the island is set up.
                 None if matches!(game.phase, Phase::Setup { .. }) => {
-                    self.animate(None, game, view.seat, &view.players, &[])
+                    self.animate(None, game, view.seat, &view.players, &[], spectating)
                 }
                 None => {}
                 Some(seen) => {
                     let fresh: Vec<Event> =
                         game.events.iter().filter(|e| e.seq > seen).map(|e| e.event.clone()).collect();
-                    self.animate(previous.as_ref(), game, view.seat, &view.players, &fresh);
-                    self.follow_trade_events(previous.as_ref(), game, view.seat, &fresh);
-                    self.follow_nudges(previous.as_ref(), game, view.seat, &fresh);
+                    self.animate(previous.as_ref(), game, view.seat, &view.players, &fresh, spectating);
+                    if !spectating {
+                        self.follow_trade_events(previous.as_ref(), game, view.seat, &fresh);
+                        self.follow_nudges(previous.as_ref(), game, view.seat, &fresh);
+                    }
                 }
             }
             self.last_seq.replace(Some(latest));
-            if !game.is_active(view.seat) {
+            if spectating || !game.is_active(view.seat) {
                 self.mode.set(Mode::Idle);
             }
         }
@@ -1200,6 +1359,9 @@ impl AppState {
         // Spells on the board shimmer for as long as they last.
         if enchanted {
             self.shimmer();
+        }
+        if jump_to_new_round {
+            self.watch(None);
         }
     }
 
@@ -1238,15 +1400,24 @@ impl AppState {
     /// Schedules what `events` show, one beat after another: the dice, the
     /// tiles they hit and what they yield, each move on the board, and only
     /// once the board has settled, the next turn's banner.
-    fn animate(&self, before: Option<&Game>, after: &Game, seat: PlayerId, names: &[String], events: &[Event]) {
+    fn animate(
+        &self,
+        before: Option<&Game>,
+        after: &Game,
+        seat: PlayerId,
+        names: &[String],
+        events: &[Event],
+        spectating: bool,
+    ) {
         let now = now_ms();
         // Catching up on several turns at once, only the latest is worth showing.
         let turns: Vec<usize> =
             events.iter().enumerate().filter(|(_, e)| matches!(e, Event::TurnStarted { .. })).map(|(i, _)| i).collect();
         let events = &events[turns.len().checked_sub(2).map_or(0, |i| turns[i] + 1)..];
         let name = |p: PlayerId| crate::rules::player_name(names, p);
+        let is_mine = |player: PlayerId| !spectating && player == seat;
         let banner = |player: PlayerId, round: u32, start: f64| {
-            let mine = player == seat;
+            let mine = is_mine(player);
             let subtitle = match after.phase {
                 Phase::Setup { step, .. } if mine => format!("Place your {}", after.setup_building_kind(step).name()),
                 Phase::Setup { .. } => "Setting up the island".to_owned(),
@@ -1272,13 +1443,13 @@ impl AppState {
         // The sounds that go with them, and when.
         let mut cues: Vec<(f64, (Cue, f32, f32))> = Vec::new();
         let turn_cue = |player: PlayerId| {
-            if player == seat { (Cue::Horn, 0.25, 1.0) } else { (Cue::TurnOther, 0.5, 1.0) }
+            if is_mine(player) { (Cue::Horn, 0.25, 1.0) } else { (Cue::TurnOther, 0.5, 1.0) }
         };
         // The player's own moves show at once (never waiting behind an earlier
         // turn banner or dice harvest wave). Anyone else's, and what the
         // round's end does (bandits wander, items come and go), play one
         // after another so each can be followed.
-        let starts_mine = before.is_some_and(|b| b.current == seat);
+        let starts_mine = !spectating && before.is_some_and(|b| b.current == seat);
         let own =
             starts_mine && after.current == seat && !events.iter().any(|e| matches!(e, Event::TurnStarted { .. }));
         // Effects play one after another, after those already queued; when
@@ -1310,7 +1481,7 @@ impl AppState {
                         pending_roll_gains.push(prev);
                     }
                     let sum = dice.0 + dice.1;
-                    let mine = player == seat;
+                    let mine = is_mine(player);
                     effects.push(Fx {
                         start: cursor,
                         dur: fx::DICE_MS,
@@ -1385,7 +1556,7 @@ impl AppState {
                         }
                     };
                     let start = harvest + lag(&wave, tile) + YIELD_MS + slot as f64 * 120.0;
-                    let mine = player == seat;
+                    let mine = is_mine(player);
                     let color = palette::player(player);
                     let kind = AnimKind::Gain { tile, resource, amount, color, mine, slot, of: of as u32 };
                     let anim = Anim { start, dur: board::GAIN_MS, kind };
@@ -1441,11 +1612,11 @@ impl AppState {
                     anims.push(Anim { start: harvest + lag(&wave, tile) + delay, dur: 1300.0, kind });
                 }
                 Event::WindfallPaid { player, gained } => {
-                    let label = format!("{} windfall: +{}", if player == seat { "Your" } else { "A" }, gained.total());
+                    let label = format!("{} windfall: +{}", if is_mine(player) { "Your" } else { "A" }, gained.total());
                     let color = crate::art::spell_colors(Spell::Windfall).1;
                     let kind = AnimKind::Float { at: (0.0, 0.0), color, label };
                     let anim = Anim { start: harvest + 400.0, dur: 1800.0, kind };
-                    if player == seat {
+                    if is_mine(player) {
                         let bounce = anim.start + 500.0;
                         self.gains_at.replace(self.gains_at.get().max(bounce));
                         if let Some((show_at, roll_gained)) = &mut cur_roll {
@@ -1460,7 +1631,7 @@ impl AppState {
                 Event::RingPaid { player, tile, resource, amount }
                 | Event::StructurePaid { player, tile, resource, amount, .. } => {
                     let color = palette::player(player);
-                    let mine = player == seat;
+                    let mine = is_mine(player);
                     let kind = AnimKind::Gain { tile, resource, amount, color, mine, slot: 0, of: 1 };
                     anims.push(Anim { start: cursor, dur: board::GAIN_MS, kind });
                     if mine {

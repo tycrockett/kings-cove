@@ -400,6 +400,11 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
             }
         }
     }
+    Tap::Inspect(inspect_at(g, p))
+}
+
+/// What lies under world point `p` for read-only inspection.
+pub fn inspect_at(g: &Game, p: (f32, f32)) -> Option<Inspect> {
     let vertex = g
         .board
         .vertices
@@ -407,13 +412,13 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
         .map(|v| v.id)
         .find(|&v| g.building(v).is_some() && dist(vertex_pos(g, v), p) <= 0.3 * S);
     if let Some(v) = vertex {
-        return Tap::Inspect(Some(Inspect::Vertex(v)));
+        return Some(Inspect::Vertex(v));
     }
     let edge = g.board.edges.iter().map(|e| e.id).find(|&e| g.road(e).is_some() && dist(edge_mid(g, e), p) <= 0.22 * S);
     if let Some(e) = edge {
-        return Tap::Inspect(Some(Inspect::Edge(e)));
+        return Some(Inspect::Edge(e));
     }
-    Tap::Inspect(tile.map(Inspect::Tile))
+    g.board.tile_ids().find(|&t| dist(tile_pos(g, t), p) <= 0.86 * S).map(Inspect::Tile)
 }
 
 // ----- Animations -----
@@ -633,6 +638,7 @@ pub struct Scene<'a> {
     pub inspect: Option<Inspect>,
     pub anims: &'a [Anim],
     pub now: f64,
+    pub spectating: bool,
 }
 
 impl<'a> Scene<'a> {
@@ -649,6 +655,7 @@ impl<'a> Scene<'a> {
             inspect: None,
             anims: &[],
             now: 0.0,
+            spectating: false,
         }
     }
 }
@@ -945,7 +952,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             p = art::bandit(p, at, 0.22 * S, 1.6 * px1);
         }
     }
-    let my_turn = g.is_active(s.seat) && g.dice.is_some();
+    let my_turn = !s.spectating && g.is_active(s.seat) && g.dice.is_some();
     for u in &g.units {
         let at = slide_pos(&Piece::Unit(u.id), piece_pos(g, u.tile));
         if !on_screen(s, at, S) {
@@ -1703,7 +1710,12 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             return;
         };
         let p = c.to_world(sx, sy);
-        match resolve_tap(&g, seat, app.mode.get_untracked(), p) {
+        let outcome = if app.is_spectating() {
+            Tap::Inspect(inspect_at(&g, p))
+        } else {
+            resolve_tap(&g, seat, app.mode.get_untracked(), p)
+        };
+        match outcome {
             Tap::Act(action, next) => {
                 app.inspect.set(None);
                 app.mode.set(next);
@@ -1848,6 +1860,9 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     // The highlighted places, worked out again only when the game or the
     // player's mode changes.
     let opts = computed(move || {
+        if app.is_spectating() {
+            return Vec::new();
+        }
         let mode = app.mode.get();
         app.view.with(|v| v.as_ref().and_then(|v| Some(options(v.game.as_ref()?, v.seat, mode)))).unwrap_or_default()
     });
@@ -1855,6 +1870,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let size = size.get();
         let mode = app.mode.get();
         let inspect = app.inspect.get();
+        let spectating = app.is_spectating();
         app.anims.with(|anims| {
             let has_piece_anims = anims.iter().any(|a| !matches!(a.kind, AnimKind::Jelly { .. }));
             let now = if has_piece_anims { app.clock.get() } else { now_ms() };
@@ -1862,7 +1878,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                 app.view.with(|v| {
                     let v = v.as_ref()?;
                     let base = Scene::bare(v.game.as_ref()?, v.seat, drawn.get()?, size);
-                    Some(draw_pieces(&Scene { opts, mode, inspect, anims, now, ..base }))
+                    Some(draw_pieces(&Scene { opts, mode, inspect, anims, now, spectating, ..base }))
                 })
             })
             .unwrap_or_default()

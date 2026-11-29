@@ -22,6 +22,7 @@ use kings_cove_engine::{
     Action, Game, PlayerId,
     balance::{Amount, MapShape, MapSize, Settings},
     bot::Style,
+    tournament::TournamentConfig,
 };
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +63,12 @@ pub struct ConfigureRequest {
     /// players, and nobody knows them before.
     #[serde(default)]
     pub random: Option<bool>,
+    /// Tournament qualifier victory-point goal.
+    #[serde(default)]
+    pub qualifier_victory_points: Option<u32>,
+    /// Tournament final victory-point goal.
+    #[serde(default)]
+    pub final_victory_points: Option<u32>,
 }
 
 impl ConfigureRequest {
@@ -77,6 +84,8 @@ impl ConfigureRequest {
             mines: None,
             mills: None,
             random: None,
+            qualifier_victory_points: None,
+            final_victory_points: None,
         }
     }
 }
@@ -226,4 +235,80 @@ pub struct MatchView {
     /// The seat may take back its last action with `POST /undo`.
     #[serde(default)]
     pub can_undo: bool,
+    /// Present when this room is a tournament.
+    #[serde(default)]
+    pub tournament: Option<TournamentView>,
+}
+
+/// Lifecycle of one bracket pod.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PodStatus {
+    Upcoming,
+    Playing,
+    Finished,
+}
+
+/// One player's standing inside a tournament pod.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodPlayerView {
+    /// Tournament-wide seat ID.
+    pub seat: PlayerId,
+    pub name: String,
+    #[serde(default)]
+    pub bot: Option<Style>,
+    pub points: u32,
+    #[serde(default)]
+    pub forfeited: bool,
+    #[serde(default)]
+    pub winner: bool,
+}
+
+/// Summary of one map/pod inside a tournament round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodSummary {
+    pub id: u32,
+    pub round: usize,
+    pub index: usize,
+    pub label: String,
+    pub status: PodStatus,
+    pub players: Vec<PodPlayerView>,
+    #[serde(default)]
+    pub settings: Option<Settings>,
+    #[serde(default)]
+    pub winner: Option<PlayerId>,
+    #[serde(default)]
+    pub active_turn: Option<PlayerId>,
+}
+
+/// One round of the tournament bracket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoundSummary {
+    pub index: usize,
+    pub name: String,
+    pub pods: Vec<PodSummary>,
+}
+
+/// The bracket state of a tournament room, included on every [`MatchView`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TournamentView {
+    pub config: TournamentConfig,
+    pub started: bool,
+    pub current_round: usize,
+    pub rounds: Vec<RoundSummary>,
+    pub host: PlayerId,
+    pub my_seat: PlayerId,
+    #[serde(default)]
+    pub my_pod: Option<u32>,
+    #[serde(default)]
+    pub watching_pod: Option<u32>,
+    #[serde(default)]
+    pub spectating: bool,
+    #[serde(default)]
+    pub can_start_next_round: bool,
+    #[serde(default)]
+    pub champion: Option<PlayerId>,
+    pub entrants: Vec<String>,
+    #[serde(default)]
+    pub entrant_bots: Vec<Option<Style>>,
 }

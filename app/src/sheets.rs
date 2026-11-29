@@ -371,7 +371,15 @@ pub fn rulebook(app: AppState) -> impl IntoElement {
 }
 
 pub fn winner(app: AppState) -> impl IntoElement {
-    let won = computed(move || app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref()?.winner()).is_some()));
+    let won = computed(move || {
+        app.view.with(|v| {
+            let Some(mv) = v.as_ref() else { return false };
+            if mv.tournament.as_ref().is_some_and(|t| t.spectating) {
+                return false;
+            }
+            mv.game.as_ref().and_then(|g| g.winner()).is_some()
+        })
+    });
     // Made once, so it bounces in once; the scores update in place.
     when(won, move || {
         let content = dynamic(move || {
@@ -381,6 +389,8 @@ pub fn winner(app: AppState) -> impl IntoElement {
                 let w = g.winner()?;
                 let me = w == view_.seat;
                 let color = palette::player(w);
+                let tournament = view_.tournament.as_ref();
+                let is_champion = tournament.and_then(|t| t.champion).is_some();
                 let scores: Vec<View> = g
                     .players
                     .iter()
@@ -402,23 +412,34 @@ pub fn winner(app: AppState) -> impl IntoElement {
                             .child(bold(g.points(p.id).to_string(), 13.0, palette::INK))
                     })
                     .collect();
-                Some(
-                    view()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(glyph_icon(Glyph::Building(BuildingKind::City), color, 80.0, 60.0))
-                        .child(bold(
-                            if me {
-                                "You win!".to_owned()
-                            } else {
-                                format!("{} wins!", rules::player_name(&view_.players, w))
-                            },
-                            30.0,
-                            palette::INK,
-                        ))
-                        .child(view().flex_row().flex_wrap().justify_center().gap(px(10.0)).child(scores))
-                        .child(pill("Leave match", palette::INK, 0xffffff, true, move || app.leave())),
-                )
+                let headline = match (tournament.is_some(), is_champion, me) {
+                    (true, true, true) => "Tournament Champion!".to_owned(),
+                    (true, true, false) => format!("{} wins the tournament!", rules::player_name(&view_.players, w)),
+                    (true, false, true) => "You advance!".to_owned(),
+                    (true, false, false) => format!("{} advances!", rules::player_name(&view_.players, w)),
+                    (false, _, true) => "You win!".to_owned(),
+                    (false, _, false) => format!("{} wins!", rules::player_name(&view_.players, w)),
+                };
+                let mut col = view()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(glyph_icon(Glyph::Building(BuildingKind::City), color, 80.0, 60.0))
+                    .child(bold(headline, 28.0, palette::INK).text_center())
+                    .child(view().flex_row().flex_wrap().justify_center().gap(px(10.0)).child(scores));
+                if tournament.is_some() {
+                    col = col.child(
+                        pill("View bracket", palette::GO, 0xffffff, true, move || app.open_bracket()).self_stretch(),
+                    );
+                    if is_champion {
+                        col = col.child(
+                            pill("Leave tournament", palette::INK, 0xffffff, true, move || app.leave_room())
+                                .self_stretch(),
+                        );
+                    }
+                } else {
+                    col = col.child(pill("Leave match", palette::INK, 0xffffff, true, move || app.leave()));
+                }
+                Some(col)
             })
         });
         view()
@@ -454,17 +475,38 @@ pub fn menu(app: AppState) -> impl IntoElement {
         move || app.menu.set(Menu::Closed),
         move || {
             let choice = app.menu.get();
-            let (code, host) = app.view.with(|v| {
+            let (code, host, is_tournament, has_game, can_forfeit) = app.view.with(|v| {
                 let v = v.as_ref()?;
-                Some((v.code.clone(), v.seat == PlayerId(0)))
+                let is_t = v.tournament.is_some();
+                let host = match v.tournament.as_ref() {
+                    Some(t) => t.my_seat == t.host,
+                    None => v.seat == PlayerId(0),
+                };
+                let spectating = v.tournament.as_ref().is_some_and(|t| t.spectating);
+                let can_forfeit = !spectating
+                    && v.game
+                        .as_ref()
+                        .is_some_and(|g| g.winner().is_none() && !g.is_forfeited(v.seat));
+                Some((v.code.clone(), host, is_t, v.game.is_some(), can_forfeit))
             })?;
             let busy = app.busy.get();
             let back = move || app.menu.set(Menu::Open);
             let card = view().gap(px(12.0));
+            let kind_word = if is_tournament { "tournament" } else { "match" };
             Some(match choice {
                 Menu::Open => card
-                    .child(bold(format!("Match {code}"), 20.0, palette::INK).self_center())
+                    .child(
+                        bold(
+                            format!("{} {code}", if is_tournament { "Tournament" } else { "Match" }),
+                            20.0,
+                            palette::INK,
+                        )
+                        .self_center(),
+                    )
                     .child(pill("Resume", palette::GO, 0xffffff, true, move || app.menu.set(Menu::Closed)))
+                    .child((is_tournament && has_game).then(|| {
+                        pill("Tournament bracket", 0x2f6db5, 0xffffff, true, move || app.open_bracket())
+                    }))
                     .child(pill("How to play", palette::INK, 0xffffff, true, move || {
                         app.menu.set(Menu::Closed);
                         app.rules_open.set(true);
@@ -472,17 +514,26 @@ pub fn menu(app: AppState) -> impl IntoElement {
                     .child(pill("Switch device", 0x2f6db5, 0xffffff, true, move || app.open_switch_device()))
                     .child(pill("Refresh", palette::INK, 0xffffff, true, move || app.refresh()))
                     .child(sound_settings(app))
-                    .child(crate::choice(
-                        "Dock",
-                        &[DockSide::Bottom, DockSide::Left, DockSide::Right],
-                        app.dock_side.get(),
-                        true,
-                        |s| s.label().to_owned(),
-                        move |s| app.set_dock_side(s),
-                    ))
-                    .child(pill("Leave match", 0x8a8070, 0xffffff, true, move || app.menu.set(Menu::ConfirmLeave)))
+                    .child(has_game.then(|| {
+                        crate::choice(
+                            "Dock",
+                            &[DockSide::Bottom, DockSide::Left, DockSide::Right],
+                            app.dock_side.get(),
+                            true,
+                            |s| s.label().to_owned(),
+                            move |s| app.set_dock_side(s),
+                        )
+                    }))
+                    .child(can_forfeit.then(|| {
+                        pill("Forfeit map", palette::WARM, 0xffffff, true, move || {
+                            app.menu.set(Menu::ConfirmForfeit)
+                        })
+                    }))
+                    .child(pill(format!("Leave {kind_word}"), 0x8a8070, 0xffffff, true, move || {
+                        app.menu.set(Menu::ConfirmLeave)
+                    }))
                     .child(host.then(|| {
-                        pill("End match for everyone", palette::DANGER, 0xffffff, true, move || {
+                        pill(format!("End {kind_word} for everyone"), palette::DANGER, 0xffffff, true, move || {
                             app.menu.set(Menu::ConfirmEnd)
                         })
                     }))
@@ -558,10 +609,21 @@ pub fn menu(app: AppState) -> impl IntoElement {
                         .child(body)
                         .child(pill("Back", 0x8a8070, 0xffffff, true, back))
                 }
-                Menu::ConfirmLeave => card
-                    .child(bold("Leave this match?", 20.0, palette::INK))
+                Menu::ConfirmForfeit => card
+                    .child(bold("Forfeit this map?", 20.0, palette::INK))
                     .child(label(
-                        if host {
+                        "Your turns will be skipped and the last player standing wins this map. This can't be undone.",
+                        14.0,
+                        palette::MUTED,
+                    ))
+                    .child(pill("Forfeit", palette::DANGER, 0xffffff, !busy, move || app.forfeit()))
+                    .child(pill("Back", 0x8a8070, 0xffffff, true, back)),
+                Menu::ConfirmLeave => card
+                    .child(bold(format!("Leave this {kind_word}?"), 20.0, palette::INK))
+                    .child(label(
+                        if is_tournament {
+                            "A bot will take over your seat so the tournament can keep going."
+                        } else if host {
                             "Your seat stays and the others wait on your turns. To stop the game for everyone, end the match instead."
                         } else {
                             "Your seat stays and the others wait on your turns until the host ends the match."
@@ -569,16 +631,22 @@ pub fn menu(app: AppState) -> impl IntoElement {
                         14.0,
                         palette::MUTED,
                     ))
-                    .child(pill("Leave", palette::DANGER, 0xffffff, true, move || app.leave()))
+                    .child(pill("Leave", palette::DANGER, 0xffffff, true, move || app.leave_room()))
                     .child(pill("Back", 0x8a8070, 0xffffff, true, back)),
                 Menu::ConfirmEnd => card
-                    .child(bold("End the match for everyone?", 20.0, palette::INK))
+                    .child(bold(format!("End the {kind_word} for everyone?"), 20.0, palette::INK))
                     .child(label(
                         "Every player goes back to the home screen. This can't be undone.",
                         14.0,
                         palette::MUTED,
                     ))
-                    .child(pill("End match", palette::DANGER, 0xffffff, !busy, move || app.end_match()))
+                    .child(pill(
+                        if is_tournament { "End tournament" } else { "End match" },
+                        palette::DANGER,
+                        0xffffff,
+                        !busy,
+                        move || app.end_match(),
+                    ))
                     .child(pill("Back", 0x8a8070, 0xffffff, true, back)),
                 Menu::Closed => return None,
             })
@@ -593,17 +661,21 @@ pub fn ended(app: AppState) -> impl IntoElement {
         open,
         || {},
         move || {
-            let (by_me, host) = app.view.with(|v| {
+            let (is_tournament, by_me, host) = app.view.with(|v| {
                 let v = v.as_ref()?;
-                Some((v.seat == PlayerId(0), rules::player_name(&v.players, PlayerId(0))))
+                match v.tournament.as_ref() {
+                    Some(t) => Some((true, t.my_seat == t.host, rules::player_name(&t.entrants, t.host))),
+                    None => Some((false, v.seat == PlayerId(0), rules::player_name(&v.players, PlayerId(0)))),
+                }
             })?;
+            let kind = if is_tournament { "tournament" } else { "match" };
             Some(
                 view()
                     .gap(px(12.0))
                     .items_center()
-                    .child(bold("Match ended", 26.0, palette::INK))
+                    .child(bold(if is_tournament { "Tournament ended" } else { "Match ended" }, 26.0, palette::INK))
                     .child(label(
-                        if by_me { "You ended the match.".to_owned() } else { format!("{host} ended the match.") },
+                        if by_me { format!("You ended the {kind}.") } else { format!("{host} ended the {kind}.") },
                         14.0,
                         palette::MUTED,
                     ))

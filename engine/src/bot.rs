@@ -96,6 +96,9 @@ impl Style {
 
     /// It trades with `other` at all.
     fn trades_with(self, g: &Game, me: PlayerId, other: PlayerId) -> bool {
+        if g.is_forfeited(other) {
+            return false;
+        }
         let theirs = g.points(other);
         let cutoff = match self {
             Style::Friendly => 1,
@@ -126,6 +129,9 @@ pub enum Turn {
 /// building and its road, in play a whole turn, unless it stops to wait on
 /// a trade offer it made.
 pub fn play_turn(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Result<Turn, RuleError> {
+    if g.is_forfeited(player) {
+        return Err(RuleError::AlreadyForfeited);
+    }
     if g.current != player {
         return Err(RuleError::NotYourTurn);
     }
@@ -211,7 +217,7 @@ fn settle_offer(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
     let have = g.players[player.index()].resources;
     let mut waiting = false;
     let mut best: Option<(i64, PlayerId)> = None;
-    for p in offer.recipients(g.players.len()) {
+    for p in g.trade_recipients(offer) {
         let (give, want) = match offer.answer(p) {
             None => {
                 waiting = true;
@@ -298,7 +304,15 @@ impl Stakes {
         let weights = g
             .players
             .iter()
-            .map(|p| if p.id == me { -style.own_weight() } else { style.rival_weight(g, mine, g.points(p.id)) })
+            .map(|p| {
+                if p.id == me {
+                    -style.own_weight()
+                } else if p.forfeited {
+                    0
+                } else {
+                    style.rival_weight(g, mine, g.points(p.id))
+                }
+            })
             .collect();
         Stakes { me, weights }
     }
