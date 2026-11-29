@@ -681,7 +681,7 @@ fn action_bar(app: AppState) -> impl IntoElement {
                 .on_press(move || app.history_open.set(false))
                 .bind_motion(&motion().entering(MotionPreset::FadeInUp))
                 .child(bold("History", 12.0, palette::MUTED))
-                .child(dynamic(move || {
+                .child(scroll().max_h(px(240.0)).child(dynamic(move || {
                     app.view.with(|v| {
                         let mv = v.as_ref()?;
                         let g = mv.game.as_ref()?;
@@ -695,7 +695,7 @@ fn action_bar(app: AppState) -> impl IntoElement {
                             .collect();
                         Some(view().gap(px(3.0)).child(lines))
                     })
-                }))
+                })))
         }))
         .child(dynamic(move || {
             let inspect = app.inspect.get();
@@ -1150,9 +1150,20 @@ fn undo_button(app: AppState) -> impl IntoElement {
         Some(
             view()
                 .absolute()
-                .right(px(8.0))
+                .left(px(0.0))
+                .right(px(0.0))
                 .bottom(px(hud.strip + hud.dock + 6.0))
-                .child(pill("Undo", palette::PAPER, palette::INK, true, move || app.undo()).shadow_md()),
+                .items_center()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(
+                    view()
+                        .w_full()
+                        .max_w(px(MENU_WIDTH))
+                        .px(px(8.0))
+                        .items_end()
+                        .pointer_events(PointerEvents::BoxNone)
+                        .child(pill("Undo", palette::PAPER, palette::INK, true, move || app.undo()).shadow_md()),
+                ),
         )
     })
 }
@@ -1166,61 +1177,72 @@ fn bottom(app: AppState) -> impl IntoElement {
     let active = computed(move || {
         app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| g.is_active(v.seat)))).unwrap_or(false)
     });
+    let side_border = move || px(if window().width.0 > MENU_WIDTH { 2.0 } else { 0.0 });
     view()
         .absolute()
         .left(px(0.0))
         .right(px(0.0))
         .bottom(px(0.0))
-        .gap(px(6.0))
+        .items_center()
         .pointer_events(PointerEvents::BoxNone)
-        .child(dynamic(move || {
-            app.toast.get().map(|t| {
-                view()
-                    .self_center()
-                    .px(px(14.0))
-                    .py(px(8.0))
-                    .rounded(px(16.0))
-                    .bg(hexa(0x3a1f1c, 0.92))
-                    .bind_motion(&motion().entering(MotionPreset::FadeInUp))
-                    .child(bold(t, 13.0, 0xffffff))
-            })
-        }))
         .child(
             view()
-                .px(px(8.0))
+                .w_full()
+                .max_w(px(MENU_WIDTH))
                 .gap(px(6.0))
                 .pointer_events(PointerEvents::BoxNone)
-                .child(trade::trade_composer(app))
-                .child(trade::trade_offer(app)),
-        )
-        .child(reaction_picker(app))
-        .child(
-            view().pointer_events(PointerEvents::BoxNone).child(action_bar(app)).child(
-                view()
-                    .bg_linear(deg(180.0))
-                    .gradient_from(hex(0xfbf6ea))
-                    .gradient_to(hex(0xe9dfc6))
-                    .border_t(px(2.0))
-                    .border_color(move || hex(if active.get() { palette::GOLD } else { 0xcbbf9f }))
-                    .shadow_lg()
-                    .px(px(8.0))
-                    .pt(px(8.0))
-                    .pb_safe_area_plus(px(8.0))
-                    .gap(px(7.0))
-                    .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.dock = f.size.height.0))
-                    .child(inventory(app))
-                    .child(tray(app))
-                    .child(
+                .on_layout(move |f: &Bounds<Points>| nudge::mark_dock(app, f))
+                .child(dynamic(move || {
+                    app.toast.get().map(|t| {
                         view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Bottom, f))
-                            .child(reaction_button(app))
-                            .child(primary(app))
-                            .child(menu_button(app)),
+                            .self_center()
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded(px(16.0))
+                            .bg(hexa(0x3a1f1c, 0.92))
+                            .bind_motion(&motion().entering(MotionPreset::FadeInUp))
+                            .child(bold(t, 13.0, 0xffffff))
+                    })
+                }))
+                .child(
+                    view()
+                        .px(px(8.0))
+                        .gap(px(6.0))
+                        .pointer_events(PointerEvents::BoxNone)
+                        .child(trade::trade_composer(app))
+                        .child(trade::trade_offer(app)),
+                )
+                .child(reaction_picker(app))
+                .child(
+                    view().pointer_events(PointerEvents::BoxNone).child(action_bar(app)).child(
+                        view()
+                            .bg_linear(deg(180.0))
+                            .gradient_from(hex(0xfbf6ea))
+                            .gradient_to(hex(0xe9dfc6))
+                            .border_t(px(2.0))
+                            .border_l(side_border)
+                            .border_r(side_border)
+                            .border_color(move || hex(if active.get() { palette::GOLD } else { 0xcbbf9f }))
+                            .shadow_lg()
+                            .px(px(8.0))
+                            .pt(px(8.0))
+                            .pb_safe_area_plus(px(8.0))
+                            .gap(px(7.0))
+                            .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.dock = f.size.height.0))
+                            .child(inventory(app))
+                            .child(tray(app))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Bottom, f))
+                                    .child(reaction_button(app))
+                                    .child(primary(app))
+                                    .child(menu_button(app)),
+                            ),
                     ),
-            ),
+                ),
         )
         .child(nudge::layer(app))
 }
@@ -1243,9 +1265,22 @@ fn recenter_button(app: AppState) -> impl IntoElement {
         Some(
             view()
                 .absolute()
-                .left(px(8.0))
+                .left(px(0.0))
+                .right(px(0.0))
                 .bottom(px(above))
-                .child(pill("Recenter", palette::PAPER, palette::INK, true, move || app.look_at(None)).shadow_md()),
+                .items_center()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(
+                    view()
+                        .w_full()
+                        .max_w(px(MENU_WIDTH))
+                        .px(px(8.0))
+                        .items_start()
+                        .pointer_events(PointerEvents::BoxNone)
+                        .child(
+                            pill("Recenter", palette::PAPER, palette::INK, true, move || app.look_at(None)).shadow_md(),
+                        ),
+                ),
         )
     })
 }

@@ -34,6 +34,8 @@ fn sheet(
             .inset_0()
             .items_center()
             .justify_center()
+            .pt_safe_area_plus(px(16.0))
+            .pb_safe_area_plus(px(16.0))
             .px(px(24.0))
             .bg(hexa(0x000000, 0.5))
             .on_press(dismiss)
@@ -41,13 +43,12 @@ fn sheet(
                 panel()
                     .w_full()
                     .max_w(px(MENU_WIDTH))
-                    .px(px(20.0))
-                    .py(px(20.0))
+                    .max_h(relative(1.0))
                     .border_2()
                     .border_color(hex(palette::GOLD))
                     .on_press(|| {})
                     .bind_motion(&motion().entering(MotionPreset::ZoomIn))
-                    .child(dynamic(content)),
+                    .child(scroll().child(view().px(px(20.0)).py(px(20.0)).child(dynamic(content)))),
             )
     })
 }
@@ -164,10 +165,13 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
             .pt_safe_area_plus(px(16.0))
             .pb_safe_area_plus(px(16.0))
             .px(px(12.0))
+            .items_center()
             .on_press(close)
             .child(
                 panel()
                     .flex_1()
+                    .w_full()
+                    .max_w(px(RULEBOOK_WIDTH))
                     .border_2()
                     .border_color(hex(palette::GOLD))
                     .on_press(|| {})
@@ -332,6 +336,7 @@ pub fn rulebook(app: AppState) -> impl IntoElement {
                 .collect();
             Some(view().px(px(16.0)).pb(px(16.0)).gap(px(14.0)).child(pages))
         });
+        let close = move || app.rules_open.set(false);
         view()
             .absolute()
             .inset_0()
@@ -340,6 +345,7 @@ pub fn rulebook(app: AppState) -> impl IntoElement {
             .pb_safe_area_plus(px(16.0))
             .px(px(12.0))
             .items_center()
+            .on_press(close)
             .child(
                 panel()
                     .flex_1()
@@ -347,6 +353,7 @@ pub fn rulebook(app: AppState) -> impl IntoElement {
                     .max_w(px(RULEBOOK_WIDTH))
                     .border_2()
                     .border_color(hex(palette::GOLD))
+                    .on_press(|| {})
                     .bind_motion(&motion().entering(MotionPreset::FadeInUp))
                     .child(
                         view()
@@ -356,7 +363,7 @@ pub fn rulebook(app: AppState) -> impl IntoElement {
                             .pt(px(14.0))
                             .pb(px(10.0))
                             .child(bold("How to play", 22.0, palette::INK).flex_1())
-                            .child(pill("Close", palette::INK, 0xffffff, true, move || app.rules_open.set(false))),
+                            .child(pill("Close", palette::INK, 0xffffff, true, close)),
                     )
                     .child(scroll().flex_1().child(pages)),
             )
@@ -414,15 +421,26 @@ pub fn winner(app: AppState) -> impl IntoElement {
                 )
             })
         });
-        view().absolute().inset_0().items_center().justify_center().bg(hexa(0x000000, 0.5)).child(
-            panel()
-                .px(px(30.0))
-                .py(px(26.0))
-                .border_2()
-                .border_color(hex(palette::GOLD))
-                .bind_motion(&motion().entering(MotionPreset::BounceIn))
-                .child(content),
-        )
+        view()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .pt_safe_area_plus(px(16.0))
+            .pb_safe_area_plus(px(16.0))
+            .px(px(24.0))
+            .bg(hexa(0x000000, 0.5))
+            .child(
+                panel()
+                    .w_full()
+                    .max_w(px(MENU_WIDTH))
+                    .px(px(30.0))
+                    .py(px(26.0))
+                    .border_2()
+                    .border_color(hex(palette::GOLD))
+                    .bind_motion(&motion().entering(MotionPreset::BounceIn))
+                    .child(content),
+            )
     })
 }
 

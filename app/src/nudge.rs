@@ -116,11 +116,13 @@ pub fn ring(app: AppState, anchor: Anchor) -> impl IntoElement {
 /// points, so the tip can be drawn in one layer over the dock.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spots {
-    /// Each anchor's frame inside its row: left from the dock's content,
+    /// Each anchor's frame inside its row: left from the row's content,
     /// top from the row's.
     marks: Vec<(Anchor, Frame)>,
-    /// The top of each row from the dock's top edge.
-    rows: [f32; 2],
+    /// Each row's origin (left, top) inside the dock.
+    rows: [(f32, f32); 2],
+    /// The dock's left edge from the screen's left edge.
+    dock_left: f32,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -136,8 +138,20 @@ impl Spots {
     /// dock's, its width and height.
     fn frame(&self, anchor: Anchor) -> Option<Frame> {
         let f = self.marks.iter().find(|(a, _)| *a == anchor)?.1;
-        Some(Frame { left: DOCK_INSET + f.left, top: self.rows[anchor.row() as usize] + f.top, ..f })
+        let (row_x, row_y) = self.rows[anchor.row() as usize];
+        let inset = if row_x > 0.0 { row_x } else { DOCK_INSET };
+        Some(Frame { left: self.dock_left + inset + f.left, top: row_y + f.top, ..f })
     }
+}
+
+/// Records where the dock sits horizontally on the screen.
+pub fn mark_dock(app: AppState, f: &Bounds<Points>) {
+    let x = f.origin.x.0;
+    change(app, |s| {
+        if (s.dock_left - x).abs() >= 0.5 {
+            s.dock_left = x;
+        }
+    });
 }
 
 /// Records where `anchor` is, from its frame inside its parent.
@@ -149,12 +163,13 @@ pub fn mark(app: AppState, anchor: Anchor, f: &Bounds<Points>) {
     });
 }
 
-/// Records where a dock row's top edge is.
+/// Records where a dock row's origin sits inside the dock.
 pub fn mark_row(app: AppState, row: Row, f: &Bounds<Points>) {
-    let y = f.origin.y.0;
+    let (x, y) = (f.origin.x.0, f.origin.y.0);
     change(app, |s| {
-        if (s.rows[row as usize] - y).abs() >= 0.5 {
-            s.rows[row as usize] = y
+        let cur = &mut s.rows[row as usize];
+        if (cur.0 - x).abs() >= 0.5 || (cur.1 - y).abs() >= 0.5 {
+            *cur = (x, y);
         }
     });
 }

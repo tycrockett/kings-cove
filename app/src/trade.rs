@@ -529,20 +529,30 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
         if !open.get() {
             return None;
         }
+        let max_h = move || {
+            let hud = app.hud.get();
+            px((window().height.0 - hud.top - hud.strip - hud.dock - 24.0).max(160.0))
+        };
         Some(
             panel()
-                .px(px(12.0))
-                .py(px(10.0))
-                .gap(px(8.0))
+                .max_h(max_h)
                 .bind_motion(&motion().entering(MotionPreset::FadeInUp))
-                .child(market())
-                .child(bank())
-                .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
-                .child(bold("Offer to players", 12.0, palette::MUTED))
-                .child(trade_cells("You give", give, want, mine))
-                .child(trade_cells("You get", want, give, move || SIDE_MAX))
-                .child(targets())
-                .child(actions()),
+                .child(
+                    scroll().child(
+                        view()
+                            .px(px(12.0))
+                            .py(px(10.0))
+                            .gap(px(8.0))
+                            .child(market())
+                            .child(bank())
+                            .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
+                            .child(bold("Offer to players", 12.0, palette::MUTED))
+                            .child(trade_cells("You give", give, want, mine))
+                            .child(trade_cells("You get", want, give, move || SIDE_MAX))
+                            .child(targets())
+                            .child(actions()),
+                    ),
+                ),
         )
     })
 }
