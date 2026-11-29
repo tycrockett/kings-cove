@@ -153,3 +153,70 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
     let spellbook_panel = parent_of(&nodes, header);
     assert_centered(spellbook_panel, WIDE.width.0, 640.0, "spellbook panel");
 }
+
+#[test]
+fn side_dock_anchors_to_right_and_left_on_landscape() {
+    let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
+    let session_json = serde_json::to_string(&session).unwrap();
+    let mut rng = Rng::new(42);
+    let game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
+    let view = MatchView {
+        code: "ABCD".into(),
+        version: 1,
+        seat: PlayerId(0),
+        players: vec!["Alice".into(), "Bob".into()],
+        game: Some(game),
+        ended: false,
+        settings: Settings::default(),
+        random: false,
+        reactions: vec![],
+        bots: vec![None, None],
+        can_undo: false,
+    };
+
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = WIDE;
+    cfg.storage =
+        Some(MemoryStorage::new([("session".to_owned(), session_json), ("dock-side".to_owned(), "right".to_owned())]));
+    cfg.network = Some(std::sync::Arc::new(StubNetwork::new([(
+        "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
+        json_ok(&view),
+    )])));
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Alice (you)").unwrap();
+    app.wait_for("Menu").unwrap();
+
+    // Right-anchored sidebar sits flush on the right edge at 240pt wide, full height.
+    let nodes = app.screen().layout_nodes();
+    let menu_btn = parent_of(&nodes, by_text(&nodes, "Menu"));
+    let footer_row = parent_of(&nodes, menu_btn);
+    let footer_wrap = parent_of(&nodes, footer_row);
+    let sidebar = parent_of(&nodes, footer_wrap);
+    let sb = sidebar.bounds;
+    assert!((sb.size.width.0 - 240.0).abs() <= 2.0, "right sidebar width: expected ~240, got {}", sb.size.width.0);
+    assert!((sb.origin.x.0 - (WIDE.width.0 - 240.0)).abs() <= 2.0, "right sidebar x: {}", sb.origin.x.0);
+    assert!((sb.size.height.0 - WIDE.height.0).abs() <= 2.0, "right sidebar height: {}", sb.size.height.0);
+
+    // History opens beside the right sidebar, not overlapping it.
+    app.press("Tap a glowing spot for your starting town").unwrap();
+    app.wait_for("History").unwrap();
+    let nodes = app.screen().layout_nodes();
+    let history_panel = parent_of(&nodes, by_text(&nodes, "History"));
+    let hist_right = history_panel.bounds.origin.x.0 + history_panel.bounds.size.width.0;
+    assert!(hist_right <= sb.origin.x.0 + 1.0, "history right ({hist_right}) overlapped sidebar ({})", sb.origin.x.0);
+
+    // Switch to Left dock via the in-game menu.
+    app.press("Menu").unwrap();
+    app.wait_for("Dock").unwrap();
+    app.press("Left").unwrap();
+    app.press("Resume").unwrap();
+    app.wait_for_gone("Resume", std::time::Duration::from_secs(2)).unwrap();
+
+    let nodes = app.screen().layout_nodes();
+    let menu_btn = parent_of(&nodes, by_text(&nodes, "Menu"));
+    let sidebar = parent_of(&nodes, parent_of(&nodes, parent_of(&nodes, menu_btn)));
+    let sb = sidebar.bounds;
+    assert!(sb.origin.x.0.abs() <= 2.0, "left sidebar x: expected ~0, got {}", sb.origin.x.0);
+    assert!((sb.size.width.0 - 240.0).abs() <= 2.0, "left sidebar width: {}", sb.size.width.0);
+}

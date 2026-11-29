@@ -12,7 +12,7 @@ use crate::{
     },
     palette::{self, hex, hexa},
     rules,
-    state::{AppState, Menu, Mode},
+    state::{AppState, DockSide, Menu, Mode},
     trade,
 };
 
@@ -470,6 +470,14 @@ pub fn menu(app: AppState) -> impl IntoElement {
                         app.rules_open.set(true);
                     }))
                     .child(sound_settings(app))
+                    .child(crate::choice(
+                        "Dock",
+                        &[DockSide::Bottom, DockSide::Left, DockSide::Right],
+                        app.dock_side.get(),
+                        true,
+                        |s| s.label().to_owned(),
+                        move |s| app.set_dock_side(s),
+                    ))
                     .child(pill("Leave match", 0x8a8070, 0xffffff, true, move || app.menu.set(Menu::ConfirmLeave)))
                     .child(host.then(|| {
                         pill("End match for everyone", palette::DANGER, 0xffffff, true, move || {

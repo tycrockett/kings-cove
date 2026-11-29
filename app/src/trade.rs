@@ -531,28 +531,26 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
         }
         let max_h = move || {
             let hud = app.hud.get();
-            px((window().height.0 - hud.top - hud.strip - hud.dock - 24.0).max(160.0))
+            let bottom_inset = if app.dock_side.get().is_side() { 0.0 } else { hud.strip + hud.dock };
+            px((window().height.0 - hud.top - bottom_inset - 24.0).max(160.0))
         };
         Some(
-            panel()
-                .max_h(max_h)
-                .bind_motion(&motion().entering(MotionPreset::FadeInUp))
-                .child(
-                    scroll().child(
-                        view()
-                            .px(px(12.0))
-                            .py(px(10.0))
-                            .gap(px(8.0))
-                            .child(market())
-                            .child(bank())
-                            .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
-                            .child(bold("Offer to players", 12.0, palette::MUTED))
-                            .child(trade_cells("You give", give, want, mine))
-                            .child(trade_cells("You get", want, give, move || SIDE_MAX))
-                            .child(targets())
-                            .child(actions()),
-                    ),
+            panel().max_h(max_h).bind_motion(&motion().entering(MotionPreset::FadeInUp)).child(
+                scroll().child(
+                    view()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .gap(px(8.0))
+                        .child(market())
+                        .child(bank())
+                        .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
+                        .child(bold("Offer to players", 12.0, palette::MUTED))
+                        .child(trade_cells("You give", give, want, mine))
+                        .child(trade_cells("You get", want, give, move || SIDE_MAX))
+                        .child(targets())
+                        .child(actions()),
                 ),
+            ),
         )
     })
 }

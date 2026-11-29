@@ -9,7 +9,7 @@ use nsh_core::prelude::*;
 use crate::{
     art::{self, ease_in, ease_in_out, ease_out, ease_out_back, ease_out_bounce, hash01, lerp, phase, text_at},
     palette::{self, hex, hexa},
-    state::AppState,
+    state::{AppState, DockSide},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,13 +57,13 @@ pub const SLOT_DIE: f32 = 30.0;
 pub const SLOT_WIDTH: f32 = 92.0;
 
 /// Centers of the two dice in the HUD's corner of a `w` wide screen whose
-/// safe area starts `top` down.
-fn dice_slot(w: f32, top: f32) -> [(f32, f32); 2] {
-    let (left, y) = (w - 8.0 - SLOT_WIDTH, top + 8.0 + SLOT_DIE / 2.0);
+/// safe area starts `top` down and whose right edge is inset by `right_inset`.
+fn dice_slot(w: f32, top: f32, right_inset: f32) -> [(f32, f32); 2] {
+    let (left, y) = (w - right_inset - 8.0 - SLOT_WIDTH, top + 8.0 + SLOT_DIE / 2.0);
     [(left + SLOT_DIE / 2.0, y), (left + SLOT_DIE * 1.5 + 4.0, y)]
 }
 
-pub fn draw(list: &[Fx], now: f64, size: (f32, f32), top: f32) -> Painter {
+pub fn draw(list: &[Fx], now: f64, size: (f32, f32), top: f32, right_inset: f32) -> Painter {
     let mut p = Painter::new();
     for fx in list.iter().filter(|f| now >= f.start && now < f.end()) {
         let ms = (now - fx.start) as f32;
@@ -71,7 +71,9 @@ pub fn draw(list: &[Fx], now: f64, size: (f32, f32), top: f32) -> Painter {
             FxKind::Banner { title, subtitle, color, mine } => {
                 banner(p, ms, fx.dur as f32, size, title, subtitle, *color, *mine)
             }
-            FxKind::Dice { dice, caption, note } => dice_roll(p, ms, size, top, *dice, caption, note.as_deref()),
+            FxKind::Dice { dice, caption, note } => {
+                dice_roll(p, ms, size, top, right_inset, *dice, caption, note.as_deref())
+            }
             FxKind::Confetti => confetti(p, ms, (size.0 / 2.0, size.1 * 0.4), 110, 7),
         };
     }
@@ -140,11 +142,13 @@ fn banner(
     if mine { confetti(p, ms - 260.0, (w / 2.0, cy), 70, 3) } else { p }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dice_roll(
     mut p: Painter,
     ms: f32,
     (w, h): (f32, f32),
     top: f32,
+    right_inset: f32,
     dice: (u8, u8),
     caption: &str,
     note: Option<&str>,
@@ -152,7 +156,7 @@ fn dice_roll(
     let (cx, cy) = (w / 2.0, h * 0.42);
     let rest = [(cx - 52.0, cy), (cx + 52.0, cy)];
     let starts = [(-BIG_DIE, h * 0.8), (w + BIG_DIE, h * 0.72)];
-    let slot = dice_slot(w, top);
+    let slot = dice_slot(w, top, right_inset);
     let tumble = phase(ms, 0.0, TUMBLE_END);
     let fly = ease_in_out(phase(ms, FLY_START, FLY_END));
     let shown = phase(ms, 0.0, 180.0) * (1.0 - phase(ms, FLY_START - 100.0, FLY_START + 250.0));
@@ -250,7 +254,8 @@ pub fn fx_layer(app: AppState) -> impl IntoElement {
         if list.is_empty() {
             return Painter::new();
         }
-        draw(&list, app.clock.get(), size.get(), safe_area().top.0)
+        let right_inset = if app.dock_side.get() == DockSide::Right { app.hud.get().side_w } else { 0.0 };
+        draw(&list, app.clock.get(), size.get(), safe_area().top.0, right_inset)
     })
     .absolute()
     .inset_0()

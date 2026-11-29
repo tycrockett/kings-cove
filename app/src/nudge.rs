@@ -10,7 +10,7 @@ use crate::{
     hud::{bold, item_blocker, spell_blocker, undo_shown},
     palette::{self, hex, hexa},
     rules::Item,
-    state::AppState,
+    state::{AppState, DockSide},
 };
 
 /// How far the dock's content sits in from the screen's edge.
@@ -310,28 +310,11 @@ pub fn layer(app: AppState) -> impl IntoElement {
         };
         let text = app.view.with(|v| v.as_ref()?.game.as_ref().map(|g| nudge.text(g)))?;
         let anchor = nudge.anchor();
-        let f = app.spots.get().frame(anchor)?;
+        let side = app.dock_side.get();
         let hud = app.hud.get();
-        if hud.dock <= 0.0 {
+        if !hud.measured(side) {
             return None;
         }
-        // The bubble sits over the strip, and over Undo and Recenter when
-        // they show there; the line reaches down from it to the ring.
-        let pills = undo_shown(app) || app.focus.with(Option::is_some);
-        let line_h = hud.strip + f.top + if pills { 48.0 } else { 10.0 } - RING_GAP;
-        // Near a side the bubble lines up with the anchor's edge, so it
-        // stays on screen, and the line keeps to the anchor's middle.
-        let x = f.left + f.w / 2.0;
-        let width = window().width.0;
-        let inset = px((f.w / 2.0 - LINE_W / 2.0).max(0.0));
-        let line = view().w(px(LINE_W)).h(px(line_h.max(0.0))).bg(hex(palette::GOLD));
-        let (align, col, line) = if x > width * 0.65 {
-            (Align::End, view().items_end(), line.mr(inset))
-        } else if x < width * 0.35 {
-            (Align::Start, view().items_start(), line.ml(inset))
-        } else {
-            (Align::Center, view().items_center(), line)
-        };
         let pop = drawn.replace(Some(nudge)) != Some(nudge);
         let body = view()
             .px(px(12.0))
@@ -340,19 +323,60 @@ pub fn layer(app: AppState) -> impl IntoElement {
             .bg(hexa(0x000000, 0.75))
             .child(bold(text, 13.0, 0xffffff));
         let body = if pop { body.bind_motion(&motion().entering(MotionPreset::PopIn)) } else { body };
+        let tip = match side {
+            DockSide::Bottom => {
+                let f = app.spots.get().frame(anchor)?;
+                // The bubble sits over the strip, and over Undo and Recenter when
+                // they show there; the line reaches down from it to the ring.
+                let pills = undo_shown(app) || app.focus.with(Option::is_some);
+                let line_h = hud.strip + f.top + if pills { 48.0 } else { 10.0 } - RING_GAP;
+                // Near a side the bubble lines up with the anchor's edge, so it
+                // stays on screen, and the line keeps to the anchor's middle.
+                let x = f.left + f.w / 2.0;
+                let width = window().width.0;
+                let inset = px((f.w / 2.0 - LINE_W / 2.0).max(0.0));
+                let line = view().w(px(LINE_W)).h(px(line_h.max(0.0))).bg(hex(palette::GOLD));
+                let (align, col, line) = if x > width * 0.65 {
+                    (Align::End, view().items_end(), line.mr(inset))
+                } else if x < width * 0.35 {
+                    (Align::Start, view().items_start(), line.ml(inset))
+                } else {
+                    (Align::Center, view().items_center(), line)
+                };
+                overlay()
+                    .anchor(&app.anchors.get(anchor))
+                    .placement(Placement::Top)
+                    .align(align)
+                    .offset(px(RING_GAP))
+                    .margin(px(4.0))
+                    .child(col.pointer_events(PointerEvents::None).child(body).child(line))
+            }
+            DockSide::Right => {
+                let line = view().w(px(14.0)).h(px(LINE_W)).bg(hex(palette::GOLD));
+                overlay()
+                    .anchor(&app.anchors.get(anchor))
+                    .placement(Placement::Left)
+                    .align(Align::Center)
+                    .offset(px(RING_GAP))
+                    .margin(px(6.0))
+                    .child(view().flex_row().items_center().pointer_events(PointerEvents::None).child(body).child(line))
+            }
+            DockSide::Left => {
+                let line = view().w(px(14.0)).h(px(LINE_W)).bg(hex(palette::GOLD));
+                overlay()
+                    .anchor(&app.anchors.get(anchor))
+                    .placement(Placement::Right)
+                    .align(Align::Center)
+                    .offset(px(RING_GAP))
+                    .margin(px(6.0))
+                    .child(view().flex_row().items_center().pointer_events(PointerEvents::None).child(line).child(body))
+            }
+        };
         Some(
             view()
                 .absolute()
                 .size(px(0.0))
-                .child(
-                    overlay()
-                        .anchor(&app.anchors.get(anchor))
-                        .placement(Placement::Top)
-                        .align(align)
-                        .offset(px(RING_GAP))
-                        .margin(px(4.0))
-                        .child(col.pointer_events(PointerEvents::None).child(body).child(line)),
-                )
+                .child(tip)
                 // An empty overlay hears every press, on the bubble too,
                 // without taking it from what was pressed.
                 .child(overlay().size(px(0.0)).on_press_outside(move |_: &Point<Points>| app.hide_nudge())),

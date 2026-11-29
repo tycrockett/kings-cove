@@ -52,6 +52,7 @@ const NAME_KEY: &str = "name";
 const EFFECTS_KEY: &str = "sound-effects";
 const MUSIC_KEY: &str = "music";
 const TIPS_KEY: &str = "tips";
+const DOCK_SIDE_KEY: &str = "dock-side";
 /// The server a fresh install talks to: `KC_SERVER_URL` when the app was
 /// built (the published web build sets it), else this machine.
 pub const DEFAULT_SERVER: &str = match option_env!("KC_SERVER_URL") {
@@ -109,19 +110,60 @@ pub enum Inspect {
     Edge(kings_cove_engine::EdgeId),
 }
 
+/// Which edge of the screen the in-game dock is anchored to.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum DockSide {
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
+impl DockSide {
+    pub fn is_side(self) -> bool {
+        !matches!(self, DockSide::Bottom)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DockSide::Bottom => "Bottom",
+            DockSide::Left => "Left",
+            DockSide::Right => "Right",
+        }
+    }
+
+    fn as_key(self) -> &'static str {
+        match self {
+            DockSide::Bottom => "bottom",
+            DockSide::Left => "left",
+            DockSide::Right => "right",
+        }
+    }
+
+    fn from_key(s: &str) -> Self {
+        match s {
+            "left" => DockSide::Left,
+            "right" => DockSide::Right,
+            _ => DockSide::Bottom,
+        }
+    }
+}
+
 /// How much of the screen the HUD covers, in points, as laid out: the top
-/// bar from the top edge, and the action strip and the dock above the
-/// bottom edge. Zero until measured.
+/// bar from the top edge, the action strip and dock above the bottom edge
+/// (when bottom-docked), and the sidebar width (when side-docked). Zero
+/// until measured.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Hud {
     pub top: f32,
     pub strip: f32,
     pub dock: f32,
+    pub side_w: f32,
 }
 
 impl Hud {
-    pub fn measured(&self) -> bool {
-        self.top > 0.0 && self.dock > 0.0
+    pub fn measured(&self, side: DockSide) -> bool {
+        self.top > 0.0 && if side.is_side() { self.side_w > 0.0 } else { self.dock > 0.0 }
     }
 }
 
@@ -145,6 +187,10 @@ pub struct AppState {
     pub inspect: Signal<Option<Inspect>>,
     /// How much of the screen the HUD covers, as laid out.
     pub hud: Signal<Hud>,
+    /// Which edge of the screen the in-game dock is anchored to.
+    pub dock_side: Signal<DockSide>,
+    /// Target edge highlighted while the player drags the dock to re-anchor it.
+    pub dock_drag: Signal<Option<DockSide>>,
     /// The tile the board is zoomed in on; `None` shows the whole island.
     /// Write it with `look_at`.
     pub focus: Signal<Option<TileId>>,
@@ -238,6 +284,10 @@ impl AppState {
             mode: signal(Mode::Idle),
             inspect: signal(None),
             hud: signal(Hud::default()),
+            dock_side: signal(
+                Storage::get_item(DOCK_SIDE_KEY).as_deref().map(DockSide::from_key).unwrap_or(DockSide::Bottom),
+            ),
+            dock_drag: signal(None),
             focus: signal(None),
             busy: signal(false),
             connected: signal(true),
@@ -489,6 +539,22 @@ impl AppState {
             self.pending_nudges.replace(Vec::new());
         }
         let _ = Storage::set_item(TIPS_KEY, if on { "on" } else { "off" });
+    }
+
+    pub fn set_dock_side(&self, side: DockSide) {
+        if self.dock_side.get_untracked() == side {
+            return;
+        }
+        self.dock_side.set(side);
+        self.hud.update(|h| {
+            if side.is_side() {
+                h.dock = 0.0;
+                h.strip = 0.0;
+            } else {
+                h.side_w = 0.0;
+            }
+        });
+        let _ = Storage::set_item(DOCK_SIDE_KEY, side.as_key());
     }
 
     /// Starts or stops the music, in the app's scope so that it outlives

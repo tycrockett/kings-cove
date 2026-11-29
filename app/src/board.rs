@@ -18,16 +18,17 @@ use nsh_core::{
 use crate::{
     art::{self, circle, ease_in_out_sine, ease_out, ease_out_back, hash01, hex_points, lerp, phase, poly, text_at},
     palette::{self, hex, hexa},
-    state::{AppState, Hud, Inspect, Mode, now_ms},
+    state::{AppState, DockSide, Hud, Inspect, Mode, now_ms},
 };
 
 /// A hex's corner radius, in world units.
 pub const S: f32 = 50.0;
 const HALF_SQRT3: f32 = 0.866_025_4;
-/// Space the HUD covers at the top and bottom, kept clear when fitting
+/// Space the HUD covers at the top, bottom, or side, kept clear when fitting
 /// before it is measured.
 const FIT_TOP: f32 = 118.0;
 const FIT_BOTTOM: f32 = 218.0;
+const FIT_SIDE: f32 = 244.0;
 /// Room kept between the board's fit and the measured HUD.
 const FIT_MARGIN: f32 = 8.0;
 /// How long the camera takes to fly to a tile or back to the whole island.
@@ -110,10 +111,10 @@ impl Camera {
         ((sx - self.x) / self.scale, (sy - self.y) / self.scale)
     }
 
-    /// Fits the board into a viewport `w` wide, in the band `(top, height)`
-    /// the HUD leaves clear; an island too big to fit readably is centred at
-    /// the farthest zoom instead ([`MIN_SCALE`]).
-    pub fn fit(g: &Game, w: f32, (top, usable_h): (f32, f32)) -> Camera {
+    /// Fits the board into the rectangle `(left, top, width, height)` the HUD
+    /// leaves clear; an island too big to fit readably is centred at the
+    /// farthest zoom instead ([`MIN_SCALE`]).
+    pub fn fit(g: &Game, (left, top, usable_w, usable_h): (f32, f32, f32, f32)) -> Camera {
         let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for v in &g.board.vertices {
             let (x, y) = lattice(v.x, v.y);
@@ -126,27 +127,27 @@ impl Camera {
         max_x += S * 0.4;
         min_y -= S * 0.4;
         max_y += S * 0.4;
-        let scale = ((w - 16.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(MIN_SCALE);
+        let scale = ((usable_w - 16.0).max(40.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(MIN_SCALE);
         Camera {
-            x: w / 2.0 - (min_x + max_x) / 2.0 * scale,
+            x: left + usable_w / 2.0 - (min_x + max_x) / 2.0 * scale,
             y: top + usable_h / 2.0 - (min_y + max_y) / 2.0 * scale,
             scale,
             fit: scale,
         }
     }
 
-    /// Close on tile `t` in a viewport `w` wide, in the band `(top, height)`
-    /// the HUD leaves clear: the tile and two rings of tiles around it fill
-    /// the band, never smaller than the whole island.
-    pub fn focus(g: &Game, t: TileId, w: f32, band: (f32, f32)) -> Camera {
-        let fit = Camera::fit(g, w, band).fit;
-        let (top, usable_h) = band;
+    /// Close on tile `t` in the rectangle `(left, top, width, height)` the
+    /// HUD leaves clear: the tile and two rings of tiles around it fill the
+    /// area, never smaller than the whole island.
+    pub fn focus(g: &Game, t: TileId, rect: (f32, f32, f32, f32)) -> Camera {
+        let fit = Camera::fit(g, rect).fit;
+        let (left, top, usable_w, usable_h) = rect;
         // Pointy-top hexes: five tiles across, and two rows of 1½ S plus a
         // corner above and below the middle.
         let (half_w, half_h) = (5.0 * HALF_SQRT3 * S + 0.2 * S, 4.2 * S);
-        let scale = ((w - 16.0) / (2.0 * half_w)).min(usable_h / (2.0 * half_h)).clamp(fit, fit * 4.0);
+        let scale = ((usable_w - 16.0).max(40.0) / (2.0 * half_w)).min(usable_h / (2.0 * half_h)).clamp(fit, fit * 4.0);
         let (cx, cy) = tile_pos(g, t);
-        Camera { x: w / 2.0 - cx * scale, y: top + usable_h / 2.0 - cy * scale, scale, fit }
+        Camera { x: left + usable_w / 2.0 - cx * scale, y: top + usable_h / 2.0 - cy * scale, scale, fit }
     }
 
     /// The camera `k` (0..1) of the way to `to`, zooming about the one
@@ -183,14 +184,26 @@ impl Camera {
     }
 }
 
-/// The band of an `h`-tall viewport the HUD leaves clear, a little apart
-/// from it: its top and height. Before the HUD is measured, a guess.
-fn clear_band(h: f32, hud: Hud) -> (f32, f32) {
-    let (above, below) =
-        if hud.measured() { (hud.top + FIT_MARGIN, hud.strip + hud.dock + FIT_MARGIN) } else { (FIT_TOP, FIT_BOTTOM) };
+/// The rectangle `(left, top, width, height)` of a `(w, h)` viewport the HUD
+/// leaves clear, a little apart from it. Before the HUD is measured, a guess.
+fn clear_rect((w, h): (f32, f32), hud: Hud, side: DockSide) -> (f32, f32, f32, f32) {
+    let measured = hud.measured(side);
+    let above = if hud.top > 0.0 { hud.top + FIT_MARGIN } else { FIT_TOP };
+    let below = match side {
+        DockSide::Bottom if measured => hud.strip + hud.dock + FIT_MARGIN,
+        DockSide::Bottom => FIT_BOTTOM,
+        DockSide::Left | DockSide::Right => FIT_MARGIN,
+    };
     let usable_h = (h - above - below).max(h * 0.4);
     let top = if h - above - below >= h * 0.4 { above } else { (h - usable_h) / 2.0 };
-    (top, usable_h)
+    let side_inset = if side.is_side() { if measured { hud.side_w + FIT_MARGIN } else { FIT_SIDE } } else { 0.0 };
+    let usable_w = (w - side_inset).max(w * 0.4);
+    let left = match side {
+        DockSide::Left if w - side_inset >= w * 0.4 => side_inset,
+        DockSide::Left => (w - usable_w) / 2.0,
+        DockSide::Bottom | DockSide::Right => 0.0,
+    };
+    (left, top, usable_w, usable_h)
 }
 
 /// The tile under the world point `p`, if it is on the island.
@@ -1611,16 +1624,16 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         shift_y.set((c.y - cy) - k * (d.y - cy));
         stretch.set(k);
     });
-    // The band the HUD leaves clear, as laid out now.
-    let band = move || clear_band(size.get_untracked().1, app.hud.get_untracked());
+    // The rectangle the HUD leaves clear, as laid out now.
+    let rect = move || clear_rect(size.get_untracked(), app.hud.get_untracked(), app.dock_side.get_untracked());
     // Where the camera belongs: close on the focused tile, else the whole
-    // island, centred in the band.
+    // island, centred in the clear area.
     let goal = move || {
         let w = size.get_untracked().0;
         let g = app.game().filter(|_| w > 0.0)?;
         Some(match app.focus.get_untracked() {
-            Some(t) => Camera::focus(&g, t, w, band()),
-            None => Camera::fit(&g, w, band()),
+            Some(t) => Camera::focus(&g, t, rect()),
+            None => Camera::fit(&g, rect()),
         })
     };
 
@@ -1636,13 +1649,6 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     effect(move || {
         let has_game = app.view.with(|v| v.as_ref().is_some_and(|v| v.game.is_some()));
         if has_game && cam.get_untracked().is_none() {
-            untracked(refit);
-        }
-    });
-    // Fit again once the HUD is first measured: the first fit guessed it.
-    let measured = stored(false);
-    effect(move || {
-        if app.hud.with(Hud::measured) && !measured.replace(true) && cam.get_untracked().is_some() {
             untracked(refit);
         }
     });
@@ -1668,6 +1674,21 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         });
         flight.replace(Some(task));
     };
+    // Fit again once the HUD is measured for the current dock side (first load
+    // snaps; re-anchoring the dock glides smoothly).
+    let measured_side = stored(None::<DockSide>);
+    effect(move || {
+        let side = app.dock_side.get();
+        let ok = app.hud.with(|h| h.measured(side));
+        if ok && measured_side.get() != Some(side) && cam.get_untracked().is_some() {
+            let had_before = measured_side.replace(Some(side)).is_some();
+            if had_before {
+                untracked(fly);
+            } else {
+                untracked(refit);
+            }
+        }
+    });
     let first = stored(true);
     effect(move || {
         app.focus.with(|_| ());

@@ -3,11 +3,14 @@
 //! and reactions. Trading lives in [`crate::trade`] and modal sheets in
 //! [`crate::sheets`].
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use kings_cove_engine::{
     Action, Blockade, BuildingKind, Event, Game, Phase, PlayerId, Resource, Resources, SetupPlacing, Spell, balance,
 };
 use kings_cove_protocol::{Reaction, SentReaction};
-use nsh_core::{LayoutCurve, LayoutTransition, prelude::*};
+use nsh_core::{LayoutCurve, LayoutTransition, TouchPhase, element::TouchEvent, prelude::*};
 
 use crate::{
     art::{self, Glyph},
@@ -17,7 +20,7 @@ use crate::{
     rules::{self, Item},
     sheets,
     sound::{self, Cue},
-    state::{AppState, Hud, Inspect, Menu, Mode, now_ms},
+    state::{AppState, DockSide, Hud, Inspect, Menu, Mode, now_ms},
     trade,
 };
 
@@ -75,6 +78,14 @@ pub fn sound_settings(app: AppState) -> impl IntoElement {
 /// The widest a menu card or column grows: phones fill their width, wider
 /// screens keep a phone-sized column in the middle.
 pub const MENU_WIDTH: f32 = 440.0;
+/// The target width of the dock when anchored to the left or right edge.
+pub const SIDE_DOCK_WIDTH: f32 = 240.0;
+
+/// Sidebar width for a viewport `w` points wide: roomy on tablets/desktops,
+/// compact enough to still leave room for the board on narrower screens.
+pub fn side_dock_width(w: f32) -> f32 {
+    SIDE_DOCK_WIDTH.min(w * 0.46).max(176.0)
+}
 
 pub(crate) fn panel() -> View {
     view()
@@ -173,7 +184,10 @@ fn update_hud(app: AppState, edit: impl FnOnce(&mut Hud)) {
     let cur = app.hud.get_untracked();
     let mut next = cur;
     edit(&mut next);
-    if (next.top - cur.top).abs() >= 0.5 || (next.strip - cur.strip).abs() >= 0.5 || (next.dock - cur.dock).abs() >= 0.5
+    if (next.top - cur.top).abs() >= 0.5
+        || (next.strip - cur.strip).abs() >= 0.5
+        || (next.dock - cur.dock).abs() >= 0.5
+        || (next.side_w - cur.side_w).abs() >= 0.5
     {
         app.hud.set(next);
     }
@@ -636,11 +650,19 @@ fn inspect_text(g: &Game, names: &[String], i: Inspect) -> String {
 }
 
 fn top(app: AppState) -> impl IntoElement {
+    let left_inset = move || {
+        let hud = app.hud.get();
+        px(if app.dock_side.get() == DockSide::Left { hud.side_w } else { 0.0 })
+    };
+    let right_inset = move || {
+        let hud = app.hud.get();
+        px(if app.dock_side.get() == DockSide::Right { hud.side_w } else { 0.0 })
+    };
     view()
         .absolute()
         .top(px(0.0))
-        .left(px(0.0))
-        .right(px(0.0))
+        .left(left_inset)
+        .right(right_inset)
         .pt_safe_area_plus(px(8.0))
         .px(px(8.0))
         .pointer_events(PointerEvents::BoxNone)
@@ -665,39 +687,120 @@ fn top(app: AppState) -> impl IntoElement {
         ))
 }
 
-/// The strip over the dock: what the board asks (or what was tapped), the
-/// latest action and the player's points. Tapping it opens the history
-/// above it.
-fn action_bar(app: AppState) -> impl IntoElement {
-    view()
-        .pointer_events(PointerEvents::BoxNone)
-        .child(when(app.history_open, move || {
-            panel()
-                .mx(px(8.0))
-                .mb(px(6.0))
-                .px(px(12.0))
-                .py(px(8.0))
-                .gap(px(3.0))
-                .on_press(move || app.history_open.set(false))
-                .bind_motion(&motion().entering(MotionPreset::FadeInUp))
-                .child(bold("History", 12.0, palette::MUTED))
-                .child(scroll().max_h(px(240.0)).child(dynamic(move || {
-                    app.view.with(|v| {
-                        let mv = v.as_ref()?;
-                        let g = mv.game.as_ref()?;
-                        let lines: Vec<Text> = g
-                            .events
-                            .iter()
-                            .rev()
-                            .filter_map(|e| describe(&mv.players, &e.event))
-                            .take(14)
-                            .map(|l| label(l, 12.0, palette::INK).number_of_lines(1))
-                            .collect();
-                        Some(view().gap(px(3.0)).child(lines))
-                    })
-                })))
-        }))
-        .child(dynamic(move || {
+/// Which edge the pointer at `(x, y)` in a `(w, h)` viewport snaps the dock to.
+fn snap_side((x, y): (f32, f32), (w, h): (f32, f32)) -> DockSide {
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    if x < w * 0.30 && y < h * 0.84 {
+        DockSide::Left
+    } else if x > w * 0.70 && y < h * 0.84 {
+        DockSide::Right
+    } else if y > h * 0.72 {
+        DockSide::Bottom
+    } else {
+        let d_left = x;
+        let d_right = w - x;
+        let d_bottom = (h - y) * 1.15;
+        if d_left <= d_right && d_left <= d_bottom {
+            DockSide::Left
+        } else if d_right <= d_bottom {
+            DockSide::Right
+        } else {
+            DockSide::Bottom
+        }
+    }
+}
+
+/// Drag-to-reanchor touch handler shared by the dock header and side grip.
+/// Sets `dragged` when the touch moved far enough to count as a drag, so a
+/// sibling `on_press` can ignore the release. Uses plain `Cell`s rather than
+/// `Stored` because `app.set_dock_side` synchronously disposes the old dock's
+/// reactive scope while `TouchPhase::End` is still returning.
+fn dock_drag_handler(app: AppState, dragged: Rc<Cell<bool>>) -> impl Fn(&TouchEvent) + 'static {
+    let start = Cell::new(None::<(f32, f32)>);
+    let active = Cell::new(false);
+    move |e: &TouchEvent| {
+        let pt = e.points.first().map(|p| (p.page.x.0, p.page.y.0));
+        match e.phase {
+            TouchPhase::Start => {
+                start.set(pt);
+                active.set(false);
+                dragged.set(false);
+            }
+            TouchPhase::Move => {
+                let (Some(s), Some(p)) = (start.get(), pt) else { return };
+                let dist = (p.0 - s.0).hypot(p.1 - s.1);
+                if !active.get() && dist > 16.0 {
+                    active.set(true);
+                    dragged.set(true);
+                }
+                if active.get() {
+                    let target = snap_side(p, (window().width.0, window().height.0));
+                    if app.dock_drag.get_untracked() != Some(target) {
+                        app.dock_drag.set(Some(target));
+                    }
+                }
+            }
+            TouchPhase::End => {
+                start.set(None);
+                if active.replace(false) {
+                    let target = app.dock_drag.get_untracked();
+                    app.dock_drag.set(None);
+                    if let Some(target) = target
+                        && target != app.dock_side.get_untracked()
+                    {
+                        app.set_dock_side(target);
+                        sound::play(Cue::Tap, 0.35, 1.0);
+                        haptic(Haptic::Impact(HapticImpact::Medium));
+                    }
+                }
+            }
+            TouchPhase::Cancel => {
+                active.set(false);
+                start.set(None);
+                app.dock_drag.set(None);
+            }
+        }
+    }
+}
+
+/// Recent game events, opened by tapping the action strip.
+fn history_panel(app: AppState, bottom_docked: bool) -> impl IntoElement {
+    when(app.history_open, move || {
+        let p = panel()
+            .px(px(12.0))
+            .py(px(8.0))
+            .gap(px(3.0))
+            .on_press(move || app.history_open.set(false))
+            .bind_motion(&motion().entering(MotionPreset::FadeInUp))
+            .child(bold("History", 12.0, palette::MUTED))
+            .child(scroll().max_h(px(240.0)).child(dynamic(move || {
+                app.view.with(|v| {
+                    let mv = v.as_ref()?;
+                    let g = mv.game.as_ref()?;
+                    let lines: Vec<Text> = g
+                        .events
+                        .iter()
+                        .rev()
+                        .filter_map(|e| describe(&mv.players, &e.event))
+                        .take(14)
+                        .map(|l| label(l, 12.0, palette::INK).number_of_lines(1))
+                        .collect();
+                    Some(view().gap(px(3.0)).child(lines))
+                })
+            })));
+        if bottom_docked { p.mx(px(8.0)).mb(px(6.0)) } else { p }
+    })
+}
+
+/// The strip over the dock (or at the top of a side dock): what the board
+/// asks (or what was tapped), the latest action, the player's points, and a
+/// subtle drag handle to re-anchor the dock. Tapping it opens history.
+fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
+    let dragged = Rc::new(Cell::new(false));
+    let bottom_docked = !side.is_side();
+    view().pointer_events(PointerEvents::BoxNone).child(bottom_docked.then(|| history_panel(app, true))).child(dynamic(
+        move || {
+            let dragged = Rc::clone(&dragged);
             let inspect = app.inspect.get();
             let dice_hidden = app.dice_hidden.get();
             app.view.with(|v| {
@@ -714,36 +817,57 @@ fn action_bar(app: AppState) -> impl IntoElement {
                 } else {
                     g.events.iter().rev().find_map(|e| describe(&mv.players, &e.event))
                 };
-                let (last_size, last_color) = if ask.is_some() { (11.0, 0xbdb7aa) } else { (13.0, 0xffffff) };
-                Some(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.0))
-                        .px(px(14.0))
-                        .py(px(8.0))
-                        .bg(hexa(0x000000, 0.6))
-                        .rounded_tl(px(22.0))
+                let (last_size, last_color) = if ask.is_some() { (11.0, 0xbdb7aa) } else { (12.5, 0xffffff) };
+                let grip = view().self_center().w(px(36.0)).h(px(3.5)).rounded(px(2.0)).bg(hexa(0xffffff, 0.38));
+                let content = view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        view()
+                            .flex_1()
+                            .gap(px(2.0))
+                            .child(ask.map(|a| {
+                                bold(
+                                    a,
+                                    if bottom_docked { 13.5 } else { 12.5 },
+                                    if g.is_active(seat) { 0xffe7a3 } else { 0xffffff },
+                                )
+                            }))
+                            .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1)))
+                            .child(unit_command(app, g, seat)),
+                    )
+                    .child(view().flex_row().items_center().gap(px(4.0)).child(star_icon(15.0)).child(bold(
+                        g.points(seat).to_string(),
+                        15.0,
+                        0xffffff,
+                    )));
+                let dragged_press = Rc::clone(&dragged);
+                let bar = view()
+                    .gap(px(5.0))
+                    .px(px(if bottom_docked { 14.0 } else { 10.0 }))
+                    .pt(px(5.0))
+                    .pb(px(8.0))
+                    .bg(hexa(0x000000, 0.62))
+                    .active(|s| s.opacity(0.85))
+                    .on_touch(dock_drag_handler(app, dragged))
+                    .on_press(move || {
+                        if !dragged_press.replace(false) {
+                            app.history_open.update(|o| *o = !*o);
+                        }
+                    })
+                    .child(grip)
+                    .child(content);
+                Some(if bottom_docked {
+                    bar.rounded_tl(px(22.0))
                         .rounded_tr(px(22.0))
-                        .active(|s| s.opacity(0.85))
-                        .on_press(move || app.history_open.update(|o| *o = !*o))
                         .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.strip = f.size.height.0))
-                        .child(
-                            view()
-                                .flex_1()
-                                .gap(px(2.0))
-                                .child(ask.map(|a| bold(a, 13.5, if g.is_active(seat) { 0xffe7a3 } else { 0xffffff })))
-                                .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1)))
-                                .child(unit_command(app, g, seat)),
-                        )
-                        .child(view().flex_row().items_center().gap(px(4.0)).child(star_icon(16.0)).child(bold(
-                            g.points(seat).to_string(),
-                            16.0,
-                            0xffffff,
-                        ))),
-                )
+                } else {
+                    bar.rounded(px(14.0))
+                })
             })
-        }))
+        },
+    ))
 }
 
 /// The selected knight's blockade order, under the prompt.
@@ -767,41 +891,49 @@ fn unit_command(app: AppState, g: &Game, seat: PlayerId) -> Option<View> {
 /// The player's resources, trade button, knight tokens and Spells chip. Each
 /// piece tracks only its own state so mode/trade toggles do not rebuild the
 /// resource icon canvases.
-fn inventory(app: AppState) -> impl IntoElement {
+fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
+    let vertical = side.is_side();
     let shown = stored(None::<Resources>);
     let resources_sig = computed(move || {
         app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| g.players[v.seat.index()].resources)))
     });
-    let resource_row = dynamic(move || {
+    let resource_block = dynamic(move || {
         let mine = resources_sig.get()?;
         let before = shown.replace(Some(mine));
         let delay = (app.gains_at.get() - now_ms()).max(0.0) as f32;
-        let chips: Vec<View> = Resource::ALL
-            .iter()
-            .map(|&r| {
-                let n = mine.get(r);
-                let chip = view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(2.0))
-                    .pl(px(2.0))
-                    .pr(px(3.0))
-                    .py(px(4.0))
-                    .rounded(px(12.0))
-                    .bg(hex(0xfffdf6))
-                    .border_1()
-                    .border_color(hexa(palette::INK, 0.12))
-                    .opacity(if n > 0 { 1.0 } else { 0.6 })
-                    .child(resource_icon(r, 22.0))
-                    .child(bold(n.to_string(), 16.0, palette::INK).min_w(px(10.0)));
-                if before.is_some_and(|b| n > b.get(r)) {
-                    chip.bind_motion(&motion().entering(MotionPreset::Tada.spec().timing(|t| t.delay(delay))))
-                } else {
-                    chip
-                }
-            })
-            .collect();
-        Some(view().flex_row().flex_1().gap(px(1.0)).child(chips))
+        let make_chip = |r: Resource| {
+            let n = mine.get(r);
+            let chip = view()
+                .flex_row()
+                .items_center()
+                .gap(px(if vertical { 4.0 } else { 2.0 }))
+                .pl(px(if vertical { 5.0 } else { 2.0 }))
+                .pr(px(if vertical { 6.0 } else { 3.0 }))
+                .py(px(4.0))
+                .rounded(px(12.0))
+                .bg(hex(0xfffdf6))
+                .border_1()
+                .border_color(hexa(palette::INK, 0.12))
+                .opacity(if n > 0 { 1.0 } else { 0.6 })
+                .child(resource_icon(r, 22.0))
+                .child(bold(n.to_string(), 16.0, palette::INK).min_w(px(10.0)));
+            let chip = if vertical { chip.flex_1().justify_center() } else { chip };
+            if before.is_some_and(|b| n > b.get(r)) {
+                chip.bind_motion(&motion().entering(MotionPreset::Tada.spec().timing(|t| t.delay(delay))))
+            } else {
+                chip
+            }
+        };
+        if vertical {
+            let row1 =
+                view().flex_row().gap(px(4.0)).child(make_chip(Resource::ALL[0])).child(make_chip(Resource::ALL[1]));
+            let row2 =
+                view().flex_row().gap(px(4.0)).child(make_chip(Resource::ALL[2])).child(make_chip(Resource::ALL[3]));
+            Some(view().gap(px(4.0)).child(row1).child(row2))
+        } else {
+            let chips: Vec<View> = Resource::ALL.into_iter().map(make_chip).collect();
+            Some(view().flex_row().flex_1().gap(px(1.0)).child(chips))
+        }
     });
 
     let trade_btn = dynamic(move || {
@@ -826,6 +958,7 @@ fn inventory(app: AppState) -> impl IntoElement {
             .element_ref(&app.anchors.get(Anchor::Trade))
             .child(nudge::ring(app, Anchor::Trade))
             .child(glyph_icon(Glyph::Trade, palette::player(seat), 26.0, 26.0));
+        let trade = if vertical { trade.flex_1() } else { trade };
         Some(if trade_enabled {
             trade.active(|s| s.opacity(0.7).scale(0.96)).on_press(move || app.trade_open.update(|o| *o = !*o))
         } else {
@@ -844,6 +977,7 @@ fn inventory(app: AppState) -> impl IntoElement {
         let v = view()
             .flex_row()
             .items_center()
+            .justify_center()
             .gap(px(2.0))
             .px(px(5.0))
             .py(px(4.0))
@@ -855,6 +989,7 @@ fn inventory(app: AppState) -> impl IntoElement {
             .child(nudge::ring(app, Anchor::Knight))
             .child(glyph_icon(Glyph::Knight, palette::player(seat), 22.0, 26.0))
             .child(bold(format!("×{count}"), 14.0, if selected { palette::INK } else { 0xffffff }));
+        let v = if vertical { v.flex_1() } else { v };
         Some(if enabled {
             v.active(|s| s.opacity(0.7).scale(0.96)).on_press(move || {
                 app.inspect.set(None);
@@ -882,42 +1017,55 @@ fn inventory(app: AppState) -> impl IntoElement {
         } else {
             view().child(bold(wait.to_string(), 14.0, fg))
         };
-        Some(
+        let chip = view()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(2.0))
+            .px(px(5.0))
+            .py(px(4.0))
+            .rounded(px(12.0))
+            .bg(hex(if casting { palette::GOLD } else { 0x4a3c30 }))
+            .opacity(if scrolls > 0 || ready { 1.0 } else { 0.45 })
+            .on_layout(move |f: &Bounds<Points>| nudge::mark(app, Anchor::Spells, f))
+            .element_ref(&app.anchors.get(Anchor::Spells))
+            .child(nudge::ring(app, Anchor::Spells))
+            .child(glyph_icon(Glyph::Spellbook, palette::player(seat), 22.0, 26.0))
+            .child(status)
+            .active(|s| s.opacity(0.7).scale(0.96))
+            .on_press(move || {
+                app.inspect.set(None);
+                if casting {
+                    app.mode.set(Mode::Idle);
+                } else {
+                    app.spellbook_open.set(true);
+                }
+            });
+        Some(if vertical { chip.flex_1() } else { chip })
+    });
+
+    if vertical {
+        view().gap(px(5.0)).child(resource_block).child(
             view()
                 .flex_row()
                 .items_center()
-                .gap(px(2.0))
-                .px(px(5.0))
-                .py(px(4.0))
-                .rounded(px(12.0))
-                .bg(hex(if casting { palette::GOLD } else { 0x4a3c30 }))
-                .opacity(if scrolls > 0 || ready { 1.0 } else { 0.45 })
-                .on_layout(move |f: &Bounds<Points>| nudge::mark(app, Anchor::Spells, f))
-                .element_ref(&app.anchors.get(Anchor::Spells))
-                .child(nudge::ring(app, Anchor::Spells))
-                .child(glyph_icon(Glyph::Spellbook, palette::player(seat), 22.0, 26.0))
-                .child(status)
-                .active(|s| s.opacity(0.7).scale(0.96))
-                .on_press(move || {
-                    app.inspect.set(None);
-                    if casting {
-                        app.mode.set(Mode::Idle);
-                    } else {
-                        app.spellbook_open.set(true);
-                    }
-                }),
+                .gap(px(4.0))
+                .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Inventory, f))
+                .child(trade_btn)
+                .child(knight_chip)
+                .child(spells_chip),
         )
-    });
-
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(2.0))
-        .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Inventory, f))
-        .child(resource_row)
-        .child(trade_btn)
-        .child(knight_chip)
-        .child(spells_chip)
+    } else {
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Inventory, f))
+            .child(resource_block)
+            .child(trade_btn)
+            .child(knight_chip)
+            .child(spells_chip)
+    }
 }
 
 /// What buying an item does: pick a place on the board, or buy a knight token.
@@ -960,7 +1108,8 @@ pub(crate) fn item_blocker(g: &Game, seat: PlayerId, item: Item) -> Option<Strin
 /// Every build, upgrade and card with its price. The scroll container stays
 /// mounted and each button updates independently, keeping scroll position
 /// across mode switches.
-fn tray(app: AppState) -> impl IntoElement {
+fn tray(app: AppState, side: DockSide) -> impl IntoElement {
+    let vertical = side.is_side();
     let buttons: Vec<View> = Item::ALL
         .into_iter()
         .map(|item| {
@@ -986,36 +1135,55 @@ fn tray(app: AppState) -> impl IntoElement {
                 } else {
                     0.5
                 };
-                Some(
-                    view()
+                let card = view()
+                    .rounded(px(14.0))
+                    .bg(hex(if selected { palette::GOLD } else { 0xfffdf6 }))
+                    .border_2()
+                    .border_color(hex(if selected { 0xb8860b } else { palette::PAPER_DIM }))
+                    .opacity(opacity)
+                    .active(|s| s.opacity(0.75).scale(0.95))
+                    .on_press(move || {
+                        app.inspect.set(None);
+                        if selected {
+                            app.mode.set(Mode::Idle);
+                        } else {
+                            app.item_card.set(Some(item));
+                        }
+                    });
+                Some(if vertical {
+                    card.flex_row()
                         .items_center()
+                        .gap(px(8.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .child(glyph_icon(item.glyph(), color, 34.0, 24.0))
+                        .child(
+                            view().flex_1().gap(px(2.0)).child(bold(item.title(), 12.0, palette::INK)).child(cost_row(
+                                &item.cost(),
+                                Some(&have),
+                                13.5,
+                                11.5,
+                            )),
+                        )
+                } else {
+                    card.items_center()
                         .gap(px(2.0))
                         .px(px(6.0))
                         .pt(px(5.0))
                         .pb(px(6.0))
-                        .rounded(px(14.0))
                         .min_w(px(68.0))
-                        .bg(hex(if selected { palette::GOLD } else { 0xfffdf6 }))
-                        .border_2()
-                        .border_color(hex(if selected { 0xb8860b } else { palette::PAPER_DIM }))
-                        .opacity(opacity)
                         .child(glyph_icon(item.glyph(), color, 40.0, 26.0))
                         .child(bold(item.title(), 11.5, palette::INK))
                         .child(cost_row(&item.cost(), Some(&have), 14.0, 11.5))
-                        .active(|s| s.opacity(0.75).scale(0.95))
-                        .on_press(move || {
-                            app.inspect.set(None);
-                            if selected {
-                                app.mode.set(Mode::Idle);
-                            } else {
-                                app.item_card.set(Some(item));
-                            }
-                        }),
-                )
+                })
             }))
         })
         .collect();
-    view().child(scroll().horizontal().child(view().flex_row().gap(px(6.0)).child(buttons)))
+    if vertical {
+        view().flex_1().child(scroll().child(view().gap(px(5.0)).child(buttons)))
+    } else {
+        view().child(scroll().horizontal().child(view().flex_row().gap(px(6.0)).child(buttons)))
+    }
 }
 
 /// The player's mana, in a word or two.
@@ -1052,8 +1220,8 @@ pub(crate) fn spell_blocker(g: &Game, seat: PlayerId, spell: Spell) -> Option<St
 }
 
 /// The one big button: roll, end the turn, or whose turn it is.
-fn primary(app: AppState) -> impl IntoElement {
-    view().flex_1().child(dynamic(move || {
+fn primary(app: AppState, compact: bool) -> impl IntoElement {
+    let inner = dynamic(move || {
         let busy = app.busy.get();
         let settled = app.settled.get();
         app.view.with(|v| {
@@ -1074,7 +1242,8 @@ fn primary(app: AppState) -> impl IntoElement {
                     let breathe =
                         MotionSpec::new(KeyframeTiming::new(750.0).infinite().direction(PlaybackDirection::Alternate))
                             .values(MotionChannel::Scale, [1.0, 1.05]);
-                    let roll = big_button(palette::GOLD, !busy, move || app.send(Action::Roll))
+                    let die_s = if compact { 20.0 } else { 24.0 };
+                    let roll = big_button(palette::GOLD, !busy, compact, move || app.send(Action::Roll))
                         .bg_linear(deg(180.0))
                         .gradient_from(hex(0xffd978))
                         .gradient_to(hex(0xe3a630))
@@ -1084,45 +1253,51 @@ fn primary(app: AppState) -> impl IntoElement {
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(8.0))
-                                .child(die_face(5, 24.0))
-                                .child(bold("Roll the dice", 19.0, palette::INK))
-                                .child(die_face(3, 24.0)),
+                                .gap(px(if compact { 6.0 } else { 8.0 }))
+                                .child(die_face(5, die_s))
+                                .child(bold("Roll the dice", if compact { 16.0 } else { 19.0 }, palette::INK))
+                                .child(die_face(3, die_s)),
                         );
                     if busy { roll } else { roll.bind_motion(&motion().entering(breathe)) }
                 }
-                Phase::Playing if g.current == seat && !replaying => big_button(palette::GO, !busy, move || {
-                    app.mode.set(Mode::Idle);
-                    app.trade_open.set(false);
-                    app.send(Action::EndTurn)
-                })
-                .on_layout(move |f: &Bounds<Points>| nudge::mark(app, Anchor::EndTurn, f))
-                .element_ref(&app.anchors.get(Anchor::EndTurn))
-                .child(nudge::ring(app, Anchor::EndTurn))
-                .child(bold("End turn", 18.0, 0xffffff)),
-                Phase::Setup { .. } if g.current == seat => big_button(0xfff0c2, false, || {})
+                Phase::Playing if g.current == seat && !replaying => {
+                    big_button(palette::GO, !busy, compact, move || {
+                        app.mode.set(Mode::Idle);
+                        app.trade_open.set(false);
+                        app.send(Action::EndTurn)
+                    })
+                    .on_layout(move |f: &Bounds<Points>| nudge::mark(app, Anchor::EndTurn, f))
+                    .element_ref(&app.anchors.get(Anchor::EndTurn))
+                    .child(nudge::ring(app, Anchor::EndTurn))
+                    .child(bold("End turn", if compact { 16.0 } else { 18.0 }, 0xffffff))
+                }
+                Phase::Setup { .. } if g.current == seat => big_button(0xfff0c2, false, compact, || {})
                     .border_2()
                     .border_color(hex(palette::GOLD))
-                    .child(bold("Your move: tap the board", 16.0, palette::INK)),
-                Phase::Playing | Phase::Setup { .. } => big_button(0x3d4750, false, || {}).child(
+                    .child(bold("Your move: tap the board", if compact { 13.5 } else { 16.0 }, palette::INK)),
+                Phase::Playing | Phase::Setup { .. } => big_button(0x3d4750, false, compact, || {}).child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
                         .child(
                             view()
-                                .size(px(14.0))
-                                .rounded(px(7.0))
+                                .size(px(12.0))
+                                .rounded(px(6.0))
                                 .bg(hex(palette::player(playing)))
                                 .border_1()
                                 .border_color(hex(0xffffff)),
                         )
-                        .child(bold(format!("{current} is playing…"), 16.0, 0xffffff)),
+                        .child(
+                            bold(format!("{current} is playing…"), if compact { 13.5 } else { 16.0 }, 0xffffff)
+                                .number_of_lines(1),
+                        ),
                 ),
                 Phase::Finished { .. } => return None,
             })
         })
-    }))
+    });
+    if compact { view().child(inner) } else { view().flex_1().child(inner) }
 }
 
 /// Whether the player may take back their last action now: their turn,
@@ -1139,16 +1314,19 @@ pub(crate) fn undo_shown(app: AppState) -> bool {
     can && !app.busy.get()
 }
 
-/// Undo, at the right over the action strip, across from Recenter, while
-/// the player may take back their last action.
+/// Undo, at the right over the action strip (or at the bottom right of the
+/// board when side-docked), across from Recenter, while the player may take
+/// back their last action.
 fn undo_button(app: AppState) -> impl IntoElement {
     dynamic(move || {
         if !undo_shown(app) {
             return None;
         }
         let hud = app.hud.get();
-        Some(
-            view()
+        let side = app.dock_side.get();
+        let btn = pill("Undo", palette::PAPER, palette::INK, true, move || app.undo()).shadow_md();
+        Some(match side {
+            DockSide::Bottom => view()
                 .absolute()
                 .left(px(0.0))
                 .right(px(0.0))
@@ -1162,108 +1340,277 @@ fn undo_button(app: AppState) -> impl IntoElement {
                         .px(px(8.0))
                         .items_end()
                         .pointer_events(PointerEvents::BoxNone)
-                        .child(pill("Undo", palette::PAPER, palette::INK, true, move || app.undo()).shadow_md()),
+                        .child(btn),
                 ),
-        )
+            DockSide::Right => view()
+                .absolute()
+                .right(px(hud.side_w + 8.0))
+                .bottom(px(0.0))
+                .pb_safe_area_plus(px(10.0))
+                .pointer_events(PointerEvents::BoxNone)
+                .child(btn),
+            DockSide::Left => view()
+                .absolute()
+                .right(px(8.0))
+                .bottom(px(0.0))
+                .pb_safe_area_plus(px(10.0))
+                .pointer_events(PointerEvents::BoxNone)
+                .child(btn),
+        })
     })
 }
 
-fn big_button(fill: u32, enabled: bool, on: impl Fn() + 'static) -> View {
-    let v = view().h(px(52.0)).rounded(px(26.0)).items_center().justify_center().bg(hex(fill)).shadow_md();
+fn big_button(fill: u32, enabled: bool, compact: bool, on: impl Fn() + 'static) -> View {
+    let h = if compact { 46.0 } else { 52.0 };
+    let v = view().h(px(h)).rounded(px(h / 2.0)).items_center().justify_center().bg(hex(fill)).shadow_md();
     if enabled { v.active(|s| s.opacity(0.8).scale(0.97)).on_press(on) } else { v }
+}
+
+fn toast_banner(app: AppState) -> impl IntoElement {
+    dynamic(move || {
+        app.toast.get().map(|t| {
+            view()
+                .self_center()
+                .px(px(14.0))
+                .py(px(8.0))
+                .rounded(px(16.0))
+                .bg(hexa(0x3a1f1c, 0.92))
+                .bind_motion(&motion().entering(MotionPreset::FadeInUp))
+                .child(bold(t, 13.0, 0xffffff))
+        })
+    })
+}
+
+/// Floating popups (toast, trade, reactions, history) placed beside a
+/// side-docked menu so they stay full-width over the board area.
+fn side_popups(app: AppState, side: DockSide) -> impl IntoElement {
+    let right_side = side == DockSide::Right;
+    let width = move || {
+        let hud = app.hud.get();
+        px((window().width.0 - hud.side_w - 16.0).clamp(180.0, MENU_WIDTH))
+    };
+    let offset = move || px(app.hud.get().side_w + 8.0);
+    let host = view()
+        .absolute()
+        .bottom(px(0.0))
+        .pb_safe_area_plus(px(8.0))
+        .w(width)
+        .gap(px(6.0))
+        .pointer_events(PointerEvents::BoxNone);
+    let host = if right_side { host.right(offset) } else { host.left(offset) };
+    host.child(toast_banner(app))
+        .child(trade::trade_composer(app))
+        .child(trade::trade_offer(app))
+        .child(reaction_picker(app, side))
+        .child(history_panel(app, false))
 }
 
 fn bottom(app: AppState) -> impl IntoElement {
     let active = computed(move || {
         app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| g.is_active(v.seat)))).unwrap_or(false)
     });
-    let side_border = move || px(if window().width.0 > MENU_WIDTH { 2.0 } else { 0.0 });
-    view()
-        .absolute()
-        .left(px(0.0))
-        .right(px(0.0))
-        .bottom(px(0.0))
-        .items_center()
-        .pointer_events(PointerEvents::BoxNone)
-        .child(
-            view()
-                .w_full()
-                .max_w(px(MENU_WIDTH))
-                .gap(px(6.0))
-                .pointer_events(PointerEvents::BoxNone)
-                .on_layout(move |f: &Bounds<Points>| nudge::mark_dock(app, f))
-                .child(dynamic(move || {
-                    app.toast.get().map(|t| {
-                        view()
-                            .self_center()
-                            .px(px(14.0))
-                            .py(px(8.0))
-                            .rounded(px(16.0))
-                            .bg(hexa(0x3a1f1c, 0.92))
-                            .bind_motion(&motion().entering(MotionPreset::FadeInUp))
-                            .child(bold(t, 13.0, 0xffffff))
-                    })
-                }))
-                .child(
+    let dock = dynamic(move || {
+        let side = app.dock_side.get();
+        let border_col = move || hex(if active.get() { palette::GOLD } else { 0xcbbf9f });
+        match side {
+            DockSide::Bottom => {
+                let side_border = move || px(if window().width.0 > MENU_WIDTH { 2.0 } else { 0.0 });
+                Some(
                     view()
-                        .px(px(8.0))
-                        .gap(px(6.0))
+                        .absolute()
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(0.0))
+                        .items_center()
                         .pointer_events(PointerEvents::BoxNone)
-                        .child(trade::trade_composer(app))
-                        .child(trade::trade_offer(app)),
+                        .child(
+                            view()
+                                .w_full()
+                                .max_w(px(MENU_WIDTH))
+                                .gap(px(6.0))
+                                .pointer_events(PointerEvents::BoxNone)
+                                .on_layout(move |f: &Bounds<Points>| nudge::mark_dock(app, f))
+                                .child(toast_banner(app))
+                                .child(
+                                    view()
+                                        .px(px(8.0))
+                                        .gap(px(6.0))
+                                        .pointer_events(PointerEvents::BoxNone)
+                                        .child(trade::trade_composer(app))
+                                        .child(trade::trade_offer(app)),
+                                )
+                                .child(reaction_picker(app, side))
+                                .child(
+                                    view().pointer_events(PointerEvents::BoxNone).child(action_bar(app, side)).child(
+                                        view()
+                                            .bg_linear(deg(180.0))
+                                            .gradient_from(hex(0xfbf6ea))
+                                            .gradient_to(hex(0xe9dfc6))
+                                            .border_t(px(2.0))
+                                            .border_l(side_border)
+                                            .border_r(side_border)
+                                            .border_color(border_col)
+                                            .shadow_lg()
+                                            .px(px(8.0))
+                                            .pt(px(8.0))
+                                            .pb_safe_area_plus(px(8.0))
+                                            .gap(px(7.0))
+                                            .on_layout(move |f: &Bounds<Points>| {
+                                                update_hud(app, |h| h.dock = f.size.height.0)
+                                            })
+                                            .child(inventory(app, side))
+                                            .child(tray(app, side))
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .on_layout(move |f: &Bounds<Points>| {
+                                                        nudge::mark_row(app, Row::Bottom, f)
+                                                    })
+                                                    .child(reaction_button(app, false))
+                                                    .child(primary(app, false))
+                                                    .child(menu_button(app, false)),
+                                            ),
+                                    ),
+                                ),
+                        ),
                 )
-                .child(reaction_picker(app))
-                .child(
-                    view().pointer_events(PointerEvents::BoxNone).child(action_bar(app)).child(
+            }
+            DockSide::Left | DockSide::Right => {
+                let is_right = side == DockSide::Right;
+                let edge_dragged = Rc::new(Cell::new(false));
+                // Vertical grip pill along the inner board-facing edge so the
+                // player can also grab the sidebar's side edge to re-anchor it.
+                let edge_grip = view()
+                    .absolute()
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(14.0))
+                    .items_center()
+                    .justify_center()
+                    .on_touch(dock_drag_handler(app, edge_dragged))
+                    .child(view().w(px(4.0)).h(px(42.0)).rounded(px(2.0)).bg(hexa(palette::INK, 0.25)));
+                let edge_grip = if is_right { edge_grip.left(px(0.0)) } else { edge_grip.right(px(0.0)) };
+                let panel = view()
+                    .absolute()
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(move || px(side_dock_width(window().width.0)))
+                    .bg_linear(deg(180.0))
+                    .gradient_from(hex(0xfbf6ea))
+                    .gradient_to(hex(0xe9dfc6))
+                    .border_color(border_col)
+                    .shadow_lg()
+                    .pt_safe_area_plus(px(8.0))
+                    .pb_safe_area_plus(px(8.0))
+                    .pl(px(if is_right { 14.0 } else { 8.0 }))
+                    .pr(px(if is_right { 8.0 } else { 14.0 }))
+                    .gap(px(7.0))
+                    .on_layout(move |f: &Bounds<Points>| {
+                        nudge::mark_dock(app, f);
+                        update_hud(app, |h| h.side_w = f.size.width.0);
+                    })
+                    .child(action_bar(app, side))
+                    .child(inventory(app, side))
+                    .child(tray(app, side))
+                    .child(
                         view()
-                            .bg_linear(deg(180.0))
-                            .gradient_from(hex(0xfbf6ea))
-                            .gradient_to(hex(0xe9dfc6))
-                            .border_t(px(2.0))
-                            .border_l(side_border)
-                            .border_r(side_border)
-                            .border_color(move || hex(if active.get() { palette::GOLD } else { 0xcbbf9f }))
-                            .shadow_lg()
-                            .px(px(8.0))
-                            .pt(px(8.0))
-                            .pb_safe_area_plus(px(8.0))
-                            .gap(px(7.0))
-                            .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.dock = f.size.height.0))
-                            .child(inventory(app))
-                            .child(tray(app))
+                            .gap(px(6.0))
+                            .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Bottom, f))
+                            .child(primary(app, true))
                             .child(
                                 view()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(8.0))
-                                    .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Bottom, f))
-                                    .child(reaction_button(app))
-                                    .child(primary(app))
-                                    .child(menu_button(app)),
+                                    .gap(px(6.0))
+                                    .child(reaction_button(app, true))
+                                    .child(menu_button(app, true)),
                             ),
-                    ),
-                ),
-        )
-        .child(nudge::layer(app))
+                    )
+                    .child(edge_grip);
+                let panel = if is_right {
+                    panel.right(px(0.0)).border_l(px(2.0))
+                } else {
+                    panel.left(px(0.0)).border_r(px(2.0))
+                };
+                Some(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .pointer_events(PointerEvents::BoxNone)
+                        .child(side_popups(app, side))
+                        .child(panel),
+                )
+            }
+        }
+    });
+    view().absolute().inset_0().pointer_events(PointerEvents::BoxNone).child(dock).child(nudge::layer(app))
 }
 
-/// Over the action strip on the left while the board is zoomed in on a
-/// tile: back to the whole island. Out of the bottom HUD's flow and under
-/// it, so trading, reactions and the history neither move for it nor are
-/// moved by it: they open over it.
+/// Visual drop-zone overlay shown while dragging the dock to another edge.
+fn dock_snap_preview(app: AppState) -> impl IntoElement {
+    dynamic(move || {
+        let target = app.dock_drag.get()?;
+        let zone = |side: DockSide| {
+            let active = target == side;
+            let fill = if active { hexa(palette::GOLD, 0.28) } else { hexa(0xffffff, 0.08) };
+            let stroke = if active { hex(palette::GOLD) } else { hexa(0xffffff, 0.3) };
+            let badge = active.then(|| {
+                view().px(px(14.0)).py(px(7.0)).rounded(px(18.0)).bg(hex(palette::GOLD)).shadow_md().child(bold(
+                    format!("Dock {}", side.label()),
+                    14.0,
+                    palette::INK,
+                ))
+            });
+            let v = view()
+                .absolute()
+                .items_center()
+                .justify_center()
+                .rounded(px(16.0))
+                .bg(fill)
+                .border_2()
+                .border_color(stroke)
+                .child(badge);
+            match side {
+                DockSide::Bottom => v.bottom(px(8.0)).left(px(8.0)).right(px(8.0)).h(px(120.0)),
+                DockSide::Left => {
+                    v.top(px(8.0)).bottom(px(8.0)).left(px(8.0)).w(move || px(side_dock_width(window().width.0) - 16.0))
+                }
+                DockSide::Right => v
+                    .top(px(8.0))
+                    .bottom(px(8.0))
+                    .right(px(8.0))
+                    .w(move || px(side_dock_width(window().width.0) - 16.0)),
+            }
+        };
+        Some(
+            view()
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::None)
+                .child(zone(DockSide::Bottom))
+                .child(zone(DockSide::Left))
+                .child(zone(DockSide::Right)),
+        )
+    })
+}
+
+/// Over the action strip on the left (or at the bottom left of the board
+/// when side-docked) while zoomed in on a tile: back to the whole island.
 fn recenter_button(app: AppState) -> impl IntoElement {
-    // How far above the bottom edge it stands, while zoomed in: made again
-    // only when that changes, so tapping tiles leaves it be.
-    let above = computed(move || {
+    let state = computed(move || {
         app.focus.with(Option::is_some).then(|| {
             let hud = app.hud.get();
-            hud.strip + hud.dock + 6.0
+            let side = app.dock_side.get();
+            (side, hud.strip + hud.dock + 6.0, hud.side_w)
         })
     });
     dynamic(move || {
-        let above = above.get()?;
-        Some(
-            view()
+        let (side, above, side_w) = state.get()?;
+        let btn = pill("Recenter", palette::PAPER, palette::INK, true, move || app.look_at(None)).shadow_md();
+        Some(match side {
+            DockSide::Bottom => view()
                 .absolute()
                 .left(px(0.0))
                 .right(px(0.0))
@@ -1277,18 +1624,31 @@ fn recenter_button(app: AppState) -> impl IntoElement {
                         .px(px(8.0))
                         .items_start()
                         .pointer_events(PointerEvents::BoxNone)
-                        .child(
-                            pill("Recenter", palette::PAPER, palette::INK, true, move || app.look_at(None)).shadow_md(),
-                        ),
+                        .child(btn),
                 ),
-        )
+            DockSide::Left => view()
+                .absolute()
+                .left(px(side_w + 8.0))
+                .bottom(px(0.0))
+                .pb_safe_area_plus(px(10.0))
+                .pointer_events(PointerEvents::BoxNone)
+                .child(btn),
+            DockSide::Right => view()
+                .absolute()
+                .left(px(8.0))
+                .bottom(px(0.0))
+                .pb_safe_area_plus(px(10.0))
+                .pointer_events(PointerEvents::BoxNone)
+                .child(btn),
+        })
     })
 }
 
-/// The round gear button beside the main button: it opens the menu.
-fn menu_button(app: AppState) -> View {
+/// The gear button beside/under the main button: it opens the menu.
+fn menu_button(app: AppState, wide: bool) -> View {
+    let s = if wide { 22.0_f32 } else { 28.0_f32 };
     let gear = canvas(move || {
-        let (s, c) = (28.0_f32, 14.0_f32);
+        let c = s / 2.0;
         let (outer, inner) = (s * 0.48, s * 0.36);
         let mut p = Painter::new().begin_path();
         for k in 0..8 {
@@ -1307,8 +1667,30 @@ fn menu_button(app: AppState) -> View {
             .fill_color(hex(0xfffdf6))
             .fill()
     })
-    .size(px(28.0));
-    round_button(move || app.menu.set(Menu::Open)).child(gear)
+    .size(px(s));
+    if wide {
+        compact_button(move || app.menu.set(Menu::Open)).child(gear).child(bold("Menu", 13.0, palette::INK))
+    } else {
+        round_button(move || app.menu.set(Menu::Open)).child(gear)
+    }
+}
+
+/// A compact wide pill button for the side-docked footer.
+fn compact_button(on: impl Fn() + 'static) -> View {
+    view()
+        .flex_1()
+        .flex_row()
+        .h(px(40.0))
+        .gap(px(5.0))
+        .rounded(px(20.0))
+        .items_center()
+        .justify_center()
+        .bg(hex(0xfffdf6))
+        .border_2()
+        .border_color(hex(palette::PAPER_DIM))
+        .shadow_md()
+        .active(|s| s.opacity(0.7).scale(0.95))
+        .on_press(on)
 }
 
 /// A round button the main button's height, on either side of it.
@@ -1326,15 +1708,21 @@ fn round_button(on: impl Fn() + 'static) -> View {
         .on_press(on)
 }
 
-/// The round button across from the menu: it opens the reactions.
-fn reaction_button(app: AppState) -> View {
-    round_button(move || app.reactions_open.update(|o| *o = !*o))
-        .child(text(Reaction::Wave.emoji()).text_size(px(24.0)))
+/// The button across from the menu: it opens the reactions.
+fn reaction_button(app: AppState, wide: bool) -> View {
+    if wide {
+        compact_button(move || app.reactions_open.update(|o| *o = !*o))
+            .child(text(Reaction::Wave.emoji()).text_size(px(19.0)))
+            .child(bold("React", 13.0, palette::INK))
+    } else {
+        round_button(move || app.reactions_open.update(|o| *o = !*o))
+            .child(text(Reaction::Wave.emoji()).text_size(px(24.0)))
+    }
 }
 
-/// The reactions to pick from, over the dock: two rows, the second set half
-/// a choice in, so its choices sit between those above.
-fn reaction_picker(app: AppState) -> impl IntoElement {
+/// The reactions to pick from, over (or beside) the dock: two rows, the
+/// second set half a choice in, so its choices sit between those above.
+fn reaction_picker(app: AppState, side: DockSide) -> impl IntoElement {
     const CHOICE: f32 = 44.0;
     const GAP: f32 = 2.0;
     dynamic(move || {
@@ -1358,18 +1746,19 @@ fn reaction_picker(app: AppState) -> impl IntoElement {
             view().flex_row().gap(px(GAP)).child(choices)
         };
         let (top, bottom) = Reaction::ALL.split_at(Reaction::ALL.len().div_ceil(2));
-        Some(
-            panel()
-                .self_start()
-                .ml(px(8.0))
-                .items_start()
-                .p(px(4.0))
-                .gap(px(GAP))
-                .rounded(px(26.0))
-                .bind_motion(&motion().entering(MotionPreset::FadeInUp))
-                .child(row(top))
-                .child(row(bottom).ml(px((CHOICE + GAP) / 2.0))),
-        )
+        let p = panel()
+            .items_start()
+            .p(px(4.0))
+            .gap(px(GAP))
+            .rounded(px(26.0))
+            .bind_motion(&motion().entering(MotionPreset::FadeInUp))
+            .child(row(top))
+            .child(row(bottom).ml(px((CHOICE + GAP) / 2.0)));
+        Some(match side {
+            DockSide::Right => p.self_end(),
+            DockSide::Left => p.self_start(),
+            DockSide::Bottom => p.self_start().ml(px(8.0)),
+        })
     })
 }
 
@@ -1474,6 +1863,7 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
         .child(recenter_button(app))
         .child(undo_button(app))
         .child(bottom(app))
+        .child(dock_snap_preview(app))
         .child(sheets::winner(app))
         .child(fx::fx_layer(app))
         .child(sheets::item_card(app))
