@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use kings_cove_engine::{
-    Action, Event, Game, Phase, PlayerId, Resources, Rng, RobberId, Spell, TileId, UnitId, bot::Style,
+    Action, Event, Game, Phase, PlayerId, Resource, Resources, Rng, RobberId, Spell, TileId, UnitId, bot::Style,
 };
 use kings_cove_protocol::{
     ActionRequest, AddBotRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest, MatchView, ReactRequest,
@@ -48,6 +48,8 @@ const FRAME_MS: u64 = 16;
 const SHIMMER_MS: u64 = 33;
 /// How long a reaction stays in the middle of the screen.
 const REACTION_SHOW_MS: u64 = 2600;
+/// How long a roll's "+x" badges stay on the player's resource cards.
+pub const ROLL_GAIN_SHOW_MS: u64 = 5000;
 const SERVER_KEY: &str = "server";
 const SESSION_KEY: &str = "session";
 const NAME_KEY: &str = "name";
@@ -199,6 +201,24 @@ pub enum Menu {
     ConfirmEnd,
 }
 
+/// Resources the player received from the latest dice roll, shown as "+x"
+/// badges on their resource cards for [`ROLL_GAIN_SHOW_MS`] after the board's
+/// gain bubbles finish. `seq` advances on every display so identical
+/// back-to-back gains still pop in afresh.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RollGains {
+    pub seq: u64,
+    pub resources: Resources,
+}
+
+#[derive(Copy, Clone, Default)]
+struct RollGainsGen {
+    /// Bumped on leave or backlog drop to cancel pending show timers.
+    cancel: u64,
+    /// Bumped on every show or leave so an older hide timer never clears a newer badge.
+    shown: u64,
+}
+
 #[derive(Copy, Clone)]
 pub struct AppState {
     pub server: Signal<String>,
@@ -235,6 +255,10 @@ pub struct AppState {
     /// When the badges of resources the player just collected rise, so the
     /// inventory can bounce as they do (ms).
     pub gains_at: Stored<f64>,
+    /// Resources received from the latest dice roll, shown as "+x" badges on
+    /// the player's resource cards after the roll's bubbles finish.
+    pub roll_gains: Signal<RollGains>,
+    roll_gains_gen: Stored<RollGainsGen>,
     pub trade_open: Signal<bool>,
     /// The offer being put together, kept while the composer is closed so a
     /// declined offer can be sweetened and sent again.
@@ -329,6 +353,8 @@ impl AppState {
             dice_until: stored(0.0),
             fx_cursor: stored(0.0),
             gains_at: stored(0.0),
+            roll_gains: signal(RollGains::default()),
+            roll_gains_gen: stored(RollGainsGen::default()),
             trade_open: signal(false),
             trade_give: signal(Resources::ZERO),
             trade_want: signal(Resources::ZERO),
@@ -539,6 +565,11 @@ impl AppState {
         self.anims.set(Vec::new());
         self.fx.set(Vec::new());
         self.fx_cursor.replace(0.0);
+        self.roll_gains_gen.with(|g| {
+            g.cancel += 1;
+            g.shown += 1;
+        });
+        self.roll_gains.set(RollGains::default());
         self.settled.set(true);
         self.last_seq.replace(None);
         sound::hush();
@@ -1082,6 +1113,7 @@ impl AppState {
             self.anims.update(|a| a.retain(|x| x.start <= now));
             self.fx.update(|f| f.retain(|x| x.start <= now));
             self.dice_until.replace(now);
+            self.roll_gains_gen.with(|g| g.cancel += 1);
             cursor = now;
         }
         // A turn's banner waits for the board to settle, so it hides none of it.
@@ -1093,9 +1125,15 @@ impl AppState {
         let mut wave: Vec<(TileId, f64)> = Vec::new();
         let lag = |wave: &[(TileId, f64)], tile: TileId| wave.iter().find(|w| w.0 == tile).map_or(0.0, |w| w.1);
         let mut badges: Vec<(TileId, u32)> = Vec::new();
+        // Each roll in this batch: when its bubbles finish and what `seat` got.
+        let mut pending_roll_gains: Vec<(f64, Resources)> = Vec::new();
+        let mut cur_roll: Option<(f64, Resources)> = None;
         for event in events {
             match *event {
                 Event::Rolled { player, dice } => {
+                    if let Some(prev) = cur_roll.take() {
+                        pending_roll_gains.push(prev);
+                    }
                     let sum = dice.0 + dice.1;
                     let mine = player == seat;
                     effects.push(Fx {
@@ -1118,6 +1156,7 @@ impl AppState {
                     self.dice_hidden.set(true);
                     self.dice_until.replace(cursor + fx::DICE_LANDED_MS);
                     harvest = cursor + fx::DICE_LANDED_MS - 100.0;
+                    cur_roll = Some((harvest, Resources::ZERO));
                     cues.push((cursor, (Cue::Dice, 0.45, 1.0)));
                     let seed = now as u64 as u32;
                     let mut hit: Vec<(TileId, f32)> = after
@@ -1174,11 +1213,17 @@ impl AppState {
                     let mine = player == seat;
                     let color = palette::player(player);
                     let kind = AnimKind::Gain { tile, resource, amount, color, mine, slot, of: of as u32 };
-                    anims.push(Anim { start, dur: board::GAIN_MS, kind });
+                    let anim = Anim { start, dur: board::GAIN_MS, kind };
+                    let bounce = start + 500.0;
                     if mine {
+                        if let Some((show_at, gained)) = &mut cur_roll {
+                            *show_at = show_at.max(bounce);
+                            *gained.get_mut(resource) += amount;
+                        }
                         // The wave lands out of order: bounce after the last.
-                        self.gains_at.replace(self.gains_at.get().max(start + 500.0));
+                        self.gains_at.replace(self.gains_at.get().max(bounce));
                     }
+                    anims.push(anim);
                 }
                 Event::TurnStarted { player, round } => {
                     let b = banner(player, round, cursor.max(calm(&anims)));
@@ -1224,7 +1269,18 @@ impl AppState {
                     let label = format!("{} windfall: +{}", if player == seat { "Your" } else { "A" }, gained.total());
                     let color = crate::art::spell_colors(Spell::Windfall).1;
                     let kind = AnimKind::Float { at: (0.0, 0.0), color, label };
-                    anims.push(Anim { start: harvest + 400.0, dur: 1800.0, kind });
+                    let anim = Anim { start: harvest + 400.0, dur: 1800.0, kind };
+                    if player == seat {
+                        let bounce = anim.start + 500.0;
+                        self.gains_at.replace(self.gains_at.get().max(bounce));
+                        if let Some((show_at, roll_gained)) = &mut cur_roll {
+                            *show_at = show_at.max(bounce);
+                            for r in Resource::ALL {
+                                *roll_gained.get_mut(r) += gained.get(r);
+                            }
+                        }
+                    }
+                    anims.push(anim);
                 }
                 Event::RingPaid { player, tile, resource, amount }
                 | Event::StructurePaid { player, tile, resource, amount, .. } => {
@@ -1248,6 +1304,9 @@ impl AppState {
                 }
             }
         }
+        if let Some(last) = cur_roll.take() {
+            pending_roll_gains.push(last);
+        }
         // Setup turns pass without a TurnStarted.
         if matches!(after.phase, Phase::Setup { .. }) && before.is_none_or(|b| b.current != after.current) {
             let b = banner(after.current, 0, (cursor + 250.0).max(calm(&anims)));
@@ -1262,6 +1321,9 @@ impl AppState {
                 sound::play_in(start - now, cue, volume, rate);
             }
         });
+        for (show_at, gained) in pending_roll_gains {
+            self.schedule_roll_gains(show_at, gained);
+        }
         if anims.is_empty() && effects.is_empty() {
             return;
         }
@@ -1269,6 +1331,43 @@ impl AppState {
         self.fx.update(|f| f.extend(effects));
         self.follow_settled(now_ms());
         self.run_clock();
+    }
+
+    /// Schedules the "+x" badges on the player's resource cards to appear at
+    /// `show_at` (once the roll's bubbles finish) and stay for
+    /// [`ROLL_GAIN_SHOW_MS`].
+    fn schedule_roll_gains(&self, show_at: f64, gained: Resources) {
+        let cancel = self.roll_gains_gen.get().cancel;
+        let roll_gains = self.roll_gains;
+        let roll_gains_gen = self.roll_gains_gen;
+        let root = self.root;
+        let show = move || {
+            if roll_gains_gen.get().cancel != cancel {
+                return;
+            }
+            let seq = roll_gains_gen.with(|g| {
+                g.shown += 1;
+                g.shown
+            });
+            if gained != Resources::ZERO {
+                roll_gains.set(RollGains { seq, resources: gained });
+                root.run(|| {
+                    set_timeout(Duration::from_millis(ROLL_GAIN_SHOW_MS), move || {
+                        if roll_gains_gen.get().shown == seq {
+                            roll_gains.set(RollGains::default());
+                        }
+                    })
+                });
+            } else if roll_gains.get_untracked().resources != Resources::ZERO {
+                roll_gains.set(RollGains::default());
+            }
+        };
+        let delay = show_at - now_ms();
+        if delay < 1.0 {
+            show();
+        } else {
+            self.root.run(|| set_timeout(Duration::from_secs_f64(delay / 1000.0), show));
+        }
     }
 
     /// Updates `settled`: whether the board has finished playing out what

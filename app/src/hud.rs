@@ -903,6 +903,34 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
         let delay = (app.gains_at.get() - now_ms()).max(0.0) as f32;
         let make_chip = |r: Resource| {
             let n = mine.get(r);
+            let gain_sig = computed(move || {
+                let g = app.roll_gains.get();
+                let amount = g.resources.get(r);
+                (amount > 0).then_some((g.seq, amount))
+            });
+            let gain_badge = dynamic(move || {
+                let (_, gain) = gain_sig.get()?;
+                Some(
+                    view()
+                        .absolute()
+                        .top(px(-8.0))
+                        .right(px(if vertical { -3.0 } else { -1.0 }))
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .min_w(px(18.0))
+                        .rounded(px(9.0))
+                        .items_center()
+                        .justify_center()
+                        .bg(hex(palette::GO))
+                        .border_1()
+                        .border_color(hex(0xffffff))
+                        .shadow_sm()
+                        .z_index(2)
+                        .pointer_events(PointerEvents::None)
+                        .bind_motion(&motion().entering(MotionPreset::PopIn))
+                        .child(bold(format!("+{gain}"), 10.5, 0xffffff)),
+                )
+            });
             let chip = view()
                 .flex_row()
                 .items_center()
@@ -916,7 +944,8 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
                 .border_color(hexa(palette::INK, 0.12))
                 .opacity(if n > 0 { 1.0 } else { 0.6 })
                 .child(resource_icon(r, 22.0))
-                .child(bold(n.to_string(), 16.0, palette::INK).min_w(px(10.0)));
+                .child(bold(n.to_string(), 16.0, palette::INK).min_w(px(10.0)))
+                .child(gain_badge);
             let chip = if vertical { chip.flex_1().justify_center() } else { chip };
             if before.is_some_and(|b| n > b.get(r)) {
                 chip.bind_motion(&motion().entering(MotionPreset::Tada.spec().timing(|t| t.delay(delay))))
