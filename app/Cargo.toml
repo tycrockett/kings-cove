@@ -4,10 +4,25 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Direct desktop runner (`cargo run -p kings-cove-app --features desktop`).
+# Left off by default so `nsh package --target web` does not pull in GTK 4 or
+# GStreamer on Linux while introspecting the library crate.
+desktop = [
+    "dep:env_logger",
+    "dep:nsh-platform-linux",
+    "dep:nsh-platform-macos",
+    "dep:nsh-platform-windows",
+]
+
+[[bin]]
+name = "kings-cove-app"
+path = "src/main.rs"
+required-features = ["desktop"]
+
 [dependencies]
 nsh-core = "0.6.1"
-nsh-base = "0.6.1"
-env_logger = "0.11"
+env_logger = { version = "0.11", optional = true }
 log = "0.4"
 serde.workspace = true
 serde_json.workspace = true
@@ -16,14 +31,14 @@ kings-cove-protocol.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # `sound`: GStreamer plays the game's sounds.
-nsh-platform-linux = { version = "0.6.1", default-features = false, features = ["svg", "net", "sound"] }
+nsh-platform-linux = { version = "0.6.1", default-features = false, features = ["svg", "net", "sound"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.6.1", default-features = false, features = ["svg"] }
+nsh-platform-macos = { version = "0.6.1", default-features = false, features = ["svg"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # `media`: XAudio2 and Media Foundation play the game's sounds.
-nsh-platform-windows = { version = "0.6.1", default-features = false, features = ["svg", "net", "media"] }
+nsh-platform-windows = { version = "0.6.1", default-features = false, features = ["svg", "net", "media"], optional = true }
 
 [dev-dependencies]
 nsh-engine = "0.6.1"

@@ -18,7 +18,7 @@ NSH's canvas and touch handling — no HTML, JavaScript or web view.
 cargo run -p kings-cove-server
 
 # A client on this desktop (phone-sized window)
-cargo run -p kings-cove-app
+cargo run -p kings-cove-app --features desktop
 # or through NSH, on any target
 cd app && nsh run                     # --target ios | android | macos | linux | windows
 ```

@@ -1,4 +1,4 @@
-//! Runs the app directly on this machine's desktop backend (`cargo run -p kings-cove-app`).
+//! Runs the app directly on this machine's desktop backend (`cargo run -p kings-cove-app --features desktop`).
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
