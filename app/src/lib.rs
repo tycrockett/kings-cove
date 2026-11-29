@@ -120,9 +120,11 @@ fn choice<T: Copy + PartialEq + 'static>(
 fn home(app: AppState) -> impl IntoElement {
     let name = app.name;
     let code = app.join_code;
+    let resume = app.resume_code;
     let show_server = signal(false);
     let can_create = move || !name.get().trim().is_empty();
     let can_join = move || can_create() && code.get().trim().len() >= 4;
+    let can_resume = move || resume.get().chars().filter(|c| c.is_ascii_alphanumeric()).count() >= 6;
     scroll().flex_1().child(
         view().p_safe_area().px(px(20.0)).py(px(28.0)).items_center().child(
             view()
@@ -166,7 +168,21 @@ fn home(app: AppState) -> impl IntoElement {
                                     app.join(code.get_untracked(), name.get_untracked())
                                 }))
                             }),
-                        )),
+                        ))
+                        .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
+                        .child(label("Switch from another device", 12.0, palette::MUTED))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(view().flex_1().child(field("SWITCH CODE", resume)))
+                                .child(dynamic(move || {
+                                    let ok = can_resume() && !app.busy.get();
+                                    Some(pill("Resume", palette::INK, 0xffffff, ok, move || {
+                                        app.claim(resume.get_untracked())
+                                    }))
+                                })),
+                        ),
                 )
                 .child(
                     view()

@@ -198,11 +198,29 @@ fn side_dock_anchors_to_right_and_left_on_landscape() {
     assert!((sb.origin.x.0 - (WIDE.width.0 - 240.0)).abs() <= 2.0, "right sidebar x: {}", sb.origin.x.0);
     assert!((sb.size.height.0 - WIDE.height.0).abs() <= 2.0, "right sidebar height: {}", sb.size.height.0);
 
-    // History opens beside the right sidebar, not overlapping it.
+    // Side-docked action bar sits at the bottom, centered on the remaining map screen
+    // (0..1040), without a drag strip.
+    let prompt_node = by_text(&nodes, "Tap a glowing spot for your starting town");
+    let text_col = parent_of(&nodes, prompt_node);
+    let content_row = parent_of(&nodes, text_col);
+    let action_bar = parent_of(&nodes, content_row);
+    let ab = action_bar.bounds;
+    assert_centered(action_bar, WIDE.width.0 - 240.0, 440.0, "right-docked bottom action bar");
+    assert!(
+        ab.origin.y.0 + ab.size.height.0 > WIDE.height.0 - 24.0,
+        "action bar should sit at the bottom of the screen, got y={} h={}",
+        ab.origin.y.0,
+        ab.size.height.0
+    );
+    let bar_children = nodes.iter().filter(|n| n.parent == action_bar.id).count();
+    assert_eq!(bar_children, 1, "side-docked action bar should have no drag strip child");
+
+    // History opens centered above the bottom action bar, not overlapping the sidebar.
     app.press("Tap a glowing spot for your starting town").unwrap();
     app.wait_for("History").unwrap();
     let nodes = app.screen().layout_nodes();
     let history_panel = parent_of(&nodes, by_text(&nodes, "History"));
+    assert_centered(history_panel, WIDE.width.0 - 240.0, 440.0, "right-docked history panel");
     let hist_right = history_panel.bounds.origin.x.0 + history_panel.bounds.size.width.0;
     assert!(hist_right <= sb.origin.x.0 + 1.0, "history right ({hist_right}) overlapped sidebar ({})", sb.origin.x.0);
 
@@ -219,4 +237,121 @@ fn side_dock_anchors_to_right_and_left_on_landscape() {
     let sb = sidebar.bounds;
     assert!(sb.origin.x.0.abs() <= 2.0, "left sidebar x: expected ~0, got {}", sb.origin.x.0);
     assert!((sb.size.width.0 - 240.0).abs() <= 2.0, "left sidebar width: {}", sb.size.width.0);
+
+    // Left-docked action bar centers on the remaining map screen (240..1280).
+    let prompt_node = by_text(&nodes, "Tap a glowing spot for your starting town");
+    let action_bar = parent_of(&nodes, parent_of(&nodes, parent_of(&nodes, prompt_node)));
+    let expected_x = 240.0 + ((WIDE.width.0 - 240.0) - 440.0) / 2.0;
+    assert!(
+        (action_bar.bounds.origin.x.0 - expected_x).abs() <= 2.0,
+        "left-docked action bar x: expected ~{expected_x}, got {}",
+        action_bar.bounds.origin.x.0
+    );
+    assert!(
+        (action_bar.bounds.size.width.0 - 440.0).abs() <= 2.0,
+        "left-docked action bar width: expected ~440, got {}",
+        action_bar.bounds.size.width.0
+    );
+}
+
+#[test]
+fn turn_queue_sits_in_a_row_to_the_right_of_active_player_and_undo_sits_right_of_side_action_bar() {
+    let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
+    let session_json = serde_json::to_string(&session).unwrap();
+    let mut rng = Rng::new(42);
+    let mut game =
+        Game::new(&["Alice".into(), "Bob".into(), "Cara".into(), "Dan".into()], &Settings::default(), &mut rng);
+    game.phase = kings_cove_engine::Phase::Playing;
+    game.dice = Some((3, 4));
+    let view = MatchView {
+        code: "ABCD".into(),
+        version: 1,
+        seat: PlayerId(0),
+        players: vec!["Alice".into(), "Bob".into(), "Cara".into(), "Dan".into()],
+        game: Some(game),
+        ended: false,
+        settings: Settings::default(),
+        random: false,
+        reactions: vec![],
+        bots: vec![None, None, None, None],
+        can_undo: true,
+    };
+
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = WIDE;
+    cfg.storage =
+        Some(MemoryStorage::new([("session".to_owned(), session_json), ("dock-side".to_owned(), "right".to_owned())]));
+    cfg.network = Some(std::sync::Arc::new(StubNetwork::new([(
+        "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
+        json_ok(&view),
+    )])));
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Alice (you)").unwrap();
+    app.wait_for("Undo").unwrap();
+
+    // Waiting player chips sit in a horizontal row to the right of the active player chip.
+    let nodes = app.screen().layout_nodes();
+    let active_name = by_text(&nodes, "Alice (you)");
+    let active_chip = parent_of(&nodes, parent_of(&nodes, active_name));
+    let b_card = parent_of(&nodes, parent_of(&nodes, by_text(&nodes, "B")));
+    let c_card = parent_of(&nodes, parent_of(&nodes, by_text(&nodes, "C")));
+    let d_card = parent_of(&nodes, parent_of(&nodes, by_text(&nodes, "D")));
+
+    let active_right = active_chip.bounds.origin.x.0 + active_chip.bounds.size.width.0;
+    assert!(b_card.bounds.origin.x.0 >= active_right, "B should sit right of active chip");
+    assert!(c_card.bounds.origin.x.0 > b_card.bounds.origin.x.0, "C should sit right of B");
+    assert!(d_card.bounds.origin.x.0 > c_card.bounds.origin.x.0, "D should sit right of C");
+    assert!(
+        (b_card.bounds.origin.y.0 - active_chip.bounds.origin.y.0).abs() <= 8.0
+            && (c_card.bounds.origin.y.0 - b_card.bounds.origin.y.0).abs() <= 2.0
+            && (d_card.bounds.origin.y.0 - c_card.bounds.origin.y.0).abs() <= 2.0,
+        "waiting player chips should align in a horizontal row along the top: active_y={} b_y={} c_y={} d_y={}",
+        active_chip.bounds.origin.y.0,
+        b_card.bounds.origin.y.0,
+        c_card.bounds.origin.y.0,
+        d_card.bounds.origin.y.0
+    );
+
+    // Undo button sits to the right of the centered bottom action bar, left of the right sidebar.
+    let undo_btn = parent_of(&nodes, by_text(&nodes, "Undo"));
+    let action_bar_x_right = (WIDE.width.0 - 240.0 + 440.0) / 2.0;
+    assert!(
+        undo_btn.bounds.origin.x.0 >= action_bar_x_right,
+        "Undo (x={}) should sit to the right of the centered action bar (right={action_bar_x_right})",
+        undo_btn.bounds.origin.x.0
+    );
+    assert!(
+        undo_btn.bounds.origin.x.0 + undo_btn.bounds.size.width.0 <= WIDE.width.0 - 240.0,
+        "Undo should sit inside the remaining map screen left of the right sidebar"
+    );
+
+    // On a phone viewport (bottom-docked), all 3 waiting chips still sit in a row to the right of active.
+    app.press("Menu").unwrap();
+    app.wait_for("Dock").unwrap();
+    app.press("Bottom").unwrap();
+    app.press("Resume").unwrap();
+    app.wait_for_gone("Resume", std::time::Duration::from_secs(2)).unwrap();
+    app.set_viewport(PHONE).unwrap();
+    app.settle();
+
+    let nodes = app.screen().layout_nodes();
+    let active_chip = parent_of(&nodes, parent_of(&nodes, by_text(&nodes, "Alice (you)")));
+    let b_card = parent_of(&nodes, parent_of(&nodes, by_text(&nodes, "B")));
+    let c_card = parent_of(&nodes, parent_of(&nodes, by_text(&nodes, "C")));
+    let d_card = parent_of(&nodes, parent_of(&nodes, by_text(&nodes, "D")));
+    assert!(
+        (b_card.bounds.origin.y.0 - active_chip.bounds.origin.y.0).abs() <= 8.0
+            && (c_card.bounds.origin.y.0 - b_card.bounds.origin.y.0).abs() <= 2.0
+            && (d_card.bounds.origin.y.0 - c_card.bounds.origin.y.0).abs() <= 2.0,
+        "phone turn queue should stay on one row: active_y={} b_y={} c_y={} d_y={}",
+        active_chip.bounds.origin.y.0,
+        b_card.bounds.origin.y.0,
+        c_card.bounds.origin.y.0,
+        d_card.bounds.origin.y.0
+    );
+    assert!(
+        d_card.bounds.origin.x.0 + d_card.bounds.size.width.0 <= PHONE.width.0 - 100.0,
+        "phone turn queue should not collide with dice corner"
+    );
 }

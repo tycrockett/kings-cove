@@ -56,9 +56,11 @@ On a phone, open *Settings* on the home screen and enter the server's LAN addres
 A client that closes or loses its connection resumes its seat on the next launch (the seat token is kept in the app's
 storage); a restarted server resumes its matches from the data file.
 
-In a match, **Menu** opens *How to play* (every rule and piece; also on the home screen), *Leave match* (this device
-gives up its seat; the match goes on) and, for the host, *End match for everyone*. Tapping an item in the build tray
-shows what it does and its price before buying it, and tapping an attack target shows the outcome before it is made.
+In a match, **Menu** opens *How to play* (every rule and piece; also on the home screen), *Switch device* (a single-use
+code and link that move your seat to another device and sign this one out), *Refresh* (reloads the web app to fetch the
+latest version while keeping your seat, or re-syncs from the server on native builds), *Leave match* (this device gives
+up its seat; the match goes on) and, for the host, *End match for everyone*. Tapping an item in the build tray shows
+what it does and its price before buying it, and tapping an attack target shows the outcome before it is made.
 
 To try the client alone, run a debug server and a debug client (`cargo run` builds both that way) and tap **Practice
 alone (dev)** on the home screen. It starts a match against *Rival*, whom the server plays: it declines trades, and on
@@ -89,9 +91,10 @@ fly deploy
 gh variable set KC_SERVER_URL --body https://kings-cove.fly.dev
 ```
 
-Building the web client locally needs `rustup target add wasm32-unknown-unknown` and an LLVM toolchain
-(`CC_wasm32_unknown_unknown=clang AR_wasm32_unknown_unknown=llvm-ar`; on macOS Homebrew's `llvm`), then
-`cd app && nsh package --target web` writes the static site to `.nsh/out/`.
+Building the web client locally needs `rustup target add wasm32-unknown-unknown`, `wasm-bindgen-cli` matching the
+`wasm-bindgen` version in `app/Cargo.toml`, and an LLVM toolchain (`CC_wasm32_unknown_unknown=clang
+AR_wasm32_unknown_unknown=llvm-ar`; on macOS Homebrew's `llvm`), then `cd app && nsh package --target web` writes the
+static site to `.nsh/out/`.
 
 ## Rules
 

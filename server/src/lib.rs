@@ -11,16 +11,23 @@ use kings_cove_engine::{
     balance::Settings,
     bot::{self, Style},
 };
-use kings_cove_protocol::{ConfigureRequest, MatchView, RECENT_REACTIONS, Reaction, SentReaction, Session};
+use kings_cove_protocol::{
+    ConfigureRequest, HANDOFF_SECONDS, Handoff, MatchView, RECENT_REACTIONS, Reaction, SentReaction, Session,
+};
 use serde::{Deserialize, Serialize};
 
 const CODE_LETTERS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+const HANDOFF_CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const ENDED: &str = "The host ended this match";
+const MOVED: &str = "Moved to another device";
 const CODE_LEN: usize = 5;
+const HANDOFF_LEN: usize = 6;
 const MAX_NAME: usize = 16;
 /// How long a bot waits on a person to answer its trade offer before it
 /// withdraws it and plays on.
 pub const BOT_OFFER_MS: u64 = 30_000;
+/// How long a device handoff code stays valid before expiring.
+pub const HANDOFF_MS: u64 = HANDOFF_SECONDS * 1000;
 /// How long an ended or finished match stays in memory and on disk before
 /// being pruned (24 hours).
 pub const MATCH_RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
@@ -29,6 +36,10 @@ pub const MATCH_RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
 pub struct Seat {
     pub name: String,
     pub token: String,
+    /// The token this seat held before moving to another device, kept in
+    /// memory so the old device sees why it was signed out.
+    #[serde(skip)]
+    previous_token: Option<String>,
     /// The server plays this seat: a bot the host added, or a practice
     /// match's rival.
     #[serde(default)]
@@ -43,7 +54,7 @@ pub struct Seat {
 
 impl Seat {
     fn person(name: String, token: String) -> Seat {
-        Seat { name, token, bot: false, passive: false, style: Style::default() }
+        Seat { name, token, previous_token: None, bot: false, passive: false, style: Style::default() }
     }
 }
 
@@ -97,11 +108,13 @@ struct Undo {
 
 impl Match {
     fn seat_of(&self, token: &str) -> Result<PlayerId, String> {
-        self.seats
-            .iter()
-            .position(|s| s.token == token)
-            .map(|i| PlayerId(i as u8))
-            .ok_or_else(|| "You are not seated in this match".to_owned())
+        if let Some(i) = self.seats.iter().position(|s| s.token == token) {
+            return Ok(PlayerId(i as u8));
+        }
+        if self.seats.iter().any(|s| s.previous_token.as_deref() == Some(token)) {
+            return Err(MOVED.to_owned());
+        }
+        Err("You are not seated in this match".to_owned())
     }
 
     fn bump(&mut self) {
@@ -183,15 +196,26 @@ impl Match {
     }
 }
 
+/// A single-use code waiting to move `seat` in `match_code` to another device.
+#[derive(Clone, Debug)]
+struct PendingHandoff {
+    match_code: String,
+    seat: PlayerId,
+    expires_ms: u64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Store {
     pub matches: BTreeMap<String, Match>,
     rng: Rng,
+    /// Short-lived device handoff codes: not saved to disk.
+    #[serde(skip)]
+    handoffs: BTreeMap<String, PendingHandoff>,
 }
 
 impl Store {
     pub fn new(seed: u64) -> Self {
-        Store { matches: BTreeMap::new(), rng: Rng::new(seed) }
+        Store { matches: BTreeMap::new(), rng: Rng::new(seed), handoffs: BTreeMap::new() }
     }
 
     fn token(&mut self) -> String {
@@ -206,6 +230,20 @@ impl Store {
                 return code;
             }
         }
+    }
+
+    fn new_handoff_code(&mut self) -> String {
+        loop {
+            let code: String =
+                (0..HANDOFF_LEN).map(|_| HANDOFF_CHARS[self.rng.below(HANDOFF_CHARS.len())] as char).collect();
+            if !self.handoffs.contains_key(&code) {
+                return code;
+            }
+        }
+    }
+
+    fn prune_handoffs(&mut self, now_ms: u64) {
+        self.handoffs.retain(|_, h| h.expires_ms > now_ms && self.matches.get(&h.match_code).is_some_and(|m| !m.ended));
     }
 
     pub fn create(&mut self, name: &str) -> Result<Session, String> {
@@ -225,6 +263,7 @@ impl Store {
         let rival = Seat {
             name: practice::RIVAL.to_owned(),
             token: self.token(),
+            previous_token: None,
             bot: true,
             passive: true,
             style: Style::default(),
@@ -313,7 +352,7 @@ impl Store {
             .map(|i| format!("{kind} {i}"))
             .find(|n| !m.seats.iter().any(|s| s.name.eq_ignore_ascii_case(n)))
             .expect("a free name among more names than seats");
-        m.seats.push(Seat { name, token: bot_token, bot: true, passive: false, style });
+        m.seats.push(Seat { name, token: bot_token, previous_token: None, bot: true, passive: false, style });
         m.bump();
         Ok(m.view(seat))
     }
@@ -450,6 +489,46 @@ impl Store {
         Ok(m.view(seat))
     }
 
+    /// Issues a single-use, expiring code that moves `token`'s seat to another
+    /// device. Generating a fresh code replaces any pending code for that seat.
+    pub fn handoff(&mut self, code: &str, token: &str, now_ms: u64) -> Result<Handoff, String> {
+        self.prune_handoffs(now_ms);
+        let (match_code, seat) = {
+            let m = self.matches.get(code).ok_or("No match with that code")?;
+            let seat = m.seat_of(token)?;
+            if m.ended {
+                return Err(ENDED.to_owned());
+            }
+            (m.code.clone(), seat)
+        };
+        self.handoffs.retain(|_, h| !(h.match_code == match_code && h.seat == seat));
+        let handoff_code = self.new_handoff_code();
+        self.handoffs.insert(
+            handoff_code.clone(),
+            PendingHandoff { match_code, seat, expires_ms: now_ms.saturating_add(HANDOFF_MS) },
+        );
+        Ok(Handoff { code: handoff_code, expires_in: HANDOFF_SECONDS })
+    }
+
+    /// Claims a seat using a single-use handoff code, rotating the seat's token
+    /// so the previous device signs out cleanly on its next poll.
+    pub fn claim(&mut self, code: &str, now_ms: u64) -> Result<Session, String> {
+        self.prune_handoffs(now_ms);
+        let key: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
+        let pending = self.handoffs.remove(&key).ok_or("That switch code is invalid or expired")?;
+        let new_token = self.token();
+        let m = self.matches.get_mut(&pending.match_code).ok_or("No match with that code")?;
+        if m.ended {
+            return Err(ENDED.to_owned());
+        }
+        let seat_entry =
+            m.seats.get_mut(pending.seat.index()).filter(|s| !s.bot).ok_or("That seat is no longer available")?;
+        let old = std::mem::replace(&mut seat_entry.token, new_token.clone());
+        seat_entry.previous_token = Some(old);
+        m.bump();
+        Ok(Session { code: m.code.clone(), token: new_token, seat: pending.seat })
+    }
+
     /// The host ends the match for everyone, in the lobby or mid-game.
     pub fn end(&mut self, code: &str, token: &str) -> Result<MatchView, String> {
         let m = self.matches.get_mut(code).ok_or("No match with that code")?;
@@ -462,7 +541,9 @@ impl Store {
             m.undo = None;
             m.bump();
         }
-        Ok(m.view(seat))
+        let view = m.view(seat);
+        self.handoffs.retain(|_, h| h.match_code != code);
+        Ok(view)
     }
 
     /// Withdraws bot trade offers left unanswered for [`BOT_OFFER_MS`],
@@ -512,6 +593,7 @@ impl Store {
         for code in &stale {
             self.matches.remove(code);
         }
+        self.prune_handoffs(now_ms);
         stale
     }
 
@@ -923,5 +1005,52 @@ mod tests {
         assert!(store.undo(&me.code, &rival).is_err());
         assert!(store.undo(&me.code, "forged").is_err());
         assert!(store.undo(&me.code, &me.token).is_ok(), "still the host's to take back");
+    }
+
+    #[test]
+    fn handoff_moves_a_seat_rotates_its_token_and_is_single_use() {
+        let mut store = Store::new(23);
+        let host = store.create("Ada").unwrap();
+        let guest = store.join(&host.code, "Bo").unwrap();
+        store.start(&host.code, &host.token).unwrap();
+
+        assert!(store.handoff(&host.code, "forged", 1_000).is_err());
+        let handoff = store.handoff(&host.code, &guest.token, 1_000).unwrap();
+        assert_eq!(handoff.code.len(), HANDOFF_LEN);
+        assert_eq!(handoff.expires_in, HANDOFF_SECONDS);
+
+        let before = store.version(&host.code).unwrap();
+        let spaced = format!(" {} ", handoff.code.to_lowercase());
+        let moved = store.claim(&spaced, 2_000).unwrap();
+        assert_eq!(moved.code, guest.code);
+        assert_eq!(moved.seat, guest.seat);
+        assert_ne!(moved.token, guest.token, "token rotates on claim");
+        assert_eq!(store.version(&host.code).unwrap(), before + 1, "waiting polls wake");
+
+        // Old device learns it moved; new device holds the seat; code cannot be reused.
+        assert_eq!(store.poll_check(&host.code, &guest.token).unwrap_err(), MOVED);
+        assert_eq!(store.view(&host.code, &guest.token).unwrap_err(), MOVED);
+        assert_eq!(store.view(&host.code, &moved.token).unwrap().seat, PlayerId(1));
+        assert!(store.claim(&handoff.code, 2_500).is_err(), "single-use");
+        // Host seat is untouched.
+        assert_eq!(store.view(&host.code, &host.token).unwrap().seat, PlayerId(0));
+    }
+
+    #[test]
+    fn handoff_code_expires_replaces_earlier_one_and_clears_on_end() {
+        let mut store = Store::new(29);
+        let host = store.create("Ada").unwrap();
+        store.join(&host.code, "Bo").unwrap();
+        store.start(&host.code, &host.token).unwrap();
+
+        let first = store.handoff(&host.code, &host.token, 1_000).unwrap();
+        let second = store.handoff(&host.code, &host.token, 2_000).unwrap();
+        assert!(store.claim(&first.code, 2_500).is_err(), "replaced by newer code");
+        assert!(store.claim(&second.code, 2_000 + HANDOFF_MS).is_err(), "expired");
+
+        let third = store.handoff(&host.code, &host.token, 500_000).unwrap();
+        store.end(&host.code, &host.token).unwrap();
+        assert!(store.claim(&third.code, 500_500).is_err(), "match ended");
+        assert!(store.handoff(&host.code, &host.token, 500_500).is_err(), "no handoff once ended");
     }
 }

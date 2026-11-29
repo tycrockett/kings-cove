@@ -11,6 +11,8 @@
 //! | `POST /action` | [`ActionRequest`] | [`MatchView`] |
 //! | `POST /react` | [`ReactRequest`] | [`MatchView`] |
 //! | `POST /undo` | [`SessionRequest`] | [`MatchView`], the seat's last action taken back (when `can_undo`) |
+//! | `POST /handoff` | [`SessionRequest`] | [`Handoff`], a single-use code to move this seat to another device |
+//! | `POST /claim` | [`ClaimRequest`] | [`Session`], claiming that seat on the new device |
 //! | `POST /end` | [`SessionRequest`] (the host's) | [`MatchView`], now `ended` |
 //! | `GET /poll?code=&token=&since=` | | [`MatchView`] once its version passes `since` (long poll) |
 //!
@@ -25,6 +27,8 @@ use serde::{Deserialize, Serialize};
 
 /// How long `/poll` holds a request open with no change, in seconds.
 pub const POLL_SECONDS: u64 = 20;
+/// How long a device handoff code stays valid before expiring, in seconds.
+pub const HANDOFF_SECONDS: u64 = 5 * 60;
 /// How many recent reactions a [`MatchView`] carries.
 pub const RECENT_REACTIONS: usize = 8;
 
@@ -163,6 +167,19 @@ pub struct Session {
 pub struct SessionRequest {
     pub code: String,
     pub token: String,
+}
+
+/// A single-use code that moves a seat to another device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handoff {
+    pub code: String,
+    /// Seconds until the code expires.
+    pub expires_in: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClaimRequest {
+    pub code: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

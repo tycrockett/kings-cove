@@ -12,7 +12,7 @@ use crate::{
     },
     palette::{self, hex, hexa},
     rules,
-    state::{AppState, DockSide, Menu, Mode},
+    state::{AppState, DockSide, HandoffState, Menu, Mode},
     trade,
 };
 
@@ -469,6 +469,8 @@ pub fn menu(app: AppState) -> impl IntoElement {
                         app.menu.set(Menu::Closed);
                         app.rules_open.set(true);
                     }))
+                    .child(pill("Switch device", 0x2f6db5, 0xffffff, true, move || app.open_switch_device()))
+                    .child(pill("Refresh", palette::INK, 0xffffff, true, move || app.refresh()))
                     .child(sound_settings(app))
                     .child(crate::choice(
                         "Dock",
@@ -483,7 +485,79 @@ pub fn menu(app: AppState) -> impl IntoElement {
                         pill("End match for everyone", palette::DANGER, 0xffffff, true, move || {
                             app.menu.set(Menu::ConfirmEnd)
                         })
-                    })),
+                    }))
+                    .child(
+                        label(format!("v{} · {}", env!("CARGO_PKG_VERSION"), env!("KC_BUILD")), 11.0, palette::MUTED)
+                            .self_center(),
+                    ),
+                Menu::SwitchDevice => {
+                    let body = match app.handoff.get() {
+                        HandoffState::Idle | HandoffState::Loading => {
+                            view().py(px(12.0)).items_center().child(label("Getting a switch code…", 14.0, palette::MUTED))
+                        }
+                        HandoffState::Ready(h) => {
+                            let copy_code = h.code.clone();
+                            let share_code = h.code.clone();
+                            let mins = (h.expires_in / 60).max(1);
+                            view()
+                                .gap(px(12.0))
+                                .items_stretch()
+                                .child(
+                                    view()
+                                        .self_center()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .active(|s| s.opacity(0.7))
+                                        .on_press(move || app.copy_code(copy_code.clone()))
+                                        .child(bold(h.code.clone(), 34.0, palette::INK))
+                                        .child(dynamic(move || {
+                                            let copied = app.code_copied.get();
+                                            Some(
+                                                view()
+                                                    .px(px(10.0))
+                                                    .py(px(5.0))
+                                                    .rounded(px(12.0))
+                                                    .bg(hex(if copied { palette::GO } else { palette::INK }))
+                                                    .child(bold(
+                                                        if copied { "Copied ✓" } else { "Copy" },
+                                                        12.0,
+                                                        0xffffff,
+                                                    )),
+                                            )
+                                        })),
+                                )
+                                .child(dynamic(move || {
+                                    let (copied, code) = (app.link_copied.get(), share_code.clone());
+                                    let text = if copied { "Link copied ✓" } else { "Share switch link" };
+                                    Some(pill(
+                                        text,
+                                        if copied { palette::GO } else { 0x2f6db5 },
+                                        0xffffff,
+                                        true,
+                                        move || app.share_handoff(code.clone()),
+                                    ))
+                                }))
+                                .child(
+                                    label(format!("Works once · expires in {mins} minutes"), 12.0, palette::MUTED)
+                                        .self_center(),
+                                )
+                        }
+                        HandoffState::Failed(err) => view()
+                            .gap(px(10.0))
+                            .items_stretch()
+                            .child(bold(err, 13.0, palette::DANGER).self_center())
+                            .child(pill("Try again", palette::GO, 0xffffff, true, move || app.request_handoff())),
+                    };
+                    card.child(bold("Switch device", 20.0, palette::INK).self_center())
+                        .child(label(
+                            "Open the link or enter this code on your new device. This device signs out once you switch.",
+                            13.5,
+                            palette::MUTED,
+                        ))
+                        .child(body)
+                        .child(pill("Back", 0x8a8070, 0xffffff, true, back))
+                }
                 Menu::ConfirmLeave => card
                     .child(bold("Leave this match?", 20.0, palette::INK))
                     .child(label(

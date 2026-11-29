@@ -353,9 +353,10 @@ struct Waiting {
     points: u32,
 }
 
-/// Under the active player's chip: the players whose turns come next, in
-/// order, each avatar over their points on a dark translucent card. As the
-/// turn passes they move up, and the player who just went joins the end.
+/// Beside the active player's chip along the top: the players whose turns
+/// come next, in order, each avatar over their points on a dark translucent
+/// card. As the turn passes they shift left, and the player who just went
+/// joins the end.
 fn turn_queue(app: AppState) -> impl IntoElement {
     let queue = computed(move || {
         app.view.with(|v| {
@@ -367,13 +368,13 @@ fn turn_queue(app: AppState) -> impl IntoElement {
                 .collect()
         })
     });
-    let column = element_ref();
+    let row = element_ref();
     let turn = stored(None::<PlayerId>);
     effect(move || {
         let current = app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref()).map(|g| g.current));
         let before = turn.replace(current);
         if before.is_some() && before != current {
-            column.animate_layout(LayoutTransition::new(LayoutCurve::EaseInEaseOut, 350.0));
+            row.animate_layout(LayoutTransition::new(LayoutCurve::EaseInEaseOut, 350.0));
         }
     });
     let card = |w: ReadSignal<Waiting>| {
@@ -398,15 +399,12 @@ fn turn_queue(app: AppState) -> impl IntoElement {
             )
         })
     };
-    // Out of the column's flow, like the panel of everyone, so the top bar
-    // stays as tall as its first row and the board fits under that.
     view()
-        .element_ref(&column)
-        .absolute()
-        .top(px(46.0))
-        .left(px(0.0))
-        .gap(px(6.0))
-        .items_start()
+        .element_ref(&row)
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.0))
         .pointer_events(PointerEvents::None)
         .child(each(
             queue,
@@ -414,10 +412,8 @@ fn turn_queue(app: AppState) -> impl IntoElement {
             move |w, _| {
                 let id = w.get_untracked().id;
                 view()
-                    .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .bind_motion(&motion().entering(MotionPreset::FadeInUp))
+                    .bind_motion(&motion().entering(MotionPreset::FadeInRight))
                     .child(card(w))
                     .child(reaction_bubbles(app, move || Some(id)))
             },
@@ -496,28 +492,35 @@ fn players_bar(app: AppState) -> impl IntoElement {
     view()
         .flex_1()
         .items_start()
+        .pointer_events(PointerEvents::BoxNone)
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(6.0))
                 .pointer_events(PointerEvents::BoxNone)
-                .child(dynamic(move || {
-                    app.view.with(|v| {
-                        let mv = v.as_ref()?;
-                        let g = mv.game.as_ref()?;
-                        let finished = matches!(g.phase, Phase::Finished { .. });
-                        let current = &g.players[g.current.index()];
-                        Some(
-                            player_chip(g, current, current.id == mv.seat, !finished)
-                                .active(|s| s.opacity(0.8))
-                                .on_press(move || app.players_open.update(|o| *o = !*o)),
-                        )
-                    })
-                }))
-                .child(reaction_bubbles(app, current)),
+                .child(
+                    view()
+                        .items_start()
+                        .pointer_events(PointerEvents::BoxNone)
+                        .child(dynamic(move || {
+                            app.view.with(|v| {
+                                let mv = v.as_ref()?;
+                                let g = mv.game.as_ref()?;
+                                let finished = matches!(g.phase, Phase::Finished { .. });
+                                let current = &g.players[g.current.index()];
+                                Some(
+                                    player_chip(g, current, current.id == mv.seat, !finished)
+                                        .active(|s| s.opacity(0.8))
+                                        .on_press(move || app.players_open.update(|o| *o = !*o)),
+                                )
+                            })
+                        }))
+                        .child(reaction_bubbles(app, current)),
+                )
+                .child(turn_queue(app)),
         )
-        .child(turn_queue(app))
         // Out of the column's flow, so opening it moves nothing else; made
         // once per opening, so it slides in only then.
         .child(when(app.players_open, move || {
@@ -770,6 +773,7 @@ fn history_panel(app: AppState, bottom_docked: bool) -> impl IntoElement {
             .px(px(12.0))
             .py(px(8.0))
             .gap(px(3.0))
+            .mb(px(6.0))
             .on_press(move || app.history_open.set(false))
             .bind_motion(&motion().entering(MotionPreset::FadeInUp))
             .child(bold("History", 12.0, palette::MUTED))
@@ -788,68 +792,66 @@ fn history_panel(app: AppState, bottom_docked: bool) -> impl IntoElement {
                     Some(view().gap(px(3.0)).child(lines))
                 })
             })));
-        if bottom_docked { p.mx(px(8.0)).mb(px(6.0)) } else { p }
+        if bottom_docked { p.mx(px(8.0)) } else { p }
     })
 }
 
-/// The strip over the dock (or at the top of a side dock): what the board
-/// asks (or what was tapped), the latest action, the player's points, and a
-/// subtle drag handle to re-anchor the dock. Tapping it opens history.
+/// The strip over the bottom dock, or floating centered at the bottom of the
+/// remaining map area when side-docked: what the board asks (or what was
+/// tapped), the latest action, and the player's points. Includes a drag
+/// handle when bottom-docked. Tapping it opens history.
 fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
     let dragged = Rc::new(Cell::new(false));
     let bottom_docked = !side.is_side();
-    view().pointer_events(PointerEvents::BoxNone).child(bottom_docked.then(|| history_panel(app, true))).child(dynamic(
-        move || {
-            let dragged = Rc::clone(&dragged);
-            let inspect = app.inspect.get();
-            let dice_hidden = app.dice_hidden.get();
-            app.view.with(|v| {
-                let mv = v.as_ref()?;
-                let g = mv.game.as_ref()?;
-                let seat = mv.seat;
-                let ask = match inspect {
-                    Some(i) => Some(inspect_text(g, &mv.players, i)),
-                    None => prompt(app, g, seat, &mv.players),
-                };
-                // The dice are still in the air: keep their result for the landing.
-                let last = if dice_hidden {
-                    Some("Rolling…".to_owned())
-                } else {
-                    g.events.iter().rev().find_map(|e| describe(&mv.players, &e.event))
-                };
-                let (last_size, last_color) = if ask.is_some() { (11.0, 0xbdb7aa) } else { (12.5, 0xffffff) };
+    view().pointer_events(PointerEvents::BoxNone).child(history_panel(app, bottom_docked)).child(dynamic(move || {
+        let dragged = Rc::clone(&dragged);
+        let inspect = app.inspect.get();
+        let dice_hidden = app.dice_hidden.get();
+        app.view.with(|v| {
+            let mv = v.as_ref()?;
+            let g = mv.game.as_ref()?;
+            let seat = mv.seat;
+            let ask = match inspect {
+                Some(i) => Some(inspect_text(g, &mv.players, i)),
+                None => prompt(app, g, seat, &mv.players),
+            };
+            // The dice are still in the air: keep their result for the landing.
+            let last = if dice_hidden {
+                Some("Rolling…".to_owned())
+            } else {
+                g.events.iter().rev().find_map(|e| describe(&mv.players, &e.event))
+            };
+            let (last_size, last_color) = if ask.is_some() { (11.0, 0xbdb7aa) } else { (12.5, 0xffffff) };
+            let content = view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .flex_1()
+                        .gap(px(2.0))
+                        .child(ask.map(|a| bold(a, 13.5, if g.is_active(seat) { 0xffe7a3 } else { 0xffffff })))
+                        .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1)))
+                        .child(unit_command(app, g, seat)),
+                )
+                .child(view().flex_row().items_center().gap(px(4.0)).child(star_icon(15.0)).child(bold(
+                    g.points(seat).to_string(),
+                    15.0,
+                    0xffffff,
+                )));
+            let bar = view()
+                .gap(px(5.0))
+                .px(px(14.0))
+                .pb(px(8.0))
+                .bg(hexa(0x000000, 0.62))
+                .active(|s| s.opacity(0.85))
+                .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.strip = f.size.height.0));
+            Some(if bottom_docked {
                 let grip = view().self_center().w(px(36.0)).h(px(3.5)).rounded(px(2.0)).bg(hexa(0xffffff, 0.38));
-                let content = view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        view()
-                            .flex_1()
-                            .gap(px(2.0))
-                            .child(ask.map(|a| {
-                                bold(
-                                    a,
-                                    if bottom_docked { 13.5 } else { 12.5 },
-                                    if g.is_active(seat) { 0xffe7a3 } else { 0xffffff },
-                                )
-                            }))
-                            .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1)))
-                            .child(unit_command(app, g, seat)),
-                    )
-                    .child(view().flex_row().items_center().gap(px(4.0)).child(star_icon(15.0)).child(bold(
-                        g.points(seat).to_string(),
-                        15.0,
-                        0xffffff,
-                    )));
                 let dragged_press = Rc::clone(&dragged);
-                let bar = view()
-                    .gap(px(5.0))
-                    .px(px(if bottom_docked { 14.0 } else { 10.0 }))
-                    .pt(px(5.0))
-                    .pb(px(8.0))
-                    .bg(hexa(0x000000, 0.62))
-                    .active(|s| s.opacity(0.85))
+                bar.pt(px(5.0))
+                    .rounded_tl(px(22.0))
+                    .rounded_tr(px(22.0))
                     .on_touch(dock_drag_handler(app, dragged))
                     .on_press(move || {
                         if !dragged_press.replace(false) {
@@ -857,17 +859,12 @@ fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
                         }
                     })
                     .child(grip)
-                    .child(content);
-                Some(if bottom_docked {
-                    bar.rounded_tl(px(22.0))
-                        .rounded_tr(px(22.0))
-                        .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.strip = f.size.height.0))
-                } else {
-                    bar.rounded(px(14.0))
-                })
+                    .child(content)
+            } else {
+                bar.pt(px(8.0)).rounded(px(18.0)).on_press(move || app.history_open.update(|o| *o = !*o)).child(content)
             })
-        },
-    ))
+        })
+    }))
 }
 
 /// The selected knight's blockade order, under the prompt.
@@ -1344,8 +1341,8 @@ pub(crate) fn undo_shown(app: AppState) -> bool {
 }
 
 /// Undo, at the right over the action strip (or at the bottom right of the
-/// board when side-docked), across from Recenter, while the player may take
-/// back their last action.
+/// remaining map screen beside the centered action bar when side-docked),
+/// across from Recenter, while the player may take back their last action.
 fn undo_button(app: AppState) -> impl IntoElement {
     dynamic(move || {
         if !undo_shown(app) {
@@ -1353,6 +1350,9 @@ fn undo_button(app: AppState) -> impl IntoElement {
         }
         let hud = app.hud.get();
         let side = app.dock_side.get();
+        let side_w = if hud.side_w > 0.0 { hud.side_w } else { side_dock_width(window().width.0) };
+        let narrow_map = window().width.0 - side_w < 380.0;
+        let side_bottom = if narrow_map { hud.strip + 6.0 } else { 0.0 };
         let btn = pill("Undo", palette::PAPER, palette::INK, true, move || app.undo()).shadow_md();
         Some(match side {
             DockSide::Bottom => view()
@@ -1373,15 +1373,15 @@ fn undo_button(app: AppState) -> impl IntoElement {
                 ),
             DockSide::Right => view()
                 .absolute()
-                .right(px(hud.side_w + 8.0))
-                .bottom(px(0.0))
+                .right(px(side_w + 8.0))
+                .bottom(px(side_bottom))
                 .pb_safe_area_plus(px(10.0))
                 .pointer_events(PointerEvents::BoxNone)
                 .child(btn),
             DockSide::Left => view()
                 .absolute()
                 .right(px(8.0))
-                .bottom(px(0.0))
+                .bottom(px(side_bottom))
                 .pb_safe_area_plus(px(10.0))
                 .pointer_events(PointerEvents::BoxNone)
                 .child(btn),
@@ -1410,18 +1410,27 @@ fn toast_banner(app: AppState) -> impl IntoElement {
     })
 }
 
-/// Floating popups (toast, trade, reactions, history) placed beside a
-/// side-docked menu so they stay full-width over the board area.
+/// Floating popups (toast, trade, reactions) placed beside a side-docked
+/// menu, lifted above the bottom action bar so they never overlap it.
 fn side_popups(app: AppState, side: DockSide) -> impl IntoElement {
     let right_side = side == DockSide::Right;
     let width = move || {
         let hud = app.hud.get();
-        px((window().width.0 - hud.side_w - 16.0).clamp(180.0, MENU_WIDTH))
+        let side_w = if hud.side_w > 0.0 { hud.side_w } else { side_dock_width(window().width.0) };
+        px((window().width.0 - side_w - 16.0).clamp(180.0, MENU_WIDTH))
     };
-    let offset = move || px(app.hud.get().side_w + 8.0);
+    let offset = move || {
+        let hud = app.hud.get();
+        let side_w = if hud.side_w > 0.0 { hud.side_w } else { side_dock_width(window().width.0) };
+        px(side_w + 8.0)
+    };
+    let above_strip = move || {
+        let strip = app.hud.get().strip;
+        px(if strip > 0.0 { strip + 6.0 } else { 0.0 })
+    };
     let host = view()
         .absolute()
-        .bottom(px(0.0))
+        .bottom(above_strip)
         .pb_safe_area_plus(px(8.0))
         .w(width)
         .gap(px(6.0))
@@ -1431,7 +1440,34 @@ fn side_popups(app: AppState, side: DockSide) -> impl IntoElement {
         .child(trade::trade_composer(app))
         .child(trade::trade_offer(app))
         .child(reaction_picker(app, side))
-        .child(history_panel(app, false))
+}
+
+/// The action bar (and its history panel) centered at the bottom of the
+/// remaining map screen when the dock sits on the left or right edge.
+fn side_action_bar(app: AppState, side: DockSide) -> impl IntoElement {
+    let is_right = side == DockSide::Right;
+    let side_w = move || {
+        let measured = app.hud.get().side_w;
+        if measured > 0.0 { measured } else { side_dock_width(window().width.0) }
+    };
+    let left_inset = move || px(if is_right { 0.0 } else { side_w() });
+    let right_inset = move || px(if is_right { side_w() } else { 0.0 });
+    let bar_w = move || {
+        let rem = (window().width.0 - side_w()).max(0.0);
+        // Leave symmetrical room for Recenter on the left and Undo on the right
+        // when the remaining map area is wide enough.
+        let clear = if rem >= 380.0 { 216.0 } else { 16.0 };
+        px((rem - clear).clamp(160.0, MENU_WIDTH))
+    };
+    view()
+        .absolute()
+        .bottom(px(0.0))
+        .left(left_inset)
+        .right(right_inset)
+        .pb_safe_area_plus(px(8.0))
+        .items_center()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(view().w(bar_w).pointer_events(PointerEvents::BoxNone).child(action_bar(app, side)))
 }
 
 fn bottom(app: AppState) -> impl IntoElement {
@@ -1540,7 +1576,6 @@ fn bottom(app: AppState) -> impl IntoElement {
                         nudge::mark_dock(app, f);
                         update_hud(app, |h| h.side_w = f.size.width.0);
                     })
-                    .child(action_bar(app, side))
                     .child(inventory(app, side))
                     .child(tray(app, side))
                     .child(
@@ -1568,6 +1603,7 @@ fn bottom(app: AppState) -> impl IntoElement {
                         .absolute()
                         .inset_0()
                         .pointer_events(PointerEvents::BoxNone)
+                        .child(side_action_bar(app, side))
                         .child(side_popups(app, side))
                         .child(panel),
                 )
@@ -1625,18 +1661,22 @@ fn dock_snap_preview(app: AppState) -> impl IntoElement {
     })
 }
 
-/// Over the action strip on the left (or at the bottom left of the board
-/// when side-docked) while zoomed in on a tile: back to the whole island.
+/// Over the action strip on the left (or at the bottom left of the remaining
+/// map screen beside the centered action bar when side-docked) while zoomed
+/// in on a tile: back to the whole island.
 fn recenter_button(app: AppState) -> impl IntoElement {
     let state = computed(move || {
         app.focus.with(Option::is_some).then(|| {
             let hud = app.hud.get();
             let side = app.dock_side.get();
-            (side, hud.strip + hud.dock + 6.0, hud.side_w)
+            let side_w = if hud.side_w > 0.0 { hud.side_w } else { side_dock_width(window().width.0) };
+            (side, hud.strip + hud.dock + 6.0, side_w, hud.strip)
         })
     });
     dynamic(move || {
-        let (side, above, side_w) = state.get()?;
+        let (side, above, side_w, strip) = state.get()?;
+        let narrow_map = window().width.0 - side_w < 380.0;
+        let side_bottom = if narrow_map { strip + 6.0 } else { 0.0 };
         let btn = pill("Recenter", palette::PAPER, palette::INK, true, move || app.look_at(None)).shadow_md();
         Some(match side {
             DockSide::Bottom => view()
@@ -1658,14 +1698,14 @@ fn recenter_button(app: AppState) -> impl IntoElement {
             DockSide::Left => view()
                 .absolute()
                 .left(px(side_w + 8.0))
-                .bottom(px(0.0))
+                .bottom(px(side_bottom))
                 .pb_safe_area_plus(px(10.0))
                 .pointer_events(PointerEvents::BoxNone)
                 .child(btn),
             DockSide::Right => view()
                 .absolute()
                 .left(px(8.0))
-                .bottom(px(0.0))
+                .bottom(px(side_bottom))
                 .pb_safe_area_plus(px(10.0))
                 .pointer_events(PointerEvents::BoxNone)
                 .child(btn),
@@ -1791,8 +1831,8 @@ fn reaction_picker(app: AppState, side: DockSide) -> impl IntoElement {
     })
 }
 
-/// The reactions `seat` (read reactively) just sent, each a chat bubble to
-/// the right of their chip for a moment.
+/// The reactions `seat` (read reactively) just sent, each a chat bubble
+/// hanging below their chip for a moment.
 fn reaction_bubbles(app: AppState, seat: impl Fn() -> Option<PlayerId> + 'static) -> impl IntoElement {
     let theirs = computed(move || {
         let seat = seat();
@@ -1807,13 +1847,13 @@ fn reaction_bubbles(app: AppState, seat: impl Fn() -> Option<PlayerId> + 'static
             // The emoji in it does a little dance as it pops in.
             let emoji =
                 text(r.reaction.emoji()).text_size(px(26.0)).bind_motion(&motion().entering(MotionPreset::Tada));
-            // The bubble's tail, pointing back at the chip.
+            // The bubble's tail, pointing up at the chip.
             let tail = view()
                 .absolute()
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .left(px(-5.0))
-                .justify_center()
+                .top(px(-5.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .items_center()
                 .child(view().size(px(12.0)).bg(hex(palette::PAPER)).rotate(deg(45.0)));
             view()
                 .px(px(10.0))
@@ -1826,7 +1866,14 @@ fn reaction_bubbles(app: AppState, seat: impl Fn() -> Option<PlayerId> + 'static
                 .child(emoji)
         },
     );
-    view().flex_row().items_center().gap(px(6.0)).pointer_events(PointerEvents::None).child(bubbles)
+    view()
+        .absolute()
+        .top(px(48.0))
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .pointer_events(PointerEvents::None)
+        .child(bubbles)
 }
 
 /// A gold frame that glows around the screen while it is the player's turn.

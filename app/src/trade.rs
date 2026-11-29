@@ -531,7 +531,7 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
         }
         let max_h = move || {
             let hud = app.hud.get();
-            let bottom_inset = if app.dock_side.get().is_side() { 0.0 } else { hud.strip + hud.dock };
+            let bottom_inset = if app.dock_side.get().is_side() { hud.strip + 14.0 } else { hud.strip + hud.dock };
             px((window().height.0 - hud.top - bottom_inset - 24.0).max(160.0))
         };
         Some(

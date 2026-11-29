@@ -192,7 +192,8 @@ fn clear_rect((w, h): (f32, f32), hud: Hud, side: DockSide) -> (f32, f32, f32, f
     let below = match side {
         DockSide::Bottom if measured => hud.strip + hud.dock + FIT_MARGIN,
         DockSide::Bottom => FIT_BOTTOM,
-        DockSide::Left | DockSide::Right => FIT_MARGIN,
+        DockSide::Left | DockSide::Right if hud.strip > 0.0 => hud.strip + 8.0 + FIT_MARGIN,
+        DockSide::Left | DockSide::Right => 64.0,
     };
     let usable_h = (h - above - below).max(h * 0.4);
     let top = if h - above - below >= h * 0.4 { above } else { (h - usable_h) / 2.0 };

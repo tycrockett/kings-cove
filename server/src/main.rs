@@ -18,8 +18,8 @@ use std::{
 };
 
 use kings_cove_protocol::{
-    ActionRequest, AddBotRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest, POLL_SECONDS, ReactRequest,
-    SessionRequest,
+    ActionRequest, AddBotRequest, ClaimRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest, POLL_SECONDS,
+    ReactRequest, SessionRequest,
 };
 use kings_cove_server::Store;
 use serde::{Serialize, de::DeserializeOwned};
@@ -135,7 +135,7 @@ fn main() {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_secs(1));
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+            let now = now_ms();
             let (changed, pruned) = {
                 let mut store = ticker.store.lock().expect("store lock");
                 let changed = store.expire_bot_offers(now);
@@ -176,6 +176,10 @@ fn random_seed() -> u64 {
     let mut h = RandomState::new().build_hasher();
     h.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
     h.finish()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
 fn handle(shared: &Shared, mut request: Request) {
@@ -221,6 +225,20 @@ fn handle(shared: &Shared, mut request: Request) {
         }),
         (Method::Post, "/undo") => with_body(&body, |r: SessionRequest| {
             mutate(shared, |s| s.undo(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/handoff") => with_body(&body, |r: SessionRequest| {
+            let handoff = {
+                let mut store = shared.store.lock().expect("store lock");
+                store.handoff(&r.code, &r.token, now_ms()).map_err(|e| (409, e))?
+            };
+            Ok(serde_json::to_string(&handoff).expect("json"))
+        }),
+        (Method::Post, "/claim") => with_body(&body, |r: ClaimRequest| {
+            mutate(shared, |s| {
+                let sess = s.claim(&r.code, now_ms())?;
+                let ver = s.version(&sess.code).unwrap_or(1);
+                Ok((sess.code.clone(), ver, sess))
+            })
         }),
         (Method::Post, "/end") => with_body(&body, |r: SessionRequest| {
             mutate(shared, |s| s.end(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))

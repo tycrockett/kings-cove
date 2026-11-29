@@ -8,8 +8,8 @@ use kings_cove_engine::{
     Action, Event, Game, Phase, PlayerId, Resource, Resources, Rng, RobberId, Spell, TileId, UnitId, bot::Style,
 };
 use kings_cove_protocol::{
-    ActionRequest, AddBotRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest, MatchView, ReactRequest,
-    Reaction, SentReaction, Session, SessionRequest,
+    ActionRequest, AddBotRequest, ClaimRequest, ConfigureRequest, CreateRequest, ErrorBody, Handoff, JoinRequest,
+    MatchView, ReactRequest, Reaction, SentReaction, Session, SessionRequest,
 };
 use nsh_core::{prelude::*, share::ShareRequest, storage::Storage};
 use serde::{Serialize, de::DeserializeOwned};
@@ -52,6 +52,7 @@ const REACTION_SHOW_MS: u64 = 2600;
 pub const ROLL_GAIN_SHOW_MS: u64 = 5000;
 const SERVER_KEY: &str = "server";
 const SESSION_KEY: &str = "session";
+const LAST_RESUME_KEY: &str = "last-resume";
 const NAME_KEY: &str = "name";
 const EFFECTS_KEY: &str = "sound-effects";
 const MUSIC_KEY: &str = "music";
@@ -72,23 +73,74 @@ pub const DEFAULT_WEB_URL: &str = match option_env!("KC_WEB_URL") {
 };
 /// The query parameter of a room link that names its room.
 const ROOM_PARAM: &str = "room";
+/// The query parameter of a switch link that carries a single-use handoff code.
+const RESUME_PARAM: &str = "resume";
+/// The cache-busting query parameter added when reloading the web app.
+const REFRESH_PARAM: &str = "_r";
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = ["window", "location"])]
+        fn replace(url: &str);
+        #[wasm_bindgen(js_namespace = ["window", "location"])]
+        fn reload();
+    }
+
+    pub fn reload_page(fresh_url: Option<&str>) {
+        match fresh_url {
+            Some(url) => replace(url),
+            None => reload(),
+        }
+    }
+}
+
+fn link_with_param(page: Option<&str>, param: &str, value: &str) -> String {
+    let page = page.filter(|p| p.starts_with("https://") || p.starts_with("http://")).unwrap_or(DEFAULT_WEB_URL);
+    let base = page.split(['?', '#']).next().unwrap_or(page);
+    format!("{base}?{param}={value}")
+}
+
+fn query_param(url: &str, name: &str) -> Option<String> {
+    let query = url.split('#').next()?.split_once('?')?.1;
+    query
+        .split('&')
+        .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == name))
+        .map(|(_, value)| value.trim().to_ascii_uppercase())
+        .filter(|value| !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// A cache-busting address for reloading the web page and fetching the latest
+/// deployed client (`index.html` and content-hashed bundles).
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn refresh_url(page: Option<&str>, stamp: u64) -> Option<String> {
+    let page = page.filter(|p| p.starts_with("https://") || p.starts_with("http://"))?;
+    let base = page.split(['?', '#']).next().unwrap_or(page);
+    Some(format!("{base}?{REFRESH_PARAM}={stamp}"))
+}
 
 /// A link into room `code`: the web client's own address (`page`, when it
 /// is a web page) or [`DEFAULT_WEB_URL`], asking for the room.
 pub fn room_link(page: Option<&str>, code: &str) -> String {
-    let page = page.filter(|p| p.starts_with("https://") || p.starts_with("http://")).unwrap_or(DEFAULT_WEB_URL);
-    let base = page.split(['?', '#']).next().unwrap_or(page);
-    format!("{base}?{ROOM_PARAM}={code}")
+    link_with_param(page, ROOM_PARAM, code)
 }
 
 /// The room a link asks for, if any.
 pub fn room_in_link(url: &str) -> Option<String> {
-    let query = url.split('#').next()?.split_once('?')?.1;
-    query
-        .split('&')
-        .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == ROOM_PARAM))
-        .map(|(_, code)| code.trim().to_ascii_uppercase())
-        .filter(|code| !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()))
+    query_param(url, ROOM_PARAM)
+}
+
+/// A link that resumes a seat on another device using single-use handoff `code`.
+pub fn resume_link(page: Option<&str>, code: &str) -> String {
+    link_with_param(page, RESUME_PARAM, code)
+}
+
+/// The handoff code a switch link carries, if any.
+pub fn resume_in_link(url: &str) -> Option<String> {
+    query_param(url, RESUME_PARAM)
 }
 
 /// What a tap on the board does next.
@@ -154,9 +206,9 @@ impl DockSide {
 }
 
 /// How much of the screen the HUD covers, in points, as laid out: the top
-/// bar from the top edge, the action strip and dock above the bottom edge
-/// (when bottom-docked), and the sidebar width (when side-docked). Zero
-/// until measured.
+/// bar from the top edge, the action strip (above the bottom dock or at the
+/// bottom of the map when side-docked), the bottom dock height, and the
+/// sidebar width (when side-docked). Zero until measured.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Hud {
     pub top: f32,
@@ -197,8 +249,19 @@ fn can_predict(g: &Game, action: &Action) -> bool {
 pub enum Menu {
     Closed,
     Open,
+    SwitchDevice,
     ConfirmLeave,
     ConfirmEnd,
+}
+
+/// State of an in-game device handoff request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum HandoffState {
+    #[default]
+    Idle,
+    Loading,
+    Ready(Handoff),
+    Failed(String),
 }
 
 /// Resources the player received from the latest dice roll, shown as "+x"
@@ -278,18 +341,22 @@ pub struct AppState {
     /// The `seq` of the latest reaction seen; `None` before the first view.
     last_reaction: Stored<Option<u64>>,
     pub menu: Signal<Menu>,
+    /// Single-use switch code state shown in the "Switch device" menu card.
+    pub handoff: Signal<HandoffState>,
     /// The build tray item whose card is open.
     pub item_card: Signal<Option<Item>>,
     pub rules_open: Signal<bool>,
     pub spellbook_open: Signal<bool>,
     /// An attack the player tapped, waiting for them to confirm its outcome.
     pub confirm_attack: Signal<Option<Action>>,
-    /// The room code was just copied: the lobby says so for a moment.
+    /// The room or switch code was just copied: the card says so for a moment.
     pub code_copied: Signal<bool>,
-    /// The room link was just copied, where there is no share sheet.
+    /// The room or switch link was just copied, where there is no share sheet.
     pub link_copied: Signal<bool>,
     /// The room code typed on the home screen, or a room link's.
     pub join_code: Signal<String>,
+    /// The switch code typed on the home screen to resume on this device.
+    pub resume_code: Signal<String>,
     /// The player's sound settings: effects, and music during a match.
     pub effects_on: Signal<bool>,
     pub music_on: Signal<bool>,
@@ -366,6 +433,7 @@ impl AppState {
             reactions_shown: signal(Vec::new()),
             last_reaction: stored(None),
             menu: signal(Menu::Closed),
+            handoff: signal(HandoffState::Idle),
             item_card: signal(None),
             rules_open: signal(false),
             spellbook_open: signal(false),
@@ -373,6 +441,7 @@ impl AppState {
             code_copied: signal(false),
             link_copied: signal(false),
             join_code: signal(String::new()),
+            resume_code: signal(String::new()),
             effects_on: signal(Storage::get_item(EFFECTS_KEY).as_deref() != Some("off")),
             music_on: signal(Storage::get_item(MUSIC_KEY).as_deref() != Some("off")),
             tips_on: signal(Storage::get_item(TIPS_KEY).as_deref() != Some("off")),
@@ -392,12 +461,30 @@ impl AppState {
         if session.is_some() {
             state.poll();
         }
-        // A room link (the web client's address) fills in the code to join.
-        let join_code = state.join_code;
+        // A switch link claims the seat; a room link fills in the code to join.
+        let this = state;
         state.root.run(|| {
             spawn(async move {
-                if let Some(code) = app_url().await.as_deref().and_then(room_in_link) {
-                    join_code.set(code);
+                let Some(url) = app_url().await else {
+                    return;
+                };
+                if let Some(code) = resume_in_link(&url) {
+                    if let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty()) {
+                        let _ = set_app_url(base);
+                    }
+                    if Storage::get_item(LAST_RESUME_KEY).as_deref() != Some(code.as_str()) {
+                        this.claim(code);
+                    }
+                    return;
+                }
+                if let Some(code) = room_in_link(&url) {
+                    this.join_code.set(code);
+                    return;
+                }
+                if query_param(&url, REFRESH_PARAM).is_some()
+                    && let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty())
+                {
+                    let _ = set_app_url(base);
                 }
             })
         });
@@ -426,15 +513,22 @@ impl AppState {
     /// message, mail, another app); where there is none, or it fails, puts
     /// the link on the clipboard.
     pub fn share_room(&self, code: String) {
+        self.share_link(room_link, code.clone(), format!("Join my King's Cove match! Room code: {code}"));
+    }
+
+    /// Shares a single-use switch link for handoff `code` through the system's
+    /// share sheet, falling back to the clipboard.
+    pub fn share_handoff(&self, code: String) {
+        self.share_link(resume_link, code.clone(), format!("Resume my King's Cove match! Switch code: {code}"));
+    }
+
+    fn share_link(&self, build: fn(Option<&str>, &str) -> String, code: String, text: String) {
         let this = *self;
         self.root.run(|| {
             spawn(async move {
-                let link = room_link(app_url().await.as_deref(), &code);
+                let link = build(app_url().await.as_deref(), &code);
                 if share_available().await {
-                    let request = ShareRequest::new()
-                        .title("King's Cove")
-                        .text(format!("Join my King's Cove match! Room code: {code}"))
-                        .url(link.clone());
+                    let request = ShareRequest::new().title("King's Cove").text(text).url(link.clone());
                     if share(request).await.is_ok() {
                         return;
                     }
@@ -500,6 +594,50 @@ impl AppState {
         });
     }
 
+    /// Opens the in-game "Switch device" card and requests a fresh handoff code.
+    pub fn open_switch_device(&self) {
+        self.code_copied.set(false);
+        self.link_copied.set(false);
+        self.menu.set(Menu::SwitchDevice);
+        self.request_handoff();
+    }
+
+    /// Requests a single-use code to move this seat to another device.
+    pub fn request_handoff(&self) {
+        let Some(s) = self.session.get_untracked() else {
+            return;
+        };
+        self.handoff.set(HandoffState::Loading);
+        let (this, base) = (*self, self.base());
+        let generation = self.poll_generation.get();
+        let body = SessionRequest { code: s.code, token: s.token };
+        self.root.run(|| {
+            spawn(async move {
+                let result = post::<_, Handoff>(&base, "/handoff", &body).await;
+                if this.poll_generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Ok(h) => this.handoff.set(HandoffState::Ready(h)),
+                    Err(e) => this.handoff.set(HandoffState::Failed(e)),
+                }
+            })
+        });
+    }
+
+    /// Claims a seat on this device using a single-use switch code.
+    pub fn claim(&self, code: String) {
+        let _ = Storage::set_item(SERVER_KEY, self.base());
+        let normalized: String =
+            code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
+        let (this, base) = (*self, self.base());
+        self.request(async move { post::<_, Session>(&base, "/claim", &ClaimRequest { code }).await }, move |s| {
+            let _ = Storage::set_item(LAST_RESUME_KEY, &normalized);
+            this.resume_code.set(String::new());
+            this.enter(s);
+        });
+    }
+
     pub fn start_match(&self) {
         let Some(s) = self.session.get_untracked() else {
             return;
@@ -532,12 +670,43 @@ impl AppState {
         });
     }
 
+    /// Refreshes the app: on the web, reloads the page with a cache-busting
+    /// address so the browser fetches the latest deployed build while keeping
+    /// the saved session; on native builds, re-syncs the match from the server.
+    pub fn refresh(&self) {
+        self.menu.set(Menu::Closed);
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.root.run(|| {
+                spawn(async move {
+                    let fresh = refresh_url(app_url().await.as_deref(), now_ms() as u64);
+                    web::reload_page(fresh.as_deref());
+                })
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.pending_actions.replace(Vec::new());
+            self.action_in_flight.replace(false);
+            self.busy.set(false);
+            self.server_view.replace(None);
+            self.last_seq.replace(None);
+            if self.session.with_untracked(Option::is_some) {
+                self.poll();
+            }
+        }
+    }
+
     /// Gives up this device's seat and goes back home. The match goes on
     /// on the server; the host can end it.
     pub fn leave(&self) {
         Storage::remove_item(SESSION_KEY);
         self.poll_generation.with(|g| *g += 1);
         self.session.set(None);
+        self.reset_match_state();
+    }
+
+    fn reset_match_state(&self) {
         self.view.set(None);
         self.server_view.replace(None);
         self.pending_actions.replace(Vec::new());
@@ -557,6 +726,7 @@ impl AppState {
         self.reactions_shown.set(Vec::new());
         self.last_reaction.replace(None);
         self.menu.set(Menu::Closed);
+        self.handoff.set(HandoffState::Idle);
         self.item_card.set(None);
         self.confirm_attack.set(None);
         self.nudge.set(None);
@@ -581,6 +751,7 @@ impl AppState {
     }
 
     fn enter(&self, session: Session) {
+        self.reset_match_state();
         let _ = Storage::set_item(SESSION_KEY, serde_json::to_string(&session).expect("json"));
         self.session.set(Some(session));
         self.poll();
@@ -964,7 +1135,11 @@ impl AppState {
                             }
                         }
                         Ok(_) => return,
-                        Err(e) if e.contains("not seated") || e.contains("No match") => {
+                        Err(e)
+                            if e.contains("not seated")
+                                || e.contains("No match")
+                                || e.contains("Moved to another device") =>
+                        {
                             this.show_error(e);
                             this.leave();
                             return;
@@ -1496,5 +1671,31 @@ fn decode<R: DeserializeOwned>(response: HttpResponse) -> Result<R, String> {
         Err(serde_json::from_str::<ErrorBody>(&text)
             .map(|e| e.error)
             .unwrap_or_else(|_| format!("Server answered {}", response.status())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_link_and_parser_round_trip() {
+        let link = resume_link(Some("https://example.com/game/?room=OLD#frag"), "K7M9P2");
+        assert_eq!(link, "https://example.com/game/?resume=K7M9P2");
+        assert_eq!(resume_in_link(&link).as_deref(), Some("K7M9P2"));
+        assert_eq!(room_in_link(&link), None);
+        assert_eq!(resume_in_link("https://example.com/?resume=k7m9p2#top").as_deref(), Some("K7M9P2"));
+        assert_eq!(resume_in_link("https://example.com/?room=ABCDE"), None);
+    }
+
+    #[test]
+    fn refresh_url_replaces_query_with_cache_buster() {
+        assert_eq!(
+            refresh_url(Some("https://example.com/game/?room=OLD#frag"), 12345).as_deref(),
+            Some("https://example.com/game/?_r=12345")
+        );
+        assert_eq!(refresh_url(Some("http://localhost:8080/"), 99).as_deref(), Some("http://localhost:8080/?_r=99"));
+        assert_eq!(refresh_url(Some("kingscove://open"), 1), None);
+        assert_eq!(refresh_url(None, 1), None);
     }
 }
