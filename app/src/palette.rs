@@ -11,6 +11,7 @@ pub const MUTED: u32 = 0x6b6658;
 pub const GOLD: u32 = 0xf2c14e;
 pub const DANGER: u32 = 0xd8453b;
 pub const GO: u32 = 0x3f8f5a;
+pub const WARM: u32 = 0xa85214;
 pub const HOT: u32 = 0xb0302a;
 
 pub const PLAYERS: [u32; 4] = [0xc8423a, 0x2f6db5, 0xf2eee3, 0x8a4fb0];

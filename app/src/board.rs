@@ -11,7 +11,7 @@ use kings_cove_engine::{
 use nsh_core::{
     TouchPhase,
     canvas::{CanvasGradient, LineCap, LineJoin},
-    element::{TouchEvent, TransformOrigin},
+    element::TouchEvent,
     prelude::*,
 };
 
@@ -1449,32 +1449,48 @@ fn scenery(mut p: Painter, r: Resource, c: (f32, f32), seed: u32, base: u32, px1
     }
 }
 
-/// The production number on its token, with pips for its odds.
+/// The production number on its token, tinted by its odds with white dots
+/// along the bottom edge.
 fn token(mut p: Painter, (x, y): (f32, f32), number: u8, robbed: bool, px1: f32) -> Painter {
-    let r = 0.3 * S;
-    let face = CanvasGradient::radial(point(px(x - 0.3 * r), px(y - 0.4 * r)), px(0.0), point(px(x), px(y)), px(r))
-        .add_color_stop(percentage(0.0), hex(0xfffcf2))
-        .add_color_stop(percentage(1.0), hex(0xe8dbb8));
-    p = art::shadow(p, 0.35, 5.0, 2.0);
-    p = circle(p, (x, y + 0.02 * S), r).fill_style(face).fill();
+    let r = 0.31 * S;
+    let cy = y + 0.01 * S;
+    let pips = (6 - (7 - number as i32).abs()).clamp(0, 5);
+    let bg = match pips {
+        5 => palette::HOT,
+        4 => palette::WARM,
+        1 => palette::MUTED,
+        _ => palette::INK,
+    };
+    let face = CanvasGradient::radial(point(px(x - 0.3 * r), px(cy - 0.4 * r)), px(0.0), point(px(x), px(cy)), px(r))
+        .add_color_stop(percentage(0.0), hex(palette::lighten(bg, 0.22)))
+        .add_color_stop(percentage(1.0), hex(palette::shade(bg, 0.82)));
+    p = art::shadow(p, 0.38, 5.0, 2.0);
+    p = circle(p, (x, cy), r).fill_style(face).fill();
     p = art::no_shadow(p);
-    p = circle(p, (x, y + 0.02 * S), r).stroke_color(hex(0x8a7a5a)).line_width(1.5 * px1).stroke();
-    let hot = number == 6 || number == 8;
-    let color = if hot { palette::HOT } else { palette::INK };
-    p = text_at(p, &number.to_string(), (x, y - 0.03 * S), if hot { 0.34 * S } else { 0.3 * S }, color, 800, px1);
-    let pips = 6 - (7 - number as i32).abs();
+
+    let size = if pips == 5 {
+        0.35 * S
+    } else if number >= 10 {
+        0.29 * S
+    } else {
+        0.31 * S
+    };
+    p = text_at(p, &number.to_string(), (x, cy - 0.045 * S), size, 0xffffff, 400, px1);
+
+    // White probability dots curved along the bottom edge.
+    let arc_r = r - 0.068 * S;
+    let dot_r = 0.025 * S;
+    let ang_step = 0.31;
+    p = p.fill_color(hex(0xffffff));
     for i in 0..pips {
-        let px_ = x + (i as f32 - (pips - 1) as f32 / 2.0) * 0.065 * S;
-        p = circle(p, (px_, y + 0.18 * S), 0.022 * S).fill_color(hex(color)).fill();
+        let a = PI / 2.0 + (i as f32 - (pips - 1) as f32 / 2.0) * ang_step;
+        p = circle(p, (x + a.cos() * arc_r, cy + a.sin() * arc_r), dot_r).fill();
     }
+
     if robbed {
-        p = p
-            .begin_path()
-            .move_to(x - r * 0.7, y - r * 0.7)
-            .line_to(x + r * 0.7, y + r * 0.7)
-            .stroke_color(hexa(palette::DANGER, 0.9))
-            .line_width(0.05 * S)
-            .stroke();
+        let slash = |p: Painter| p.begin_path().move_to(x - r * 0.7, cy - r * 0.7).line_to(x + r * 0.7, cy + r * 0.7);
+        p = slash(p).stroke_color(hexa(0xffffff, 0.85)).line_width(0.08 * S).stroke();
+        p = slash(p).stroke_color(hex(palette::DANGER)).line_width(0.045 * S).stroke();
     }
     p
 }
@@ -1584,14 +1600,15 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         }
     });
     // The layers' transform from the drawn camera to the live one, about
-    // their top left corner.
+    // their center (which is also the viewport's center).
     let (shift_x, shift_y, stretch) = (animated_value(0.0), animated_value(0.0), animated_value(1.0));
     effect(move || {
         let (Some(c), Some(d)) = (cam.get(), drawn.get()) else { return };
-        let (pad_x, pad_y) = overscan(size.get());
+        let (w, h) = size.get();
+        let (cx, cy) = (w / 2.0, h / 2.0);
         let k = c.scale / d.scale;
-        shift_x.set(c.x + pad_x - k * (d.x + pad_x));
-        shift_y.set(c.y + pad_y - k * (d.y + pad_y));
+        shift_x.set((c.x - cx) - k * (d.x - cx));
+        shift_y.set((c.y - cy) - k * (d.y - cy));
         stretch.set(k);
     });
     // The band the HUD leaves clear, as laid out now.
@@ -1705,27 +1722,28 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     };
 
     let on_touch = move |e: &TouchEvent| {
+        let ended = matches!(e.phase, TouchPhase::End | TouchPhase::Cancel);
+        let mut now: Vec<(u32, (f32, f32))> = if e.phase == TouchPhase::Cancel {
+            Vec::new()
+        } else {
+            e.points.iter().filter(|p| !(ended && p.changed)).map(|p| (p.id, (p.page.x.0, p.page.y.0))).collect()
+        };
+        now.sort_unstable_by_key(|p| p.0);
         if e.phase == TouchPhase::Start {
             moving.update(|m| m.touch = true);
             land();
-        }
-        let ended = matches!(e.phase, TouchPhase::End | TouchPhase::Cancel);
-        let now: Vec<(u32, (f32, f32))> = e
-            .points
-            .iter()
-            .filter(|p| !(ended && p.changed))
-            .map(|p| (p.id, (p.location.x.0, p.location.y.0)))
-            .collect();
-        if ended && now.is_empty() {
+        } else if ended && now.is_empty() {
             moving.update(|m| m.touch = false);
         }
         gesture.with(|gs| {
-            let same = gs.fingers.len() == now.len() && gs.fingers.iter().zip(&now).all(|(a, b)| a.0 == b.0);
-            if e.phase == TouchPhase::Start && gs.fingers.is_empty() {
+            if e.phase == TouchPhase::Start && now.len() == 1 {
                 gs.travelled = 0.0;
                 gs.multi = false;
             }
             gs.multi |= now.len() > 1;
+            let same = e.phase == TouchPhase::Move
+                && gs.fingers.len() == now.len()
+                && gs.fingers.iter().zip(&now).all(|(a, b)| a.0 == b.0);
             if same && !now.is_empty() {
                 let (c0, c1) = (centroid(&gs.fingers), centroid(&now));
                 let (dx, dy) = (c1.0 - c0.0, c1.1 - c0.1);
@@ -1821,8 +1839,6 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     .pointer_events(PointerEvents::None);
     // The three layers, reaching past the viewport so a pan or pinch can
     // move them as drawn.
-    let top_left = TransformOrigin { x: DefiniteLength::Fraction(Percentage(0.0)), ..TransformOrigin::CENTER };
-    let top_left = TransformOrigin { y: top_left.x, ..top_left };
     let layers = view()
         .absolute()
         .left(move || px(-overscan(size.get()).0))
@@ -1830,7 +1846,6 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         .top(move || px(-overscan(size.get()).1))
         .bottom(move || px(-overscan(size.get()).1))
         .pointer_events(PointerEvents::None)
-        .transform_origin(top_left)
         .bind_translate_x(&shift_x)
         .bind_translate_y(&shift_y)
         .bind_scale(&stretch)
@@ -1843,8 +1858,11 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         .overflow_hidden()
         .test_id("board")
         .on_layout(move |frame: &Bounds<Points>| {
-            size.set((frame.size.width.0, frame.size.height.0));
-            refit();
+            let next = (frame.size.width.0, frame.size.height.0);
+            if size.get_untracked() != next {
+                size.set(next);
+                refit();
+            }
         })
         .on_touch(on_touch)
         .on_press(move |e: &PressEvent| {
