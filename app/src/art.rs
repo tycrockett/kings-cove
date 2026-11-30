@@ -531,6 +531,322 @@ pub fn spellbook(p: Painter, w: f32, h: f32) -> Painter {
         .stroke()
 }
 
+/// A teardrop of mana centered on `(x, y)`, `s` tall, filled to `fill` (0..=1)
+/// from the bottom with an animated liquid surface (`wave_phase` in radians).
+pub fn mana_drop(mut p: Painter, (x, y): (f32, f32), s: f32, fill: f32, wave_phase: f32, line: f32) -> Painter {
+    let fill = fill.clamp(0.0, 1.0);
+    let top = y - s * 0.44;
+    let bot = y + s * 0.54;
+    let cy = y + s * 0.16;
+    let rx = s * 0.38;
+    let drop_path = |p: Painter| {
+        p.begin_path()
+            .move_to(x, top)
+            .bezier_curve_to(point(px(x), px(top)), point(px(x + rx), px(y + s * 0.02)), point(px(x + rx), px(cy)))
+            .arc(x, cy, rx, 0.0, PI)
+            .bezier_curve_to(point(px(x - rx), px(y + s * 0.02)), point(px(x), px(top)), point(px(x), px(top)))
+            .close_path()
+    };
+    // Hollow glass / parchment interior.
+    p = drop_path(p).fill_style(vgrad(top, bot, 0xf2ede0, 0xd4ccb8)).fill();
+    if fill > 0.005 {
+        p = drop_path(p.save()).clip();
+        let surf_y = bot - fill * (bot - top);
+        let amp = if fill > 0.04 && fill < 0.96 {
+            s * 0.045 * (1.0 - (fill - 0.5).abs() * 1.4).max(0.25)
+        } else {
+            0.0
+        };
+        let liquid = vgrad(surf_y - amp, bot, 0x76c4ff, 0x2663c7);
+        if fill >= 0.995 {
+            p = p.fill_style(liquid).fill_rect(x - rx * 1.2, top - s * 0.05, rx * 2.4, (bot - top) + s * 0.1);
+        } else {
+            // Wavy liquid surface from left to right.
+            let left = x - rx * 1.15;
+            let right = x + rx * 1.15;
+            let steps = 12;
+            p = p.begin_path().move_to(left, bot + s * 0.05).line_to(left, surf_y);
+            for i in 0..=steps {
+                let u = i as f32 / steps as f32;
+                let wx = left + (right - left) * u;
+                let wy = surf_y + (u * TAU * 1.25 + wave_phase).sin() * amp;
+                p = p.line_to(wx, wy);
+            }
+            p = p.line_to(right, bot + s * 0.05).close_path().fill_style(liquid).fill();
+            // Bright foam/meniscus crest along the top of the liquid.
+            p = p.begin_path();
+            for i in 0..=steps {
+                let u = i as f32 / steps as f32;
+                let wx = left + (right - left) * u;
+                let wy = surf_y + (u * TAU * 1.25 + wave_phase).sin() * amp;
+                p = if i == 0 { p.move_to(wx, wy) } else { p.line_to(wx, wy) };
+            }
+            p = p.stroke_color(hexa(0xd8f3ff, 0.85)).line_width((s * 0.032).max(1.2)).stroke();
+            // Rising bubbles inside the filling liquid.
+            for b in 0..4u32 {
+                let bx = x + (hash01(b * 31 + 7) - 0.5) * rx * 1.1;
+                let rise = ((wave_phase * 0.32 + hash01(b * 17 + 3)) % 1.0 + 1.0) % 1.0;
+                let by = bot - rise * (bot - surf_y).max(1.0);
+                if by > surf_y + s * 0.04 {
+                    p = circle(p, (bx, by), s * (0.025 + 0.018 * hash01(b * 13)))
+                        .fill_color(hexa(0xe3f6ff, 0.65))
+                        .fill();
+                }
+            }
+        }
+        p = p.restore();
+    }
+    // Specular highlight along the upper-left curve.
+    let hi_alpha = 0.3 + 0.4 * fill;
+    p = ellipse(p, (x - rx * 0.36, y + s * 0.06), rx * 0.14, rx * 0.34, 0.36)
+        .fill_color(hexa(0xffffff, hi_alpha))
+        .fill();
+    drop_path(p).stroke_color(hex(0x22508a)).line_width(line).stroke()
+}
+
+/// A cluster of faceted glowing arcane mana crystals of radius `r`.
+pub fn mana_crystal(p: Painter, (x, y): (f32, f32), r: f32, line: f32) -> Painter {
+    let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r);
+    let ink = hex(0x1b3d73);
+    let p = ground_shadow(p, at(0.0, 0.88), 0.9 * r);
+    // Left side crystal shard.
+    let left = [at(-0.78, 0.62), at(-0.92, -0.15), at(-0.52, -0.58), at(-0.22, -0.12), at(-0.28, 0.72)];
+    let p = poly(p, &left)
+        .fill_style(vgrad(y - 0.6 * r, y + 0.7 * r, 0x8fd8ff, 0x2a66c9))
+        .fill()
+        .stroke_color(ink)
+        .line_width(line)
+        .stroke();
+    // Right side crystal shard.
+    let right = [at(0.28, 0.72), at(0.22, -0.05), at(0.62, -0.46), at(0.92, 0.05), at(0.75, 0.66)];
+    let p = poly(p, &right)
+        .fill_style(vgrad(y - 0.5 * r, y + 0.7 * r, 0x76c4ff, 0x2052a8))
+        .fill()
+        .stroke_color(ink)
+        .line_width(line)
+        .stroke();
+    // Main central prism.
+    let main = [at(-0.38, 0.82), at(-0.46, -0.25), at(0.0, -0.96), at(0.46, -0.25), at(0.38, 0.82)];
+    let p = poly(p, &main).fill_style(vgrad(y - r, y + 0.85 * r, 0xc7f0ff, 0x2e72dc)).fill();
+    // Lit left facet & shaded right facet.
+    let p = poly(p, &[at(0.0, -0.96), at(-0.46, -0.25), at(-0.14, -0.1), at(0.0, -0.45)])
+        .fill_color(hexa(0xffffff, 0.58))
+        .fill();
+    let p = poly(p, &[at(0.0, -0.96), at(0.46, -0.25), at(0.38, 0.82), at(0.06, 0.82), at(0.12, -0.12)])
+        .fill_color(hexa(0x173c7a, 0.28))
+        .fill();
+    let p = poly(p, &main).stroke_color(ink).line_width(line * 1.1).stroke();
+    sparkle(p, at(-0.16, -0.52), r * 0.24).fill_color(hex(0xffffff)).fill()
+}
+
+/// An unfurling parchment spell scroll of half-width `r`, opened by `open` (0..=1),
+/// revealing `spell`'s emblem in the center.
+pub fn scroll_art(mut p: Painter, (x, y): (f32, f32), r: f32, spell: Option<Spell>, open: f32, line: f32) -> Painter {
+    let open = open.clamp(0.15, 1.0);
+    let ink = hex(palette::INK);
+    let half_h = r * (0.28 + 0.58 * open);
+    let half_w = r * 0.82;
+    p = ground_shadow(p, (x, y + half_h + r * 0.16), r * 0.95);
+    // Parchment body.
+    p = rrect(p, (x, y), half_w * 2.0, half_h * 2.0, r * 0.08)
+        .fill_style(vgrad(y - half_h, y + half_h, 0xfff8e4, 0xe8d5a8))
+        .fill()
+        .stroke_color(ink)
+        .line_width(line)
+        .stroke();
+    // Decorative gold rune border lines.
+    p = rrect(p, (x, y), half_w * 1.76, (half_h * 1.72).max(r * 0.2), r * 0.04)
+        .stroke_color(hexa(0xb8860b, 0.45))
+        .line_width(line * 0.7)
+        .stroke();
+    // Top and bottom rolled wooden rods.
+    for sy in [-1.0, 1.0] {
+        let ry = y + sy * half_h;
+        p = rrect(p, (x, ry), half_w * 2.32, r * 0.24, r * 0.12)
+            .fill_style(vgrad(ry - r * 0.12, ry + r * 0.12, 0xd89f5c, 0x7b4e22))
+            .fill()
+            .stroke_color(ink)
+            .line_width(line)
+            .stroke();
+        for sx in [-1.0, 1.0] {
+            p = circle(p, (x + sx * half_w * 1.18, ry), r * 0.13)
+                .fill_color(hex(palette::GOLD))
+                .fill()
+                .stroke_color(ink)
+                .line_width(line * 0.8)
+                .stroke();
+        }
+    }
+    if let Some(spell) = spell {
+        let em_r = r * 0.46 * phase(open, 0.35, 1.0);
+        if em_r > 2.0 {
+            p = spell_emblem(p, spell, (x, y), em_r, line);
+        }
+    }
+    p
+}
+
+/// Gleaming iron ore nuggets & ingots of radius `r`, with a metallic sheen at `gleam` (0..=1).
+pub fn iron_ore(mut p: Painter, (x, y): (f32, f32), r: f32, gleam: f32, line: f32) -> Painter {
+    let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r);
+    let ink = hex(palette::INK);
+    p = ground_shadow(p, at(0.0, 0.8), r * 1.05);
+    // Craggy dark ore rock behind the ingots.
+    let rock = [
+        at(-0.92, 0.48),
+        at(-0.78, -0.32),
+        at(-0.22, -0.82),
+        at(0.38, -0.7),
+        at(0.88, -0.18),
+        at(0.92, 0.52),
+        at(0.32, 0.78),
+        at(-0.42, 0.78),
+    ];
+    p = poly(p, &rock)
+        .fill_style(vgrad(y - 0.82 * r, y + 0.78 * r, 0x8a95a2, 0x3b444f))
+        .fill()
+        .stroke_color(ink)
+        .line_width(line)
+        .stroke();
+    // Bright metallic ore veins embedded in the stone.
+    for vein in [
+        [at(-0.56, -0.18), at(-0.24, -0.52), at(0.06, -0.22), at(-0.22, 0.04)],
+        [at(0.18, -0.45), at(0.56, -0.22), at(0.46, 0.14), at(0.12, -0.05)],
+    ] {
+        p = poly(p, &vein)
+            .fill_style(vgrad(y - 0.55 * r, y + 0.2 * r, 0xe8eff7, 0x7b8999))
+            .fill()
+            .stroke_color(ink)
+            .line_width(line * 0.75)
+            .stroke();
+    }
+    // Two forged iron bars stacked in front.
+    let ingot = |p: Painter, cx: f32, cy: f32| {
+        let top = [
+            at(cx - 0.36, cy - 0.18),
+            at(cx + 0.36, cy - 0.18),
+            at(cx + 0.48, cy + 0.18),
+            at(cx - 0.48, cy + 0.18),
+        ];
+        let p = poly(p, &top)
+            .fill_style(vgrad(y + (cy - 0.2) * r, y + (cy + 0.2) * r, 0xf2f6fa, 0x7f8e9e))
+            .fill()
+            .stroke_color(ink)
+            .line_width(line)
+            .stroke();
+        poly(
+            p,
+            &[
+                at(cx - 0.28, cy - 0.12),
+                at(cx + 0.26, cy - 0.12),
+                at(cx + 0.32, cy + 0.02),
+                at(cx - 0.32, cy + 0.02),
+            ],
+        )
+        .fill_color(hexa(0xffffff, 0.45))
+        .fill()
+    };
+    p = ingot(p, -0.34, 0.46);
+    p = ingot(p, 0.34, 0.46);
+    p = ingot(p, 0.0, 0.12);
+    // Gleam sparkle sweeping across.
+    let gx = x + (gleam - 0.5) * 1.4 * r;
+    let gy = y - 0.25 * r + (gleam - 0.5) * 0.4 * r;
+    let sp = (1.0 - (gleam - 0.5).abs() * 2.0).max(0.0);
+    if sp > 0.05 {
+        p = sparkle(p, (gx, gy), r * 0.36 * sp).fill_color(hexa(0xffffff, sp)).fill();
+    }
+    p
+}
+
+/// A banded wooden supply crate of radius `r`, for the Supplies item reveal.
+pub fn supplies_crate(p: Painter, (x, y): (f32, f32), r: f32, line: f32) -> Painter {
+    let ink = hex(palette::INK);
+    let s = r * 1.45;
+    let p = ground_shadow(p, (x, y + s * 0.56), s * 0.65);
+    let p = rrect(p, (x, y + r * 0.12), s, s * 0.88, r * 0.1)
+        .fill_style(vgrad(y - r * 0.32, y + r * 0.58, 0xd49a56, 0x845224))
+        .fill()
+        .stroke_color(ink)
+        .line_width(line)
+        .stroke();
+    // Plank seams.
+    let p = p
+        .stroke_color(hexa(0x4a2c12, 0.65))
+        .line_width(line * 0.85)
+        .begin_path()
+        .move_to(x - s * 0.46, y + r * 0.12)
+        .line_to(x + s * 0.46, y + r * 0.12)
+        .stroke()
+        .begin_path()
+        .move_to(x - s * 0.46, y - r * 0.16)
+        .line_to(x + s * 0.46, y + r * 0.4)
+        .stroke();
+    // Iron corner bands.
+    let p = rrect(p, (x, y + r * 0.12), s * 1.04, s * 0.92, r * 0.1)
+        .stroke_color(hex(0x4f5a66))
+        .line_width(line * 1.6)
+        .stroke();
+    // Gold lid clasp.
+    rrect(p, (x, y - r * 0.22), r * 0.36, r * 0.22, r * 0.04)
+        .fill_color(hex(palette::GOLD))
+        .fill()
+        .stroke_color(ink)
+        .line_width(line * 0.8)
+        .stroke()
+}
+
+/// Serrated steel bear trap jaws of radius `r`; `snap` runs 0 (open) to 1 (snapped shut).
+pub fn bear_trap(mut p: Painter, (x, y): (f32, f32), r: f32, snap: f32, line: f32) -> Painter {
+    let snap = snap.clamp(0.0, 1.0);
+    let ink = hex(palette::INK);
+    p = ground_shadow(p, (x, y + r * 0.42), r * 0.95);
+    // Base ring & trigger plate.
+    p = ellipse(p, (x, y + r * 0.18), r * 0.86, r * 0.42, 0.0)
+        .fill_style(vgrad(y - r * 0.2, y + r * 0.6, 0x5c646e, 0x262a30))
+        .fill()
+        .stroke_color(ink)
+        .line_width(line)
+        .stroke();
+    p = ellipse(p, (x, y + r * 0.18), r * 0.3, r * 0.15, 0.0)
+        .fill_color(hex(palette::DANGER))
+        .fill()
+        .stroke_color(ink)
+        .line_width(line * 0.8)
+        .stroke();
+    // Upper and lower toothed jaws closing together as `snap` -> 1.
+    let gap = r * (0.48 * (1.0 - snap) + 0.04);
+    for side in [-1.0_f32, 1.0] {
+        let jy = y + side * gap;
+        let curve = side * r * (0.55 - 0.18 * snap);
+        p = p
+            .begin_path()
+            .move_to(x - r * 0.85, y + r * 0.12)
+            .quadratic_curve_to(point(px(x), px(jy + curve)), point(px(x + r * 0.85), px(y + r * 0.12)))
+            .stroke_color(ink)
+            .line_width(r * 0.22 + line)
+            .stroke()
+            .stroke_color(hex(0x9aa4b0))
+            .line_width(r * 0.18)
+            .stroke();
+        // Jagged teeth pointing inward.
+        for i in 0..5 {
+            let u = -0.6 + i as f32 * 0.3;
+            let tx = x + u * r;
+            let arch = (1.0 - u * u * 1.4).max(0.2);
+            let base_y = y + r * 0.12 + (jy + curve * 0.55 - (y + r * 0.12)) * arch;
+            let tip_y = base_y - side * r * 0.26;
+            p = poly(p, &[(tx - r * 0.08, base_y), (tx + r * 0.08, base_y), (tx, tip_y)])
+                .fill_color(hex(0xe2e8f0))
+                .fill()
+                .stroke_color(ink)
+                .line_width(line * 0.7)
+                .stroke();
+        }
+    }
+    p
+}
+
 /// A bandit: a cloaked outlaw in a deep, peaked hood, the face lost in its
 /// shadow but for two glinting eyes over a scarf, a dagger raised in one
 /// hand and a purse of stolen coin at the belt.

@@ -11,12 +11,13 @@ use crate::{
     hud::{bold, cost_row, glyph_icon, label, panel, pill, resource_icon},
     palette::{self, hex, hexa},
     rules,
-    state::AppState,
+    state::{AppState, DockSide},
 };
 
 /// What either side of a trade may hold at most: nine of each.
 const SIDE_MAX: Resources = Resources { wood: 9, stone: 9, food: 9, iron: 9 };
-
+/// Maximum width of the prominent trade proposal card on wide screens.
+const TRADE_OFFER_WIDTH: f32 = 640.0;
 /// The player's resources, tracked by whoever reads them.
 fn my_resources(app: AppState) -> Resources {
     app.view.with(|v| {
@@ -64,27 +65,28 @@ fn trade_cells(
     side: Signal<Resources>,
     other: Signal<Resources>,
     cap: impl Fn() -> Resources + Copy + 'static,
+    large: bool,
 ) -> View {
+    let icon = if large { 44.0 } else { 28.0 };
+    let count_font = if large { 18.0 } else { 16.0 };
     let cells: Vec<View> = Resource::ALL
         .iter()
         .map(|&r| {
             view().flex_1().items_center().child(dynamic(move || {
                 let n = side.get().get(r);
                 let can_add = n < cap().get(r);
-                let tile = view()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.0))
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(12.0))
-                    .bg(hex(if n > 0 { 0xfff4d6 } else { 0xfffdf6 }))
-                    .border_2()
-                    .border_color(hex(if n > 0 { palette::GOLD } else { palette::PAPER_DIM }))
-                    .opacity(if can_add || n > 0 { 1.0 } else { 0.4 })
-                    .child(resource_icon(r, 28.0))
-                    .child(bold(n.to_string(), 16.0, palette::INK).min_w(px(12.0)).text_center());
+                let tile = if large {
+                    view().items_center().justify_center().gap(px(4.0)).px(px(8.0)).py(px(8.0))
+                } else {
+                    view().flex_row().items_center().justify_center().gap(px(4.0)).px(px(10.0)).py(px(7.0))
+                }
+                .rounded(px(12.0))
+                .bg(hex(if n > 0 { 0xfff4d6 } else { 0xfffdf6 }))
+                .border_2()
+                .border_color(hex(if n > 0 { palette::GOLD } else { palette::PAPER_DIM }))
+                .opacity(if can_add || n > 0 { 1.0 } else { 0.4 })
+                .child(resource_icon(r, icon))
+                .child(bold(n.to_string(), count_font, palette::INK).min_w(px(12.0)).text_center());
                 let tile = if can_add {
                     tile.active(|s| s.opacity(0.7).scale(0.96)).on_press(move || {
                         side.update(|s| *s.get_mut(r) += 1);
@@ -101,7 +103,76 @@ fn trade_cells(
             }))
         })
         .collect();
-    view().gap(px(4.0)).child(label(title, 11.0, palette::MUTED)).child(view().flex_row().gap(px(4.0)).child(cells))
+    view()
+        .gap(px(6.0))
+        .child(bold(title, if large { 13.0 } else { 11.0 }, palette::MUTED))
+        .child(view().flex_row().gap(px(6.0)).child(cells))
+}
+
+/// Large resource icon size for the main trade proposal exchange, adapted to
+/// viewport width and how many distinct resources sit on the wider side.
+fn offer_icon_size(max_types: usize) -> f32 {
+    if window().width.0 >= 560.0 {
+        if max_types <= 2 { 84.0 } else { 68.0 }
+    } else if max_types <= 1 {
+        72.0
+    } else {
+        58.0
+    }
+}
+
+/// One side of a submitted trade proposal with large resource icons and counts.
+fn trade_side(title: &'static str, res: &Resources, have: Option<&Resources>, highlight: bool, icon: f32) -> View {
+    let count_font = if icon >= 72.0 { 24.0 } else { 20.0 };
+    let items: Vec<View> = Resource::ALL
+        .iter()
+        .filter(|&&r| res.get(r) > 0)
+        .map(|&r| {
+            let count = res.get(r);
+            let short = have.is_some_and(|h| h.get(r) < count);
+            view()
+                .items_center()
+                .gap(px(5.0))
+                .child(resource_icon(r, icon))
+                .child(bold(format!("×{count}"), count_font, if short { palette::DANGER } else { palette::INK }))
+        })
+        .collect();
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(px(10.0))
+        .px(px(10.0))
+        .py(px(16.0))
+        .rounded(px(14.0))
+        .bg(hex(if highlight { 0xfff4d6 } else { 0xfffdf6 }))
+        .border_2()
+        .border_color(if highlight { hexa(palette::GOLD, 0.7) } else { hex(palette::PAPER_DIM) })
+        .child(bold(title, 14.0, palette::MUTED))
+        .child(view().flex_row().flex_wrap().items_center().justify_center().gap(px(8.0)).child(items))
+}
+
+/// Two-sided visual exchange showing the resources being traded at large scale.
+fn trade_exchange(
+    left_title: &'static str,
+    left_res: &Resources,
+    left_have: Option<&Resources>,
+    left_highlight: bool,
+    right_title: &'static str,
+    right_res: &Resources,
+    right_have: Option<&Resources>,
+    right_highlight: bool,
+) -> View {
+    let count_types = |r: &Resources| Resource::ALL.iter().filter(|&&res| r.get(res) > 0).count();
+    let icon = offer_icon_size(count_types(left_res).max(count_types(right_res)));
+    let (gw, gh) = if window().width.0 >= 560.0 { (46.0, 34.0) } else { (36.0, 26.0) };
+    view()
+        .flex_row()
+        .items_stretch()
+        .gap(px(8.0))
+        .child(trade_side(left_title, left_res, left_have, left_highlight, icon))
+        .child(view().items_center().justify_center().child(glyph_icon(Glyph::Trade, 0, gw, gh)))
+        .child(trade_side(right_title, right_res, right_have, right_highlight, icon))
 }
 
 /// What a recipient has to say about an offer: its terms from their side,
@@ -118,40 +189,38 @@ fn answer_view(app: AppState, give: Resources, want: Resources) -> View {
         let accepted = matches!(mine, Some(Answer::Accept));
         let status = match &mine {
             Some(Answer::Accept) => {
-                Some(view().child(bold(format!("You accepted — waiting for {from} to pick"), 12.0, palette::GO)))
+                Some(view().items_center().child(bold(
+                    format!("You accepted — waiting for {from} to pick"),
+                    14.0,
+                    palette::GO,
+                )))
             }
             Some(Answer::Counter { give: cg, want: cw }) => Some(
                 view()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
+                    .justify_center()
                     .gap(px(6.0))
-                    .child(label("You countered: you get", 12.0, palette::MUTED))
-                    .child(cost_row(cg, None, 20.0, 14.0))
-                    .child(label("for", 12.0, palette::MUTED))
-                    .child(cost_row(cw, None, 20.0, 14.0))
-                    .child(label("· waiting", 12.0, palette::MUTED)),
+                    .child(label("You countered: you get", 13.0, palette::MUTED))
+                    .child(cost_row(cg, None, 30.0, 16.0))
+                    .child(label("for", 13.0, palette::MUTED))
+                    .child(cost_row(cw, None, 30.0, 16.0))
+                    .child(label("· waiting", 13.0, palette::MUTED)),
             ),
             _ => None,
         };
         Some(
             view()
-                .gap(px(8.0))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(label("You get", 12.0, palette::MUTED))
-                        .child(cost_row(&give, None, 22.0, 15.0))
-                        .child(label("for", 12.0, palette::MUTED))
-                        .child(cost_row(&want, Some(&have), 22.0, 15.0)),
-                )
+                .gap(px(14.0))
+                .child(trade_exchange("You get", &give, None, true, "You give", &want, Some(&have), false))
                 .child(status)
                 .child(
                     view()
                         .flex_row()
                         .flex_wrap()
-                        .gap(px(8.0))
+                        .justify_center()
+                        .gap(px(10.0))
                         .child((!accepted).then(|| {
                             pill("Accept", palette::GO, 0xffffff, have.covers(&want) && !busy, move || {
                                 app.send(Action::AcceptTrade)
@@ -174,13 +243,14 @@ fn counter_editor(app: AppState, give: Resources, want: Resources) -> View {
     let my_give = signal(start_give);
     let have = move || my_resources(app);
     view()
-        .gap(px(8.0))
-        .child(trade_cells("You give", my_give, my_get, have))
-        .child(trade_cells("You get", my_get, my_give, move || SIDE_MAX))
+        .gap(px(12.0))
+        .child(trade_cells("You give", my_give, my_get, have, true))
+        .child(trade_cells("You get", my_get, my_give, move || SIDE_MAX, true))
         .child(
             view()
                 .flex_row()
-                .gap(px(8.0))
+                .justify_center()
+                .gap(px(10.0))
                 .child(dynamic(move || {
                     let (get, pay) = (my_get.get(), my_give.get());
                     let ready = !get.is_empty()
@@ -204,6 +274,9 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
     // Someone else's offer shows once the board has played out what came
     // before it (a bot rolls, then offers, in one go).
     let shown = computed(move || {
+        if app.is_spectating() {
+            return None;
+        }
         let settled = app.settled.get();
         app.view.with(|v| {
             let v = v.as_ref()?;
@@ -215,6 +288,59 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
         })
     });
     let editing = computed(move || app.counter.with(Option::is_some));
+    let overlay = move |card: View| {
+        let top_inset = move || {
+            let top = app.hud.get().top;
+            px((if top > 0.0 { top } else { 72.0 }) + 10.0)
+        };
+        let bottom_inset = move || {
+            let hud = app.hud.get();
+            px(match app.dock_side.get() {
+                DockSide::Bottom => (if hud.dock > 0.0 { hud.dock + hud.strip } else { 218.0 }) + 12.0,
+                DockSide::Left | DockSide::Right => (if hud.strip > 0.0 { hud.strip } else { 58.0 }) + 14.0,
+            })
+        };
+        let left_inset = move || {
+            let hud = app.hud.get();
+            px(if app.dock_side.get() == DockSide::Left {
+                if hud.side_w > 0.0 { hud.side_w + 10.0 } else { 244.0 }
+            } else {
+                12.0
+            })
+        };
+        let right_inset = move || {
+            let hud = app.hud.get();
+            px(if app.dock_side.get() == DockSide::Right {
+                if hud.side_w > 0.0 { hud.side_w + 10.0 } else { 244.0 }
+            } else {
+                12.0
+            })
+        };
+        view()
+            .absolute()
+            .top(top_inset)
+            .bottom(bottom_inset)
+            .left(left_inset)
+            .right(right_inset)
+            .items_center()
+            .justify_center()
+            .pointer_events(PointerEvents::BoxNone)
+            .child(card)
+    };
+    let offer_card = |preset: MotionPreset| {
+        view()
+            .w_full()
+            .max_w(px(TRADE_OFFER_WIDTH))
+            .max_h(relative(1.0))
+            .bg_linear(deg(180.0))
+            .gradient_from(hex(0xfcf7eb))
+            .gradient_to(hex(0xf0e6ce))
+            .rounded(px(18.0))
+            .border_2()
+            .border_color(hex(palette::GOLD))
+            .shadow_lg()
+            .bind_motion(&motion().entering(preset))
+    };
     dynamic(move || {
         let (mine, from, give, want) = shown.get()?;
         if mine {
@@ -258,9 +384,9 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
                             Answer::Accept => None,
                         });
                         let (content, action) = match answer {
-                            None => (view().child(label("thinking…", 12.0, palette::MUTED)), None),
+                            None => (view().child(label("thinking…", 13.0, palette::MUTED)), None),
                             Some(Answer::Accept) => (
-                                view().child(bold("accepts", 12.0, palette::GO)),
+                                view().child(bold("accepts", 14.0, palette::GO)),
                                 Some(pill(
                                     "Trade",
                                     palette::GO,
@@ -272,12 +398,13 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
                             Some(Answer::Counter { give: cg, want: cw }) => (
                                 view()
                                     .flex_row()
+                                    .flex_wrap()
                                     .items_center()
-                                    .gap(px(5.0))
-                                    .child(label("you give", 12.0, palette::MUTED))
-                                    .child(cost_row(&cg, None, 18.0, 13.0))
-                                    .child(label("for", 12.0, palette::MUTED))
-                                    .child(cost_row(&cw, None, 18.0, 13.0)),
+                                    .gap(px(6.0))
+                                    .child(label("you give", 13.0, palette::MUTED))
+                                    .child(cost_row(&cg, None, 32.0, 16.0))
+                                    .child(label("for", 13.0, palette::MUTED))
+                                    .child(cost_row(&cw, None, 32.0, 16.0)),
                                 Some(pill(
                                     "Take it",
                                     palette::GO,
@@ -287,42 +414,41 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
                                 )),
                             ),
                             Some(Answer::Decline) => {
-                                (view().opacity(0.5).child(label("declined", 12.0, palette::MUTED)), None)
+                                (view().opacity(0.5).child(label("declined", 13.0, palette::MUTED)), None)
                             }
                         };
                         view()
-                            .gap(px(2.0))
+                            .gap(px(3.0))
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(12.0))
+                            .bg(hex(0xfffdf6))
+                            .border_1()
+                            .border_color(hex(palette::PAPER_DIM))
                             .child(
                                 view()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(8.0))
-                                    .child(bold(who, 13.0, palette::INK).min_w(px(56.0)))
+                                    .gap(px(10.0))
+                                    .child(bold(who, 14.0, palette::INK).min_w(px(60.0)))
                                     .child(content.flex_1())
                                     .child(action),
                             )
-                            .child(line.map(|l| label(format!("\"{l}\""), 11.0, palette::MUTED)))
+                            .child(line.map(|l| label(format!("\"{l}\""), 12.0, palette::MUTED)))
                     })
                     .collect();
                 let (give, want, to) = (o.give, o.want, o.to);
                 Some(
                     view()
-                        .gap(px(8.0))
-                        .child(bold("Your offer", 12.0, palette::MUTED))
+                        .gap(px(14.0))
+                        .child(bold("Your offer", 18.0, palette::INK))
+                        .child(trade_exchange("You give", &give, None, false, "You get", &want, None, true))
+                        .child(view().gap(px(8.0)).child(rows))
                         .child(
                             view()
                                 .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(cost_row(&give, None, 20.0, 14.0))
-                                .child(glyph_icon(Glyph::Trade, 0, 26.0, 20.0))
-                                .child(cost_row(&want, None, 20.0, 14.0)),
-                        )
-                        .child(view().gap(px(6.0)).child(rows))
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap(px(8.0))
+                                .justify_center()
+                                .gap(px(10.0))
                                 .child(pill("Edit", palette::GOLD, palette::INK, true, move || {
                                     app.trade_give.set(give);
                                     app.trade_want.set(want);
@@ -336,24 +462,35 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
                         ),
                 )
             });
-            return Some(panel().px(px(12.0)).py(px(8.0)).child(body));
+            return Some(overlay(
+                offer_card(MotionPreset::PopIn).child(scroll().child(view().px(px(18.0)).py(px(18.0)).child(body))),
+            ));
         }
-        let from = untracked(move || app.view.with(|v| v.as_ref().map(|v| rules::player_name(&v.players, from))))
+        let from_name = untracked(move || app.view.with(|v| v.as_ref().map(|v| rules::player_name(&v.players, from))))
             .unwrap_or_default();
         let answer = dynamic(move || {
             Some(if editing.get() { counter_editor(app, give, want) } else { answer_view(app, give, want) })
         });
-        Some(
-            panel()
-                .px(px(12.0))
-                .py(px(10.0))
-                .gap(px(8.0))
-                .border_2()
-                .border_color(hex(palette::GOLD))
-                .bind_motion(&motion().entering(MotionPreset::BounceIn))
-                .child(bold(format!("{from} offers a trade"), 14.0, palette::INK))
-                .child(answer),
-        )
+        let header = view()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                view()
+                    .size(px(14.0))
+                    .rounded(px(7.0))
+                    .bg(hex(palette::player(from)))
+                    .border_1()
+                    .border_color(hex(palette::INK)),
+            )
+            .child(bold(format!("{from_name} offers a trade"), 19.0, palette::INK));
+        Some(overlay(
+            offer_card(MotionPreset::BounceIn).child(
+                scroll().child(
+                    view().px(px(18.0)).py(px(18.0)).gap(px(14.0)).child(header).child(answer),
+                ),
+            ),
+        ))
     })
 }
 
@@ -545,8 +682,8 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                         .child(bank())
                         .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
                         .child(bold("Offer to players", 12.0, palette::MUTED))
-                        .child(trade_cells("You give", give, want, mine))
-                        .child(trade_cells("You get", want, give, move || SIDE_MAX))
+                        .child(trade_cells("You give", give, want, mine, false))
+                        .child(trade_cells("You get", want, give, move || SIDE_MAX, false))
                         .child(targets())
                         .child(actions()),
                 ),

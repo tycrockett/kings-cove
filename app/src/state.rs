@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use kings_cove_engine::{
-    Action, Event, Game, Phase, PlayerId, Resource, Resources, Rng, RobberId, Spell, TileId, UnitId, bot::Style,
+    Action, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, Resource, Resources, Rng, RobberId, Spell,
+    StructureKind, TileId, UnitId, bot::Style,
 };
 use kings_cove_protocol::{
     ActionRequest, AddBotRequest, ClaimRequest, ConfigureRequest, CreateRequest, ErrorBody, Handoff, JoinRequest,
@@ -314,6 +315,15 @@ pub struct AppState {
     /// The HUD's dice hide while the rolled ones fly to them.
     pub dice_hidden: Signal<bool>,
     dice_until: Stored<f64>,
+    /// The HUD's Spells chip stays hollow while the big mana drop fills and
+    /// flies into it.
+    pub mana_refilling: Signal<bool>,
+    mana_until: Stored<f64>,
+    /// Turn briefing dismissed for `(round, seat)`.
+    pub briefing_dismissed: Signal<Option<(u32, PlayerId)>>,
+    /// Holds the turn briefing until the turn banner / mana refill finish.
+    pub briefing_hidden: Signal<bool>,
+    briefing_until: Stored<f64>,
     /// When the last queued effect's beat ends (ms): later ones follow it.
     fx_cursor: Stored<f64>,
     /// When the badges of resources the player just collected rise, so the
@@ -424,6 +434,11 @@ impl AppState {
             settled: signal(true),
             dice_hidden: signal(false),
             dice_until: stored(0.0),
+            mana_refilling: signal(false),
+            mana_until: stored(0.0),
+            briefing_dismissed: signal(None),
+            briefing_hidden: signal(false),
+            briefing_until: stored(0.0),
             fx_cursor: stored(0.0),
             gains_at: stored(0.0),
             roll_gains: signal(RollGains::default()),
@@ -836,6 +851,13 @@ impl AppState {
         self.anims.set(Vec::new());
         self.fx.set(Vec::new());
         self.fx_cursor.replace(0.0);
+        self.dice_hidden.set(false);
+        self.dice_until.replace(0.0);
+        self.mana_refilling.set(false);
+        self.mana_until.replace(0.0);
+        self.briefing_dismissed.set(None);
+        self.briefing_hidden.set(false);
+        self.briefing_until.replace(0.0);
         self.roll_gains_gen.with(|g| {
             g.cancel += 1;
             g.shown += 1;
@@ -914,6 +936,12 @@ impl AppState {
         }
         if action == Action::EndTurn {
             self.look_at(None);
+        }
+        if action == Action::Roll
+            && let Some((round, seat)) =
+                self.view.with_untracked(|v| v.as_ref().and_then(|mv| mv.game.as_ref().map(|g| (g.round, mv.seat))))
+        {
+            self.briefing_dismissed.set(Some((round, seat)));
         }
         let predicted = self.predict(&action);
         if !predicted {
@@ -1321,6 +1349,11 @@ impl AppState {
                 self.anims.set(Vec::new());
                 self.fx.set(Vec::new());
                 self.fx_cursor.replace(0.0);
+                self.mana_refilling.set(false);
+                self.mana_until.replace(0.0);
+                self.briefing_dismissed.set(None);
+                self.briefing_hidden.set(false);
+                self.briefing_until.replace(0.0);
                 self.mode.set(Mode::Idle);
                 self.inspect.set(None);
                 self.focus.set(None);
@@ -1459,6 +1492,8 @@ impl AppState {
             self.anims.update(|a| a.retain(|x| x.start <= now));
             self.fx.update(|f| f.retain(|x| x.start <= now));
             self.dice_until.replace(now);
+            self.mana_until.replace(now);
+            self.briefing_until.replace(now);
             self.roll_gains_gen.with(|g| g.cancel += 1);
             cursor = now;
         }
@@ -1474,6 +1509,12 @@ impl AppState {
         // Each roll in this batch: when its bubbles finish and what `seat` got.
         let mut pending_roll_gains: Vec<(f64, Resources)> = Vec::new();
         let mut cur_roll: Option<(f64, Resources)> = None;
+        // Track when a knight finishes sliding onto a tile so item pickups fire on arrival.
+        let mut last_unit_move: Option<(TileId, f64)> = None;
+        // When a Bandit's Hoard spawns a bandit, delay its dramatic ambush until after the icon reveals.
+        let mut pending_hoard_ambush: Option<f64> = None;
+        // When Lure is cast, delay the bandit's slide briefly so the hook casts out before reeling it in.
+        let mut pending_lure_reel: Option<f64> = None;
         for event in events {
             match *event {
                 Event::Rolled { player, dice } => {
@@ -1536,6 +1577,15 @@ impl AppState {
                         let rate = 2f32.powf(STEPS[place] / 12.0);
                         cues.push((start + YIELD_MS, (Cue::Harvest, 1.0, rate)));
                     }
+                    if sum == 7 {
+                        for r in &after.robbers {
+                            anims.push(Anim {
+                                start: harvest,
+                                dur: board::BANDIT_GLINT_MS,
+                                kind: AnimKind::BanditGlint { tile: r.tile },
+                            });
+                        }
+                    }
                     badges.clear();
                     cursor = harvest + 300.0 + wave.last().map_or(0.0, |w| w.1);
                     if mine {
@@ -1573,9 +1623,32 @@ impl AppState {
                 }
                 Event::TurnStarted { player, round } => {
                     let b = banner(player, round, cursor.max(calm(&anims)));
-                    cursor = b.end() - 300.0;
+                    let banner_end = b.end();
+                    cursor = banner_end - 300.0;
                     cues.push((b.start, turn_cue(player)));
                     effects.push(b);
+                    if is_mine(player) {
+                        self.briefing_dismissed.set(None);
+                        let mut hide_until = banner_end - 220.0;
+                        let mana_just_refilled = before
+                            .is_some_and(|prev| prev.players[seat.index()].mana_ready_round > prev.round)
+                            && after.players[seat.index()].mana_ready_round <= round;
+                        if mana_just_refilled {
+                            let refill_start = banner_end - 200.0;
+                            effects.push(Fx {
+                                start: refill_start,
+                                dur: fx::MANA_REFILL_MS,
+                                kind: FxKind::ManaRefill,
+                            });
+                            cues.push((refill_start + 140.0, (Cue::Magic, 0.55, 1.1)));
+                            let landed = refill_start + fx::MANA_LANDED_MS;
+                            self.mana_refilling.set(true);
+                            self.mana_until.replace(self.mana_until.get().max(landed));
+                            hide_until = landed;
+                        }
+                        self.briefing_hidden.set(true);
+                        self.briefing_until.replace(self.briefing_until.get().max(hide_until));
+                    }
                 }
                 Event::Won { .. } => {
                     effects.push(Fx { start: cursor, dur: fx::CONFETTI_MS, kind: FxKind::Confetti });
@@ -1616,6 +1689,11 @@ impl AppState {
                     let color = crate::art::spell_colors(Spell::Windfall).1;
                     let kind = AnimKind::Float { at: (0.0, 0.0), color, label };
                     let anim = Anim { start: harvest + 400.0, dur: 1800.0, kind };
+                    anims.push(Anim {
+                        start: harvest + 260.0,
+                        dur: board::WINDFALL_SWIRL_MS,
+                        kind: AnimKind::WindfallSwirl { player, gained },
+                    });
                     if is_mine(player) {
                         let bounce = anim.start + 500.0;
                         self.gains_at.replace(self.gains_at.get().max(bounce));
@@ -1628,8 +1706,7 @@ impl AppState {
                     }
                     anims.push(anim);
                 }
-                Event::RingPaid { player, tile, resource, amount }
-                | Event::StructurePaid { player, tile, resource, amount, .. } => {
+                Event::RingPaid { player, tile, resource, amount } => {
                     let color = palette::player(player);
                     let mine = is_mine(player);
                     let kind = AnimKind::Gain { tile, resource, amount, color, mine, slot: 0, of: 1 };
@@ -1637,6 +1714,222 @@ impl AppState {
                     if mine {
                         cues.push((cursor, (Cue::Harvest, 0.5, 1.1)));
                     }
+                }
+                Event::StructurePaid { player, tile, kind: skind, resource, amount } => {
+                    let color = palette::player(player);
+                    let mine = is_mine(player);
+                    let kind = AnimKind::Gain { tile, resource, amount, color, mine, slot: 0, of: 1 };
+                    anims.push(Anim { start: cursor, dur: board::GAIN_MS, kind });
+                    match skind {
+                        StructureKind::LumberMill => {
+                            anims.push(Anim { start: cursor, dur: board::MILL_SPIN_MS, kind: AnimKind::MillSpin { tile } });
+                        }
+                        StructureKind::Mine => {
+                            anims.push(Anim { start: cursor, dur: board::MINE_SPARK_MS, kind: AnimKind::MineSpark { tile } });
+                        }
+                        StructureKind::Shrine => {}
+                    }
+                    if mine {
+                        cues.push((cursor, (Cue::Harvest, 0.5, 1.1)));
+                    }
+                }
+                Event::ItemFound { player, tile, kind, count, gained, scroll } => {
+                    let item_start = last_unit_move
+                        .filter(|(t, _)| *t == tile)
+                        .map_or(cursor, |(_, landed)| landed.max(cursor));
+                    let mine = is_mine(player);
+                    let res_list: Vec<Resource> =
+                        Resource::ALL.into_iter().filter(|&r| gained.get(r) > 0).collect();
+                    if !res_list.is_empty() {
+                        // Nearest matching tile(s) rumble simultaneously, then fire arcs of magic into the knight.
+                        for r in res_list {
+                            if let Some(src) = board::nearest_resource_tile(after, tile, r) {
+                                anims.push(Anim {
+                                    start: item_start,
+                                    dur: board::RUMBLE_MS,
+                                    kind: AnimKind::TileRumble { tile: src, resource: r },
+                                });
+                                anims.push(Anim {
+                                    start: item_start + 260.0,
+                                    dur: board::ARC_MS,
+                                    kind: AnimKind::MagicArc { from: src, to: tile, resource: r },
+                                });
+                            }
+                        }
+                        let arrive = item_start + 260.0 + board::ARC_MS;
+                        anims.push(Anim {
+                            start: arrive - 40.0,
+                            dur: 650.0,
+                            kind: AnimKind::Pop { at: board::piece_pos(after, tile), color: palette::player(player) },
+                        });
+                        cues.push((item_start, (Cue::Harvest, 0.55, 0.72)));
+                        cues.push((item_start + 260.0, (Cue::Magic, 0.45, 1.15)));
+                        cues.push((arrive, (Cue::Item, 0.65, 1.0)));
+                        if mine {
+                            self.gains_at.replace(self.gains_at.get().max(arrive));
+                        }
+                        effects.push(Fx {
+                            start: arrive,
+                            dur: fx::ITEM_REVEAL_MS,
+                            kind: FxKind::ItemReveal {
+                                kind,
+                                gained,
+                                scroll,
+                                count,
+                                player_name: name(player),
+                                player_color: palette::player(player),
+                                mine,
+                            },
+                        });
+                        if kind == ItemKind::Hoard {
+                            pending_hoard_ambush = Some(arrive + 1000.0);
+                        }
+                        if !own {
+                            cursor = cursor.max(arrive + fx::ITEM_REVEAL_MS * 0.75);
+                        }
+                    } else {
+                        let shown = board::anims_for(after, event, item_start);
+                        anims.extend(shown);
+                        if let Some(cue) = sound::cue_for(event) {
+                            cues.push((item_start, cue));
+                        }
+                        let chain_mana = kind == ItemKind::ManaCrystal && mine;
+                        let reveal_dur = if chain_mana { fx::ITEM_REVEAL_SHORT_MS } else { fx::ITEM_REVEAL_MS };
+                        effects.push(Fx {
+                            start: item_start,
+                            dur: reveal_dur,
+                            kind: FxKind::ItemReveal {
+                                kind,
+                                gained,
+                                scroll,
+                                count,
+                                player_name: name(player),
+                                player_color: palette::player(player),
+                                mine,
+                            },
+                        });
+                        if chain_mana {
+                            let refill_start = item_start + reveal_dur - 180.0;
+                            effects.push(Fx {
+                                start: refill_start,
+                                dur: fx::MANA_REFILL_MS,
+                                kind: FxKind::ManaRefill,
+                            });
+                            cues.push((refill_start + 140.0, (Cue::Magic, 0.55, 1.15)));
+                            let landed = refill_start + fx::MANA_LANDED_MS;
+                            self.mana_refilling.set(true);
+                            self.mana_until.replace(self.mana_until.get().max(landed));
+                        }
+                        if !own {
+                            cursor = cursor.max(item_start + reveal_dur * 0.75);
+                        }
+                    }
+                }
+                Event::RobberSpawned { robber, tile } if pending_hoard_ambush.is_some() => {
+                    let ambush_start = pending_hoard_ambush.take().unwrap();
+                    anims.push(Anim {
+                        start: ambush_start,
+                        dur: board::AMBUSH_MS,
+                        kind: AnimKind::BanditAmbush { robber, tile },
+                    });
+                    cues.push((ambush_start + 220.0, (Cue::Omen, 0.75, 0.92)));
+                    if !own {
+                        cursor = cursor.max(ambush_start + board::AMBUSH_MS * 0.7);
+                    }
+                }
+                Event::KnightKilledRobber { player, unit, tile, .. } => {
+                    let from = before.and_then(|b| b.unit(unit)).map_or(tile, |u| u.tile);
+                    anims.push(Anim {
+                        start: cursor,
+                        dur: board::CLASH_MS,
+                        kind: AnimKind::Clash {
+                            from,
+                            to: tile,
+                            attacker_color: palette::player(player),
+                            defender_color: None,
+                        },
+                    });
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((cursor + 180.0, cue));
+                    }
+                    if !own {
+                        cursor += board::CLASH_MS.min(MOVE_STEP_MS);
+                    }
+                }
+                Event::WardStruck { caster, tile, .. } => {
+                    let from = after
+                        .wards_over(tile)
+                        .chain(before.into_iter().flat_map(|b| b.wards_over(tile)))
+                        .find(|e| e.caster == caster)
+                        .map_or(tile, |e| e.tile);
+                    let (_, deep, _) = crate::art::spell_colors(Spell::Ward);
+                    anims.push(Anim {
+                        start: cursor,
+                        dur: board::WARD_ZAP_MS,
+                        kind: AnimKind::WardZap { from, to: tile, color: palette::player(caster) },
+                    });
+                    anims.push(Anim {
+                        start: cursor,
+                        dur: 1300.0,
+                        kind: AnimKind::Float {
+                            at: board::piece_pos(after, tile),
+                            color: deep,
+                            label: "Warded!".to_owned(),
+                        },
+                    });
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((cursor, cue));
+                    }
+                    if !own {
+                        cursor += board::WARD_ZAP_MS.min(MOVE_STEP_MS);
+                    }
+                }
+                Event::SpellCast { spell: Spell::Lure, .. } => {
+                    let shown = board::anims_for(after, event, cursor);
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((cursor, cue));
+                    }
+                    pending_lure_reel = Some(cursor + 260.0);
+                    anims.extend(shown);
+                }
+                Event::RobberRelocated { robber, from, .. } if pending_lure_reel.is_some() => {
+                    let reel_start = pending_lure_reel.take().unwrap();
+                    anims.push(Anim {
+                        start: reel_start,
+                        dur: 460.0,
+                        kind: AnimKind::Slide {
+                            piece: board::Piece::Robber(robber),
+                            from: board::piece_pos(after, from),
+                        },
+                    });
+                    if !own {
+                        cursor = cursor.max(reel_start + 460.0);
+                    }
+                }
+                Event::BankTraded { player, get, .. } => {
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((cursor, cue));
+                    }
+                    if is_mine(player) {
+                        effects.push(Fx {
+                            start: now,
+                            dur: fx::BANK_COIN_MS,
+                            kind: FxKind::BankCoin { resource: get },
+                        });
+                    }
+                }
+                Event::UnitMoved { to, .. } => {
+                    let shown = board::anims_for(after, event, cursor);
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((shown.first().map_or(cursor, |a| a.start), cue));
+                    }
+                    if let Some(lead) = shown.first() {
+                        last_unit_move = Some((to, lead.end()));
+                        if !own {
+                            cursor += lead.dur.min(MOVE_STEP_MS);
+                        }
+                    }
+                    anims.extend(shown);
                 }
                 _ => {
                     let shown = board::anims_for(after, event, cursor);
@@ -1647,6 +1940,42 @@ impl AppState {
                         cursor += lead.dur.min(MOVE_STEP_MS);
                     }
                     anims.extend(shown);
+                }
+            }
+        }
+        // Check if any ringed tile (all 6 roads, 6 buildings, and at least one castle)
+        // was just completed by this batch of actions (whichever piece came last).
+        if let Some(prev) = before {
+            let upgraded_castle = events.iter().find_map(|e| match *e {
+                Event::Upgraded { vertex, to: BuildingKind::City, .. } => Some(vertex),
+                _ => None,
+            });
+            for tile in after.board.tile_ids() {
+                let Some(owner) = after.ring_owner(tile).filter(|_| after.city_on(tile)) else {
+                    continue;
+                };
+                if prev.ring_owner(tile).is_some() && prev.city_on(tile) {
+                    continue;
+                }
+                let verts = after.board.tile(tile).vertices;
+                let castle_corner = upgraded_castle
+                    .and_then(|v| verts.iter().position(|&c| c == v))
+                    .or_else(|| {
+                        verts.iter().position(|&v| {
+                            after.building(v).is_some_and(|b| b.kind == BuildingKind::City)
+                        })
+                    })
+                    .unwrap_or(0);
+                let ring_start = if own { now } else { cursor };
+                anims.push(Anim {
+                    start: ring_start,
+                    dur: board::RING_COMPLETE_MS,
+                    kind: AnimKind::RingComplete { tile, castle_corner, color: palette::player(owner) },
+                });
+                cues.push((ring_start, (Cue::Magic, 0.65, 1.05)));
+                cues.push((ring_start + board::RING_COMPLETE_MS * 0.50, (Cue::Fanfare, 0.55, 1.15)));
+                if !own {
+                    cursor = cursor.max(ring_start + board::RING_COMPLETE_MS * 0.7);
                 }
             }
         }
@@ -1717,10 +2046,14 @@ impl AppState {
     }
 
     /// Updates `settled`: whether the board has finished playing out what
-    /// happened (turn banners aside).
+    /// happened (turn banners, mana refills and bank trade glints aside).
     fn follow_settled(&self, now: f64) {
         let playing = self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
-            || self.fx.with_untracked(|f| f.iter().any(|x| x.end() > now && !matches!(x.kind, FxKind::Banner { .. })))
+            || self.fx.with_untracked(|f| {
+                f.iter().any(|x| {
+                    x.end() > now && !matches!(x.kind, FxKind::Banner { .. } | FxKind::ManaRefill | FxKind::BankCoin { .. })
+                })
+            })
             || self.dice_until.get() > now;
         if self.settled.get_untracked() == playing {
             self.settled.set(!playing);
@@ -1776,7 +2109,9 @@ impl AppState {
         let now = now_ms();
         let pending = self.anims.with_untracked(|a| !a.is_empty())
             || self.fx.with_untracked(|f| !f.is_empty())
-            || self.dice_until.get() > now;
+            || self.dice_until.get() > now
+            || self.mana_until.get() > now
+            || self.briefing_until.get() > now;
         if pending {
             self.run_clock();
         } else if self
@@ -1798,9 +2133,19 @@ impl AppState {
         if dice_until <= now && self.dice_hidden.get_untracked() {
             self.dice_hidden.set(false);
         }
+        let mana_until = self.mana_until.get();
+        if mana_until <= now && self.mana_refilling.get_untracked() {
+            self.mana_refilling.set(false);
+        }
+        let briefing_until = self.briefing_until.get();
+        if briefing_until <= now && self.briefing_hidden.get_untracked() {
+            self.briefing_hidden.set(false);
+        }
         let busy = self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
             || self.fx.with_untracked(|f| f.iter().any(|x| x.end() > now))
-            || dice_until > now;
+            || dice_until > now
+            || mana_until > now
+            || briefing_until > now;
         self.clock.set(now);
         self.follow_settled(now);
         if busy {

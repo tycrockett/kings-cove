@@ -10,7 +10,7 @@ use crate::{
     hud::{bold, item_blocker, spell_blocker, undo_shown},
     palette::{self, hex, hexa},
     rules::Item,
-    state::{AppState, DockSide},
+    state::{AppState, DockSide, Hud},
 };
 
 /// How far the dock's content sits in from the screen's edge.
@@ -119,8 +119,11 @@ pub struct Spots {
     /// Each anchor's frame inside its row: left from the row's content,
     /// top from the row's.
     marks: Vec<(Anchor, Frame)>,
-    /// Each row's origin (left, top) inside the dock.
+    /// Each row's origin (left, top) inside the dock (or inside the vertical
+    /// inventory wrapper when side-docked).
     rows: [(f32, f32); 2],
+    /// Vertical inventory wrapper's origin (left, top) inside the sidebar.
+    inv_origin: (f32, f32),
     /// The dock's left edge from the screen's left edge.
     dock_left: f32,
 }
@@ -142,6 +145,29 @@ impl Spots {
         let inset = if row_x > 0.0 { row_x } else { DOCK_INSET };
         Some(Frame { left: self.dock_left + inset + f.left, top: row_y + f.top, ..f })
     }
+
+    /// Screen-space center `(x, y)` of `anchor`, accounting for dock position.
+    pub fn screen_center(&self, anchor: Anchor, side: DockSide, hud: Hud, (_w, h): (f32, f32)) -> Option<(f32, f32)> {
+        let f = self.marks.iter().find(|(a, _)| *a == anchor)?.1;
+        let (row_x, row_y) = self.rows[anchor.row() as usize];
+        match side {
+            DockSide::Bottom => {
+                if hud.dock <= 0.0 {
+                    return None;
+                }
+                let inset = if row_x > 0.0 { row_x } else { DOCK_INSET };
+                let x = self.dock_left + inset + f.left + f.w * 0.5;
+                let y = h - hud.dock + row_y + f.top + f.h * 0.5;
+                Some((x, y))
+            }
+            DockSide::Left | DockSide::Right => {
+                let (ix, iy) = if anchor.row() == Row::Inventory { self.inv_origin } else { (0.0, 0.0) };
+                let x = self.dock_left + ix + row_x + f.left + f.w * 0.5;
+                let y = iy + row_y + f.top + f.h * 0.5;
+                Some((x, y))
+            }
+        }
+    }
 }
 
 /// Records where the dock sits horizontally on the screen.
@@ -150,6 +176,16 @@ pub fn mark_dock(app: AppState, f: &Bounds<Points>) {
     change(app, |s| {
         if (s.dock_left - x).abs() >= 0.5 {
             s.dock_left = x;
+        }
+    });
+}
+
+/// Records where the vertical inventory wrapper sits inside a side-docked panel.
+pub fn mark_inventory(app: AppState, f: &Bounds<Points>) {
+    let (x, y) = (f.origin.x.0, f.origin.y.0);
+    change(app, |s| {
+        if (s.inv_origin.0 - x).abs() >= 0.5 || (s.inv_origin.1 - y).abs() >= 0.5 {
+            s.inv_origin = (x, y);
         }
     });
 }

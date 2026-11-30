@@ -98,7 +98,8 @@ pub(crate) fn panel() -> View {
 
 /// A resource's badge, `s` points across.
 pub fn resource_icon(r: Resource, s: f32) -> impl IntoElement {
-    canvas(move || art::resource_icon(Painter::new(), r, (s / 2.0, s / 2.0), s - 1.5, 1.0)).size(px(s))
+    let line = (s / 24.0).clamp(1.0, 2.5);
+    canvas(move || art::resource_icon(Painter::new(), r, (s / 2.0, s / 2.0), s - line - 0.5, line)).size(px(s))
 }
 
 pub(crate) fn glyph_icon(g: Glyph, color: u32, w: f32, h: f32) -> impl IntoElement {
@@ -119,27 +120,8 @@ pub(crate) fn star_icon(s: f32) -> impl IntoElement {
 
 /// A drop of mana: full when a spell can be cast, hollow while it refills.
 fn mana_icon(s: f32, full: bool) -> impl IntoElement {
-    canvas(move || {
-        let (w, h) = (s, s);
-        let drop = Painter::new()
-            .begin_path()
-            .move_to(w * 0.5, h * 0.06)
-            .bezier_curve_to(
-                point(px(w * 0.5), px(h * 0.06)),
-                point(px(w * 0.88), px(h * 0.52)),
-                point(px(w * 0.88), px(h * 0.66)),
-            )
-            .arc(w * 0.5, h * 0.66, w * 0.38, 0.0, std::f32::consts::PI)
-            .bezier_curve_to(
-                point(px(w * 0.12), px(h * 0.52)),
-                point(px(w * 0.5), px(h * 0.06)),
-                point(px(w * 0.5), px(h * 0.06)),
-            )
-            .close_path();
-        let drop = if full { drop.fill_color(hex(0x4a8fe0)).fill() } else { drop.fill_color(hex(0xe3ddd0)).fill() };
-        drop.stroke_color(hex(0x22508a)).line_width(1.0).stroke()
-    })
-    .size(px(s))
+    canvas(move || art::mana_drop(Painter::new(), (s / 2.0, s / 2.0), s * 0.92, if full { 1.0 } else { 0.0 }, 0.0, 1.0))
+        .size(px(s))
 }
 
 /// Two stacked cards: a hand of resources.
@@ -1062,6 +1044,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
 
     let spells_chip = dynamic(move || {
         let casting = matches!(app.mode.get(), Mode::Cast(..));
+        let refilling = app.mana_refilling.get();
         let (seat, scrolls, wait) = app.view.with(|v| {
             let v = v.as_ref()?;
             let g = v.game.as_ref()?;
@@ -1072,8 +1055,11 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
         let fg = if casting { palette::INK } else { 0xffffff };
         let status = if scrolls > 0 {
             view().child(bold(format!("×{scrolls}"), 14.0, fg))
+        } else if ready && !refilling {
+            view().bind_motion(&motion().entering(MotionPreset::PopIn)).child(mana_icon(16.0, true))
         } else if ready {
-            view().child(mana_icon(16.0, true))
+            // Hold hollow while the big mana drop is filling & flying here.
+            view().child(mana_icon(16.0, false))
         } else {
             view().child(bold(wait.to_string(), 14.0, fg))
         };
@@ -1105,16 +1091,20 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
     });
 
     if vertical {
-        view().gap(px(5.0)).child(resource_block).child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Inventory, f))
-                .child(trade_btn)
-                .child(knight_chip)
-                .child(spells_chip),
-        )
+        view()
+            .gap(px(5.0))
+            .on_layout(move |f: &Bounds<Points>| nudge::mark_inventory(app, f))
+            .child(resource_block)
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Inventory, f))
+                    .child(trade_btn)
+                    .child(knight_chip)
+                    .child(spells_chip),
+            )
     } else {
         view()
             .flex_row()
@@ -1501,7 +1491,6 @@ fn side_popups(app: AppState, side: DockSide) -> impl IntoElement {
     let host = if right_side { host.right(offset) } else { host.left(offset) };
     host.child(toast_banner(app))
         .child(trade::trade_composer(app))
-        .child(trade::trade_offer(app))
         .child(reaction_picker(app, side))
 }
 
@@ -1646,7 +1635,6 @@ fn bottom(app: AppState) -> impl IntoElement {
                                         .gap(px(6.0))
                                         .pointer_events(PointerEvents::BoxNone)
                                         .child(trade::trade_composer(app))
-                                        .child(trade::trade_offer(app)),
                                 )
                                 .child(reaction_picker(app, side))
                                 .child(
@@ -2039,6 +2027,270 @@ fn turn_glow(app: AppState) -> impl IntoElement {
     })
 }
 
+/// One highlight row inside the turn-start briefing card.
+struct BriefingNote {
+    accent: u32,
+    headline: String,
+    icon: BriefingIcon,
+}
+
+enum BriefingIcon {
+    Mana,
+    Scroll(Spell),
+    Market { hot: Resource, warm: Resource },
+    Resource(Resource),
+    Bandit,
+    Star,
+    Knight(PlayerId),
+}
+
+/// Builds concise, informational start-of-turn highlights while waiting to roll.
+fn briefing_notes(g: &Game, seat: PlayerId) -> Vec<BriefingNote> {
+    let me = &g.players[seat.index()];
+    let mut notes = Vec::new();
+
+    // 1. Victory close.
+    let left = g.victory_points.saturating_sub(g.points(seat));
+    if left > 0 && left <= 2 {
+        notes.push(BriefingNote {
+            accent: palette::GOLD,
+            headline: format!("{left} VP from victory!"),
+            icon: BriefingIcon::Star,
+        });
+    }
+
+    // 2. Mana & spells.
+    let mana_wait = me.mana_ready_round.saturating_sub(g.round);
+    let just_refilled = me.mana_ready_round == g.round && g.round > 1;
+    let can_afford_any = g.has_city(seat) || Spell::ALL.into_iter().any(|s| me.resources.covers(&s.cost()));
+    if just_refilled {
+        notes.push(BriefingNote { accent: 0x2f6db5, headline: "Mana refilled!".to_owned(), icon: BriefingIcon::Mana });
+    } else if mana_wait == 0 && can_afford_any {
+        notes.push(BriefingNote { accent: 0x2f6db5, headline: "Mana ready".to_owned(), icon: BriefingIcon::Mana });
+    }
+    if let Some(&first_scroll) = me.scrolls.first() {
+        let n = me.scrolls.len();
+        let headline = if n == 1 {
+            format!("{} scroll in hand", rules::spell_title(first_scroll))
+        } else {
+            format!("{n} spell scrolls in hand")
+        };
+        notes.push(BriefingNote { accent: 0x6b3fa0, headline, icon: BriefingIcon::Scroll(first_scroll) });
+    }
+
+    // 3. Bank market rates.
+    if let Some(m) = g.market {
+        notes.push(BriefingNote {
+            accent: palette::resource(m.hot),
+            headline: format!(
+                "Market: {}:1 {} · {}:1 {}",
+                balance::MARKET_HOT_RATE,
+                m.hot.name(),
+                balance::MARKET_WARM_RATE,
+                m.warm.name()
+            ),
+            icon: BriefingIcon::Market { hot: m.hot, warm: m.warm },
+        });
+    }
+
+    // 4. Passive income collected at the start of this turn (ringed tiles / mines / mills).
+    let mut passive = Resources::ZERO;
+    let mut lead_res = None;
+    for entry in g.events.iter().rev() {
+        match entry.event {
+            Event::RingPaid { player, resource, amount, .. }
+            | Event::StructurePaid { player, resource, amount, .. }
+                if player == seat =>
+            {
+                *passive.get_mut(resource) += amount;
+                lead_res.get_or_insert(resource);
+            }
+            Event::TurnStarted { player, .. } if player == seat => break,
+            Event::TurnStarted { .. } => break,
+            _ => {}
+        }
+    }
+    if !passive.is_empty()
+        && let Some(r) = lead_res
+    {
+        notes.push(BriefingNote {
+            accent: palette::GO,
+            headline: format!("Tribute collected: +{passive}"),
+            icon: BriefingIcon::Resource(r),
+        });
+    } else if let Some(blocked_tile) = g
+        .ringed_tiles(seat)
+        .into_iter()
+        .find(|&t| g.city_on(t) && (g.robber_at(t).is_some() || g.blockaded(t)))
+    {
+        let res = g.board.tile(blocked_tile).resource;
+        notes.push(BriefingNote {
+            accent: palette::DANGER,
+            headline: format!("Ringed {} tile blocked", res.name()),
+            icon: BriefingIcon::Bandit,
+        });
+    }
+
+    // 5. Knight tokens in hand if there's room.
+    if notes.len() < 3 {
+        let tokens = me.cards.knights;
+        if tokens > 0 && g.has_deploy_spot(seat) {
+            notes.push(BriefingNote {
+                accent: palette::player(seat),
+                headline: format!("{tokens} knight token{} in hand", if tokens == 1 { "" } else { "s" }),
+                icon: BriefingIcon::Knight(seat),
+            });
+        }
+    }
+
+    notes.truncate(4);
+    notes
+}
+
+fn briefing_icon_view(icon: BriefingIcon) -> View {
+    let inner = match icon {
+        BriefingIcon::Mana => view().child(mana_icon(24.0, true)),
+        BriefingIcon::Scroll(s) => view().child(glyph_icon(Glyph::Spell(s), palette::INK, 26.0, 26.0)),
+        BriefingIcon::Market { hot, warm } => view()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .child(resource_icon(hot, 22.0))
+            .child(resource_icon(warm, 16.0)),
+        BriefingIcon::Resource(r) => view().child(resource_icon(r, 24.0)),
+        BriefingIcon::Bandit => view().child(glyph_icon(Glyph::Robber, palette::INK, 24.0, 24.0)),
+        BriefingIcon::Star => view().child(star_icon(24.0)),
+        BriefingIcon::Knight(p) => view().child(glyph_icon(Glyph::Knight, palette::player(p), 24.0, 24.0)),
+    };
+    view().min_w(px(36.0)).items_center().justify_center().child(inner)
+}
+
+/// Turn-start dispatch card shown over the map while waiting to "Roll the dice".
+/// Dismissible by tapping its close button or by rolling the dice.
+fn turn_briefing_overlay(app: AppState) -> impl IntoElement {
+    dynamic(move || {
+        if app.is_spectating() || !app.settled.get() || app.briefing_hidden.get() {
+            return None;
+        }
+        if app.menu.get() != Menu::Closed
+            || app.rules_open.get()
+            || app.spellbook_open.get()
+            || app.item_card.get().is_some()
+            || app.trade_open.get()
+            || app.confirm_attack.get().is_some()
+        {
+            return None;
+        }
+        let dismissed = app.briefing_dismissed.get();
+        let (round, seat, notes) = app.view.with(|v| {
+            let mv = v.as_ref()?;
+            let g = mv.game.as_ref()?;
+            if !matches!(g.phase, Phase::Playing) || g.current != mv.seat || g.dice.is_some() {
+                return None;
+            }
+            if dismissed == Some((g.round, mv.seat)) {
+                return None;
+            }
+            let notes = briefing_notes(g, mv.seat);
+            (!notes.is_empty()).then_some((g.round, mv.seat, notes))
+        })?;
+
+        let hud = app.hud.get();
+        let side = app.dock_side.get();
+        let top_inset = (if hud.top > 0.0 { hud.top } else { 72.0 }) + 10.0;
+        let bottom_inset = match side {
+            DockSide::Bottom => (if hud.dock > 0.0 { hud.dock + hud.strip } else { 218.0 }) + 12.0,
+            DockSide::Left | DockSide::Right => (if hud.strip > 0.0 { hud.strip } else { 58.0 }) + 14.0,
+        };
+        let left_inset = if side == DockSide::Left {
+            if hud.side_w > 0.0 { hud.side_w + 10.0 } else { 244.0 }
+        } else {
+            12.0
+        };
+        let right_inset = if side == DockSide::Right {
+            if hud.side_w > 0.0 { hud.side_w + 10.0 } else { 244.0 }
+        } else {
+            12.0
+        };
+
+        let rows: Vec<View> = notes
+            .into_iter()
+            .map(|n| {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(12.0))
+                    .bg(hex(0xfffdf6))
+                    .border_1()
+                    .border_color(hexa(n.accent, 0.35))
+                    .child(briefing_icon_view(n.icon))
+                    .child(bold(n.headline, 13.5, palette::INK).flex_1())
+            })
+            .collect();
+
+        let dismiss = move || {
+            sound::play(Cue::Tap, 0.25, 1.0);
+            app.briefing_dismissed.set(Some((round, seat)));
+        };
+
+        let close_btn = view()
+            .px(px(9.0))
+            .py(px(4.0))
+            .rounded(px(12.0))
+            .bg(hexa(palette::INK, 0.1))
+            .active(|s| s.opacity(0.65).scale(0.95))
+            .on_press(dismiss)
+            .child(bold("Dismiss", 11.5, palette::INK));
+
+        let card = view()
+            .w_full()
+            .max_w(px(340.0))
+            .bg_linear(deg(180.0))
+            .gradient_from(hex(0xfcf7eb))
+            .gradient_to(hex(0xf0e6ce))
+            .rounded(px(18.0))
+            .border_2()
+            .border_color(hex(palette::GOLD))
+            .shadow_lg()
+            .p(px(12.0))
+            .gap(px(8.0))
+            .bind_motion(&motion().entering(MotionPreset::PopIn))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(star_icon(16.0))
+                            .child(bold(format!("Round {round} · Turn Briefing"), 15.0, palette::INK)),
+                    )
+                    .child(close_btn),
+            )
+            .child(view().gap(px(6.0)).child(rows));
+
+        Some(
+            view()
+                .absolute()
+                .top(px(top_inset))
+                .bottom(px(bottom_inset))
+                .left(px(left_inset))
+                .right(px(right_inset))
+                .items_center()
+                .justify_center()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(card),
+        )
+    })
+}
+
 /// The game screen: the board, the turn frame, the HUD, the celebrations.
 pub fn game_screen(app: AppState) -> impl IntoElement {
     // The clock rests in the background; coming back, it picks up again.
@@ -2081,8 +2333,10 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
         .child(board::board_view(app))
         .child(turn_glow(app))
         .child(top(app))
+        .child(turn_briefing_overlay(app))
         .child(recenter_button(app))
         .child(undo_button(app))
+        .child(trade::trade_offer(app))
         .child(bottom(app))
         .child(dock_snap_preview(app))
         .child(sheets::winner(app))

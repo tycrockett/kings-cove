@@ -1,6 +1,6 @@
 //! Layout regression checks across phone, desktop, and short viewports.
 
-use kings_cove_engine::{Game, PlayerId, Rng, Spell, balance::Settings};
+use kings_cove_engine::{Action, Game, Phase, PlayerId, Resources, Rng, Spell, balance::Settings};
 use kings_cove_protocol::{MatchView, Session};
 use nsh_core::prelude::*;
 use nsh_engine::{EngineConfig, Root};
@@ -415,4 +415,113 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
     app.settle();
     let err = app.scroll("Road", px(60.0)).expect_err("tray should stop scrolling once items fit again");
     assert!(err.contains("scrollable"), "expected scrollable=false error, got: {err}");
+}
+
+#[test]
+fn trade_proposal_is_prominent_with_large_resource_icons() {
+    let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
+    let session_json = serde_json::to_string(&session).unwrap();
+    let mut rng = Rng::new(42);
+    let mut game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
+    game.phase = Phase::Playing;
+    game.round = 3;
+    game.current = PlayerId(1);
+    game.dice = Some((3, 4));
+    game.players[0].resources = Resources { wood: 2, stone: 2, food: 2, iron: 2 };
+    game.players[1].resources = Resources { wood: 3, stone: 2, food: 2, iron: 2 };
+    game.apply(
+        PlayerId(1),
+        Action::ProposeTrade {
+            to: None,
+            give: Resources { wood: 2, stone: 0, food: 0, iron: 0 },
+            want: Resources { wood: 0, stone: 1, food: 1, iron: 0 },
+        },
+        &mut rng,
+    )
+    .unwrap();
+    let view = MatchView {
+        code: "ABCD".into(),
+        version: 1,
+        seat: PlayerId(0),
+        players: vec!["Alice".into(), "Bob".into()],
+        game: Some(game),
+        ended: false,
+        settings: Settings::default(),
+        random: false,
+        reactions: vec![],
+        bots: vec![None, None],
+        can_undo: false,
+        tournament: None,
+    };
+
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = WIDE;
+    cfg.storage = Some(MemoryStorage::new([("session".to_owned(), session_json)]));
+    cfg.network = Some(std::sync::Arc::new(StubNetwork::new([(
+        "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
+        json_ok(&view),
+    )])));
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Bob offers a trade").unwrap();
+    app.settle();
+
+    // Desktop: prominent centered card at 640pt wide with large (68pt) resource icons.
+    let nodes = app.screen().layout_nodes();
+    let header = parent_of(&nodes, by_text(&nodes, "Bob offers a trade"));
+    let card_inner = parent_of(&nodes, header);
+    let scroll_wrap = parent_of(&nodes, card_inner);
+    let offer_card = parent_of(&nodes, scroll_wrap);
+    assert_centered(offer_card, WIDE.width.0, 640.0, "trade offer card (wide)");
+    assert!(
+        offer_card.bounds.size.height.0 >= 220.0,
+        "trade offer card should be tall and prominent, got {}",
+        offer_card.bounds.size.height.0
+    );
+    let wood_count = by_text(&nodes, "×2");
+    let wood_tile = parent_of(&nodes, wood_count);
+    let wood_icon = nodes
+        .iter()
+        .find(|n| n.parent == wood_tile.id && n.id != wood_count.id)
+        .expect("resource icon sibling of ×2");
+    assert!(
+        wood_icon.bounds.size.width.0 >= 80.0 && wood_icon.bounds.size.height.0 >= 80.0,
+        "wide trade resource icon should be large, got {}x{}",
+        wood_icon.bounds.size.width.0,
+        wood_icon.bounds.size.height.0
+    );
+
+    // Phone: nearly full width centered card with large (56pt) resource icons.
+    app.set_viewport(PHONE).unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    let header = parent_of(&nodes, by_text(&nodes, "Bob offers a trade"));
+    let offer_card = parent_of(&nodes, parent_of(&nodes, parent_of(&nodes, header)));
+    assert_centered(offer_card, PHONE.width.0, PHONE.width.0 - 24.0, "trade offer card (phone)");
+    let wood_count = by_text(&nodes, "×2");
+    let wood_tile = parent_of(&nodes, wood_count);
+    let wood_icon = nodes
+        .iter()
+        .find(|n| n.parent == wood_tile.id && n.id != wood_count.id)
+        .expect("resource icon sibling of ×2 on phone");
+    assert!(
+        wood_icon.bounds.size.width.0 >= 56.0 && wood_icon.bounds.size.height.0 >= 56.0,
+        "phone trade resource icon should be large, got {}x{}",
+        wood_icon.bounds.size.width.0,
+        wood_icon.bounds.size.height.0
+    );
+
+    // Short viewport: clamps cleanly between top bar and dock without clipping outside viewport.
+    app.set_viewport(SHORT).unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    let header = parent_of(&nodes, by_text(&nodes, "Bob offers a trade"));
+    let offer_card = parent_of(&nodes, parent_of(&nodes, parent_of(&nodes, header)));
+    assert!(
+        offer_card.bounds.origin.y.0 >= 0.0
+            && offer_card.bounds.origin.y.0 + offer_card.bounds.size.height.0 <= SHORT.height.0 + 1.0,
+        "trade offer card should fit inside short viewport, got y={} h={}",
+        offer_card.bounds.origin.y.0,
+        offer_card.bounds.size.height.0
+    );
 }
