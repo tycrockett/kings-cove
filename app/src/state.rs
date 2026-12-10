@@ -540,7 +540,11 @@ impl AppState {
         let session = Storage::get_item(SESSION_KEY).and_then(|s| serde_json::from_str::<Session>(&s).ok());
         let auth_token = Storage::get_item(AUTH_TOKEN_KEY).filter(|t| !t.trim().is_empty());
         let state = AppState {
-            server: signal(Storage::get_item(SERVER_KEY).unwrap_or_else(|| DEFAULT_SERVER.to_owned())),
+            server: signal(if cfg!(debug_assertions) {
+                Storage::get_item(SERVER_KEY).unwrap_or_else(|| DEFAULT_SERVER.to_owned())
+            } else {
+                DEFAULT_SERVER.to_owned()
+            }),
             name: signal(Storage::get_item(NAME_KEY).unwrap_or_default()),
             session: signal(session.clone()),
             view: signal(None),

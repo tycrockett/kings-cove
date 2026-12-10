@@ -589,12 +589,13 @@ fn settings_sheet_view(app: AppState) -> View {
         .child(bold("Settings", 22.0, palette::INK))
         .child(view().gap(px(6.0)).child(label("Player name", 12.0, palette::MUTED)).child(name_field(app)))
         .child(hud::sound_settings(app))
-        .child(
+        // Development: point the client at a local or custom backend.
+        .child(cfg!(debug_assertions).then(|| {
             view()
                 .gap(px(6.0))
                 .child(label("Server", 12.0, palette::MUTED))
-                .child(field_with("http://host:8787", app.server, move |t: &str| app.set_server(t.to_owned()))),
-        )
+                .child(field_with("http://host:8787", app.server, move |t: &str| app.set_server(t.to_owned())))
+        }))
         // Development: a match alone against a rival who only passes.
         .child(cfg!(debug_assertions).then(|| {
             dynamic(move || {
