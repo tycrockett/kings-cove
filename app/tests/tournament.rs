@@ -10,7 +10,7 @@ use kings_cove_engine::{
     tournament::TournamentConfig,
 };
 use kings_cove_protocol::{
-    MatchView, PodPlayerView, PodStatus, PodSummary, RoundSummary, Session, TournamentView,
+    AccountView, MatchView, PodPlayerView, PodStatus, PodSummary, RoundSummary, Session, TournamentView,
 };
 use nsh_core::prelude::*;
 use nsh_engine::{EngineConfig, Root};
@@ -116,21 +116,40 @@ fn started_rounds(round1_done: bool) -> Vec<RoundSummary> {
 fn home_creates_tournament_and_lobby_previews_six_player_bracket() {
     let session = Session { code: "TRNY1".into(), token: "tok0".into(), seat: PlayerId(0) };
     let lobby = six_player_lobby_view();
+    let host_account = AccountView {
+        email: "ada@example.com".into(),
+        owns_game: true,
+        is_admin: false,
+        price_display: "$5".into(),
+        checkout_enabled: true,
+        sent_gifts: vec![],
+    };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
     cfg.viewport = PHONE;
+    cfg.storage = Some(MemoryStorage::new([("auth-token".to_owned(), "host-tok".to_owned())]));
     cfg.network = Some(std::sync::Arc::new(StubNetwork::new([
+        ("http://127.0.0.1:8787/me".to_owned(), json_ok(&host_account)),
         ("POST http://127.0.0.1:8787/create-tournament".to_owned(), json_ok(&session)),
+        ("POST http://127.0.0.1:8787/configure".to_owned(), json_ok(&lobby)),
         ("http://127.0.0.1:8787/poll?code=TRNY1&token=tok0&since=0".to_owned(), json_ok(&lobby)),
     ])));
 
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
-    app.wait_for("Create tournament").unwrap();
+    app.wait_for("Start Match").unwrap();
+    app.settle();
 
-    app.type_text("Name", "Ada").unwrap();
-    app.press("Create tournament").unwrap();
+    app.press("Start Match").unwrap();
+    app.wait_for("Choose Game Mode").unwrap();
+    app.wait_for("Tournament").unwrap();
+    app.press("Tournament").unwrap();
     app.wait_for("Tournament room").unwrap();
+    // Name configuration is deferred to the lobby setup screen when no name is saved yet.
+    app.wait_for("Your name").unwrap();
+    app.type_text("Name", "Ada").unwrap();
+    app.press("Save").unwrap();
+    app.wait_for("Hosting as Ada").unwrap();
     app.wait_for("Round 1: 3 maps (2p) → Final: 1 map (3p)").unwrap();
     app.wait_for("Qualifier victory points").unwrap();
     app.wait_for("Final victory points").unwrap();

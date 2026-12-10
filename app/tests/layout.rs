@@ -47,11 +47,12 @@ fn home_and_rulebook_clamp_on_wide_screens() {
     app.set_viewport(WIDE).unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
-    let create = parent_of(&nodes, by_text(&nodes, "Create match"));
-    let card = parent_of(&nodes, create);
-    assert_centered(card, WIDE.width.0, 440.0, "home card");
+    let start_btn = parent_of(&nodes, by_text(&nodes, "Start Match"));
+    let join_btn = parent_of(&nodes, by_text(&nodes, "Join Game"));
+    assert_centered(start_btn, WIDE.width.0, 340.0, "start match button");
+    assert_centered(join_btn, WIDE.width.0, 340.0, "join game button");
 
-    app.press("Read the rules").unwrap();
+    app.press("How to Play").unwrap();
     app.wait_for("Close").unwrap();
     let nodes = app.screen().layout_nodes();
     let close = parent_of(&nodes, by_text(&nodes, "Close"));

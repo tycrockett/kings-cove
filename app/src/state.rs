@@ -56,6 +56,7 @@ pub const ROLL_GAIN_SHOW_MS: u64 = 5000;
 const SERVER_KEY: &str = "server";
 const SESSION_KEY: &str = "session";
 const AUTH_TOKEN_KEY: &str = "auth-token";
+const PENDING_HOST_KEY: &str = "pending-host";
 const LAST_RESUME_KEY: &str = "last-resume";
 const NAME_KEY: &str = "name";
 const EFFECTS_KEY: &str = "sound-effects";
@@ -340,11 +341,34 @@ pub enum AccountModal {
     Paywall,
 }
 
+/// Which progressive-disclosure sheet is open on the home screen.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum HomeModal {
+    #[default]
+    Closed,
+    Host,
+    Join,
+    Resume,
+    Settings,
+}
+
 /// Which host action the user tapped before being prompted to sign in or unlock.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PendingHostAction {
+    Choose,
     Match,
     Tournament,
+}
+
+/// Why the email sign-in modal was opened, so copy and post-verify routing
+/// clearly distinguish authentication from payment and gift redemption.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum SignInPurpose {
+    #[default]
+    Account,
+    Purchase,
+    Restore,
+    RedeemGift,
 }
 
 /// Resources the player received from the latest dice roll, shown as "+x"
@@ -455,6 +479,10 @@ pub struct AppState {
     pub account: Signal<Option<AccountView>>,
     /// Open account/sign-in/paywall sheet on the home screen.
     pub account_modal: Signal<AccountModal>,
+    /// Context for why the sign-in modal was opened.
+    pub sign_in_purpose: Signal<SignInPurpose>,
+    /// Open host/join/resume/settings sheet on the home screen.
+    pub home_modal: Signal<HomeModal>,
     pub auth_email: Signal<String>,
     pub auth_code: Signal<String>,
     pub gift_email: Signal<String>,
@@ -565,6 +593,8 @@ impl AppState {
             auth_token: signal(auth_token.clone()),
             account: signal(None),
             account_modal: signal(AccountModal::Closed),
+            sign_in_purpose: signal(SignInPurpose::Account),
+            home_modal: signal(HomeModal::Closed),
             auth_email: signal(String::new()),
             auth_code: signal(String::new()),
             gift_email: signal(String::new()),
@@ -618,6 +648,7 @@ impl AppState {
                 }
                 if let Some(code) = room_in_link(&url) {
                     this.join_code.set(code);
+                    this.home_modal.set(HomeModal::Join);
                     return;
                 }
                 if let Some(checkout_kind) = raw_query_param(&url, CHECKOUT_PARAM) {
@@ -626,7 +657,12 @@ impl AppState {
                     }
                     match checkout_kind.as_str() {
                         "self" | "gift" => this.poll_after_checkout(checkout_kind),
-                        "cancel" => this.show_error("Checkout canceled".to_owned()),
+                        "cancel" => {
+                            Storage::remove_item(PENDING_HOST_KEY);
+                            this.pending_host.set(None);
+                            this.account_modal.set(AccountModal::Closed);
+                            this.show_error("Checkout canceled".to_owned());
+                        }
                         _ => {}
                     }
                     return;
@@ -736,8 +772,83 @@ impl AppState {
 
     // ----- Account, Paywall & Gifting -----
 
-    pub fn open_account_modal(&self) {
+    pub fn open_home_modal(&self, modal: HomeModal) {
+        self.close_account_modal();
+        self.home_modal.set(modal);
+    }
+
+    pub fn close_home_modal(&self) {
+        self.home_modal.set(HomeModal::Closed);
+    }
+
+    pub fn set_name(&self, name: String) {
+        let _ = Storage::set_item(NAME_KEY, &name);
+        self.name.set(name);
+    }
+
+    pub fn set_server(&self, server: String) {
+        let trimmed = server.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            let _ = Storage::set_item(SERVER_KEY, trimmed);
+        }
+        self.server.set(server);
+    }
+
+    pub fn open_start_match(&self) {
+        self.home_modal.set(HomeModal::Closed);
+        if self.auth_token.with_untracked(Option::is_some)
+            && self.account.with_untracked(|a| a.as_ref().is_some_and(|a| a.owns_game))
+        {
+            self.pending_host.set(None);
+            self.sign_in_purpose.set(SignInPurpose::Account);
+            self.account_modal.set(AccountModal::Closed);
+            self.home_modal.set(HomeModal::Host);
+            return;
+        }
+        self.pending_host.set(Some(PendingHostAction::Choose));
+        self.sign_in_purpose.set(SignInPurpose::Account);
+        self.account_modal.set(AccountModal::Paywall);
+        if self.auth_token.with_untracked(Option::is_some) && self.account.with_untracked(Option::is_none) {
+            self.refresh_account(true);
+        }
+    }
+
+    /// Starts the hosting purchase flow: proceeds directly to checkout if
+    /// already signed in, or initiates email authentication first and then
+    /// continues automatically into checkout.
+    pub fn begin_host_purchase(&self) {
+        if self.auth_token.with_untracked(Option::is_some) {
+            self.start_self_checkout();
+        } else {
+            self.sign_in_purpose.set(SignInPurpose::Purchase);
+            self.account_modal.set(AccountModal::SignIn);
+        }
+    }
+
+    /// Opens email sign-in from the hosting unlock screen for restoring an
+    /// existing purchase or redeeming a gift.
+    pub fn begin_sign_in(&self, purpose: SignInPurpose) {
+        self.sign_in_purpose.set(purpose);
+        self.account_modal.set(AccountModal::SignIn);
+    }
+
+    fn continue_pending_host(&self, action: PendingHostAction) {
+        Storage::remove_item(PENDING_HOST_KEY);
         self.pending_host.set(None);
+        self.sign_in_purpose.set(SignInPurpose::Account);
+        self.account_modal.set(AccountModal::Closed);
+        match action {
+            PendingHostAction::Choose => self.home_modal.set(HomeModal::Host),
+            PendingHostAction::Match => self.create(self.name.get_untracked()),
+            PendingHostAction::Tournament => self.create_tournament(self.name.get_untracked()),
+        }
+    }
+
+    pub fn open_account_modal(&self) {
+        self.home_modal.set(HomeModal::Closed);
+        Storage::remove_item(PENDING_HOST_KEY);
+        self.pending_host.set(None);
+        self.sign_in_purpose.set(SignInPurpose::Account);
         if self.auth_token.get_untracked().is_some() {
             self.account_modal.set(AccountModal::Account);
             self.refresh_account(true);
@@ -747,7 +858,9 @@ impl AppState {
     }
 
     pub fn close_account_modal(&self) {
+        Storage::remove_item(PENDING_HOST_KEY);
         self.pending_host.set(None);
+        self.sign_in_purpose.set(SignInPurpose::Account);
         self.editing_gift_id.set(None);
         self.editing_gift_email.set(String::new());
         self.account_modal.set(AccountModal::Closed);
@@ -762,7 +875,16 @@ impl AppState {
         self.root.run(|| {
             spawn(async move {
                 match get_auth::<AccountView>(&base, "/me", &token).await {
-                    Ok(acct) => this.account.set(Some(acct)),
+                    Ok(acct) => {
+                        let owns = acct.owns_game;
+                        this.account.set(Some(acct));
+                        if owns
+                            && this.account_modal.get_untracked() == AccountModal::Paywall
+                            && let Some(action) = this.pending_host.get_untracked()
+                        {
+                            this.continue_pending_host(action);
+                        }
+                    }
                     Err((401, _)) => {
                         this.clear_auth();
                         if !silent {
@@ -815,26 +937,45 @@ impl AppState {
                 let _ = Storage::set_item(AUTH_TOKEN_KEY, &sess.token);
                 this.auth_token.set(Some(sess.token));
                 let owns = sess.account.owns_game;
+                let checkout_enabled = sess.account.checkout_enabled;
                 this.account.set(Some(sess.account));
                 this.auth_code.set(String::new());
                 if sess.gift_claimed {
                     this.show_error("Gift claimed! Hosting is unlocked.".to_owned());
                 }
-                match this.pending_host.get_untracked() {
-                    Some(action) => {
-                        this.pending_host.set(None);
-                        if owns {
-                            this.account_modal.set(AccountModal::Closed);
-                            let name = this.name.get_untracked();
-                            match action {
-                                PendingHostAction::Match => this.create(name),
-                                PendingHostAction::Tournament => this.create_tournament(name),
-                            }
+                let purpose = this.sign_in_purpose.get_untracked();
+                this.sign_in_purpose.set(SignInPurpose::Account);
+                if owns {
+                    match this.pending_host.get_untracked() {
+                        Some(action) => this.continue_pending_host(action),
+                        None => this.account_modal.set(AccountModal::Account),
+                    }
+                    return;
+                }
+                match purpose {
+                    SignInPurpose::Purchase => {
+                        this.account_modal.set(AccountModal::Paywall);
+                        if checkout_enabled {
+                            this.start_self_checkout();
                         } else {
-                            this.account_modal.set(AccountModal::Paywall);
+                            this.show_error("Online checkout is coming soon.".to_owned());
                         }
                     }
-                    None => this.account_modal.set(AccountModal::Account),
+                    SignInPurpose::Restore => {
+                        this.account_modal.set(AccountModal::Paywall);
+                        this.show_error("No host purchase found for this email.".to_owned());
+                    }
+                    SignInPurpose::RedeemGift => {
+                        this.account_modal.set(AccountModal::Paywall);
+                        this.show_error("No pending gift found for this email.".to_owned());
+                    }
+                    SignInPurpose::Account => {
+                        if this.pending_host.get_untracked().is_some() {
+                            this.account_modal.set(AccountModal::Paywall);
+                        } else {
+                            this.account_modal.set(AccountModal::Account);
+                        }
+                    }
                 }
             },
         );
@@ -856,9 +997,13 @@ impl AppState {
 
     pub fn start_self_checkout(&self) {
         let Some(token) = self.auth_token.get_untracked() else {
+            self.sign_in_purpose.set(SignInPurpose::Purchase);
             self.account_modal.set(AccountModal::SignIn);
             return;
         };
+        if self.pending_host.get_untracked().is_some() {
+            let _ = Storage::set_item(PENDING_HOST_KEY, "1");
+        }
         let (this, base) = (*self, self.base());
         self.busy.set(true);
         self.root.run(|| {
@@ -875,15 +1020,22 @@ impl AppState {
                 match res {
                     Ok(resp) => {
                         if let Some(acct) = resp.account {
+                            let owns = acct.owns_game;
                             this.account.set(Some(acct));
-                            this.account_modal.set(AccountModal::Closed);
                             this.show_error("Hosting unlocked!".to_owned());
+                            if owns && let Some(action) = this.pending_host.get_untracked() {
+                                this.continue_pending_host(action);
+                            } else {
+                                Storage::remove_item(PENDING_HOST_KEY);
+                                this.account_modal.set(AccountModal::Closed);
+                            }
                         } else if let Some(url) = resp.url {
                             open_checkout_url(&url);
                         }
                     }
                     Err((401, msg)) => {
                         this.clear_auth();
+                        this.sign_in_purpose.set(SignInPurpose::Purchase);
                         this.account_modal.set(AccountModal::SignIn);
                         this.show_error(msg);
                     }
@@ -927,6 +1079,7 @@ impl AppState {
                     }
                     Err((401, msg)) => {
                         this.clear_auth();
+                        this.sign_in_purpose.set(SignInPurpose::Account);
                         this.account_modal.set(AccountModal::SignIn);
                         this.show_error(msg);
                     }
@@ -1038,7 +1191,14 @@ impl AppState {
                     if done {
                         if kind == "self" {
                             this.show_error("Hosting unlocked! Ready to create matches.".to_owned());
-                            this.account_modal.set(AccountModal::Closed);
+                            let resume_host = Storage::get_item(PENDING_HOST_KEY).is_some()
+                                || this.pending_host.get_untracked().is_some();
+                            if resume_host {
+                                let action = this.pending_host.get_untracked().unwrap_or(PendingHostAction::Choose);
+                                this.continue_pending_host(action);
+                            } else {
+                                this.account_modal.set(AccountModal::Closed);
+                            }
                         } else if kind == "gift" {
                             this.gift_email.set(String::new());
                             this.gift_message.set(String::new());
@@ -1053,7 +1213,7 @@ impl AppState {
                         this.poll_checkout_step(kind, prev_gifts, remaining - 1);
                     });
                 } else {
-                    this.show_error("Payment received — refresh Account if it takes a moment".to_owned());
+                    this.show_error("Payment received. Refresh Profile if it takes a moment.".to_owned());
                 }
             })
         });
@@ -1070,19 +1230,29 @@ impl AppState {
     }
 
     fn host_request(&self, kind: PendingHostAction, path: &'static str, name: String) {
-        self.remember_lobby_inputs(&name);
+        let _ = Storage::set_item(SERVER_KEY, self.base());
+        let trimmed = name.trim();
+        let effective_name = if trimmed.is_empty() {
+            "Host".to_owned()
+        } else {
+            let _ = Storage::set_item(NAME_KEY, trimmed);
+            trimmed.to_owned()
+        };
         let Some(token) = self.auth_token.get_untracked() else {
+            self.home_modal.set(HomeModal::Closed);
             self.pending_host.set(Some(kind));
-            self.account_modal.set(AccountModal::SignIn);
+            self.sign_in_purpose.set(SignInPurpose::Account);
+            self.account_modal.set(AccountModal::Paywall);
             return;
         };
         if self.account.with_untracked(|a| a.as_ref().is_some_and(|a| !a.owns_game)) {
+            self.home_modal.set(HomeModal::Closed);
             self.pending_host.set(Some(kind));
             self.account_modal.set(AccountModal::Paywall);
             return;
         }
         let (this, base) = (*self, self.base());
-        let body = CreateRequest { name };
+        let body = CreateRequest { name: effective_name };
         self.busy.set(true);
         self.root.run(|| {
             spawn(async move {
@@ -1092,12 +1262,14 @@ impl AppState {
                     Ok(sess) => this.enter(sess),
                     Err((401, msg)) => {
                         this.clear_auth();
+                        this.home_modal.set(HomeModal::Closed);
                         this.pending_host.set(Some(kind));
                         this.account_modal.set(AccountModal::SignIn);
                         this.show_error(msg);
                     }
                     Err((402, _)) => {
                         this.refresh_account(true);
+                        this.home_modal.set(HomeModal::Closed);
                         this.pending_host.set(Some(kind));
                         this.account_modal.set(AccountModal::Paywall);
                     }
@@ -1114,6 +1286,16 @@ impl AppState {
         let (this, base) = (*self, self.base());
         let body = CreateRequest { name };
         self.request(async move { post::<_, Session>(&base, "/practice", &body).await }, move |s| this.enter(s));
+    }
+
+    /// The host updates their display name from the game setup lobby and saves it locally.
+    pub fn set_host_name(&self, name: String) {
+        let trimmed = name.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.set_name(trimmed.clone());
+        self.configure(|c| c.host_name = Some(trimmed));
     }
 
     /// The host changes the match's settings in the lobby: those `edit` sets.
@@ -1332,6 +1514,7 @@ impl AppState {
         self.reactions_shown.set(Vec::new());
         self.last_reaction.replace(None);
         self.menu.set(Menu::Closed);
+        self.home_modal.set(HomeModal::Closed);
         self.handoff.set(HandoffState::Idle);
         self.item_card.set(None);
         self.confirm_attack.set(None);

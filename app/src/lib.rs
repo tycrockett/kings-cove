@@ -28,8 +28,14 @@ use nsh_core::prelude::*;
 use crate::{
     hud::{bold, label, pill},
     palette::{hex, hexa},
-    state::AppState,
+    sound::Cue,
+    state::{AppState, HomeModal},
 };
+
+/// Medieval-inspired serif stack for the King's Cove title.
+pub(crate) const TITLE_SERIF: &str = "Palatino, 'Palatino Linotype', 'Book Antiqua', Georgia, serif";
+/// Max width of the main menu action column on desktop/tablet screens.
+const HOME_MENU_WIDTH: f32 = 340.0;
 
 #[native_module("kings-cove/native")]
 fn native(registry: &mut Registry) {
@@ -83,8 +89,11 @@ pub fn App() -> impl IntoElement {
                 Screen::Game(_) => hud::game_screen(app).into_element(),
             })
         }))
+        .child(host_mode_sheet(app))
+        .child(home_sheet(app))
         .child(sheets::rulebook(app))
         .child(account::account_sheet(app))
+        .child(home_toast(app, screen))
 }
 
 /// The home screen's sea of water tiles, behind everything; drawn again
@@ -102,10 +111,14 @@ pub(crate) fn water_backdrop() -> impl IntoElement {
 }
 
 pub(crate) fn field(placeholder: &str, value: Signal<String>) -> impl IntoElement {
+    field_with(placeholder, value, move |t: &str| value.set(t.to_owned()))
+}
+
+fn field_with(placeholder: &str, value: Signal<String>, on_change: impl Fn(&str) + 'static) -> impl IntoElement {
     nsh_core::element::input()
         .value(value)
         .placeholder(placeholder.to_owned())
-        .on_change(move |t: &str| value.set(t.to_owned()))
+        .on_change(on_change)
         .h(px(46.0))
         .px(px(14.0))
         .rounded(px(12.0))
@@ -114,6 +127,126 @@ pub(crate) fn field(placeholder: &str, value: Signal<String>) -> impl IntoElemen
         .border_color(hexa(palette::INK, 0.2))
         .text_size(px(16.0))
         .text_color(hex(palette::INK))
+}
+
+fn name_field(app: AppState) -> impl IntoElement {
+    field_with("Name", app.name, move |t: &str| app.set_name(t.to_owned()))
+}
+
+/// Primary action: solid gold accent button with dark ink label.
+pub(crate) fn primary_action(title: impl Into<String>, enabled: bool, on: impl Fn() + 'static) -> View {
+    let v = view()
+        .w_full()
+        .min_h(px(48.0))
+        .px(px(20.0))
+        .py(px(12.0))
+        .rounded(px(12.0))
+        .items_center()
+        .justify_center()
+        .bg(hex(palette::GOLD))
+        .shadow_sm()
+        .opacity(if enabled { 1.0 } else { 0.45 })
+        .child(bold(title, 15.0, palette::INK));
+    if enabled {
+        v.active(|s| s.opacity(0.82).scale(0.98)).on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on()
+        })
+    } else {
+        v
+    }
+}
+
+/// Secondary action: outlined button with matching shape and weight.
+pub(crate) fn secondary_action(title: impl Into<String>, on_dark: bool, enabled: bool, on: impl Fn() + 'static) -> View {
+    let mut v = view()
+        .w_full()
+        .min_h(px(48.0))
+        .px(px(20.0))
+        .py(px(12.0))
+        .rounded(px(12.0))
+        .items_center()
+        .justify_center()
+        .border(px(1.5))
+        .border_color(if on_dark { hexa(palette::GOLD, 0.8) } else { hexa(palette::INK, 0.28) })
+        .opacity(if enabled { 1.0 } else { 0.45 })
+        .child(bold(title, 15.0, if on_dark { palette::GOLD } else { palette::INK }));
+    if on_dark {
+        v = v.bg(hexa(0x0b1f27, 0.28));
+    }
+    if enabled {
+        v.active(|s| s.opacity(0.72).scale(0.98)).on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on()
+        })
+    } else {
+        v
+    }
+}
+
+/// Destructive outlined button for secondary account actions like sign-out.
+pub(crate) fn secondary_danger_action(title: impl Into<String>, enabled: bool, on: impl Fn() + 'static) -> View {
+    let v = view()
+        .w_full()
+        .min_h(px(48.0))
+        .px(px(20.0))
+        .py(px(12.0))
+        .rounded(px(12.0))
+        .items_center()
+        .justify_center()
+        .border(px(1.5))
+        .border_color(hexa(palette::DANGER, 0.45))
+        .opacity(if enabled { 1.0 } else { 0.45 })
+        .child(bold(title, 15.0, palette::DANGER));
+    if enabled {
+        v.active(|s| s.opacity(0.72).scale(0.98)).on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on()
+        })
+    } else {
+        v
+    }
+}
+
+/// Tertiary action: subtle text link without container chrome.
+pub(crate) fn tertiary_action(title: impl Into<String>, on_dark: bool, on: impl Fn() + 'static) -> View {
+    let fg = if on_dark { hexa(palette::PAPER, 0.8) } else { hex(palette::MUTED) };
+    let size = if on_dark { 14.0 } else { 13.5 };
+    view()
+        .px(px(16.0))
+        .py(px(8.0))
+        .items_center()
+        .justify_center()
+        .active(|s| s.opacity(0.55))
+        .on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on()
+        })
+        .child(text(title.into()).text_size(px(size)).font_weight(FontWeight::MEDIUM).text_color(fg))
+}
+
+fn top_icon_button(
+    a11y_label: &'static str,
+    id: &'static str,
+    draw: fn(Painter, f32, u32) -> Painter,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view()
+        .size(px(40.0))
+        .rounded(px(20.0))
+        .items_center()
+        .justify_center()
+        .bg(hexa(0x0b1f27, 0.32))
+        .border_1()
+        .border_color(hexa(palette::PAPER, 0.18))
+        .label(a11y_label)
+        .test_id(id)
+        .active(|s| s.opacity(0.65).scale(0.95))
+        .on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on_press();
+        })
+        .child(canvas(move || draw(Painter::new(), 20.0, palette::PAPER)).size(px(20.0)))
 }
 
 pub(crate) fn card() -> View {
@@ -149,115 +282,335 @@ fn choice<T: Copy + PartialEq + 'static>(
 }
 
 fn home(app: AppState) -> impl IntoElement {
-    let name = app.name;
-    let code = app.join_code;
-    let resume = app.resume_code;
-    let show_server = signal(false);
-    let can_create = move || !name.get().trim().is_empty();
-    let can_join = move || can_create() && code.get().trim().len() >= 4;
-    let can_resume = move || resume.get().chars().filter(|c| c.is_ascii_alphanumeric()).count() >= 6;
-    scroll().flex_1().child(
-        view().p_safe_area().px(px(20.0)).py(px(28.0)).items_center().child(
+    view()
+        .flex_1()
+        .pt_safe_area_plus(px(16.0))
+        .pb_safe_area_plus(px(16.0))
+        .px(px(24.0))
+        // Upper-right controls: Profile & Settings icons.
+        .child(
             view()
                 .w_full()
-                .max_w(px(hud::MENU_WIDTH))
-                .gap(px(18.0))
-                .child(
-                    view()
-                        .items_center()
-                        .gap(px(4.0))
-                        .pt(px(24.0))
-                        .child(bold("King's Cove", 34.0, palette::PAPER))
-                        .child(label("Build, trade and defend an island", 14.0, 0xc9d3cf))
-                        .child(label(format!("v{} · {}", env!("CARGO_PKG_VERSION"), env!("KC_BUILD")), 11.0, 0x8fa39c)),
-                )
-                .child(
-                    card()
-                        .child(account::account_bar(app))
-                        .child(label("Your name", 12.0, palette::MUTED))
-                        .child(field("Name", name))
-                        .child(dynamic(move || {
-                            let ok = can_create() && !app.busy.get();
-                            Some(pill("Create match", palette::GO, 0xffffff, ok, move || {
-                                app.create(name.get_untracked())
-                            }))
-                        }))
-                        .child(dynamic(move || {
-                            let ok = can_create() && !app.busy.get();
-                            Some(pill("Create tournament", palette::WARM, 0xffffff, ok, move || {
-                                app.create_tournament(name.get_untracked())
-                            }))
-                        }))
-                        // Development: a match alone against a rival who only passes.
-                        .child(cfg!(debug_assertions).then(|| {
-                            dynamic(move || {
-                                let ok = can_create() && !app.busy.get();
-                                Some(pill("Practice alone (dev)", palette::INK, 0xffffff, ok, move || {
-                                    app.practice(name.get_untracked())
-                                }))
-                            })
-                        }))
-                        .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
-                        .child(label("Join with a room code", 12.0, palette::MUTED))
-                        .child(view().flex_row().gap(px(8.0)).child(view().flex_1().child(field("CODE", code))).child(
-                            dynamic(move || {
-                                let ok = can_join() && !app.busy.get();
-                                Some(pill("Join", 0x2f6db5, 0xffffff, ok, move || {
-                                    app.join(code.get_untracked(), name.get_untracked())
-                                }))
-                            }),
-                        ))
-                        .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
-                        .child(label("Switch from another device", 12.0, palette::MUTED))
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap(px(8.0))
-                                .child(view().flex_1().child(field("SWITCH CODE", resume)))
-                                .child(dynamic(move || {
-                                    let ok = can_resume() && !app.busy.get();
-                                    Some(pill("Resume", palette::INK, 0xffffff, ok, move || {
-                                        app.claim(resume.get_untracked())
+                .flex_row()
+                .justify_end()
+                .items_center()
+                .gap(px(10.0))
+                .child(top_icon_button("Profile", "profile-button", art::profile_icon, move || {
+                    app.open_account_modal();
+                }))
+                .child(top_icon_button("Settings", "settings-button", art::gear_icon, move || {
+                    app.open_home_modal(HomeModal::Settings);
+                })),
+        )
+        // Centered main menu: title, gameplay actions, tertiary links.
+        .child(
+            view().flex_1().items_center().justify_center().pb(px(16.0)).child(
+                view()
+                    .w_full()
+                    .max_w(px(HOME_MENU_WIDTH))
+                    .items_center()
+                    .gap(px(36.0))
+                    .child(
+                        view()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                text("King's Cove")
+                                    .font_family(TITLE_SERIF)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(44.0))
+                                    .letter_spacing(px(1.2))
+                                    .text_color(hex(palette::PAPER))
+                                    .text_center()
+                                    .text_shadow_md(),
+                            )
+                            .child(
+                                text("Build, trade and defend an island")
+                                    .text_size(px(15.0))
+                                    .text_color(hexa(palette::PAPER, 0.78))
+                                    .text_center(),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .items_center()
+                            .gap(px(18.0))
+                            .child(
+                                view()
+                                    .w_full()
+                                    .gap(px(12.0))
+                                    .child(primary_action("Start Match", true, move || {
+                                        app.open_start_match();
                                     }))
-                                })),
-                        ),
-                )
-                .child(
-                    view()
-                        .gap(px(8.0))
-                        .child(
-                            label("Settings", 12.0, 0xc9d3cf)
-                                .self_center()
-                                .on_press(move || show_server.update(|s| *s = !*s)),
-                        )
-                        .child(dynamic(move || {
-                            show_server.get().then(|| {
-                                card()
-                                    .child(label("Server", 12.0, palette::MUTED))
-                                    .child(field("http://host:8787", app.server))
-                                    .child(hud::sound_settings(app))
-                            })
-                        })),
-                )
-                .child(rules_card(app))
-                .child(dynamic(move || app.toast.get().map(|t| bold(t, 13.0, palette::GOLD).self_center()))),
-        ),
-    )
+                                    .child(secondary_action("Join Game", true, true, move || {
+                                        app.open_home_modal(HomeModal::Join);
+                                    })),
+                            )
+                            .child(
+                                view()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .child(tertiary_action("Resume Game", true, move || {
+                                        app.open_home_modal(HomeModal::Resume);
+                                    }))
+                                    .child(tertiary_action("How to Play", true, move || {
+                                        app.close_home_modal();
+                                        app.close_account_modal();
+                                        app.rules_open.set(true);
+                                    })),
+                            ),
+                    ),
+            ),
+        )
 }
 
-fn rules_card(app: AppState) -> impl IntoElement {
-    card()
-        .gap(px(8.0))
-        .child(bold("How to play", 14.0, palette::INK))
-        .child(label(
-            format!(
-                "Build and upgrade settlements, command knights, cast spells, and be first to the match's goal of {} victory points.",
-                rules::goals_text()
-            ),
-            12.0,
-            palette::INK,
-        ))
-        .child(pill("Read the rules", palette::INK, 0xffffff, true, move || app.rules_open.set(true)))
+fn home_toast(app: AppState, screen: Memo<Screen>) -> impl IntoElement {
+    dynamic(move || {
+        if screen.get() != Screen::Home {
+            return None;
+        }
+        let message = app.toast.get()?;
+        Some(
+            view()
+                .absolute()
+                .left(px(24.0))
+                .right(px(24.0))
+                .bottom(px(0.0))
+                .pb_safe_area_plus(px(20.0))
+                .items_center()
+                .pointer_events(PointerEvents::None)
+                .child(
+                    view()
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .rounded(px(12.0))
+                        .bg(hexa(0x0b1f27, 0.9))
+                        .border_1()
+                        .border_color(hexa(palette::GOLD, 0.45))
+                        .child(bold(message, 13.0, palette::GOLD).text_center()),
+                ),
+        )
+    })
+}
+
+/// Dedicated borderless game mode selection dialog matching the hosting unlock dialog.
+fn host_mode_sheet(app: AppState) -> impl IntoElement {
+    let open = computed(move || app.home_modal.get() == HomeModal::Host);
+    sheets::sheet_plain(open, sheets::COMPACT_SHEET_WIDTH, move || app.close_home_modal(), move || {
+        (app.home_modal.get() == HomeModal::Host).then(|| host_sheet_view(app))
+    })
+}
+
+/// Progressive-disclosure modal sheets for Join, Resume, and Settings.
+/// Only remounts when `home_modal` changes so text inputs keep focus while typing.
+fn home_sheet(app: AppState) -> impl IntoElement {
+    let open = computed(move || !matches!(app.home_modal.get(), HomeModal::Closed | HomeModal::Host));
+    sheets::sheet(open, move || app.close_home_modal(), move || match app.home_modal.get() {
+        HomeModal::Closed | HomeModal::Host => None,
+        HomeModal::Join => Some(join_sheet_view(app)),
+        HomeModal::Resume => Some(resume_sheet_view(app)),
+        HomeModal::Settings => Some(settings_sheet_view(app)),
+    })
+}
+
+/// Shows the name input only when no name is saved yet or the player opts to change it.
+fn name_prompt(app: AppState, verb: &'static str) -> impl IntoElement {
+    let ask_name = signal(app.name.get_untracked().trim().is_empty());
+    let show_saved = computed(move || !ask_name.get());
+    view()
+        .gap(px(6.0))
+        .child(when(ask_name, move || {
+            view().gap(px(6.0)).child(label("Your name", 12.0, palette::MUTED)).child(name_field(app))
+        }))
+        .child(when(show_saved, move || {
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(2.0))
+                .child(dynamic(move || Some(label(format!("{verb} as {}", app.name.get()), 13.0, palette::MUTED))))
+                .child(
+                    text("Change")
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hex(palette::INK))
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .active(|s| s.opacity(0.55))
+                        .on_press(move || ask_name.set(true)),
+                )
+        }))
+}
+
+fn mode_card(
+    title: &'static str,
+    description: &'static str,
+    test_id: &'static str,
+    icon: fn(Painter, f32) -> Painter,
+    enabled: bool,
+    on: impl Fn() + 'static,
+) -> View {
+    let card = view()
+        .w_full()
+        .min_h(px(80.0))
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .px(px(14.0))
+        .py(px(14.0))
+        .rounded(px(14.0))
+        .bg(hex(0xfdfaf0))
+        .border_1()
+        .border_color(hexa(palette::INK, 0.14))
+        .opacity(if enabled { 1.0 } else { 0.5 })
+        .test_id(test_id)
+        .child(
+            view()
+                .size(px(38.0))
+                .rounded(px(10.0))
+                .bg(hexa(palette::GOLD, 0.16))
+                .items_center()
+                .justify_center()
+                .child(canvas(move || icon(Painter::new(), 22.0)).size(px(22.0))),
+        )
+        .child(
+            view()
+                .flex_1()
+                .gap(px(2.0))
+                .child(bold(title, 15.5, palette::INK))
+                .child(label(description, 12.0, palette::MUTED)),
+        )
+        .child(canvas(move || art::chevron_right_icon(Painter::new(), 14.0, palette::MUTED)).size(px(14.0)));
+    if enabled {
+        card.hover(|s| s.bg(hex(0xfffdf6)).border_color(hexa(palette::GOLD, 0.72)))
+            .active(|s| s.bg(hex(palette::PAPER_DIM)).scale(0.985))
+            .on_press(move || {
+                sound::play(Cue::Tap, 0.3, 1.0);
+                on();
+            })
+    } else {
+        card
+    }
+}
+
+fn host_sheet_view(app: AppState) -> View {
+    view()
+        .gap(px(18.0))
+        .items_center()
+        .pt(px(8.0))
+        .pb(px(4.0))
+        // Subtle close icon in the upper-right corner.
+        .child(
+            view()
+                .absolute()
+                .top(px(-6.0))
+                .right(px(-6.0))
+                .child(sheets::close_icon_btn("close-host-button", move || app.close_home_modal())),
+        )
+        // Heading and subtitle matching the hosting unlock dialog.
+        .child(
+            view()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(24.0))
+                .child(
+                    text("Choose Game Mode")
+                        .font_family(TITLE_SERIF)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(24.0))
+                        .text_color(hex(palette::INK))
+                        .text_center(),
+                )
+                .child(label("How will you play?", 14.0, palette::MUTED).text_center()),
+        )
+        // Two equally weighted, selectable game mode cards.
+        .child(dynamic(move || {
+            let ok = !app.busy.get();
+            Some(
+                view()
+                    .w_full()
+                    .gap(px(10.0))
+                    .child(mode_card(
+                        "Match",
+                        "2–4 players · Single island",
+                        "mode-card-match",
+                        art::swords_icon,
+                        ok,
+                        move || app.create(app.name.get_untracked()),
+                    ))
+                    .child(mode_card(
+                        "Tournament",
+                        "5–16 players · Multi-round bracket",
+                        "mode-card-tournament",
+                        art::trophy_icon,
+                        ok,
+                        move || app.create_tournament(app.name.get_untracked()),
+                    )),
+            )
+        }))
+}
+
+fn join_sheet_view(app: AppState) -> View {
+    let name = app.name;
+    let code = app.join_code;
+    view()
+        .gap(px(14.0))
+        .child(bold("Join Game", 22.0, palette::INK))
+        .child(view().gap(px(6.0)).child(label("Room code", 12.0, palette::MUTED)).child(field("CODE", code)))
+        .child(name_prompt(app, "Joining"))
+        .child(dynamic(move || {
+            let ok = !name.get().trim().is_empty() && code.get().trim().len() >= 4 && !app.busy.get();
+            Some(primary_action("Join", ok, move || {
+                app.join(code.get_untracked(), name.get_untracked())
+            }))
+        }))
+        .child(tertiary_action("Cancel", false, move || app.close_home_modal()).self_center())
+}
+
+fn resume_sheet_view(app: AppState) -> View {
+    let resume = app.resume_code;
+    view()
+        .gap(px(14.0))
+        .child(bold("Resume Game", 22.0, palette::INK))
+        .child(label("Enter the switch code from your other device.", 13.0, palette::MUTED))
+        .child(field("SWITCH CODE", resume))
+        .child(dynamic(move || {
+            let digits = resume.get().chars().filter(|c| c.is_ascii_alphanumeric()).count();
+            let ok = digits >= 6 && !app.busy.get();
+            Some(primary_action("Resume", ok, move || app.claim(resume.get_untracked())))
+        }))
+        .child(tertiary_action("Cancel", false, move || app.close_home_modal()).self_center())
+}
+
+fn settings_sheet_view(app: AppState) -> View {
+    view()
+        .gap(px(14.0))
+        .child(bold("Settings", 22.0, palette::INK))
+        .child(view().gap(px(6.0)).child(label("Player name", 12.0, palette::MUTED)).child(name_field(app)))
+        .child(hud::sound_settings(app))
+        .child(
+            view()
+                .gap(px(6.0))
+                .child(label("Server", 12.0, palette::MUTED))
+                .child(field_with("http://host:8787", app.server, move |t: &str| app.set_server(t.to_owned()))),
+        )
+        // Development: a match alone against a rival who only passes.
+        .child(cfg!(debug_assertions).then(|| {
+            dynamic(move || {
+                let ok = !app.busy.get();
+                Some(secondary_action("Practice alone (dev)", false, ok, move || {
+                    let saved = app.name.get_untracked();
+                    let player_name = if saved.trim().is_empty() { "Player".to_owned() } else { saved };
+                    app.close_home_modal();
+                    app.practice(player_name);
+                }))
+            })
+        }))
+        .child(
+            label(format!("v{} · {}", env!("CARGO_PKG_VERSION"), env!("KC_BUILD")), 12.0, palette::MUTED).self_center(),
+        )
+        .child(tertiary_action("Close", false, move || app.close_home_modal()).self_center())
 }
 
 fn connecting(app: AppState) -> impl IntoElement {
@@ -324,11 +677,15 @@ fn match_summary(v: &MatchView) -> String {
 }
 
 fn lobby(app: AppState) -> impl IntoElement {
+    let editing_name = signal(app.name.get_untracked().trim().is_empty());
+    let draft_name = signal(app.name.get_untracked());
     view()
         .flex_1()
-        .child(scroll().flex_1().child(view().p_safe_area().px(px(20.0)).py(px(28.0)).items_center().child(dynamic(
+        .min_h(px(0.0))
+        .child(scroll().flex_1().min_h(px(0.0)).child(view().p_safe_area().px(px(20.0)).py(px(28.0)).items_center().child(dynamic(
             move || {
                 let busy = app.busy.get();
+                let is_editing_name = editing_name.get();
                 app.view.with(|v| {
                     let view_ = v.as_ref()?;
                     let tv = view_.tournament.as_ref();
@@ -337,6 +694,70 @@ fn lobby(app: AppState) -> impl IntoElement {
                         Some(t) => t.my_seat == t.host,
                         None => view_.seat == PlayerId(0),
                     };
+                    let host_identity = host.then(|| {
+                        let current_name = view_
+                            .players
+                            .get(view_.seat.index())
+                            .cloned()
+                            .unwrap_or_else(|| app.name.get_untracked());
+                        if is_editing_name {
+                            view()
+                                .gap(px(6.0))
+                                .child(label("Your name", 12.0, palette::MUTED))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(view().flex_1().child(field("Name", draft_name)))
+                                        .child(dynamic(move || {
+                                            let can_save = !draft_name.get().trim().is_empty() && !app.busy.get();
+                                            let btn = view()
+                                                .h(px(46.0))
+                                                .px(px(16.0))
+                                                .rounded(px(12.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .bg(hex(palette::GOLD))
+                                                .opacity(if can_save { 1.0 } else { 0.45 })
+                                                .child(bold("Save", 14.0, palette::INK));
+                                            Some(if can_save {
+                                                btn.active(|s| s.opacity(0.82).scale(0.98)).on_press(move || {
+                                                    sound::play(Cue::Tap, 0.3, 1.0);
+                                                    let next = draft_name.get_untracked().trim().to_owned();
+                                                    if !next.is_empty() {
+                                                        app.set_host_name(next);
+                                                        editing_name.set(false);
+                                                    }
+                                                })
+                                            } else {
+                                                btn
+                                            })
+                                        })),
+                                )
+                        } else {
+                            let name_for_edit = current_name.clone();
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .px(px(2.0))
+                                .child(label(format!("Hosting as {current_name}"), 13.0, palette::MUTED))
+                                .child(
+                                    text("Change")
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(hex(palette::INK))
+                                        .px(px(6.0))
+                                        .py(px(4.0))
+                                        .active(|s| s.opacity(0.55))
+                                        .on_press(move || {
+                                            draft_name.set(name_for_edit.clone());
+                                            editing_name.set(true);
+                                        }),
+                                )
+                        }
+                    });
                     let min_players = if is_tournament { tourney::MIN_PLAYERS } else { balance::MIN_PLAYERS };
                     let max_players = if is_tournament { tourney::MAX_PLAYERS } else { balance::MAX_PLAYERS };
                     let count = view_.players.len();
@@ -560,6 +981,7 @@ fn lobby(app: AppState) -> impl IntoElement {
                             })
                             .child(label(match_summary(view_), 12.0, palette::MUTED).self_center())
                             .child(bracket_line)
+                            .child(host_identity)
                             .child(settings_controls)
                             .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
                             .child(label(format!("Players ({count}/{max_players})"), 12.0, palette::MUTED))

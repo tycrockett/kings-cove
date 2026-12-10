@@ -78,7 +78,7 @@ fn in_game_menu_switch_device_shows_code_and_signs_out_when_moved() {
 
     // Once the new device claims the seat, the old device signs out back to home.
     app.fast_forward(Duration::from_secs(5)).unwrap();
-    app.wait_for("Create match").unwrap();
+    app.wait_for("Join Game").unwrap();
     app.wait_for("Moved to another device").unwrap();
 }
 
@@ -95,8 +95,10 @@ fn home_screen_resumes_match_with_switch_code() {
 
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
-    app.wait_for("Switch from another device").unwrap();
+    app.wait_for("Resume Game").unwrap();
 
+    app.press("Resume Game").unwrap();
+    app.wait_for("Enter the switch code from your other device.").unwrap();
     app.type_text("SWITCH CODE", "K7M9P2").unwrap();
     app.press("Resume").unwrap();
     app.wait_for("Alice is playing…").unwrap();

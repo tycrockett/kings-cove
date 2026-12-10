@@ -1,94 +1,26 @@
-//! Account bar and modal sheets for email sign-in, hosting paywall, email
-//! gifting, sent-gift management, and founder/admin grants.
+//! Profile modal sheets for email sign-in, hosting privileges, paywall
+//! unlock, email gifting, sent-gift management, and founder/admin grants.
 
 use kings_cove_protocol::{GiftStatus, SentGiftView};
 use nsh_core::prelude::*;
 
 use crate::{
-    field,
-    hud::{bold, label, pill},
+    TITLE_SERIF, art, field,
+    hud::{bold, label},
     palette::{self, hex, hexa},
-    sheets::sheet,
-    state::{AccountModal, AppState},
+    primary_action, secondary_action, secondary_danger_action,
+    sheets::{COMPACT_SHEET_WIDTH, close_icon_btn, sheet_plain},
+    sound::{self, Cue},
+    state::{AccountModal, AppState, SignInPurpose},
+    tertiary_action,
 };
 
-/// Compact account status strip shown at the top of the home card.
-pub fn account_bar(app: AppState) -> impl IntoElement {
-    dynamic(move || {
-        let token_present = app.auth_token.with(Option::is_some);
-        let acct = app.account.get();
-        let row = match (token_present, acct) {
-            (false, _) => view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .px(px(12.0))
-                .py(px(10.0))
-                .rounded(px(12.0))
-                .bg(hex(palette::PAPER_DIM))
-                .child(
-                    view()
-                        .flex_1()
-                        .gap(px(2.0))
-                        .child(bold("Hosting account", 13.0, palette::INK))
-                        .child(label("Sign in to host or claim a gift", 11.0, palette::MUTED)),
-                )
-                .child(small_btn("Sign in", palette::INK, 0xffffff, true, move || app.open_account_modal())),
-            (true, None) => view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .px(px(12.0))
-                .py(px(10.0))
-                .rounded(px(12.0))
-                .bg(hex(palette::PAPER_DIM))
-                .child(label("Checking account…", 12.0, palette::MUTED))
-                .child(small_btn("Account", palette::INK, 0xffffff, true, move || app.open_account_modal())),
-            (true, Some(a)) => {
-                let badge_bg = if a.owns_game { palette::GO } else { palette::WARM };
-                let badge_text = if a.owns_game { "Host unlocked" } else { "Free account" };
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .rounded(px(12.0))
-                    .bg(hex(palette::PAPER_DIM))
-                    .child(
-                        view()
-                            .flex_1()
-                            .gap(px(3.0))
-                            .child(bold(a.email, 13.0, palette::INK))
-                            .child(
-                                view().flex_row().child(
-                                    view()
-                                        .px(px(7.0))
-                                        .py(px(2.0))
-                                        .rounded(px(6.0))
-                                        .bg(hex(badge_bg))
-                                        .child(bold(badge_text, 10.0, 0xffffff)),
-                                ),
-                            ),
-                    )
-                    .child(small_btn("Account & Gifts", palette::INK, 0xffffff, true, move || {
-                        app.open_account_modal()
-                    }))
-            }
-        };
-        Some(row)
-    })
-}
-
-/// Modal sheet handling sign-in, 6-digit verification, paywall unlock, and
-/// email gifting / admin grants. Only remounts when `account_modal` changes so
-/// text inputs keep focus while typing.
+/// Modal sheet handling sign-in, 6-digit verification, hosting unlock purchase,
+/// and profile / gifting management. Only remounts when `account_modal` changes
+/// so text inputs keep focus while typing.
 pub fn account_sheet(app: AppState) -> impl IntoElement {
     let open = computed(move || app.account_modal.get() != AccountModal::Closed);
-    sheet(open, move || app.close_account_modal(), move || match app.account_modal.get() {
+    sheet_plain(open, COMPACT_SHEET_WIDTH, move || app.close_account_modal(), move || match app.account_modal.get() {
         AccountModal::Closed => None,
         AccountModal::SignIn => Some(sign_in_view(app)),
         AccountModal::VerifyCode => Some(verify_code_view(app)),
@@ -99,36 +31,68 @@ pub fn account_sheet(app: AppState) -> impl IntoElement {
 
 fn sign_in_view(app: AppState) -> View {
     let email = app.auth_email;
+    let purpose = app.sign_in_purpose.get_untracked();
+    let (kicker, heading, subtitle, can_back) = match purpose {
+        SignInPurpose::Purchase => (
+            Some("Step 1 of 2 · Sign in"),
+            "Sign in to continue",
+            "Verify your email so your host license stays linked to your account. Payment comes next.",
+            true,
+        ),
+        SignInPurpose::Restore => (
+            None,
+            "Sign in",
+            "Enter the email you used to purchase King's Cove to restore hosting.",
+            true,
+        ),
+        SignInPurpose::RedeemGift => (
+            None,
+            "Redeem a gift",
+            "Sign in with the email your gift was sent to. Hosting unlocks automatically.",
+            true,
+        ),
+        SignInPurpose::Account => (
+            None,
+            "Sign in with email",
+            "Sign in to manage your account, unlock hosting, or claim a gift.",
+            false,
+        ),
+    };
     view()
-        .gap(px(12.0))
-        .child(bold("Sign in with email", 22.0, palette::INK))
-        .child(label(
-            "Sign in to host matches, unlock the full game, or claim a gift sent to your email. Joining a friend's room never requires an account.",
-            13.0,
-            palette::MUTED,
-        ))
-        .child(label("Email address", 12.0, palette::MUTED))
-        .child(field("you@example.com", email))
+        .gap(px(14.0))
+        .child(kicker.map(|k| bold(k, 12.0, palette::TABLE)))
+        .child(bold(heading, 22.0, palette::INK))
+        .child(label(subtitle, 13.0, palette::MUTED))
+        .child(view().gap(px(6.0)).child(label("Email address", 12.0, palette::MUTED)).child(field("you@example.com", email)))
         .child(dynamic(move || {
             let ok = !email.get().trim().is_empty() && !app.busy.get();
-            Some(pill("Send 6-digit code", palette::GO, 0xffffff, ok, move || app.start_sign_in()))
+            Some(primary_action("Send 6-digit code", ok, move || app.start_sign_in()))
         }))
-        .child(pill("Cancel", 0x8a8070, 0xffffff, true, move || app.close_account_modal()))
+        .child(
+            if can_back {
+                tertiary_action("Back", false, move || app.account_modal.set(AccountModal::Paywall))
+            } else {
+                tertiary_action("Cancel", false, move || app.close_account_modal())
+            }
+            .self_center(),
+        )
 }
 
 fn verify_code_view(app: AppState) -> View {
     let code = app.auth_code;
     let email_text = app.auth_email.get_untracked();
+    let is_purchase = app.sign_in_purpose.get_untracked() == SignInPurpose::Purchase;
+    let cta = if is_purchase { "Verify & continue to checkout" } else { "Verify & sign in" };
     view()
-        .gap(px(12.0))
+        .gap(px(14.0))
+        .child(is_purchase.then(|| bold("Step 1 of 2 · Verify email", 12.0, palette::TABLE)))
         .child(bold("Enter your code", 22.0, palette::INK))
         .child(label(format!("We emailed a 6-digit code to {email_text}."), 13.0, palette::MUTED))
-        .child(label("6-digit code", 12.0, palette::MUTED))
-        .child(field("123456", code))
+        .child(view().gap(px(6.0)).child(label("6-digit code", 12.0, palette::MUTED)).child(field("123456", code)))
         .child(dynamic(move || {
             let digits = code.get().chars().filter(|c| c.is_ascii_digit()).count();
             let ok = digits == 6 && !app.busy.get();
-            Some(pill("Verify & sign in", palette::GO, 0xffffff, ok, move || app.verify_sign_in()))
+            Some(primary_action(cta, ok, move || app.verify_sign_in()))
         }))
         .child(dynamic(move || {
             let busy = app.busy.get();
@@ -136,121 +100,178 @@ fn verify_code_view(app: AppState) -> View {
                 view()
                     .flex_row()
                     .gap(px(8.0))
-                    .child(view().flex_1().child(pill("Resend code", palette::INK, 0xffffff, !busy, move || {
+                    .child(view().flex_1().child(secondary_action("Resend code", false, !busy, move || {
                         app.start_sign_in()
                     })))
-                    .child(view().flex_1().child(pill(
-                        "Change email",
-                        0x8a8070,
-                        0xffffff,
-                        !busy,
-                        move || app.account_modal.set(AccountModal::SignIn),
-                    ))),
+                    .child(view().flex_1().child(secondary_action("Change email", false, !busy, move || {
+                        app.account_modal.set(AccountModal::SignIn)
+                    }))),
             )
         }))
 }
 
-fn paywall_view(app: AppState) -> View {
+fn benefit_row(text_: &'static str) -> View {
+    let check_color = palette::shade(palette::GOLD, 0.7);
     view()
-        .gap(px(12.0))
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .child(canvas(move || art::check_icon(Painter::new(), 15.0, check_color)).size(px(15.0)))
+        .child(label(text_, 14.0, palette::INK))
+}
+
+fn paywall_view(app: AppState) -> View {
+    const BENEFITS: [&str; 4] = [
+        "Host unlimited matches",
+        "Play against bots",
+        "Create tournaments",
+        "Friends always join for free",
+    ];
+    let benefits = view().gap(px(8.0)).self_center().child(BENEFITS.into_iter().map(benefit_row).collect::<Vec<_>>());
+
+    view()
+        .gap(px(18.0))
+        .items_center()
+        .pt(px(8.0))
+        .pb(px(4.0))
+        // Subtle close icon in the upper-right corner.
+        .child(
+            view()
+                .absolute()
+                .top(px(-6.0))
+                .right(px(-6.0))
+                .child(close_icon_btn("close-paywall-button", move || app.close_account_modal())),
+        )
+        // Crown, title, and subtitle.
+        .child(
+            view()
+                .items_center()
+                .gap(px(6.0))
+                .child(canvas(move || art::crown_icon(Painter::new(), 40.0, 28.0)).w(px(40.0)).h(px(28.0)))
+                .child(
+                    text("Become a Host")
+                        .font_family(TITLE_SERIF)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(26.0))
+                        .text_color(hex(palette::INK))
+                        .text_center(),
+                )
+                .child(label("Bring your friends to King's Cove.", 14.0, palette::MUTED).text_center()),
+        )
+        // Prominent price and one-time purchase subtitle.
+        .child(
+            view()
+                .items_center()
+                .gap(px(4.0))
+                .child(dynamic(move || {
+                    let price = app
+                        .account
+                        .with(|a| a.as_ref().map(|a| a.price_display.clone()))
+                        .unwrap_or_else(|| "$5".to_owned());
+                    Some(bold(price, 38.0, palette::INK))
+                }))
+                .child(label("One-time purchase. Yours forever.", 13.0, palette::MUTED).text_center()),
+        )
+        // Concise benefits checklist.
+        .child(benefits)
+        // Primary purchase CTA.
         .child(dynamic(move || {
             let busy = app.busy.get();
+            let signed_in = app.auth_token.with(Option::is_some);
             let acct = app.account.get();
             let price = acct.as_ref().map(|a| a.price_display.clone()).unwrap_or_else(|| "$5".to_owned());
-            let checkout_enabled = acct.as_ref().is_some_and(|a| a.checkout_enabled);
-            let email = acct.as_ref().map(|a| a.email.clone()).unwrap_or_default();
+            let checkout_unavailable = signed_in && acct.as_ref().is_some_and(|a| !a.checkout_enabled);
 
-            let mut card = view()
-                .gap(px(12.0))
-                .child(bold("Unlock King's Cove", 22.0, palette::INK))
-                .child(label(
-                    format!(
-                        "One-time {price} purchase unlocks creating unlimited matches, bot games, and tournaments forever. Your friends can always join for free."
-                    ),
-                    13.0,
-                    palette::INK,
-                ))
-                .child(label(format!("Signed in as {email}"), 12.0, palette::MUTED));
-
-            if checkout_enabled {
-                card = card.child(pill(
-                    format!("Unlock hosting ({price})"),
-                    palette::GO,
-                    0xffffff,
-                    !busy,
-                    move || app.start_self_checkout(),
-                ));
+            let cta_label = if busy && signed_in {
+                "Opening checkout...".to_owned()
             } else {
-                card = card.child(
-                    view().p(px(12.0)).rounded(px(12.0)).bg(hex(palette::PAPER_DIM)).child(label(
-                        "Online checkout is coming soon. If someone gifted you a copy, tap Refresh status below.",
-                        12.0,
-                        palette::MUTED,
-                    )),
-                );
-            }
+                format!("Unlock Hosting · {price}")
+            };
 
             Some(
-                card.child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(view().flex_1().child(pill(
-                            "Account & Gifts",
-                            palette::WARM,
-                            0xffffff,
-                            !busy,
-                            move || app.account_modal.set(AccountModal::Account),
-                        )))
-                        .child(view().flex_1().child(pill(
-                            "Refresh status",
-                            palette::INK,
-                            0xffffff,
-                            !busy,
-                            move || app.refresh_account(false),
-                        ))),
-                ),
+                view()
+                    .w_full()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(primary_action(cta_label, !busy && !checkout_unavailable, move || {
+                        app.begin_host_purchase()
+                    }))
+                    .child(checkout_unavailable.then(|| {
+                        label("Online checkout is coming soon.", 12.0, palette::MUTED).text_center()
+                    })),
             )
         }))
-        .child(pill("Close", 0x8a8070, 0xffffff, true, move || app.close_account_modal()))
+        // Secondary and tertiary text actions.
+        .child(
+            view()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    view()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .active(|s| s.opacity(0.6))
+                        .on_press(move || {
+                            sound::play(Cue::Tap, 0.3, 1.0);
+                            app.begin_sign_in(SignInPurpose::Restore);
+                        })
+                        .child(
+                            text("Already purchased? Sign in")
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex(palette::TABLE)),
+                        ),
+                )
+                .child(tertiary_action("Redeem a gift", false, move || {
+                    app.begin_sign_in(SignInPurpose::RedeemGift);
+                })),
+        )
 }
 
 fn account_view(app: AppState) -> View {
     let show_admin = computed(move || app.account.with(|a| a.as_ref().is_some_and(|a| a.is_admin)));
 
     view()
-        .gap(px(12.0))
-        .child(bold("Your account", 22.0, palette::INK))
-        // Status & self-unlock card (updates when account refreshes, never touches text fields below).
+        .gap(px(14.0))
+        .child(bold("Profile", 22.0, palette::INK))
+        // Status & self-unlock section (updates when account refreshes, never touches text fields below).
         .child(dynamic(move || {
             let busy = app.busy.get();
             let Some(acct) = app.account.get() else {
                 return Some(view().child(label("Loading account…", 13.0, palette::MUTED)));
             };
             let price = acct.price_display.clone();
+            let status_text = if acct.owns_game { "Host unlocked" } else { "Free account" };
+            let status_color = if acct.owns_game { palette::GO } else { palette::MUTED };
             let mut section = view().gap(px(10.0)).child(
                 view()
                     .p(px(12.0))
                     .rounded(px(12.0))
                     .bg(hex(palette::PAPER_DIM))
                     .gap(px(6.0))
-                    .child(bold(acct.email, 14.0, palette::INK))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(bold(acct.email, 14.0, palette::INK))
+                            .child(bold(status_text, 12.0, status_color)),
+                    )
                     .child(label(
                         if acct.owns_game {
-                            "Host unlocked — create unlimited matches, bot games, and tournaments."
+                            "Create unlimited matches, bot games, and tournaments."
                         } else {
-                            "Free account — you can join any room for free, or unlock hosting below."
+                            "Join any room for free, or unlock hosting below."
                         },
                         12.0,
-                        if acct.owns_game { palette::GO } else { palette::MUTED },
+                        palette::MUTED,
                     )),
             );
             if !acct.owns_game {
                 if acct.checkout_enabled {
-                    section = section.child(pill(
+                    section = section.child(primary_action(
                         format!("Unlock hosting ({price} one-time)"),
-                        palette::GO,
-                        0xffffff,
                         !busy,
                         move || app.start_self_checkout(),
                     ));
@@ -279,7 +300,7 @@ fn account_view(app: AppState) -> View {
                     .unwrap_or((false, "$5".to_owned()))
             });
             if checkout_enabled {
-                Some(pill(format!("Gift copy ({price})"), palette::WARM, 0xffffff, email_ok && !busy, move || {
+                Some(primary_action(format!("Gift copy ({price})"), email_ok && !busy, move || {
                     app.start_gift_checkout()
                 }))
             } else {
@@ -315,7 +336,7 @@ fn account_view(app: AppState) -> View {
                 .child(field("Optional note", app.admin_message))
                 .child(dynamic(move || {
                     let ok = !app.admin_email.get().trim().is_empty() && !app.busy.get();
-                    Some(pill("Grant free copy", palette::INK, 0xffffff, ok, move || app.admin_grant_copy()))
+                    Some(secondary_action("Grant free copy", false, ok, move || app.admin_grant_copy()))
                 }))
         }))
         .child(divider())
@@ -325,19 +346,15 @@ fn account_view(app: AppState) -> View {
                 view()
                     .flex_row()
                     .gap(px(8.0))
-                    .child(view().flex_1().child(pill("Refresh", palette::INK, 0xffffff, !busy, move || {
+                    .child(view().flex_1().child(secondary_action("Refresh", false, !busy, move || {
                         app.refresh_account(false)
                     })))
-                    .child(view().flex_1().child(pill(
-                        "Sign out",
-                        palette::DANGER,
-                        0xffffff,
-                        !busy,
-                        move || app.sign_out(),
-                    ))),
+                    .child(view().flex_1().child(secondary_danger_action("Sign out", !busy, move || {
+                        app.sign_out()
+                    }))),
             )
         }))
-        .child(pill("Close", 0x8a8070, 0xffffff, true, move || app.close_account_modal()))
+        .child(tertiary_action("Close", false, move || app.close_account_modal()).self_center())
 }
 
 fn sent_gift_row(app: AppState, gift: SentGiftView, is_editing: bool) -> View {
@@ -384,10 +401,10 @@ fn sent_gift_row(app: AppState, gift: SentGiftView, is_editing: bool) -> View {
                         view()
                             .flex_row()
                             .gap(px(6.0))
-                            .child(small_btn("Save", palette::GO, 0xffffff, !busy, move || {
+                            .child(small_primary_btn("Save", !busy, move || {
                                 app.update_gift_recipient(gid.clone(), app.editing_gift_email.get_untracked())
                             }))
-                            .child(small_btn("Cancel", 0x8a8070, 0xffffff, true, move || {
+                            .child(small_outline_btn("Cancel", true, move || {
                                 app.editing_gift_id.set(None);
                             })),
                     )
@@ -405,10 +422,10 @@ fn sent_gift_row(app: AppState, gift: SentGiftView, is_editing: bool) -> View {
                     view()
                         .flex_row()
                         .gap(px(6.0))
-                        .child(small_btn("Resend email", palette::INK, 0xffffff, !busy, move || {
+                        .child(small_outline_btn("Resend email", !busy, move || {
                             app.resend_gift(gid_r.clone())
                         }))
-                        .child(small_btn("Edit email", 0x8a8070, 0xffffff, !busy, move || {
+                        .child(small_outline_btn("Edit email", !busy, move || {
                             app.editing_gift_email.set(email_e.clone());
                             app.editing_gift_id.set(Some(gid_e.clone()));
                         })),
@@ -423,13 +440,25 @@ fn divider() -> View {
     view().h(px(1.0)).bg(hexa(palette::INK, 0.12))
 }
 
-fn small_btn(text: &str, bg: u32, fg: u32, enabled: bool, on_press: impl Fn() + 'static) -> View {
+fn small_primary_btn(text: &str, enabled: bool, on_press: impl Fn() + 'static) -> View {
     let b = view()
-        .px(px(11.0))
+        .px(px(12.0))
         .py(px(7.0))
         .rounded(px(9.0))
-        .bg(hex(bg))
+        .bg(hex(palette::GOLD))
         .opacity(if enabled { 1.0 } else { 0.45 })
-        .child(bold(text, 12.0, fg));
+        .child(bold(text, 12.0, palette::INK));
+    if enabled { b.active(|s| s.opacity(0.8)).on_press(on_press) } else { b }
+}
+
+fn small_outline_btn(text: &str, enabled: bool, on_press: impl Fn() + 'static) -> View {
+    let b = view()
+        .px(px(12.0))
+        .py(px(7.0))
+        .rounded(px(9.0))
+        .border_1()
+        .border_color(hexa(palette::INK, 0.28))
+        .opacity(if enabled { 1.0 } else { 0.45 })
+        .child(bold(text, 12.0, palette::INK));
     if enabled { b.active(|s| s.opacity(0.75)).on_press(on_press) } else { b }
 }

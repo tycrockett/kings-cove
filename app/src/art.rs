@@ -236,25 +236,25 @@ pub fn resource_icon(p: Painter, r: Resource, (x, y): (f32, f32), s: f32, line: 
 
 // ----- Backgrounds -----
 
-/// A `w` × `h` sea of hexagonal water tiles, each a slightly different blue
-/// with a pale rim and a wave or two, darker towards the edges: the home
-/// screen's backdrop. It never moves, so it is drawn once per size.
+/// A `w` × `h` sea of hexagonal water tiles, muted and darkened toward the
+/// edges so the title and main menu actions read calmly above it. It never
+/// moves, so it is drawn once per size.
 pub fn water_tiles(p: Painter, w: f32, h: f32) -> Painter {
     const R: f32 = 34.0;
     let (dx, dy) = (R * 3f32.sqrt(), R * 1.5);
-    let mut p = p.fill_color(hex(0x163845)).fill_rect(0.0, 0.0, w, h);
+    let mut p = p.fill_color(hex(0x102832)).fill_rect(0.0, 0.0, w, h);
     for row in -1..(h / dy) as i32 + 2 {
         for col in -1..(w / dx) as i32 + 2 {
             let c = (col as f32 * dx + if row % 2 != 0 { dx / 2.0 } else { 0.0 }, row as f32 * dy);
             let seed = (row + 1) as u32 * 131 + (col + 1) as u32;
-            let top = palette::lighten(0x2c6f82, 0.2 * hash01(seed));
+            let top = palette::lighten(0x215060, 0.12 * hash01(seed));
             p = poly(p, &hex_points(c, R * 0.93))
                 .fill_style(vgrad(c.1 - R, c.1 + R, top, palette::shade(top, 0.78)))
                 .fill()
-                .stroke_color(hexa(0x8fd3d0, 0.28))
-                .line_width(1.5)
+                .stroke_color(hexa(0x8fd3d0, 0.16))
+                .line_width(1.2)
                 .stroke();
-            p = p.stroke_color(hexa(0xffffff, 0.16)).line_width(1.6);
+            p = p.stroke_color(hexa(0xffffff, 0.08)).line_width(1.3);
             for i in 0..2 {
                 let at = (c.0 + (hash01(seed * 7 + i) - 0.5) * R * 0.9, c.1 + (hash01(seed * 11 + i) - 0.5) * R * 0.8);
                 let r = R * (0.14 + 0.08 * hash01(seed * 13 + i));
@@ -263,11 +263,234 @@ pub fn water_tiles(p: Painter, w: f32, h: f32) -> Painter {
             }
         }
     }
-    let middle = point(px(w / 2.0), px(h * 0.35));
-    let edges = CanvasGradient::radial(middle, px(0.0), middle, px(w.max(h) * 0.8))
-        .add_color_stop(percentage(0.4), hexa(0x0b1f27, 0.0))
-        .add_color_stop(percentage(1.0), hexa(0x0b1f27, 0.6));
+    let middle = point(px(w / 2.0), px(h * 0.42));
+    let edges = CanvasGradient::radial(middle, px(0.0), middle, px(w.max(h) * 0.85))
+        .add_color_stop(percentage(0.0), hexa(0x0b1f27, 0.24))
+        .add_color_stop(percentage(0.5), hexa(0x0b1f27, 0.36))
+        .add_color_stop(percentage(1.0), hexa(0x0b1f27, 0.72));
     p.fill_style(edges).fill_rect(0.0, 0.0, w, h)
+}
+
+/// Minimal user silhouette icon for the home screen profile button.
+pub fn profile_icon(p: Painter, s: f32, color: u32) -> Painter {
+    let p = p.stroke_color(hex(color)).line_width(s * 0.085).line_cap(LineCap::Round);
+    let p = circle(p, (s * 0.5, s * 0.34), s * 0.16).stroke();
+    p.begin_path().arc(s * 0.5, s * 0.91, s * 0.33, PI * 1.14, PI * 1.86).stroke()
+}
+
+/// Minimal gear icon for the home screen settings button.
+pub fn gear_icon(p: Painter, s: f32, color: u32) -> Painter {
+    let c = s * 0.5;
+    let mut p = p.stroke_color(hex(color)).line_width(s * 0.085).line_cap(LineCap::Round);
+    p = circle(p, (c, c), s * 0.13).stroke();
+    p = circle(p, (c, c), s * 0.27).stroke();
+    p = p.line_width(s * 0.105);
+    for i in 0..8 {
+        let a = i as f32 * TAU / 8.0;
+        let (dx, dy) = (a.cos(), a.sin());
+        p = p
+            .begin_path()
+            .move_to(c + dx * s * 0.29, c + dy * s * 0.29)
+            .line_to(c + dx * s * 0.40, c + dy * s * 0.40)
+            .stroke();
+    }
+    p
+}
+
+/// Tasteful medieval gold crown emblem for the hosting unlock dialog.
+pub fn crown_icon(p: Painter, w: f32, h: f32) -> Painter {
+    let at = |x: f32, y: f32| (x * w, y * h);
+    let body = [
+        at(0.14, 0.80),
+        at(0.08, 0.34),
+        at(0.32, 0.54),
+        at(0.50, 0.20),
+        at(0.68, 0.54),
+        at(0.92, 0.34),
+        at(0.86, 0.80),
+    ];
+    let stroke = hex(palette::shade(palette::GOLD, 0.58));
+    let mut p = poly(p, &body)
+        .fill_style(vgrad(h * 0.18, h * 0.84, palette::lighten(palette::GOLD, 0.2), palette::shade(palette::GOLD, 0.84)))
+        .fill()
+        .stroke_color(stroke)
+        .line_width(1.2)
+        .stroke();
+    // Base band.
+    p = rrect(p, (w * 0.5, h * 0.83), w * 0.74, h * 0.13, h * 0.06)
+        .fill_color(hex(palette::shade(palette::GOLD, 0.82)))
+        .fill()
+        .stroke_color(stroke)
+        .line_width(1.1)
+        .stroke();
+    // Three subtle crown finials.
+    for (fx, fy, r) in [(0.08, 0.29, 0.065), (0.50, 0.15, 0.08), (0.92, 0.29, 0.065)] {
+        p = circle(p, at(fx, fy), h * r)
+            .fill_color(hex(palette::lighten(palette::GOLD, 0.25)))
+            .fill()
+            .stroke_color(stroke)
+            .line_width(1.0)
+            .stroke();
+    }
+    p
+}
+
+/// Minimal checkmark icon for concise benefit checklists.
+pub fn check_icon(p: Painter, s: f32, color: u32) -> Painter {
+    p.stroke_color(hex(color))
+        .line_width(s * 0.14)
+        .line_cap(LineCap::Round)
+        .begin_path()
+        .move_to(s * 0.16, s * 0.52)
+        .line_to(s * 0.40, s * 0.76)
+        .line_to(s * 0.84, s * 0.26)
+        .stroke()
+}
+
+/// Minimal close ("x") icon for modal dismiss buttons.
+pub fn close_icon(p: Painter, s: f32, color: u32) -> Painter {
+    let lo = s * 0.24;
+    let hi = s * 0.76;
+    p.stroke_color(hex(color))
+        .line_width(s * 0.115)
+        .line_cap(LineCap::Round)
+        .begin_path()
+        .move_to(lo, lo)
+        .line_to(hi, hi)
+        .move_to(hi, lo)
+        .line_to(lo, hi)
+        .stroke()
+}
+
+/// Minimal right-facing chevron icon for selectable list cards.
+pub fn chevron_right_icon(p: Painter, s: f32, color: u32) -> Painter {
+    p.stroke_color(hex(color))
+        .line_width(s * 0.125)
+        .line_cap(LineCap::Round)
+        .begin_path()
+        .move_to(s * 0.36, s * 0.22)
+        .line_to(s * 0.66, s * 0.50)
+        .line_to(s * 0.36, s * 0.78)
+        .stroke()
+}
+
+/// Gold-toned crossed swords icon for the Match mode card.
+pub fn swords_icon(p: Painter, s: f32) -> Painter {
+    let blade_stroke = hex(palette::shade(palette::GOLD, 0.58));
+    let guard_color = hex(palette::shade(palette::GOLD, 0.70));
+    let draw_sword = |mut p: Painter, flip: f32| -> Painter {
+        let pt = |x: f32, y: f32| {
+            let nx = if flip < 0.0 { 1.0 - x } else { x };
+            (nx * s, y * s)
+        };
+        // Tapered blade from upper-left tip down toward lower-right hilt.
+        let blade = [pt(0.18, 0.16), pt(0.30, 0.20), pt(0.68, 0.62), pt(0.62, 0.68), pt(0.20, 0.30)];
+        p = poly(p, &blade)
+            .fill_style(vgrad(s * 0.16, s * 0.70, palette::lighten(palette::GOLD, 0.22), palette::shade(palette::GOLD, 0.84)))
+            .fill()
+            .stroke_color(blade_stroke)
+            .line_width((s * 0.048).max(1.0))
+            .stroke();
+        // Grip and pommel.
+        let (hx0, hy0) = pt(0.66, 0.66);
+        let (hx1, hy1) = pt(0.80, 0.80);
+        p = p
+            .stroke_color(blade_stroke)
+            .line_width((s * 0.095).max(1.8))
+            .line_cap(LineCap::Round)
+            .begin_path()
+            .move_to(hx0, hy0)
+            .line_to(hx1, hy1)
+            .stroke();
+        // Crossguard perpendicular to the blade.
+        let (gx0, gy0) = pt(0.56, 0.74);
+        let (gx1, gy1) = pt(0.74, 0.56);
+        p = p
+            .stroke_color(guard_color)
+            .line_width((s * 0.10).max(2.0))
+            .line_cap(LineCap::Round)
+            .begin_path()
+            .move_to(gx0, gy0)
+            .line_to(gx1, gy1)
+            .stroke();
+        circle(p, pt(0.82, 0.82), s * 0.065)
+            .fill_color(hex(palette::GOLD))
+            .fill()
+            .stroke_color(blade_stroke)
+            .line_width((s * 0.042).max(0.9))
+            .stroke()
+    };
+    let p = draw_sword(p, 1.0);
+    draw_sword(p, -1.0)
+}
+
+/// Gold-toned trophy cup icon for the Tournament mode card.
+pub fn trophy_icon(p: Painter, s: f32) -> Painter {
+    let at = |x: f32, y: f32| (x * s, y * s);
+    let stroke = hex(palette::shade(palette::GOLD, 0.58));
+    let lw = (s * 0.052).max(1.1);
+    let handle_lw = (s * 0.072).max(1.5);
+    // Curved left & right handles behind the cup.
+    let mut p = p
+        .stroke_color(hex(palette::shade(palette::GOLD, 0.72)))
+        .line_width(handle_lw)
+        .line_cap(LineCap::Round)
+        .begin_path()
+        .move_to(s * 0.30, s * 0.23)
+        .bezier_curve_to(
+            point(px(s * 0.13), px(s * 0.23)),
+            point(px(s * 0.14), px(s * 0.45)),
+            point(px(s * 0.33), px(s * 0.45)),
+        )
+        .move_to(s * 0.70, s * 0.23)
+        .bezier_curve_to(
+            point(px(s * 0.87), px(s * 0.23)),
+            point(px(s * 0.86), px(s * 0.45)),
+            point(px(s * 0.67), px(s * 0.45)),
+        )
+        .stroke();
+    // Stem.
+    p = p
+        .stroke_color(hex(palette::shade(palette::GOLD, 0.76)))
+        .line_width((s * 0.11).max(2.2))
+        .begin_path()
+        .move_to(s * 0.50, s * 0.55)
+        .line_to(s * 0.50, s * 0.73)
+        .stroke();
+    // Cup chalice.
+    p = p
+        .begin_path()
+        .move_to(s * 0.27, s * 0.17)
+        .line_to(s * 0.73, s * 0.17)
+        .bezier_curve_to(
+            point(px(s * 0.72), px(s * 0.48)),
+            point(px(s * 0.62), px(s * 0.58)),
+            point(px(s * 0.50), px(s * 0.58)),
+        )
+        .bezier_curve_to(
+            point(px(s * 0.38), px(s * 0.58)),
+            point(px(s * 0.28), px(s * 0.48)),
+            point(px(s * 0.27), px(s * 0.17)),
+        )
+        .close_path()
+        .fill_style(vgrad(s * 0.17, s * 0.58, palette::lighten(palette::GOLD, 0.22), palette::shade(palette::GOLD, 0.84)))
+        .fill()
+        .stroke_color(stroke)
+        .line_width(lw)
+        .stroke();
+    // Pedestal collar & base.
+    p = rrect(p, at(0.50, 0.75), s * 0.28, s * 0.08, s * 0.03)
+        .fill_color(hex(palette::shade(palette::GOLD, 0.85)))
+        .fill()
+        .stroke_color(stroke)
+        .line_width(lw * 0.9)
+        .stroke();
+    rrect(p, at(0.50, 0.83), s * 0.44, s * 0.09, s * 0.035)
+        .fill_color(hex(palette::shade(palette::GOLD, 0.76)))
+        .fill()
+        .stroke_color(stroke)
+        .line_width(lw * 0.9)
+        .stroke()
 }
 
 // ----- Pieces -----

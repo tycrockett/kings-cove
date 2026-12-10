@@ -5,19 +5,40 @@ use kings_cove_engine::{Action, BuildingKind, PlayerId, Spell, Target};
 use nsh_core::prelude::*;
 
 use crate::{
-    art::Glyph,
+    art::{self, Glyph},
     hud::{
         MENU_WIDTH, Use, bold, cost_row, glyph_icon, item_blocker, item_use, label, mana_state, panel, pill,
         sound_settings, spell_blocker, star_icon,
     },
     palette::{self, hex, hexa},
     rules,
+    sound::{self, Cue},
     state::{AppState, DockSide, HandoffState, Menu, Mode},
     trade,
 };
 
 /// The widest the rulebook grows.
 const RULEBOOK_WIDTH: f32 = 640.0;
+/// Compact centered sheet width shared by the hosting unlock and game mode dialogs.
+pub(crate) const COMPACT_SHEET_WIDTH: f32 = 384.0;
+
+/// Subtle upper-right close icon button for compact borderless dialogs.
+pub(crate) fn close_icon_btn(test_id: &'static str, on_press: impl Fn() + 'static) -> View {
+    view()
+        .size(px(32.0))
+        .rounded(px(16.0))
+        .items_center()
+        .justify_center()
+        .label("Close")
+        .test_id(test_id)
+        .hover(|s| s.bg(hexa(palette::INK, 0.06)))
+        .active(|s| s.opacity(0.55).scale(0.94))
+        .on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on_press();
+        })
+        .child(canvas(move || art::close_icon(Painter::new(), 16.0, palette::MUTED)).size(px(16.0)))
+}
 
 /// A dimmed screen with a card in the middle while `open`. Made once per
 /// opening, so the card zooms in only then; what it shows (`content`)
@@ -28,7 +49,40 @@ pub(crate) fn sheet(
     dismiss: impl Fn() + Copy + 'static,
     content: impl Fn() -> Option<View> + Copy + 'static,
 ) -> impl IntoElement {
+    sheet_card(open, MENU_WIDTH, true, dismiss, content)
+}
+
+/// A cleaner modal sheet without the heavy gold border, using the subtle
+/// parchment hairline border and compact width.
+pub(crate) fn sheet_plain(
+    open: Memo<bool>,
+    max_width: f32,
+    dismiss: impl Fn() + Copy + 'static,
+    content: impl Fn() -> Option<View> + Copy + 'static,
+) -> impl IntoElement {
+    sheet_card(open, max_width, false, dismiss, content)
+}
+
+fn sheet_card(
+    open: Memo<bool>,
+    max_width: f32,
+    gold_border: bool,
+    dismiss: impl Fn() + Copy + 'static,
+    content: impl Fn() -> Option<View> + Copy + 'static,
+) -> impl IntoElement {
     when(open, move || {
+        let mut card = panel()
+            .w_full()
+            .max_w(px(max_width))
+            .max_h(relative(1.0))
+            .min_h(px(0.0))
+            .on_press(|| {})
+            .bind_motion(&motion().entering(MotionPreset::ZoomIn));
+        if gold_border {
+            card = card.border_2().border_color(hex(palette::GOLD));
+        } else {
+            card = card.rounded(px(18.0)).shadow_lg();
+        }
         view()
             .absolute()
             .inset_0()
@@ -40,15 +94,13 @@ pub(crate) fn sheet(
             .bg(hexa(0x000000, 0.5))
             .on_press(dismiss)
             .child(
-                panel()
-                    .w_full()
-                    .max_w(px(MENU_WIDTH))
-                    .max_h(relative(1.0))
-                    .border_2()
-                    .border_color(hex(palette::GOLD))
-                    .on_press(|| {})
-                    .bind_motion(&motion().entering(MotionPreset::ZoomIn))
-                    .child(scroll().child(view().px(px(20.0)).py(px(20.0)).child(dynamic(content)))),
+                card.child(
+                    scroll()
+                        .flex_shrink(1.0)
+                        .min_h(px(0.0))
+                        .rounded(px(if gold_border { 12.0 } else { 16.0 }))
+                        .child(view().px(px(20.0)).py(px(20.0)).child(dynamic(content))),
+                ),
             )
     })
 }
@@ -170,6 +222,7 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
             .child(
                 panel()
                     .flex_1()
+                    .min_h(px(0.0))
                     .w_full()
                     .max_w(px(RULEBOOK_WIDTH))
                     .border_2()
@@ -188,7 +241,7 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                             .child(view().flex_1().child(bold("Spells", 22.0, palette::INK)).child(status))
                             .child(pill("Close", palette::INK, 0xffffff, true, close)),
                     )
-                    .child(scroll().flex_1().child(rows)),
+                    .child(scroll().flex_1().min_h(px(0.0)).child(rows)),
             )
     })
 }
@@ -349,6 +402,7 @@ pub fn rulebook(app: AppState) -> impl IntoElement {
             .child(
                 panel()
                     .flex_1()
+                    .min_h(px(0.0))
                     .w_full()
                     .max_w(px(RULEBOOK_WIDTH))
                     .border_2()
@@ -365,7 +419,7 @@ pub fn rulebook(app: AppState) -> impl IntoElement {
                             .child(bold("How to play", 22.0, palette::INK).flex_1())
                             .child(pill("Close", palette::INK, 0xffffff, true, close)),
                     )
-                    .child(scroll().flex_1().child(pages)),
+                    .child(scroll().flex_1().min_h(px(0.0)).child(pages)),
             )
     })
 }
@@ -455,12 +509,18 @@ pub fn winner(app: AppState) -> impl IntoElement {
                 panel()
                     .w_full()
                     .max_w(px(MENU_WIDTH))
-                    .px(px(30.0))
-                    .py(px(26.0))
+                    .max_h(relative(1.0))
+                    .min_h(px(0.0))
                     .border_2()
                     .border_color(hex(palette::GOLD))
                     .bind_motion(&motion().entering(MotionPreset::BounceIn))
-                    .child(content),
+                    .child(
+                        scroll()
+                            .flex_shrink(1.0)
+                            .min_h(px(0.0))
+                            .rounded(px(12.0))
+                            .child(view().px(px(30.0)).py(px(26.0)).child(content)),
+                    ),
             )
     })
 }
