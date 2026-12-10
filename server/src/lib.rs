@@ -586,6 +586,9 @@ impl Store {
             if let Some(random) = change.random {
                 t.config.random = random;
             }
+            if let Some(ref name) = change.host_name {
+                t.seats[seat.index()].name = clean_name(name)?;
+            }
             t.bump();
             return Ok(t.view(seat, None));
         }
@@ -623,6 +626,9 @@ impl Store {
         }
         if let Some(random) = change.random {
             m.random = random;
+        }
+        if let Some(ref name) = change.host_name {
+            m.seats[seat.index()].name = clean_name(name)?;
         }
         m.undo = None;
         m.bump();
@@ -1379,5 +1385,34 @@ mod tests {
         assert!(tv.entrant_bots[0].is_some());
         assert!(tv.entrant_bots[1].is_some());
         assert!(tv.can_start_next_round, "all-bot pods finished automatically");
+    }
+
+    #[test]
+    fn host_can_rename_self_in_match_and_tournament_lobbies() {
+        let mut store = Store::new(99);
+        let match_sess = store.create("Host").unwrap();
+        let guest = store.join(&match_sess.code, "Bo").unwrap();
+
+        let mut req = ConfigureRequest::new(match_sess.code.clone(), match_sess.token.clone());
+        req.host_name = Some("Ada".to_owned());
+        let view = store.configure(&req).unwrap();
+        assert_eq!(view.players[0], "Ada");
+
+        // Non-host cannot use configure to rename.
+        let mut bad_req = ConfigureRequest::new(match_sess.code.clone(), guest.token);
+        bad_req.host_name = Some("Intruder".to_owned());
+        assert!(store.configure(&bad_req).is_err());
+
+        // Blank name is rejected.
+        let mut empty_req = ConfigureRequest::new(match_sess.code, match_sess.token);
+        empty_req.host_name = Some("   ".to_owned());
+        assert!(store.configure(&empty_req).is_err());
+
+        // Works for tournament lobbies too.
+        let tourney_sess = store.create_tournament("Host").unwrap();
+        let mut treq = ConfigureRequest::new(tourney_sess.code, tourney_sess.token);
+        treq.host_name = Some("Cap".to_owned());
+        let tview = store.configure(&treq).unwrap();
+        assert_eq!(tview.players[0], "Cap");
     }
 }

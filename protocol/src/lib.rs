@@ -79,6 +79,9 @@ pub struct ConfigureRequest {
     /// Tournament final victory-point goal.
     #[serde(default)]
     pub final_victory_points: Option<u32>,
+    /// Updated display name for the host seat before the game starts.
+    #[serde(default)]
+    pub host_name: Option<String>,
 }
 
 impl ConfigureRequest {
@@ -96,6 +99,7 @@ impl ConfigureRequest {
             random: None,
             qualifier_victory_points: None,
             final_victory_points: None,
+            host_name: None,
         }
     }
 }
