@@ -91,7 +91,10 @@ jobs:
           CC_wasm32_unknown_unknown: clang
           AR_wasm32_unknown_unknown: llvm-ar
           KC_SERVER_URL: ${{ vars.KC_SERVER_URL }}
+          KC_WEB_URL: https://kingscove.app/
         run: nsh package --target web --out ../site
+      - name: Add GitHub Pages custom domain CNAME
+        run: echo "kingscove.app" > "site/King's Cove/CNAME"
       # nsh writes the site into a folder named after the app.
       - uses: actions/upload-pages-artifact@v5
         with:

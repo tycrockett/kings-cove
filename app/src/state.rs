@@ -9,8 +9,10 @@ use kings_cove_engine::{
     StructureKind, TileId, UnitId, bot::Style,
 };
 use kings_cove_protocol::{
-    ActionRequest, AddBotRequest, ClaimRequest, ConfigureRequest, CreateRequest, ErrorBody, Handoff, JoinRequest,
-    MatchView, ReactRequest, Reaction, SentReaction, Session, SessionRequest,
+    AccountView, ActionRequest, AddBotRequest, AdminGrantRequest, AuthSessionView, AuthStartRequest, AuthVerifyRequest,
+    CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest,
+    ErrorBody, Handoff, JoinRequest, MatchView, OkResponse, ReactRequest, Reaction, ResendGiftRequest, SentReaction,
+    Session, SessionRequest, UpdateGiftRequest,
 };
 use nsh_core::{prelude::*, share::ShareRequest, storage::Storage};
 use serde::{Serialize, de::DeserializeOwned};
@@ -53,6 +55,7 @@ const REACTION_SHOW_MS: u64 = 2600;
 pub const ROLL_GAIN_SHOW_MS: u64 = 5000;
 const SERVER_KEY: &str = "server";
 const SESSION_KEY: &str = "session";
+const AUTH_TOKEN_KEY: &str = "auth-token";
 const LAST_RESUME_KEY: &str = "last-resume";
 const NAME_KEY: &str = "name";
 const EFFECTS_KEY: &str = "sound-effects";
@@ -67,10 +70,10 @@ pub const DEFAULT_SERVER: &str = match option_env!("KC_SERVER_URL") {
 };
 
 /// Where the web client is published: room links from the other builds
-/// open it. `KC_WEB_URL` when the app was built, else the GitHub Pages site.
+/// open it. `KC_WEB_URL` when the app was built, else `https://kingscove.app/`.
 pub const DEFAULT_WEB_URL: &str = match option_env!("KC_WEB_URL") {
     Some(url) if !url.is_empty() => url,
-    _ => "https://tycrockett.github.io/kings-cove/",
+    _ => "https://kingscove.app/",
 };
 /// The query parameter of a room link that names its room.
 const ROOM_PARAM: &str = "room";
@@ -78,6 +81,10 @@ const ROOM_PARAM: &str = "room";
 const RESUME_PARAM: &str = "resume";
 /// The cache-busting query parameter added when reloading the web app.
 const REFRESH_PARAM: &str = "_r";
+/// The query parameter added by Stripe Checkout when returning to the app.
+const CHECKOUT_PARAM: &str = "checkout";
+/// The query parameter in gift emails that pre-fills the sign-in email.
+const SIGNIN_PARAM: &str = "signin";
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -85,6 +92,8 @@ mod web {
 
     #[wasm_bindgen]
     extern "C" {
+        #[wasm_bindgen(js_namespace = ["window", "location"])]
+        fn assign(url: &str);
         #[wasm_bindgen(js_namespace = ["window", "location"])]
         fn replace(url: &str);
         #[wasm_bindgen(js_namespace = ["window", "location"])]
@@ -96,6 +105,60 @@ mod web {
             Some(url) => replace(url),
             None => reload(),
         }
+    }
+
+    pub fn open_checkout(url: &str) {
+        assign(url);
+    }
+}
+
+fn open_checkout_url(url: &str) {
+    #[cfg(target_arch = "wasm32")]
+    web::open_checkout(url);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = open_url(url);
+    }
+}
+
+fn raw_query_param(url: &str, name: &str) -> Option<String> {
+    let query = url.split('#').next()?.split_once('?')?.1;
+    query
+        .split('&')
+        .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == name))
+        .map(|(_, value)| url_decode(value.trim()))
+        .filter(|value| !value.is_empty())
+}
+
+fn url_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -266,6 +329,24 @@ pub enum HandoffState {
     Failed(String),
 }
 
+/// Which account/paywall modal sheet is open on the home screen.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum AccountModal {
+    #[default]
+    Closed,
+    SignIn,
+    VerifyCode,
+    Account,
+    Paywall,
+}
+
+/// Which host action the user tapped before being prompted to sign in or unlock.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PendingHostAction {
+    Match,
+    Tournament,
+}
+
 /// Resources the player received from the latest dice roll, shown as "+x"
 /// badges on their resource cards for [`ROLL_GAIN_SHOW_MS`] after the board's
 /// gain bubbles finish. `seq` advances on every display so identical
@@ -368,6 +449,23 @@ pub struct AppState {
     pub join_code: Signal<String>,
     /// The switch code typed on the home screen to resume on this device.
     pub resume_code: Signal<String>,
+    /// Bearer token for the signed-in account, if any (joining matches needs none).
+    pub auth_token: Signal<Option<String>>,
+    /// Signed-in account profile, ownership flag, and sent gifts.
+    pub account: Signal<Option<AccountView>>,
+    /// Open account/sign-in/paywall sheet on the home screen.
+    pub account_modal: Signal<AccountModal>,
+    pub auth_email: Signal<String>,
+    pub auth_code: Signal<String>,
+    pub gift_email: Signal<String>,
+    pub gift_message: Signal<String>,
+    pub admin_email: Signal<String>,
+    pub admin_message: Signal<String>,
+    /// Gift ID currently being edited to fix a typo'd email.
+    pub editing_gift_id: Signal<Option<String>>,
+    /// Replacement email text while editing a pending gift.
+    pub editing_gift_email: Signal<String>,
+    pending_host: Signal<Option<PendingHostAction>>,
     /// The player's sound settings: effects, and music during a match.
     pub effects_on: Signal<bool>,
     pub music_on: Signal<bool>,
@@ -402,7 +500,7 @@ pub struct AppState {
     ticker: Stored<Option<(u64, Spawned<()>)>>,
     /// The app's own scope: requests, polls and timers live as long as the
     /// app, not as long as the button that started them.
-    root: Owner,
+    pub(crate) root: Owner,
 }
 
 pub fn now_ms() -> f64 {
@@ -412,6 +510,7 @@ pub fn now_ms() -> f64 {
 impl AppState {
     pub fn new() -> Self {
         let session = Storage::get_item(SESSION_KEY).and_then(|s| serde_json::from_str::<Session>(&s).ok());
+        let auth_token = Storage::get_item(AUTH_TOKEN_KEY).filter(|t| !t.trim().is_empty());
         let state = AppState {
             server: signal(Storage::get_item(SERVER_KEY).unwrap_or_else(|| DEFAULT_SERVER.to_owned())),
             name: signal(Storage::get_item(NAME_KEY).unwrap_or_default()),
@@ -463,6 +562,18 @@ impl AppState {
             link_copied: signal(false),
             join_code: signal(String::new()),
             resume_code: signal(String::new()),
+            auth_token: signal(auth_token.clone()),
+            account: signal(None),
+            account_modal: signal(AccountModal::Closed),
+            auth_email: signal(String::new()),
+            auth_code: signal(String::new()),
+            gift_email: signal(String::new()),
+            gift_message: signal(String::new()),
+            admin_email: signal(String::new()),
+            admin_message: signal(String::new()),
+            editing_gift_id: signal(None),
+            editing_gift_email: signal(String::new()),
+            pending_host: signal(None),
             effects_on: signal(Storage::get_item(EFFECTS_KEY).as_deref() != Some("off")),
             music_on: signal(Storage::get_item(MUSIC_KEY).as_deref() != Some("off")),
             tips_on: signal(Storage::get_item(TIPS_KEY).as_deref() != Some("off")),
@@ -485,7 +596,11 @@ impl AppState {
         if session.is_some() {
             state.poll();
         }
-        // A switch link claims the seat; a room link fills in the code to join.
+        if auth_token.is_some() {
+            state.refresh_account(true);
+        }
+        // A switch link claims the seat; a room link fills in the code to join;
+        // checkout/signin query params refresh ownership or open sign-in.
         let this = state;
         state.root.run(|| {
             spawn(async move {
@@ -503,6 +618,27 @@ impl AppState {
                 }
                 if let Some(code) = room_in_link(&url) {
                     this.join_code.set(code);
+                    return;
+                }
+                if let Some(checkout_kind) = raw_query_param(&url, CHECKOUT_PARAM) {
+                    if let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty()) {
+                        let _ = set_app_url(base);
+                    }
+                    match checkout_kind.as_str() {
+                        "self" | "gift" => this.poll_after_checkout(checkout_kind),
+                        "cancel" => this.show_error("Checkout canceled".to_owned()),
+                        _ => {}
+                    }
+                    return;
+                }
+                if let Some(email) = raw_query_param(&url, SIGNIN_PARAM) {
+                    if let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty()) {
+                        let _ = set_app_url(base);
+                    }
+                    this.auth_email.set(email);
+                    if this.auth_token.get_untracked().is_none() {
+                        this.account_modal.set(AccountModal::SignIn);
+                    }
                     return;
                 }
                 if query_param(&url, REFRESH_PARAM).is_some()
@@ -598,23 +734,377 @@ impl AppState {
         self.server.get_untracked().trim().trim_end_matches('/').to_owned()
     }
 
+    // ----- Account, Paywall & Gifting -----
+
+    pub fn open_account_modal(&self) {
+        self.pending_host.set(None);
+        if self.auth_token.get_untracked().is_some() {
+            self.account_modal.set(AccountModal::Account);
+            self.refresh_account(true);
+        } else {
+            self.account_modal.set(AccountModal::SignIn);
+        }
+    }
+
+    pub fn close_account_modal(&self) {
+        self.pending_host.set(None);
+        self.editing_gift_id.set(None);
+        self.editing_gift_email.set(String::new());
+        self.account_modal.set(AccountModal::Closed);
+    }
+
+    pub fn refresh_account(&self, silent: bool) {
+        let Some(token) = self.auth_token.get_untracked() else {
+            self.account.set(None);
+            return;
+        };
+        let (this, base) = (*self, self.base());
+        self.root.run(|| {
+            spawn(async move {
+                match get_auth::<AccountView>(&base, "/me", &token).await {
+                    Ok(acct) => this.account.set(Some(acct)),
+                    Err((401, _)) => {
+                        this.clear_auth();
+                        if !silent {
+                            this.show_error("Session expired; please sign in again".to_owned());
+                        }
+                    }
+                    Err((_, msg)) => {
+                        if !silent {
+                            this.show_error(msg);
+                        }
+                    }
+                }
+            })
+        });
+    }
+
+    fn clear_auth(&self) {
+        Storage::remove_item(AUTH_TOKEN_KEY);
+        self.auth_token.set(None);
+        self.account.set(None);
+        self.editing_gift_id.set(None);
+        self.editing_gift_email.set(String::new());
+    }
+
+    pub fn start_sign_in(&self) {
+        let email = self.auth_email.get_untracked().trim().to_owned();
+        if email.is_empty() {
+            self.show_error("Enter your email address".to_owned());
+            return;
+        }
+        let _ = Storage::set_item(SERVER_KEY, self.base());
+        let (this, base) = (*self, self.base());
+        self.request(
+            async move { post::<_, OkResponse>(&base, "/auth/start", &AuthStartRequest { email }).await },
+            move |_| {
+                this.auth_code.set(String::new());
+                this.account_modal.set(AccountModal::VerifyCode);
+                this.show_error("Check your email for a 6-digit code".to_owned());
+            },
+        );
+    }
+
+    pub fn verify_sign_in(&self) {
+        let email = self.auth_email.get_untracked().trim().to_owned();
+        let code = self.auth_code.get_untracked().trim().to_owned();
+        let (this, base) = (*self, self.base());
+        self.request(
+            async move { post::<_, AuthSessionView>(&base, "/auth/verify", &AuthVerifyRequest { email, code }).await },
+            move |sess| {
+                let _ = Storage::set_item(AUTH_TOKEN_KEY, &sess.token);
+                this.auth_token.set(Some(sess.token));
+                let owns = sess.account.owns_game;
+                this.account.set(Some(sess.account));
+                this.auth_code.set(String::new());
+                if sess.gift_claimed {
+                    this.show_error("Gift claimed! Hosting is unlocked.".to_owned());
+                }
+                match this.pending_host.get_untracked() {
+                    Some(action) => {
+                        this.pending_host.set(None);
+                        if owns {
+                            this.account_modal.set(AccountModal::Closed);
+                            let name = this.name.get_untracked();
+                            match action {
+                                PendingHostAction::Match => this.create(name),
+                                PendingHostAction::Tournament => this.create_tournament(name),
+                            }
+                        } else {
+                            this.account_modal.set(AccountModal::Paywall);
+                        }
+                    }
+                    None => this.account_modal.set(AccountModal::Account),
+                }
+            },
+        );
+    }
+
+    pub fn sign_out(&self) {
+        let token = self.auth_token.get_untracked();
+        let base = self.base();
+        self.clear_auth();
+        self.close_account_modal();
+        if let Some(token) = token {
+            self.root.run(|| {
+                spawn(async move {
+                    let _ = post_auth::<_, OkResponse>(&base, "/auth/logout", &token, &serde_json::json!({})).await;
+                })
+            });
+        }
+    }
+
+    pub fn start_self_checkout(&self) {
+        let Some(token) = self.auth_token.get_untracked() else {
+            self.account_modal.set(AccountModal::SignIn);
+            return;
+        };
+        let (this, base) = (*self, self.base());
+        self.busy.set(true);
+        self.root.run(|| {
+            spawn(async move {
+                let return_url = app_url().await.unwrap_or_else(|| DEFAULT_WEB_URL.to_owned());
+                let res = post_auth::<_, CheckoutResponse>(
+                    &base,
+                    "/checkout/self",
+                    &token,
+                    &CheckoutSelfRequest { return_url },
+                )
+                .await;
+                this.busy.set(false);
+                match res {
+                    Ok(resp) => {
+                        if let Some(acct) = resp.account {
+                            this.account.set(Some(acct));
+                            this.account_modal.set(AccountModal::Closed);
+                            this.show_error("Hosting unlocked!".to_owned());
+                        } else if let Some(url) = resp.url {
+                            open_checkout_url(&url);
+                        }
+                    }
+                    Err((401, msg)) => {
+                        this.clear_auth();
+                        this.account_modal.set(AccountModal::SignIn);
+                        this.show_error(msg);
+                    }
+                    Err((_, msg)) => this.show_error(msg),
+                }
+            })
+        });
+    }
+
+    pub fn start_gift_checkout(&self) {
+        let Some(token) = self.auth_token.get_untracked() else {
+            self.account_modal.set(AccountModal::SignIn);
+            return;
+        };
+        let recipient_email = self.gift_email.get_untracked().trim().to_owned();
+        let raw_msg = self.gift_message.get_untracked();
+        let message = (!raw_msg.trim().is_empty()).then(|| raw_msg.trim().to_owned());
+        let (this, base) = (*self, self.base());
+        self.busy.set(true);
+        self.root.run(|| {
+            spawn(async move {
+                let return_url = app_url().await.unwrap_or_else(|| DEFAULT_WEB_URL.to_owned());
+                let res = post_auth::<_, CheckoutResponse>(
+                    &base,
+                    "/checkout/gift",
+                    &token,
+                    &CheckoutGiftRequest { recipient_email, message, return_url },
+                )
+                .await;
+                this.busy.set(false);
+                match res {
+                    Ok(resp) => {
+                        if let Some(acct) = resp.account {
+                            this.account.set(Some(acct));
+                            this.gift_email.set(String::new());
+                            this.gift_message.set(String::new());
+                            this.show_error("Gift sent!".to_owned());
+                        } else if let Some(url) = resp.url {
+                            open_checkout_url(&url);
+                        }
+                    }
+                    Err((401, msg)) => {
+                        this.clear_auth();
+                        this.account_modal.set(AccountModal::SignIn);
+                        this.show_error(msg);
+                    }
+                    Err((_, msg)) => this.show_error(msg),
+                }
+            })
+        });
+    }
+
+    pub fn update_gift_recipient(&self, gift_id: String, recipient_email: String) {
+        let Some(token) = self.auth_token.get_untracked() else {
+            return;
+        };
+        let (this, base) = (*self, self.base());
+        self.busy.set(true);
+        self.root.run(|| {
+            spawn(async move {
+                let res = post_auth::<_, AccountView>(
+                    &base,
+                    "/gifts/update",
+                    &token,
+                    &UpdateGiftRequest { gift_id, recipient_email },
+                )
+                .await;
+                this.busy.set(false);
+                match res {
+                    Ok(acct) => {
+                        this.account.set(Some(acct));
+                        this.editing_gift_id.set(None);
+                        this.editing_gift_email.set(String::new());
+                        this.show_error("Gift recipient updated and emailed".to_owned());
+                    }
+                    Err((_, msg)) => this.show_error(msg),
+                }
+            })
+        });
+    }
+
+    pub fn resend_gift(&self, gift_id: String) {
+        let Some(token) = self.auth_token.get_untracked() else {
+            return;
+        };
+        let (this, base) = (*self, self.base());
+        self.busy.set(true);
+        self.root.run(|| {
+            spawn(async move {
+                let res =
+                    post_auth::<_, OkResponse>(&base, "/gifts/resend", &token, &ResendGiftRequest { gift_id }).await;
+                this.busy.set(false);
+                match res {
+                    Ok(_) => this.show_error("Gift email resent".to_owned()),
+                    Err((_, msg)) => this.show_error(msg),
+                }
+            })
+        });
+    }
+
+    pub fn admin_grant_copy(&self) {
+        let Some(token) = self.auth_token.get_untracked() else {
+            return;
+        };
+        let recipient_email = self.admin_email.get_untracked().trim().to_owned();
+        let raw_msg = self.admin_message.get_untracked();
+        let message = (!raw_msg.trim().is_empty()).then(|| raw_msg.trim().to_owned());
+        let (this, base) = (*self, self.base());
+        self.busy.set(true);
+        self.root.run(|| {
+            spawn(async move {
+                let res = post_auth::<_, AccountView>(
+                    &base,
+                    "/admin/grant",
+                    &token,
+                    &AdminGrantRequest { recipient_email, message },
+                )
+                .await;
+                this.busy.set(false);
+                match res {
+                    Ok(acct) => {
+                        this.account.set(Some(acct));
+                        this.admin_email.set(String::new());
+                        this.admin_message.set(String::new());
+                        this.show_error("Free copy granted!".to_owned());
+                    }
+                    Err((_, msg)) => this.show_error(msg),
+                }
+            })
+        });
+    }
+
+    fn poll_after_checkout(&self, kind: String) {
+        let prev_gifts = self.account.with_untracked(|a| a.as_ref().map(|a| a.sent_gifts.len()).unwrap_or(0));
+        self.poll_checkout_step(kind, prev_gifts, 8);
+    }
+
+    fn poll_checkout_step(&self, kind: String, prev_gifts: usize, remaining: u8) {
+        let Some(token) = self.auth_token.get_untracked() else {
+            return;
+        };
+        let (this, base) = (*self, self.base());
+        self.root.run(|| {
+            spawn(async move {
+                if let Ok(acct) = get_auth::<AccountView>(&base, "/me", &token).await {
+                    let done = match kind.as_str() {
+                        "self" => acct.owns_game,
+                        "gift" => acct.sent_gifts.len() > prev_gifts,
+                        _ => true,
+                    };
+                    this.account.set(Some(acct));
+                    if done {
+                        if kind == "self" {
+                            this.show_error("Hosting unlocked! Ready to create matches.".to_owned());
+                            this.account_modal.set(AccountModal::Closed);
+                        } else if kind == "gift" {
+                            this.gift_email.set(String::new());
+                            this.gift_message.set(String::new());
+                            this.show_error("Gift sent!".to_owned());
+                            this.account_modal.set(AccountModal::Account);
+                        }
+                        return;
+                    }
+                }
+                if remaining > 1 {
+                    set_timeout(Duration::from_millis(1200), move || {
+                        this.poll_checkout_step(kind, prev_gifts, remaining - 1);
+                    });
+                } else {
+                    this.show_error("Payment received — refresh Account if it takes a moment".to_owned());
+                }
+            })
+        });
+    }
+
     // ----- Session -----
 
     pub fn create(&self, name: String) {
-        self.remember_lobby_inputs(&name);
-        let (this, base) = (*self, self.base());
-        let body = CreateRequest { name };
-        self.request(async move { post::<_, Session>(&base, "/create", &body).await }, move |s| this.enter(s));
+        self.host_request(PendingHostAction::Match, "/create", name);
     }
 
     pub fn create_tournament(&self, name: String) {
+        self.host_request(PendingHostAction::Tournament, "/create-tournament", name);
+    }
+
+    fn host_request(&self, kind: PendingHostAction, path: &'static str, name: String) {
         self.remember_lobby_inputs(&name);
+        let Some(token) = self.auth_token.get_untracked() else {
+            self.pending_host.set(Some(kind));
+            self.account_modal.set(AccountModal::SignIn);
+            return;
+        };
+        if self.account.with_untracked(|a| a.as_ref().is_some_and(|a| !a.owns_game)) {
+            self.pending_host.set(Some(kind));
+            self.account_modal.set(AccountModal::Paywall);
+            return;
+        }
         let (this, base) = (*self, self.base());
         let body = CreateRequest { name };
-        self.request(
-            async move { post::<_, Session>(&base, "/create-tournament", &body).await },
-            move |s| this.enter(s),
-        );
+        self.busy.set(true);
+        self.root.run(|| {
+            spawn(async move {
+                let res = post_auth::<_, Session>(&base, path, &token, &body).await;
+                this.busy.set(false);
+                match res {
+                    Ok(sess) => this.enter(sess),
+                    Err((401, msg)) => {
+                        this.clear_auth();
+                        this.pending_host.set(Some(kind));
+                        this.account_modal.set(AccountModal::SignIn);
+                        this.show_error(msg);
+                    }
+                    Err((402, _)) => {
+                        this.refresh_account(true);
+                        this.pending_host.set(Some(kind));
+                        this.account_modal.set(AccountModal::Paywall);
+                    }
+                    Err((_, msg)) => this.show_error(msg),
+                }
+            })
+        });
     }
 
     /// A started match against a rival the server plays, set up mid-game:
@@ -846,6 +1336,7 @@ impl AppState {
         self.item_card.set(None);
         self.confirm_attack.set(None);
         self.nudge.set(None);
+        self.spots.set(Spots::default());
         self.seen_nudges.replace(Vec::new());
         self.pending_nudges.replace(Vec::new());
         self.anims.set(Vec::new());
@@ -908,6 +1399,7 @@ impl AppState {
             return;
         }
         self.dock_side.set(side);
+        self.spots.set(Spots::default());
         self.hud.update(|h| {
             if side.is_side() {
                 h.dock = 0.0;
@@ -2175,18 +2667,44 @@ async fn post<B: Serialize, R: DeserializeOwned>(base: &str, path: &str, body: &
     decode(fetch(request).await.map_err(|_| "Cannot reach the server".to_owned())?)
 }
 
+async fn post_auth<B: Serialize, R: DeserializeOwned>(
+    base: &str,
+    path: &str,
+    token: &str,
+    body: &B,
+) -> Result<R, (u16, String)> {
+    let bytes = serde_json::to_vec(body).map_err(|e| (0, e.to_string()))?;
+    let request = HttpRequest::post(format!("{base}{path}"), bytes)
+        .header("Content-Type", "application/json")
+        .header("Authorization", format!("Bearer {token}"));
+    let resp = fetch(request).await.map_err(|_| (0, "Cannot reach the server".to_owned()))?;
+    decode_status(resp)
+}
+
+async fn get_auth<R: DeserializeOwned>(base: &str, path: &str, token: &str) -> Result<R, (u16, String)> {
+    let request = HttpRequest::get(format!("{base}{path}")).header("Authorization", format!("Bearer {token}"));
+    let resp = fetch(request).await.map_err(|_| (0, "Cannot reach the server".to_owned()))?;
+    decode_status(resp)
+}
+
 async fn get<R: DeserializeOwned>(url: &str) -> Result<R, String> {
     decode(fetch(url.to_owned()).await?)
 }
 
 fn decode<R: DeserializeOwned>(response: HttpResponse) -> Result<R, String> {
+    decode_status(response).map_err(|(_, msg)| msg)
+}
+
+fn decode_status<R: DeserializeOwned>(response: HttpResponse) -> Result<R, (u16, String)> {
+    let status = response.status();
     let text = response.text();
     if response.ok() {
-        serde_json::from_str(&text).map_err(|e| format!("Unreadable answer: {e}"))
+        serde_json::from_str(&text).map_err(|e| (status, format!("Unreadable answer: {e}")))
     } else {
-        Err(serde_json::from_str::<ErrorBody>(&text)
+        let msg = serde_json::from_str::<ErrorBody>(&text)
             .map(|e| e.error)
-            .unwrap_or_else(|_| format!("Server answered {}", response.status())))
+            .unwrap_or_else(|_| format!("Server answered {status}"));
+        Err((status, msg))
     }
 }
 

@@ -2,9 +2,9 @@
 //!
 //! `KC_ADDR` (default `0.0.0.0:8787`) is where it listens; `KC_DATA`
 //! (default `kings-cove-data.json`) is where matches are saved asynchronously
-//! after changes, so a restarted server resumes them. Once a second it
-//! withdraws bot trade offers nobody answered in time and prunes stale ended
-//! matches.
+//! after changes, and `KC_DB` (default `kings-cove.db`) stores user accounts,
+//! sessions, entitlements, purchases, and gifts. Once a second it withdraws
+//! bot trade offers nobody answered in time and prunes stale ended matches.
 
 use std::{
     collections::{HashMap, hash_map::RandomState},
@@ -18,15 +18,23 @@ use std::{
 };
 
 use kings_cove_protocol::{
-    ActionRequest, AddBotRequest, ClaimRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest, POLL_SECONDS,
-    ReactRequest, SessionRequest,
+    ActionRequest, AddBotRequest, AdminGrantRequest, AuthStartRequest, AuthVerifyRequest, CheckoutGiftRequest,
+    CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest,
+    OkResponse, POLL_SECONDS, ReactRequest, ResendGiftRequest, SessionRequest, UpdateGiftRequest,
 };
-use kings_cove_server::Store;
+use kings_cove_server::{
+    Store,
+    accounts::{AccountStore, AccountsConfig, AuthUser, ct_eq, random_hex, sanitize_message},
+    email::EmailConfig,
+    stripe::{StripeConfig, StripeEvent, parse_webhook_event, safe_return_url, verify_webhook_signature},
+};
 use serde::{Serialize, de::DeserializeOwned};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 /// Cap on concurrent HTTP worker threads (including active long-polls).
 const MAX_CONCURRENT_REQUESTS: usize = 256;
+/// Max HTTP request body size (256 KB — roomy enough for Stripe webhook JSON).
+const MAX_BODY_BYTES: u64 = 256 * 1024;
 
 /// Per-room wakeup channel: carries the room's latest version so `/poll`
 /// threads only wake for their own match.
@@ -34,6 +42,11 @@ type RoomSignal = Arc<(Mutex<u64>, Condvar)>;
 
 struct Shared {
     store: Mutex<Store>,
+    accounts: Mutex<AccountStore>,
+    email: EmailConfig,
+    stripe: Option<StripeConfig>,
+    admin_key: Option<String>,
+    dev_checkout: bool,
     rooms: Mutex<HashMap<String, RoomSignal>>,
     dirty: Mutex<bool>,
     save_wake: Condvar,
@@ -87,14 +100,61 @@ impl Drop for RequestGuard {
 }
 
 fn main() {
+    load_dotenv(".env");
+
     let addr = std::env::var("KC_ADDR").unwrap_or_else(|_| "0.0.0.0:8787".to_owned());
     let data_path = std::env::var("KC_DATA").unwrap_or_else(|_| "kings-cove-data.json".to_owned());
+    let db_path = std::env::var("KC_DB").unwrap_or_else(|_| "kings-cove.db".to_owned());
+
+    let email = EmailConfig::from_env();
+    let stripe = StripeConfig::from_env();
+    let dev_checkout = cfg!(debug_assertions) && stripe.is_none() && env_truthy("KC_DEV_CHECKOUT");
+    let admin_key = std::env::var("KC_ADMIN_KEY").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let admin_emails: Vec<String> = std::env::var("KC_ADMIN_EMAILS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let price_display = std::env::var("KC_PRICE_DISPLAY")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "$5".to_owned());
+
+    let accounts_config = AccountsConfig {
+        admin_emails,
+        price_display,
+        checkout_enabled: stripe.is_some() || dev_checkout,
+    };
+    let accounts = AccountStore::open(&db_path, accounts_config).unwrap_or_else(|e| panic!("{db_path}: {e}"));
+
     let store = match std::fs::read_to_string(&data_path) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| panic!("{data_path}: {e}")),
         Err(_) => Store::new(random_seed()),
     };
+
+    let resend_status = if email.api_key.is_some() { "resend" } else { "console-dev" };
+    let checkout_status = if stripe.is_some() {
+        "stripe"
+    } else if dev_checkout {
+        "dev-inline"
+    } else {
+        "disabled"
+    };
+    println!(
+        "King's Cove config: db={db_path} email={resend_status} checkout={checkout_status} admins={}",
+        accounts.config().admin_emails.len()
+    );
+
     let shared = Arc::new(Shared {
         store: Mutex::new(store),
+        accounts: Mutex::new(accounts),
+        email,
+        stripe,
+        admin_key,
+        dev_checkout,
         rooms: Mutex::new(HashMap::new()),
         dirty: Mutex::new(false),
         save_wake: Condvar::new(),
@@ -171,6 +231,45 @@ fn main() {
     }
 }
 
+/// Loads `KEY=VALUE` lines from a local `.env` file without overwriting
+/// variables already set in the environment.
+fn load_dotenv(path: &str) {
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() || std::env::var_os(key).is_some() {
+            continue;
+        }
+        let val = val.trim();
+        let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+        {
+            &val[1..val.len() - 1]
+        } else {
+            val
+        };
+        // SAFETY: called once at the start of `main` before spawning any threads.
+        unsafe { std::env::set_var(key, unquoted) };
+    }
+}
+
+fn env_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
 /// Server entropy: never from a client.
 fn random_seed() -> u64 {
     let mut h = RandomState::new().build_hasher();
@@ -185,77 +284,22 @@ fn now_ms() -> u64 {
 fn handle(shared: &Shared, mut request: Request) {
     let url = request.url().to_owned();
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
-    let mut body = String::new();
-    let _ = request.as_reader().take(64 * 1024).read_to_string(&mut body);
+    let headers: Vec<(String, String)> = request
+        .headers()
+        .iter()
+        .map(|h| (h.field.as_str().to_string(), h.value.as_str().to_owned()))
+        .collect();
+    let mut raw_body = Vec::new();
+    let _ = request.as_reader().take(MAX_BODY_BYTES).read_to_end(&mut raw_body);
+
     // Browsers ask before cross-origin JSON posts: the web client is served
-    // from another origin (GitHub Pages).
+    // from another origin (GitHub Pages / kingscove.app).
     if *request.method() == Method::Options {
         let _ = request.respond(with_cors(Response::from_string("").with_status_code(204)));
         return;
     }
-    let result = match (request.method(), path) {
-        (Method::Post, "/create") => with_body(&body, |r: CreateRequest| {
-            mutate(shared, |s| s.create(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
-        }),
-        (Method::Post, "/create-tournament") => with_body(&body, |r: CreateRequest| {
-            mutate(shared, |s| s.create_tournament(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
-        }),
-        // Practice matches are for development: debug builds only.
-        (Method::Post, "/practice") if cfg!(debug_assertions) => with_body(&body, |r: CreateRequest| {
-            mutate(shared, |s| s.practice(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
-        }),
-        (Method::Post, "/configure") => with_body(&body, |r: ConfigureRequest| {
-            mutate(shared, |s| s.configure(&r).map(|v| (v.code.clone(), v.version, v)))
-        }),
-        (Method::Post, "/react") => with_body(&body, |r: ReactRequest| {
-            mutate(shared, |s| s.react(&r.code, &r.token, r.reaction).map(|v| (v.code.clone(), v.version, v)))
-        }),
-        (Method::Post, "/join") => with_body(&body, |r: JoinRequest| {
-            mutate(shared, |s| {
-                let sess = s.join(&r.code, &r.name)?;
-                let ver = s.version(&sess.code).unwrap_or(1);
-                Ok((sess.code.clone(), ver, sess))
-            })
-        }),
-        (Method::Post, "/start") => with_body(&body, |r: SessionRequest| {
-            mutate(shared, |s| s.start(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
-        }),
-        (Method::Post, "/next-round") => with_body(&body, |r: SessionRequest| {
-            mutate(shared, |s| s.next_round(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
-        }),
-        (Method::Post, "/leave") => with_body(&body, |r: SessionRequest| {
-            mutate(shared, |s| s.leave(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
-        }),
-        (Method::Post, "/add-bot") => with_body(&body, |r: AddBotRequest| {
-            mutate(shared, |s| s.add_bot(&r.code, &r.token, r.style).map(|v| (v.code.clone(), v.version, v)))
-        }),
-        (Method::Post, "/action") => with_body(&body, |r: ActionRequest| {
-            mutate(shared, |s| s.act(&r.code, &r.token, r.action).map(|v| (v.code.clone(), v.version, v)))
-        }),
-        (Method::Post, "/undo") => with_body(&body, |r: SessionRequest| {
-            mutate(shared, |s| s.undo(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
-        }),
-        (Method::Post, "/handoff") => with_body(&body, |r: SessionRequest| {
-            let handoff = {
-                let mut store = shared.store.lock().expect("store lock");
-                store.handoff(&r.code, &r.token, now_ms()).map_err(|e| (409, e))?
-            };
-            Ok(serde_json::to_string(&handoff).expect("json"))
-        }),
-        (Method::Post, "/claim") => with_body(&body, |r: ClaimRequest| {
-            mutate(shared, |s| {
-                let sess = s.claim(&r.code, now_ms())?;
-                let ver = s.version(&sess.code).unwrap_or(1);
-                Ok((sess.code.clone(), ver, sess))
-            })
-        }),
-        (Method::Post, "/end") => with_body(&body, |r: SessionRequest| {
-            mutate(shared, |s| s.end(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
-        }),
-        (Method::Get, "/poll") => poll(shared, query),
-        (Method::Get, "/") => Ok("\"King's Cove\"".to_owned()),
-        _ => Err((404, "Not found".to_owned())),
-    };
+
+    let result = dispatch(shared, request.method(), path, query, &headers, &raw_body, now_ms());
     let json = Header::from_bytes("Content-Type", "application/json").expect("static header");
     let response = match result {
         Ok(text) => Response::from_string(text).with_header(json),
@@ -266,18 +310,333 @@ fn handle(shared: &Shared, mut request: Request) {
     let _ = request.respond(with_cors(response));
 }
 
-/// Any origin may call: seats are authorised by the token in the body, never
-/// by cookies.
+fn dispatch(
+    shared: &Shared,
+    method: &Method,
+    path: &str,
+    query: &str,
+    headers: &[(String, String)],
+    raw_body: &[u8],
+    now: u64,
+) -> Answer {
+    // Stripe webhook needs the exact raw bytes for HMAC signature verification.
+    if *method == Method::Post && path == "/webhooks/stripe" {
+        return handle_stripe_webhook(shared, headers, raw_body, now);
+    }
+
+    let body = std::str::from_utf8(raw_body).map_err(|_| (400, "Invalid UTF-8 body".to_owned()))?;
+    match (method, path) {
+        // --- Auth, account, checkout & gifting ---
+        (Method::Post, "/auth/start") => with_body(body, |r: AuthStartRequest| {
+            let (email, code) = {
+                let mut accounts = shared.accounts.lock().expect("accounts lock");
+                accounts.start_login(&r.email, now)?
+            };
+            shared.email.send_login_code(&email, &code).map_err(|e| (502, e))?;
+            ok_json(&OkResponse { ok: true })
+        }),
+        (Method::Post, "/auth/verify") => with_body(body, |r: AuthVerifyRequest| {
+            let session = {
+                let mut accounts = shared.accounts.lock().expect("accounts lock");
+                accounts.verify_login(&r.email, &r.code, now)?
+            };
+            ok_json(&session)
+        }),
+        (Method::Get, "/me") => {
+            let user = require_user(shared, headers, now)?;
+            let view = {
+                let accounts = shared.accounts.lock().expect("accounts lock");
+                accounts.account_view(&user.id)?
+            };
+            ok_json(&view)
+        }
+        (Method::Post, "/auth/logout") => {
+            if let Some(token) = bearer_token(headers) {
+                let mut accounts = shared.accounts.lock().expect("accounts lock");
+                let _ = accounts.logout(token, now);
+            }
+            ok_json(&OkResponse { ok: true })
+        }
+        (Method::Post, "/checkout/self") => with_body(body, |r: CheckoutSelfRequest| {
+            let user = require_user(shared, headers, now)?;
+            if user.owns_game {
+                return Err((409, "Your account already owns King's Cove".to_owned()));
+            }
+            if let Some(stripe) = shared.stripe.as_ref() {
+                let ret = safe_return_url(&r.return_url, &shared.email.web_url);
+                let url = stripe.create_self_checkout(&user.id, &user.email, &ret).map_err(|e| (502, e))?;
+                return ok_json(&CheckoutResponse { url: Some(url), account: None });
+            }
+            if shared.dev_checkout {
+                let tx_id = format!("dev_self_{}", random_hex(8));
+                let account = {
+                    let mut accounts = shared.accounts.lock().expect("accounts lock");
+                    accounts.record_self_purchase(&user.id, "dev", &tx_id, Some(500), Some("usd"), now)?;
+                    accounts.account_view(&user.id)?
+                };
+                return ok_json(&CheckoutResponse { url: None, account: Some(account) });
+            }
+            Err((503, "Online checkout is not enabled yet".to_owned()))
+        }),
+        (Method::Post, "/checkout/gift") => with_body(body, |r: CheckoutGiftRequest| {
+            let user = require_user(shared, headers, now)?;
+            let recipient = {
+                let accounts = shared.accounts.lock().expect("accounts lock");
+                accounts.validate_gift_recipient(&r.recipient_email)?
+            };
+            let clean_msg = sanitize_message(r.message.as_deref());
+            if let Some(stripe) = shared.stripe.as_ref() {
+                let ret = safe_return_url(&r.return_url, &shared.email.web_url);
+                let url = stripe
+                    .create_gift_checkout(&user.id, &user.email, &recipient, clean_msg.as_deref(), &ret)
+                    .map_err(|e| (502, e))?;
+                return ok_json(&CheckoutResponse { url: Some(url), account: None });
+            }
+            if shared.dev_checkout {
+                let tx_id = format!("dev_gift_{}", random_hex(8));
+                let (delivery, account) = {
+                    let mut accounts = shared.accounts.lock().expect("accounts lock");
+                    let delivery = accounts.record_gift_purchase(
+                        &user.id,
+                        "dev",
+                        &tx_id,
+                        &recipient,
+                        clean_msg.as_deref(),
+                        Some(500),
+                        Some("usd"),
+                        now,
+                    )?;
+                    let account = accounts.account_view(&user.id)?;
+                    (delivery, account)
+                };
+                if let Some(delivery) = delivery
+                    && let Err(e) = shared.email.send_gift(&delivery)
+                {
+                    eprintln!("send gift email: {e}");
+                }
+                return ok_json(&CheckoutResponse { url: None, account: Some(account) });
+            }
+            Err((503, "Online checkout is not enabled yet".to_owned()))
+        }),
+        (Method::Post, "/gifts/update") => with_body(body, |r: UpdateGiftRequest| {
+            let user = require_user(shared, headers, now)?;
+            let (delivery, account) = {
+                let mut accounts = shared.accounts.lock().expect("accounts lock");
+                let delivery = accounts.update_pending_gift(&user.id, &r.gift_id, &r.recipient_email, now)?;
+                let account = accounts.account_view(&user.id)?;
+                (delivery, account)
+            };
+            if let Err(e) = shared.email.send_gift(&delivery) {
+                eprintln!("send updated gift email: {e}");
+            }
+            ok_json(&account)
+        }),
+        (Method::Post, "/gifts/resend") => with_body(body, |r: ResendGiftRequest| {
+            let user = require_user(shared, headers, now)?;
+            let delivery = {
+                let mut accounts = shared.accounts.lock().expect("accounts lock");
+                accounts.prepare_resend_gift(&user.id, &r.gift_id, now)?
+            };
+            shared.email.send_gift(&delivery).map_err(|e| (502, e))?;
+            ok_json(&OkResponse { ok: true })
+        }),
+        (Method::Post, "/admin/grant") => with_body(body, |r: AdminGrantRequest| {
+            let admin_key_ok = shared
+                .admin_key
+                .as_deref()
+                .zip(header_value(headers, "x-admin-key"))
+                .is_some_and(|(expected, provided)| ct_eq(expected, provided));
+
+            if admin_key_ok && bearer_token(headers).is_none() {
+                let delivery = {
+                    let mut accounts = shared.accounts.lock().expect("accounts lock");
+                    accounts.admin_grant(None, "King's Cove", &r.recipient_email, r.message.as_deref(), now)?
+                };
+                if let Err(e) = shared.email.send_gift(&delivery) {
+                    eprintln!("send admin grant email: {e}");
+                }
+                return ok_json(&OkResponse { ok: true });
+            }
+
+            let user = require_user(shared, headers, now)?;
+            if !user.is_admin && !admin_key_ok {
+                return Err((403, "Admin access required".to_owned()));
+            }
+            let (delivery, account) = {
+                let mut accounts = shared.accounts.lock().expect("accounts lock");
+                let delivery = accounts.admin_grant(
+                    Some(&user.id),
+                    &user.email,
+                    &r.recipient_email,
+                    r.message.as_deref(),
+                    now,
+                )?;
+                let account = accounts.account_view(&user.id)?;
+                (delivery, account)
+            };
+            if let Err(e) = shared.email.send_gift(&delivery) {
+                eprintln!("send admin grant email: {e}");
+            }
+            ok_json(&account)
+        }),
+
+        // --- Paywalled match & tournament creation ---
+        (Method::Post, "/create") => with_body(body, |r: CreateRequest| {
+            require_paid_host(shared, headers, now)?;
+            mutate(shared, |s| s.create(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
+        }),
+        (Method::Post, "/create-tournament") => with_body(body, |r: CreateRequest| {
+            require_paid_host(shared, headers, now)?;
+            mutate(shared, |s| s.create_tournament(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
+        }),
+
+        // --- Free join / gameplay / dev practice endpoints ---
+        // Practice matches are for development: debug builds only.
+        (Method::Post, "/practice") if cfg!(debug_assertions) => with_body(body, |r: CreateRequest| {
+            mutate(shared, |s| s.practice(&r.name).map(|sess| (sess.code.clone(), 1, sess)))
+        }),
+        (Method::Post, "/configure") => with_body(body, |r: ConfigureRequest| {
+            mutate(shared, |s| s.configure(&r).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/react") => with_body(body, |r: ReactRequest| {
+            mutate(shared, |s| s.react(&r.code, &r.token, r.reaction).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/join") => with_body(body, |r: JoinRequest| {
+            mutate(shared, |s| {
+                let sess = s.join(&r.code, &r.name)?;
+                let ver = s.version(&sess.code).unwrap_or(1);
+                Ok((sess.code.clone(), ver, sess))
+            })
+        }),
+        (Method::Post, "/start") => with_body(body, |r: SessionRequest| {
+            mutate(shared, |s| s.start(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/next-round") => with_body(body, |r: SessionRequest| {
+            mutate(shared, |s| s.next_round(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/leave") => with_body(body, |r: SessionRequest| {
+            mutate(shared, |s| s.leave(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/add-bot") => with_body(body, |r: AddBotRequest| {
+            mutate(shared, |s| s.add_bot(&r.code, &r.token, r.style).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/action") => with_body(body, |r: ActionRequest| {
+            mutate(shared, |s| s.act(&r.code, &r.token, r.action).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/undo") => with_body(body, |r: SessionRequest| {
+            mutate(shared, |s| s.undo(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/handoff") => with_body(body, |r: SessionRequest| {
+            let handoff = {
+                let mut store = shared.store.lock().expect("store lock");
+                store.handoff(&r.code, &r.token, now).map_err(|e| (409, e))?
+            };
+            ok_json(&handoff)
+        }),
+        (Method::Post, "/claim") => with_body(body, |r: ClaimRequest| {
+            mutate(shared, |s| {
+                let sess = s.claim(&r.code, now)?;
+                let ver = s.version(&sess.code).unwrap_or(1);
+                Ok((sess.code.clone(), ver, sess))
+            })
+        }),
+        (Method::Post, "/end") => with_body(body, |r: SessionRequest| {
+            mutate(shared, |s| s.end(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Get, "/poll") => poll(shared, query),
+        (Method::Get, "/") => Ok("\"King's Cove\"".to_owned()),
+        _ => Err((404, "Not found".to_owned())),
+    }
+}
+
+fn handle_stripe_webhook(shared: &Shared, headers: &[(String, String)], raw_body: &[u8], now: u64) -> Answer {
+    let secret = shared
+        .stripe
+        .as_ref()
+        .and_then(|s| s.webhook_secret.as_deref())
+        .ok_or_else(|| (503, "Stripe webhook secret not configured".to_owned()))?;
+    let sig = header_value(headers, "stripe-signature")
+        .ok_or_else(|| (400, "Missing Stripe-Signature header".to_owned()))?;
+    verify_webhook_signature(secret, sig, raw_body, now / 1000).map_err(|e| (400, e))?;
+
+    match parse_webhook_event(raw_body).map_err(|e| (400, e))? {
+        StripeEvent::SelfCheckoutCompleted { tx_id, buyer_user_id, amount_cents, currency } => {
+            let mut accounts = shared.accounts.lock().expect("accounts lock");
+            accounts.record_self_purchase(&buyer_user_id, "stripe", &tx_id, amount_cents, currency.as_deref(), now)?;
+        }
+        StripeEvent::GiftCheckoutCompleted { tx_id, buyer_user_id, recipient_email, message, amount_cents, currency } => {
+            let delivery = {
+                let mut accounts = shared.accounts.lock().expect("accounts lock");
+                accounts.record_gift_purchase(
+                    &buyer_user_id,
+                    "stripe",
+                    &tx_id,
+                    &recipient_email,
+                    message.as_deref(),
+                    amount_cents,
+                    currency.as_deref(),
+                    now,
+                )?
+            };
+            if let Some(delivery) = delivery
+                && let Err(e) = shared.email.send_gift(&delivery)
+            {
+                eprintln!("send stripe gift email: {e}");
+            }
+        }
+        StripeEvent::ChargeRefunded { tx_id } => {
+            let mut accounts = shared.accounts.lock().expect("accounts lock");
+            let _ = accounts.revoke_by_provider_tx(&tx_id, now)?;
+        }
+        StripeEvent::Ignored => {}
+    }
+    ok_json(&OkResponse { ok: true })
+}
+
+fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+}
+
+fn bearer_token(headers: &[(String, String)]) -> Option<&str> {
+    let val = header_value(headers, "authorization")?.trim();
+    let (scheme, token) = val.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty() {
+        Some(token.trim())
+    } else {
+        None
+    }
+}
+
+fn require_user(shared: &Shared, headers: &[(String, String)], now: u64) -> Result<AuthUser, (u16, String)> {
+    let token = bearer_token(headers).ok_or_else(|| (401, "Sign in required".to_owned()))?;
+    let mut accounts = shared.accounts.lock().expect("accounts lock");
+    accounts.authenticate(token, now)
+}
+
+fn require_paid_host(shared: &Shared, headers: &[(String, String)], now: u64) -> Result<AuthUser, (u16, String)> {
+    let user = require_user(shared, headers, now)?;
+    if !user.owns_game {
+        return Err((402, "Unlock King's Cove to create matches or tournaments".to_owned()));
+    }
+    Ok(user)
+}
+
+/// Any origin may call: auth uses `Authorization: Bearer` tokens and seats use
+/// body tokens, never cookies.
 fn with_cors<R: Read>(response: Response<R>) -> Response<R> {
     let header = |name: &str, value: &str| Header::from_bytes(name, value).expect("static header");
     response
         .with_header(header("Access-Control-Allow-Origin", "*"))
         .with_header(header("Access-Control-Allow-Methods", "GET, POST, OPTIONS"))
-        .with_header(header("Access-Control-Allow-Headers", "Content-Type"))
+        .with_header(header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Key"))
         .with_header(header("Access-Control-Max-Age", "86400"))
 }
 
 type Answer = Result<String, (u16, String)>;
+
+fn ok_json<T: Serialize>(value: &T) -> Answer {
+    Ok(serde_json::to_string(value).expect("json"))
+}
 
 fn with_body<T: DeserializeOwned>(body: &str, f: impl FnOnce(T) -> Answer) -> Answer {
     let request = serde_json::from_str(body).map_err(|e| (400, format!("Bad request: {e}")))?;
@@ -293,7 +652,7 @@ fn mutate<T: Serialize>(shared: &Shared, f: impl FnOnce(&mut Store) -> Result<(S
     };
     shared.mark_dirty();
     shared.notify_room(&code, version);
-    Ok(serde_json::to_string(&value).expect("json"))
+    ok_json(&value)
 }
 
 fn poll(shared: &Shared, query: &str) -> Answer {
@@ -315,7 +674,7 @@ fn poll(shared: &Shared, query: &str) -> Answer {
         if version > since {
             let view = store.view_with_watch(&code, &token, watch).map_err(|e| (404, e))?;
             drop(store);
-            return Ok(serde_json::to_string(&view).expect("json"));
+            return ok_json(&view);
         }
         let mut ver = room.0.lock().expect("room version lock");
         if version > *ver {
@@ -339,5 +698,138 @@ fn poll(shared: &Shared, query: &str) -> Answer {
         let store = shared.store.lock().expect("store lock");
         store.view_with_watch(&code, &token, watch).map_err(|e| (404, e))?
     };
-    Ok(serde_json::to_string(&view).expect("json"))
+    ok_json(&view)
+}
+
+#[cfg(test)]
+mod tests {
+    use hmac::{Hmac, KeyInit, Mac};
+    use kings_cove_protocol::{AccountView, AuthSessionView, Session};
+    use kings_cove_server::accounts::to_hex;
+    use sha2::Sha256;
+
+    use super::*;
+
+    fn test_shared(webhook_secret: Option<&str>) -> Shared {
+        let accounts = AccountStore::open_in_memory(AccountsConfig {
+            admin_emails: vec!["admin@kingscove.app".to_owned()],
+            price_display: "$5".to_owned(),
+            checkout_enabled: true,
+        })
+        .unwrap();
+        Shared {
+            store: Mutex::new(Store::new(42)),
+            accounts: Mutex::new(accounts),
+            email: EmailConfig {
+                api_key: None,
+                from: "King's Cove <noreply@kingscove.app>".to_owned(),
+                reply_to: Some("support@kingscove.app".to_owned()),
+                web_url: "https://kingscove.app/".to_owned(),
+            },
+            stripe: webhook_secret.map(|ws| StripeConfig {
+                secret_key: "sk_test_dummy".to_owned(),
+                price_id: "price_dummy".to_owned(),
+                webhook_secret: Some(ws.to_owned()),
+            }),
+            admin_key: Some("secret_admin_key".to_owned()),
+            dev_checkout: webhook_secret.is_none(),
+            rooms: Mutex::new(HashMap::new()),
+            dirty: Mutex::new(false),
+            save_wake: Condvar::new(),
+            data_path: String::new(),
+            active_requests: AtomicUsize::new(0),
+        }
+    }
+
+    fn sign_stripe(secret: &str, ts_secs: u64, payload: &[u8]) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(ts_secs.to_string().as_bytes());
+        mac.update(b".");
+        mac.update(payload);
+        format!("t={ts_secs},v1={}", to_hex(&mac.finalize().into_bytes()))
+    }
+
+    fn login_user(shared: &Shared, email: &str, now: u64) -> AuthSessionView {
+        let (_, code) = shared.accounts.lock().unwrap().start_login(email, now).unwrap();
+        let body = serde_json::to_vec(&AuthVerifyRequest { email: email.to_owned(), code }).unwrap();
+        let resp = dispatch(shared, &Method::Post, "/auth/verify", "", &[], &body, now + 1000).unwrap();
+        serde_json::from_str(&resp).unwrap()
+    }
+
+    #[test]
+    fn paywall_blocks_unpaid_create_but_allows_free_join() {
+        let shared = test_shared(Some("whsec_test"));
+        let create_body = br#"{"name":"Host"}"#;
+
+        // Unauthenticated create -> 401.
+        assert_eq!(dispatch(&shared, &Method::Post, "/create", "", &[], create_body, 1_000).unwrap_err().0, 401);
+
+        // Signed-in unpaid user -> 402 for both match and tournament creation.
+        let host = login_user(&shared, "host@example.com", 2_000);
+        let auth = vec![("Authorization".to_owned(), format!("Bearer {}", host.token))];
+        assert_eq!(dispatch(&shared, &Method::Post, "/create", "", &auth, create_body, 5_000).unwrap_err().0, 402);
+        assert_eq!(
+            dispatch(&shared, &Method::Post, "/create-tournament", "", &auth, create_body, 5_000).unwrap_err().0,
+            402
+        );
+
+        // Signed Stripe webhook completes purchase -> host can now create.
+        let user_id = shared.accounts.lock().unwrap().authenticate(&host.token, 6_000).unwrap().id;
+        let webhook_payload = serde_json::to_vec(&serde_json::json!({
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_1",
+                    "payment_intent": "pi_host_1",
+                    "payment_status": "paid",
+                    "amount_total": 500,
+                    "currency": "usd",
+                    "metadata": { "kind": "self", "buyer_user_id": user_id }
+                }
+            }
+        }))
+        .unwrap();
+        let now_ms = 1_700_000_000_000u64;
+        let sig = sign_stripe("whsec_test", now_ms / 1000, &webhook_payload);
+        let wh_headers = vec![("Stripe-Signature".to_owned(), sig)];
+        dispatch(&shared, &Method::Post, "/webhooks/stripe", "", &wh_headers, &webhook_payload, now_ms).unwrap();
+
+        let created: Session = serde_json::from_str(
+            &dispatch(&shared, &Method::Post, "/create", "", &auth, create_body, now_ms + 1000).unwrap(),
+        )
+        .unwrap();
+
+        // Guest joins the created match with zero authentication!
+        let join_body = serde_json::to_vec(&JoinRequest { code: created.code, name: "Guest".to_owned() }).unwrap();
+        let joined: Session = serde_json::from_str(
+            &dispatch(&shared, &Method::Post, "/join", "", &[], &join_body, now_ms + 2000).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(joined.seat.0, 1);
+    }
+
+    #[test]
+    fn admin_grant_unlocks_friend_without_stripe() {
+        let shared = test_shared(None);
+        let admin = login_user(&shared, "admin@kingscove.app", 1_000);
+        let admin_auth = vec![("Authorization".to_owned(), format!("Bearer {}", admin.token))];
+
+        let grant_body = serde_json::to_vec(&AdminGrantRequest {
+            recipient_email: "lucky@example.com".to_owned(),
+            message: Some("Welcome!".to_owned()),
+        })
+        .unwrap();
+        let view: AccountView = serde_json::from_str(
+            &dispatch(&shared, &Method::Post, "/admin/grant", "", &admin_auth, &grant_body, 3_000).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(view.sent_gifts.len(), 1);
+
+        // Recipient signs in -> gift claimed automatically -> can create matches!
+        let friend = login_user(&shared, "lucky@example.com", 5_000);
+        assert!(friend.gift_claimed);
+        assert!(friend.account.owns_game);
+        let friend_auth = vec![("Authorization".to_owned(), format!("Bearer {}", friend.token))];
+        dispatch(&shared, &Method::Post, "/create", "", &friend_auth, br#"{"name":"Lucky"}"#, 7_000).unwrap();
+    }
 }

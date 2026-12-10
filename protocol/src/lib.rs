@@ -15,6 +15,16 @@
 //! | `POST /claim` | [`ClaimRequest`] | [`Session`], claiming that seat on the new device |
 //! | `POST /end` | [`SessionRequest`] (the host's) | [`MatchView`], now `ended` |
 //! | `GET /poll?code=&token=&since=` | | [`MatchView`] once its version passes `since` (long poll) |
+//! | `POST /auth/start` | [`AuthStartRequest`] | [`OkResponse`], sends a 6-digit login code |
+//! | `POST /auth/verify` | [`AuthVerifyRequest`] | [`AuthSessionView`], issues a session token |
+//! | `GET /me` | `Authorization: Bearer` | [`AccountView`] |
+//! | `POST /auth/logout` | `Authorization: Bearer` | [`OkResponse`] |
+//! | `POST /checkout/self` | `Authorization: Bearer`, [`CheckoutSelfRequest`] | [`CheckoutResponse`] |
+//! | `POST /checkout/gift` | `Authorization: Bearer`, [`CheckoutGiftRequest`] | [`CheckoutResponse`] |
+//! | `POST /gifts/update` | `Authorization: Bearer`, [`UpdateGiftRequest`] | [`AccountView`] |
+//! | `POST /gifts/resend` | `Authorization: Bearer`, [`ResendGiftRequest`] | [`OkResponse`] |
+//! | `POST /admin/grant` | `Authorization: Bearer` (admin) or `X-Admin-Key`, [`AdminGrantRequest`] | [`AccountView`] |
+//! | `POST /webhooks/stripe` | `Stripe-Signature` | [`OkResponse`] |
 //!
 //! Failures answer a 4xx status with an [`ErrorBody`].
 
@@ -311,4 +321,118 @@ pub struct TournamentView {
     pub entrants: Vec<String>,
     #[serde(default)]
     pub entrant_bots: Vec<Option<Style>>,
+}
+
+/// Request a one-time 6-digit sign-in code sent to `email`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthStartRequest {
+    pub email: String,
+}
+
+/// Verify a 6-digit sign-in code and open a user session.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthVerifyRequest {
+    pub email: String,
+    pub code: String,
+}
+
+/// Generic success acknowledgment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OkResponse {
+    pub ok: bool,
+}
+
+/// Lifecycle of a gifted copy of King's Cove.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GiftStatus {
+    Pending,
+    Claimed,
+    Revoked,
+}
+
+/// One gift sent by the signed-in account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentGiftView {
+    pub id: String,
+    pub recipient_email: String,
+    #[serde(default)]
+    pub message: Option<String>,
+    pub status: GiftStatus,
+    pub created_at_ms: u64,
+    #[serde(default)]
+    pub claimed_at_ms: Option<u64>,
+}
+
+/// Signed-in account profile, entitlement status, and sent gifts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountView {
+    pub email: String,
+    pub owns_game: bool,
+    #[serde(default)]
+    pub is_admin: bool,
+    /// Human-readable one-time price label (e.g. `"$5"`).
+    pub price_display: String,
+    /// True when Stripe Checkout (or debug dev checkout) is enabled.
+    #[serde(default)]
+    pub checkout_enabled: bool,
+    /// Gifts sent by this account, newest first.
+    #[serde(default)]
+    pub sent_gifts: Vec<SentGiftView>,
+}
+
+/// Issued after verifying an email sign-in code.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthSessionView {
+    pub token: String,
+    pub account: AccountView,
+    /// True when signing in automatically claimed a pending gift for this email.
+    #[serde(default)]
+    pub gift_claimed: bool,
+}
+
+/// Start a one-time checkout to unlock hosting for the signed-in account.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CheckoutSelfRequest {
+    pub return_url: String,
+}
+
+/// Start a one-time checkout to gift King's Cove to `recipient_email`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CheckoutGiftRequest {
+    pub recipient_email: String,
+    #[serde(default)]
+    pub message: Option<String>,
+    pub return_url: String,
+}
+
+/// Result of starting checkout: either an external Stripe Checkout `url`, or an
+/// updated `account` when completed inline (local dev checkout).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckoutResponse {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub account: Option<AccountView>,
+}
+
+/// Change the recipient email on an unclaimed (`Pending`) gift.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateGiftRequest {
+    pub gift_id: String,
+    pub recipient_email: String,
+}
+
+/// Resend the gift invitation email for an unclaimed (`Pending`) gift.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResendGiftRequest {
+    pub gift_id: String,
+}
+
+/// Admin/founder grant of a free copy to `recipient_email`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AdminGrantRequest {
+    pub recipient_email: String,
+    #[serde(default)]
+    pub message: Option<String>,
 }

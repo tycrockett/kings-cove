@@ -1,2 +1,7 @@
 /target
 kings-cove-data.json
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm

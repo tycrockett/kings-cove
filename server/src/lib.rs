@@ -2,7 +2,10 @@
 //! Every client request comes through [`Store`], which checks the seat's
 //! token and lets the engine validate the action.
 
+pub mod accounts;
+pub mod email;
 pub mod practice;
+pub mod stripe;
 pub mod tournament;
 
 use std::collections::BTreeMap;

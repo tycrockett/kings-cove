@@ -21,6 +21,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM debian:bookworm-slim
 COPY --from=build /usr/local/bin/kings-cove-server /usr/local/bin/kings-cove-server
 ENV KC_ADDR=0.0.0.0:8080 \
-    KC_DATA=/data/kings-cove-data.json
+    KC_DATA=/data/kings-cove-data.json \
+    KC_DB=/data/kings-cove.db
 EXPOSE 8080
 CMD ["kings-cove-server"]

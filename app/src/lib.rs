@@ -1,6 +1,7 @@
 //! King's Cove client: create or join a match by room code, wait in the
 //! lobby, then play on the board. Every rule is checked by the server.
 
+mod account;
 mod art;
 mod board;
 mod fx;
@@ -83,6 +84,7 @@ pub fn App() -> impl IntoElement {
             })
         }))
         .child(sheets::rulebook(app))
+        .child(account::account_sheet(app))
 }
 
 /// The home screen's sea of water tiles, behind everything; drawn again
@@ -99,7 +101,7 @@ pub(crate) fn water_backdrop() -> impl IntoElement {
     .on_layout(move |f: &Bounds<Points>| size.set((f.size.width.0, f.size.height.0)))
 }
 
-fn field(placeholder: &str, value: Signal<String>) -> impl IntoElement {
+pub(crate) fn field(placeholder: &str, value: Signal<String>) -> impl IntoElement {
     nsh_core::element::input()
         .value(value)
         .placeholder(placeholder.to_owned())
@@ -171,6 +173,7 @@ fn home(app: AppState) -> impl IntoElement {
                 )
                 .child(
                     card()
+                        .child(account::account_bar(app))
                         .child(label("Your name", 12.0, palette::MUTED))
                         .child(field("Name", name))
                         .child(dynamic(move || {

@@ -8,6 +8,11 @@ primary_region = "iad"
 [env]
   KC_ADDR = "0.0.0.0:8080"
   KC_DATA = "/data/kings-cove-data.json"
+  KC_DB = "/data/kings-cove.db"
+  KC_PRICE_DISPLAY = "$5"
+  KC_WEB_URL = "https://kingscove.app/"
+  KC_EMAIL_FROM = "King's Cove <noreply@kingscove.app>"
+  KC_EMAIL_REPLY_TO = "support@kingscove.app"
 
 # Matches are saved here, so they survive restarts and deploys.
 [mounts]

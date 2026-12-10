@@ -3,3 +3,8 @@ app/target
 app/.nsh
 kings-cove-data.json
 .git
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm

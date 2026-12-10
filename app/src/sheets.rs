@@ -23,7 +23,7 @@ const RULEBOOK_WIDTH: f32 = 640.0;
 /// opening, so the card zooms in only then; what it shows (`content`)
 /// updates in place. The card swallows its own taps; `dismiss` hears the
 /// taps outside it.
-fn sheet(
+pub(crate) fn sheet(
     open: Memo<bool>,
     dismiss: impl Fn() + Copy + 'static,
     content: impl Fn() -> Option<View> + Copy + 'static,
