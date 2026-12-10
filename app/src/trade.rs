@@ -190,7 +190,7 @@ fn answer_view(app: AppState, give: Resources, want: Resources) -> View {
         let status = match &mine {
             Some(Answer::Accept) => {
                 Some(view().items_center().child(bold(
-                    format!("You accepted — waiting for {from} to pick"),
+                    format!("You accepted · waiting for {from} to pick"),
                     14.0,
                     palette::GO,
                 )))
@@ -332,6 +332,7 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
             .w_full()
             .max_w(px(TRADE_OFFER_WIDTH))
             .max_h(relative(1.0))
+            .min_h(px(0.0))
             .bg_linear(deg(180.0))
             .gradient_from(hex(0xfcf7eb))
             .gradient_to(hex(0xf0e6ce))
@@ -463,7 +464,9 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
                 )
             });
             return Some(overlay(
-                offer_card(MotionPreset::PopIn).child(scroll().child(view().px(px(18.0)).py(px(18.0)).child(body))),
+                offer_card(MotionPreset::PopIn).child(
+                    scroll().flex_shrink(1.0).min_h(px(0.0)).child(view().px(px(18.0)).py(px(18.0)).child(body)),
+                ),
             ));
         }
         let from_name = untracked(move || app.view.with(|v| v.as_ref().map(|v| rules::player_name(&v.players, from))))
@@ -486,7 +489,7 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
             .child(bold(format!("{from_name} offers a trade"), 19.0, palette::INK));
         Some(overlay(
             offer_card(MotionPreset::BounceIn).child(
-                scroll().child(
+                scroll().flex_shrink(1.0).min_h(px(0.0)).child(
                     view().px(px(18.0)).py(px(18.0)).gap(px(14.0)).child(header).child(answer),
                 ),
             ),
@@ -672,8 +675,8 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
             px((window().height.0 - hud.top - bottom_inset - 24.0).max(160.0))
         };
         Some(
-            panel().max_h(max_h).bind_motion(&motion().entering(MotionPreset::FadeInUp)).child(
-                scroll().child(
+            panel().max_h(max_h).min_h(px(0.0)).bind_motion(&motion().entering(MotionPreset::FadeInUp)).child(
+                scroll().flex_shrink(1.0).min_h(px(0.0)).child(
                     view()
                         .px(px(12.0))
                         .py(px(10.0))

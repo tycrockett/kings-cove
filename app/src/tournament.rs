@@ -21,9 +21,10 @@ const BRACKET_WIDTH: f32 = 760.0;
 pub fn bracket_screen(app: AppState) -> impl IntoElement {
     view()
         .flex_1()
+        .min_h(px(0.0))
         .bg(hex(palette::TABLE))
         .child(water_backdrop())
-        .child(scroll().flex_1().child(view().p_safe_area().px(px(16.0)).py(px(20.0)).items_center().child(
+        .child(scroll().flex_1().min_h(px(0.0)).child(view().p_safe_area().px(px(16.0)).py(px(20.0)).items_center().child(
             dynamic(move || {
                 let busy = app.busy.get();
                 app.view.with(|v| {
