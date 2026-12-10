@@ -1,7 +1,7 @@
-//! Tips: a small bubble above the dock that points at what the player can
-//! do right now (build something, deploy a knight, cast a spell, trade, or
-//! end the turn). The rules for when one is on offer live here; when one
-//! shows and hides is decided in `AppState`.
+//! Tips: a small bubble near the dock that points at what the player can
+//! do right now (deploy a knight, cast a spell, trade, or end the turn).
+//! The rules for when one is on offer live here; when one shows and hides
+//! is decided in `AppState`.
 
 use kings_cove_engine::{Game, Phase, PlayerId, Resource, Spell, balance};
 use nsh_core::prelude::*;
@@ -10,15 +10,17 @@ use crate::{
     hud::{bold, item_blocker, spell_blocker, undo_shown},
     palette::{self, hex, hexa},
     rules::Item,
-    state::{AppState, DockSide, Hud},
+    state::{AppState, DockSide, Hud, Menu, Mode},
 };
 
-/// How far the dock's content sits in from the screen's edge.
-pub const DOCK_INSET: f32 = 8.0;
-/// The width of the line from the bubble down to its anchor.
+/// The width of the line from the bubble to its anchor.
 const LINE_W: f32 = 2.0;
 /// How far the ring stands out from its anchor.
 const RING_GAP: f32 = 3.0;
+/// Minimum margin from the tooltip bubble to any viewport edge.
+const SCREEN_MARGIN: f32 = 8.0;
+/// Gap between a side-docked sidebar edge and the tooltip bubble.
+const SIDE_GAP: f32 = 12.0;
 
 /// Something worth pointing out. Listed in priority order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -41,56 +43,108 @@ pub enum Nudge {
 
 /// Where a tip points.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(usize)]
 pub enum Anchor {
-    /// The knight chip.
-    Knight,
-    /// The Spells chip.
-    Spells,
     /// The trade button.
-    Trade,
+    Trade = 0,
+    /// The knight chip.
+    Knight = 1,
+    /// The Spells chip.
+    Spells = 2,
     /// The End turn button.
-    EndTurn,
-}
-
-/// The rows of the dock a tip's bubble stands over.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Row {
-    Inventory,
-    Bottom,
+    EndTurn = 3,
 }
 
 impl Anchor {
-    fn row(self) -> Row {
-        match self {
-            Anchor::Knight | Anchor::Spells | Anchor::Trade => Row::Inventory,
-            Anchor::EndTurn => Row::Bottom,
-        }
-    }
+    pub const ALL: [Anchor; 4] = [Anchor::Trade, Anchor::Knight, Anchor::Spells, Anchor::EndTurn];
 }
 
-/// A handle on each element a tip can point at, so the tip's overlay can
-/// follow it as it moves.
+/// A handle on each element a tip can point at, used to measure its exact
+/// screen-space bounds via `ElementRef::measure()`.
 #[derive(Copy, Clone)]
 pub struct Anchors {
+    trade: ElementRef,
     knight: ElementRef,
     spells: ElementRef,
-    trade: ElementRef,
     end_turn: ElementRef,
 }
 
 impl Anchors {
     pub fn new() -> Self {
-        Anchors { knight: element_ref(), spells: element_ref(), trade: element_ref(), end_turn: element_ref() }
+        Anchors { trade: element_ref(), knight: element_ref(), spells: element_ref(), end_turn: element_ref() }
     }
 
     pub fn get(&self, anchor: Anchor) -> ElementRef {
         match anchor {
+            Anchor::Trade => self.trade,
             Anchor::Knight => self.knight,
             Anchor::Spells => self.spells,
-            Anchor::Trade => self.trade,
             Anchor::EndTurn => self.end_turn,
         }
     }
+}
+
+/// A rectangle in root-view (screen) point coordinates.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn cx(self) -> f32 {
+        self.x + self.w * 0.5
+    }
+
+    pub fn cy(self) -> f32 {
+        self.y + self.h * 0.5
+    }
+
+    pub fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+
+    fn close_to(self, other: Self) -> bool {
+        (self.x - other.x).abs() < 0.5
+            && (self.y - other.y).abs() < 0.5
+            && (self.w - other.w).abs() < 0.5
+            && (self.h - other.h).abs() < 0.5
+    }
+}
+
+/// The tip currently allowed to show on screen: hidden while dice roll,
+/// while dragging the dock, while spectating, while in an active board
+/// targeting mode, or while any modal/sheet/popup covers the play area.
+pub fn shown(app: AppState) -> Option<Nudge> {
+    let nudge = app.nudge.get()?;
+    if app.dice_hidden.get()
+        || app.is_spectating()
+        || app.dock_drag.get().is_some()
+        || app.mode.get() != Mode::Idle
+        || app.menu.get() != Menu::Closed
+        || app.rules_open.get()
+        || app.spellbook_open.get()
+        || app.item_card.get().is_some()
+        || app.trade_open.get()
+        || app.confirm_attack.get().is_some()
+        || app.history_open.get()
+        || app.players_open.get()
+        || app.reactions_open.get()
+    {
+        return None;
+    }
+    let active = app.view.with(|v| {
+        let mv = v.as_ref()?;
+        let g = mv.game.as_ref()?;
+        Some(!mv.ended && matches!(g.phase, Phase::Playing) && g.is_active(mv.seat) && g.trade.is_none())
+    })?;
+    active.then_some(nudge)
 }
 
 /// A gold ring around `anchor` while the tip shows it: put it inside the
@@ -98,7 +152,7 @@ impl Anchors {
 pub fn ring(app: AppState, anchor: Anchor) -> impl IntoElement {
     // Always there and only faded in, so it keeps its place as the anchor's
     // first child: under the anchor's icons and badges.
-    let shown = move || app.nudge.get().filter(|_| !app.dice_hidden.get()).map(Nudge::anchor) == Some(anchor);
+    let active = move || shown(app).map(Nudge::anchor) == Some(anchor);
     view()
         .absolute()
         .top(px(-RING_GAP))
@@ -108,114 +162,77 @@ pub fn ring(app: AppState, anchor: Anchor) -> impl IntoElement {
         .rounded(px(16.0))
         .border_2()
         .border_color(hex(palette::GOLD))
-        .opacity(move || if shown() { 1.0_f32 } else { 0.0 })
+        .opacity(move || if active() { 1.0_f32 } else { 0.0 })
         .pointer_events(PointerEvents::None)
 }
 
-/// Where the anchors and the dock's rows were laid out, in the dock's own
-/// points, so the tip can be drawn in one layer over the dock.
+/// Exact screen-space rectangles of each mounted anchor, measured directly
+/// from the layout engine via `ElementRef::measure()`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spots {
-    /// Each anchor's frame inside its row: left from the row's content,
-    /// top from the row's.
-    marks: Vec<(Anchor, Frame)>,
-    /// Each row's origin (left, top) inside the dock (or inside the vertical
-    /// inventory wrapper when side-docked).
-    rows: [(f32, f32); 2],
-    /// Vertical inventory wrapper's origin (left, top) inside the sidebar.
-    inv_origin: (f32, f32),
-    /// The dock's left edge from the screen's left edge.
-    dock_left: f32,
-}
-
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
-struct Frame {
-    left: f32,
-    top: f32,
-    w: f32,
-    h: f32,
+    rects: [Option<Rect>; 4],
 }
 
 impl Spots {
-    /// Where `anchor` is: its left edge from the screen's, its top from the
-    /// dock's, its width and height.
-    fn frame(&self, anchor: Anchor) -> Option<Frame> {
-        let f = self.marks.iter().find(|(a, _)| *a == anchor)?.1;
-        let (row_x, row_y) = self.rows[anchor.row() as usize];
-        let inset = if row_x > 0.0 { row_x } else { DOCK_INSET };
-        Some(Frame { left: self.dock_left + inset + f.left, top: row_y + f.top, ..f })
+    /// Screen-space rectangle of `anchor`, if currently mounted and measured.
+    pub fn rect(&self, anchor: Anchor) -> Option<Rect> {
+        self.rects[anchor as usize]
     }
 
-    /// Screen-space center `(x, y)` of `anchor`, accounting for dock position.
-    pub fn screen_center(&self, anchor: Anchor, side: DockSide, hud: Hud, (_w, h): (f32, f32)) -> Option<(f32, f32)> {
-        let f = self.marks.iter().find(|(a, _)| *a == anchor)?.1;
-        let (row_x, row_y) = self.rows[anchor.row() as usize];
-        match side {
-            DockSide::Bottom => {
-                if hud.dock <= 0.0 {
-                    return None;
-                }
-                let inset = if row_x > 0.0 { row_x } else { DOCK_INSET };
-                let x = self.dock_left + inset + f.left + f.w * 0.5;
-                let y = h - hud.dock + row_y + f.top + f.h * 0.5;
-                Some((x, y))
-            }
-            DockSide::Left | DockSide::Right => {
-                let (ix, iy) = if anchor.row() == Row::Inventory { self.inv_origin } else { (0.0, 0.0) };
-                let x = self.dock_left + ix + row_x + f.left + f.w * 0.5;
-                let y = iy + row_y + f.top + f.h * 0.5;
-                Some((x, y))
-            }
+    /// Screen-space center `(x, y)` of `anchor`.
+    pub fn screen_center(&self, anchor: Anchor) -> Option<(f32, f32)> {
+        self.rect(anchor).map(|r| (r.cx(), r.cy()))
+    }
+
+    /// Updates `anchor`'s rect, returning `true` only if it meaningfully changed.
+    fn set(&mut self, anchor: Anchor, next: Option<Rect>) -> bool {
+        let slot = &mut self.rects[anchor as usize];
+        let same = match (*slot, next) {
+            (Some(a), Some(b)) => a.close_to(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return false;
         }
+        *slot = next;
+        true
     }
 }
 
-/// Records where the dock sits horizontally on the screen.
-pub fn mark_dock(app: AppState, f: &Bounds<Points>) {
-    let x = f.origin.x.0;
-    change(app, |s| {
-        if (s.dock_left - x).abs() >= 0.5 {
-            s.dock_left = x;
-        }
+/// Measures `anchor`'s exact screen-space bounds and stores them in `app.spots`.
+pub fn measure(app: AppState, anchor: Anchor) {
+    let side = app.dock_side.get_untracked();
+    let handle = app.anchors.get(anchor);
+    app.root.run(|| {
+        spawn(async move {
+            let m = handle.measure().await;
+            if app.dock_side.get_untracked() != side {
+                return;
+            }
+            let rect = m.filter(|m| m.frame.size.width.0 > 0.0 && m.frame.size.height.0 > 0.0).map(|m| Rect {
+                x: m.page.x.0,
+                y: m.page.y.0,
+                w: m.frame.size.width.0,
+                h: m.frame.size.height.0,
+            });
+            change(app, |s| s.set(anchor, rect));
+        });
     });
 }
 
-/// Records where the vertical inventory wrapper sits inside a side-docked panel.
-pub fn mark_inventory(app: AppState, f: &Bounds<Points>) {
-    let (x, y) = (f.origin.x.0, f.origin.y.0);
-    change(app, |s| {
-        if (s.inv_origin.0 - x).abs() >= 0.5 || (s.inv_origin.1 - y).abs() >= 0.5 {
-            s.inv_origin = (x, y);
-        }
-    });
+/// Re-measures every anchor's exact screen-space bounds.
+pub fn measure_all(app: AppState) {
+    for anchor in Anchor::ALL {
+        measure(app, anchor);
+    }
 }
 
-/// Records where `anchor` is, from its frame inside its parent.
-pub fn mark(app: AppState, anchor: Anchor, f: &Bounds<Points>) {
-    let frame = Frame { left: f.origin.x.0, top: f.origin.y.0, w: f.size.width.0, h: f.size.height.0 };
-    change(app, |s| match s.marks.iter_mut().find(|(a, _)| *a == anchor) {
-        Some(m) => m.1 = frame,
-        None => s.marks.push((anchor, frame)),
-    });
-}
-
-/// Records where a dock row's origin sits inside the dock.
-pub fn mark_row(app: AppState, row: Row, f: &Bounds<Points>) {
-    let (x, y) = (f.origin.x.0, f.origin.y.0);
-    change(app, |s| {
-        let cur = &mut s.rows[row as usize];
-        if (cur.0 - x).abs() >= 0.5 || (cur.1 - y).abs() >= 0.5 {
-            *cur = (x, y);
-        }
-    });
-}
-
-/// Edits the spots, telling readers only when something moved.
-fn change(app: AppState, edit: impl FnOnce(&mut Spots)) {
+/// Edits the spots, notifying readers only when something moved.
+fn change(app: AppState, edit: impl FnOnce(&mut Spots) -> bool) {
     let updated = app.spots.with_untracked(|cur| {
         let mut next = cur.clone();
-        edit(&mut next);
-        (next != *cur).then_some(next)
+        edit(&mut next).then_some(next)
     });
     if let Some(spots) = updated {
         app.spots.set(spots);
@@ -331,16 +348,233 @@ pub fn fresh(before: &Game, after: &Game, seat: PlayerId, on_offer: &[Nudge], se
         .collect()
 }
 
-/// The tip: a dark bubble above the action strip, so it covers none of the
-/// dock, with a line down to what it is about (and [`ring`] around that).
-/// An overlay anchored to that element, so it follows it as the tray
-/// scrolls. It stays until the next press anywhere, which still does what
-/// it presses.
+/// Computed screen-space geometry for a tooltip bubble and its gold connector.
+#[derive(Copy, Clone, Debug)]
+struct TipLayout {
+    bubble_x: f32,
+    bubble_y: f32,
+    /// Up to 2 axis-aligned gold line segments connecting bubble to anchor ring.
+    segments: [Option<Rect>; 2],
+}
+
+/// Maximum bubble width for the current dock side and viewport width.
+fn max_bubble_width(side: DockSide, hud: Hud, vw: f32) -> f32 {
+    match side {
+        DockSide::Bottom => (vw - 2.0 * SCREEN_MARGIN).clamp(120.0, 320.0),
+        DockSide::Left | DockSide::Right => (vw - hud.side_w - SIDE_GAP - SCREEN_MARGIN).clamp(120.0, 280.0),
+    }
+}
+
+/// Places the tooltip bubble and connector line cleanly in screen coordinates
+/// so the bubble never covers the dock/sidebar or clips off-screen, and the
+/// gold connector always meets the anchor's ring dead-on.
+#[allow(clippy::too_many_arguments)]
+fn compute_layout(
+    side: DockSide,
+    anchor: Anchor,
+    a: Rect,
+    (bw, bh): (f32, f32),
+    (vw, vh): (f32, f32),
+    (safe_top_inset, safe_bottom_inset): (f32, f32),
+    hud: Hud,
+    undo: bool,
+    recenter: bool,
+) -> TipLayout {
+    let safe_top = (hud.top + 6.0).max(safe_top_inset + 6.0);
+    let safe_bottom = vh - safe_bottom_inset - SCREEN_MARGIN;
+
+    match side {
+        DockSide::Bottom => {
+            let ring_top = a.y - RING_GAP;
+            let strip_top = vh - hud.dock - hud.strip;
+            let pills = undo || recenter;
+            let clearance = if pills { 48.0 } else { 10.0 };
+            let desired_bottom = strip_top - clearance;
+            let max_y = (ring_top - bh - 6.0).max(safe_top);
+            let bubble_y = (desired_bottom - bh).clamp(safe_top, max_y);
+            let bubble_bottom = bubble_y + bh;
+            let bubble_x = (a.cx() - bw * 0.5).clamp(SCREEN_MARGIN, (vw - SCREEN_MARGIN - bw).max(SCREEN_MARGIN));
+            let line_h = (ring_top - bubble_bottom).max(0.0);
+            let seg0 = (line_h > 0.5).then_some(Rect {
+                x: a.cx() - LINE_W * 0.5,
+                y: bubble_bottom,
+                w: LINE_W,
+                h: line_h,
+            });
+            TipLayout { bubble_x, bubble_y, segments: [seg0, None] }
+        }
+        DockSide::Right => {
+            let sidebar_left = vw - hud.side_w;
+            let bubble_right = (sidebar_left - SIDE_GAP).max(SCREEN_MARGIN + bw);
+            let bubble_x = (bubble_right - bw).max(SCREEN_MARGIN);
+            let actual_right = bubble_x + bw;
+            let narrow_map = sidebar_left < 380.0;
+            let edge_adjacent = matches!(anchor, Anchor::Trade | Anchor::EndTurn);
+
+            if edge_adjacent {
+                let ring_left = a.x - RING_GAP;
+                let target_y = a.cy();
+                let max_bottom = if anchor == Anchor::EndTurn && undo && narrow_map {
+                    (vh - hud.strip - safe_bottom_inset - 56.0).min(safe_bottom)
+                } else {
+                    safe_bottom
+                };
+                let bubble_y = (target_y - bh * 0.5).clamp(safe_top, (max_bottom - bh).max(safe_top));
+                let segs = side_edge_connector(actual_right, ring_left, target_y, bubble_y, bh, true);
+                TipLayout { bubble_x, bubble_y, segments: segs }
+            } else {
+                // Knight / Spells sit further right inside the sidebar: run the
+                // horizontal line cleanly through the empty gutter between the
+                // inventory row and the build tray, then turn up into the ring.
+                let ring_bottom = a.bottom() + RING_GAP;
+                let gutter_y = ring_bottom + 2.0;
+                let bubble_y = (gutter_y - bh * 0.5).clamp(safe_top, (safe_bottom - bh).max(safe_top));
+                let cx = a.cx();
+                let horiz_w = (cx + LINE_W * 0.5 - actual_right).max(0.0);
+                let seg0 = (horiz_w > 0.5).then_some(Rect {
+                    x: actual_right,
+                    y: gutter_y - LINE_W * 0.5,
+                    w: horiz_w,
+                    h: LINE_W,
+                });
+                let stub_h = (gutter_y + LINE_W * 0.5 - ring_bottom).max(0.0);
+                let seg1 = (stub_h > 0.5).then_some(Rect {
+                    x: cx - LINE_W * 0.5,
+                    y: ring_bottom,
+                    w: LINE_W,
+                    h: stub_h,
+                });
+                TipLayout { bubble_x, bubble_y, segments: [seg0, seg1] }
+            }
+        }
+        DockSide::Left => {
+            let sidebar_right = hud.side_w;
+            let bubble_x = (sidebar_right + SIDE_GAP).min((vw - SCREEN_MARGIN - bw).max(SCREEN_MARGIN));
+            let narrow_map = vw - sidebar_right < 380.0;
+            let edge_adjacent = matches!(anchor, Anchor::Spells | Anchor::EndTurn);
+
+            if edge_adjacent {
+                let ring_right = a.right() + RING_GAP;
+                let target_y = a.cy();
+                let max_bottom = if anchor == Anchor::EndTurn && recenter && narrow_map {
+                    (vh - hud.strip - safe_bottom_inset - 56.0).min(safe_bottom)
+                } else {
+                    safe_bottom
+                };
+                let bubble_y = (target_y - bh * 0.5).clamp(safe_top, (max_bottom - bh).max(safe_top));
+                let segs = side_edge_connector(ring_right, bubble_x, target_y, bubble_y, bh, false);
+                TipLayout { bubble_x, bubble_y, segments: segs }
+            } else {
+                // Trade / Knight sit further left inside the sidebar: run the
+                // horizontal line cleanly through the empty gutter below the
+                // inventory row, then turn up into the anchor's ring.
+                let ring_bottom = a.bottom() + RING_GAP;
+                let gutter_y = ring_bottom + 2.0;
+                let bubble_y = (gutter_y - bh * 0.5).clamp(safe_top, (safe_bottom - bh).max(safe_top));
+                let cx = a.cx();
+                let horiz_x = cx - LINE_W * 0.5;
+                let horiz_w = (bubble_x - horiz_x).max(0.0);
+                let seg0 = (horiz_w > 0.5).then_some(Rect {
+                    x: horiz_x,
+                    y: gutter_y - LINE_W * 0.5,
+                    w: horiz_w,
+                    h: LINE_W,
+                });
+                let stub_h = (gutter_y + LINE_W * 0.5 - ring_bottom).max(0.0);
+                let seg1 = (stub_h > 0.5).then_some(Rect {
+                    x: cx - LINE_W * 0.5,
+                    y: ring_bottom,
+                    w: LINE_W,
+                    h: stub_h,
+                });
+                TipLayout { bubble_x, bubble_y, segments: [seg0, seg1] }
+            }
+        }
+    }
+}
+
+/// Connects a bubble beside a sidebar (`x_left` to `x_right`) to an
+/// edge-adjacent anchor's ring at `target_y`. Draws a straight horizontal
+/// line when `target_y` lies inside the bubble's side edge, or a clean elbow
+/// when vertical clamping shifted the bubble away from `target_y`.
+fn side_edge_connector(
+    x_left: f32,
+    x_right: f32,
+    target_y: f32,
+    bubble_y: f32,
+    bh: f32,
+    bubble_on_left: bool,
+) -> [Option<Rect>; 2] {
+    let span = (x_right - x_left).max(0.0);
+    if target_y >= bubble_y + 6.0 && target_y <= bubble_y + bh - 6.0 {
+        let seg0 = (span > 0.5).then_some(Rect {
+            x: x_left,
+            y: target_y - LINE_W * 0.5,
+            w: span,
+            h: LINE_W,
+        });
+        [seg0, None]
+    } else {
+        // Bubble was clamped vertically above/below `target_y`: drop a short
+        // vertical elbow just outside the bubble, then run horizontally into
+        // the anchor's ring.
+        let elbow_x = if bubble_on_left { (x_left - 12.0).max(SCREEN_MARGIN) } else { x_right + 12.0 };
+        let (vert_top, vert_bot) = if target_y > bubble_y + bh {
+            (bubble_y + bh, target_y + LINE_W * 0.5)
+        } else {
+            (target_y - LINE_W * 0.5, bubble_y)
+        };
+        let seg0 = (vert_bot - vert_top > 0.5).then_some(Rect {
+            x: elbow_x - LINE_W * 0.5,
+            y: vert_top,
+            w: LINE_W,
+            h: vert_bot - vert_top,
+        });
+        let (hx0, hx1) = if bubble_on_left { (elbow_x - LINE_W * 0.5, x_right) } else { (x_left, elbow_x + LINE_W * 0.5) };
+        let seg1 = (hx1 - hx0 > 0.5).then_some(Rect {
+            x: hx0,
+            y: target_y - LINE_W * 0.5,
+            w: hx1 - hx0,
+            h: LINE_W,
+        });
+        [seg0, seg1]
+    }
+}
+
+fn line_segment(r: Rect) -> View {
+    view()
+        .absolute()
+        .left(px(r.x))
+        .top(px(r.y))
+        .w(px(r.w))
+        .h(px(r.h))
+        .bg(hex(palette::GOLD))
+        .pointer_events(PointerEvents::None)
+}
+
+/// The tip layer: a dark bubble positioned cleanly in screen space with a
+/// gold connector line to its anchor's ring. Rendered in the HUD layer stack
+/// (below modal sheets, above the dock) so it never floats over sheets or
+/// jumps when buttons rebuild. Stays until the next press anywhere, which
+/// still performs whatever was pressed.
 pub fn layer(app: AppState) -> impl IntoElement {
-    // The tip last drawn: it pops in once, not again as the tray scrolls.
+    // Re-measure all anchors whenever the viewport, dock edge, HUD sizes, or
+    // active nudge changes (without tracking `app.spots`, avoiding loops).
+    effect(move || {
+        let _ = window();
+        let _ = app.dock_side.get();
+        let _ = app.hud.get();
+        let _ = app.nudge.get();
+        untracked(move || measure_all(app));
+    });
+
+    // The tip last drawn visibly: it pops in once, not again on resize/reflow.
     let drawn = stored(None::<Nudge>);
+    // Measured bubble size `(nudge, text, side, max_bw_px, width, height)` from `on_layout`.
+    let bubble_size = signal(None::<(Nudge, String, DockSide, i32, f32, f32)>);
+
     dynamic(move || {
-        let Some(nudge) = app.nudge.get().filter(|_| !app.dice_hidden.get()) else {
+        let Some(nudge) = shown(app) else {
             drawn.replace(None);
             return None;
         };
@@ -348,71 +582,103 @@ pub fn layer(app: AppState) -> impl IntoElement {
         let anchor = nudge.anchor();
         let side = app.dock_side.get();
         let hud = app.hud.get();
-        if !hud.measured(side) {
+        if !hud.measured(side) || (side == DockSide::Bottom && hud.strip <= 0.0) {
             return None;
         }
-        let pop = drawn.replace(Some(nudge)) != Some(nudge);
-        let body = view()
-            .px(px(12.0))
-            .py(px(7.0))
-            .rounded(px(16.0))
-            .bg(hexa(0x000000, 0.75))
-            .child(bold(text, 13.0, 0xffffff));
-        let body = if pop { body.bind_motion(&motion().entering(MotionPreset::PopIn)) } else { body };
-        let tip = match side {
-            DockSide::Bottom => {
-                let f = app.spots.get().frame(anchor)?;
-                // The bubble sits over the strip, and over Undo and Recenter when
-                // they show there; the line reaches down from it to the ring.
-                let pills = undo_shown(app) || app.focus.with(Option::is_some);
-                let line_h = hud.strip + f.top + if pills { 48.0 } else { 10.0 } - RING_GAP;
-                // Near a side the bubble lines up with the anchor's edge, so it
-                // stays on screen, and the line keeps to the anchor's middle.
-                let x = f.left + f.w / 2.0;
-                let width = window().width.0;
-                let inset = px((f.w / 2.0 - LINE_W / 2.0).max(0.0));
-                let line = view().w(px(LINE_W)).h(px(line_h.max(0.0))).bg(hex(palette::GOLD));
-                let (align, col, line) = if x > width * 0.65 {
-                    (Align::End, view().items_end(), line.mr(inset))
-                } else if x < width * 0.35 {
-                    (Align::Start, view().items_start(), line.ml(inset))
-                } else {
-                    (Align::Center, view().items_center(), line)
-                };
-                overlay()
-                    .anchor(&app.anchors.get(anchor))
-                    .placement(Placement::Top)
-                    .align(align)
-                    .offset(px(RING_GAP))
-                    .margin(px(4.0))
-                    .child(col.pointer_events(PointerEvents::None).child(body).child(line))
+        let Some(a) = app.spots.get().rect(anchor) else {
+            // Anchor hasn't reported its screen-space rect yet: ask for it now.
+            measure(app, anchor);
+            return None;
+        };
+
+        let win = window();
+        let (vw, vh) = (win.width.0, win.height.0);
+        if vw <= 0.0 || vh <= 0.0 {
+            return None;
+        }
+        let max_bw = max_bubble_width(side, hud, vw);
+        let max_bw_key = max_bw.round() as i32;
+        let text_for_layout = text.clone();
+        let on_bubble_layout = move |f: &Bounds<Points>| {
+            let (w, h) = (f.size.width.0, f.size.height.0);
+            if w <= 0.0 || h <= 0.0 {
+                return;
             }
-            DockSide::Right => {
-                let line = view().w(px(14.0)).h(px(LINE_W)).bg(hex(palette::GOLD));
-                overlay()
-                    .anchor(&app.anchors.get(anchor))
-                    .placement(Placement::Left)
-                    .align(Align::Center)
-                    .offset(px(RING_GAP))
-                    .margin(px(6.0))
-                    .child(view().flex_row().items_center().pointer_events(PointerEvents::None).child(body).child(line))
-            }
-            DockSide::Left => {
-                let line = view().w(px(14.0)).h(px(LINE_W)).bg(hex(palette::GOLD));
-                overlay()
-                    .anchor(&app.anchors.get(anchor))
-                    .placement(Placement::Right)
-                    .align(Align::Center)
-                    .offset(px(RING_GAP))
-                    .margin(px(6.0))
-                    .child(view().flex_row().items_center().pointer_events(PointerEvents::None).child(line).child(body))
+            let same = bubble_size.with_untracked(|cur| {
+                cur.as_ref().is_some_and(|(cn, ct, cs, cm, cw, ch)| {
+                    *cn == nudge
+                        && *ct == text_for_layout
+                        && *cs == side
+                        && *cm == max_bw_key
+                        && (*cw - w).abs() < 0.5
+                        && (*ch - h).abs() < 0.5
+                })
+            });
+            if !same {
+                bubble_size.set(Some((nudge, text_for_layout.clone(), side, max_bw_key, w, h)));
             }
         };
+
+        let measured = bubble_size.with(|cur| {
+            cur.as_ref().and_then(|(cn, ct, cs, cm, cw, ch)| {
+                (*cn == nudge && *ct == text && *cs == side && *cm == max_bw_key).then_some((*cw, *ch))
+            })
+        });
+
+        let make_bubble = |text: String| {
+            view()
+                .max_w(px(max_bw))
+                .px(px(12.0))
+                .py(px(7.0))
+                .rounded(px(16.0))
+                .bg(hexa(0x000000, 0.82))
+                .border_1()
+                .border_color(hexa(palette::GOLD, 0.65))
+                .shadow_md()
+                .pointer_events(PointerEvents::None)
+                .child(bold(text, 13.0, 0xffffff))
+        };
+
+        let Some((bw, bh)) = measured else {
+            // First pass: measure the bubble's natural wrapped size invisibly at
+            // (0, 0) so Taffy never squeezes it against the right edge.
+            return Some(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(
+                        make_bubble(text)
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .opacity(0.0)
+                            .on_layout(on_bubble_layout),
+                    ),
+            );
+        };
+
+        let sa = safe_area();
+        let undo = undo_shown(app);
+        let recenter = app.focus.with(Option::is_some);
+        let layout = compute_layout(side, anchor, a, (bw, bh), (vw, vh), (sa.top.0, sa.bottom.0), hud, undo, recenter);
+
+        let pop = drawn.replace(Some(nudge)) != Some(nudge);
+        let bubble = make_bubble(text)
+            .absolute()
+            .left(px(layout.bubble_x))
+            .top(px(layout.bubble_y))
+            .on_layout(on_bubble_layout);
+        let bubble = if pop { bubble.bind_motion(&motion().entering(MotionPreset::PopIn)) } else { bubble };
+
         Some(
             view()
                 .absolute()
-                .size(px(0.0))
-                .child(tip)
+                .inset_0()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(layout.segments[0].map(line_segment))
+                .child(layout.segments[1].map(line_segment))
+                .child(bubble)
                 // An empty overlay hears every press, on the bubble too,
                 // without taking it from what was pressed.
                 .child(overlay().size(px(0.0)).on_press_outside(move |_: &Point<Points>| app.hide_nudge())),

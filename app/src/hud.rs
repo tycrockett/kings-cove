@@ -15,7 +15,7 @@ use nsh_core::{LayoutCurve, LayoutTransition, TouchPhase, element::TouchEvent, p
 use crate::{
     art::{self, Glyph},
     board, fx,
-    nudge::{self, Anchor, Row},
+    nudge::{self, Anchor},
     palette::{self, hex, hexa},
     rules::{self, Item},
     sheets,
@@ -996,7 +996,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
             .border_1()
             .border_color(hex(if trading { 0xb8860b } else { palette::PAPER_DIM }))
             .opacity(if trade_enabled || trading { 1.0 } else { 0.45 })
-            .on_layout(move |f: &Bounds<Points>| nudge::mark(app, Anchor::Trade, f))
+            .on_layout(move |_: &Bounds<Points>| nudge::measure(app, Anchor::Trade))
             .element_ref(&app.anchors.get(Anchor::Trade))
             .child(nudge::ring(app, Anchor::Trade))
             .child(glyph_icon(Glyph::Trade, palette::player(seat), 26.0, 26.0));
@@ -1026,7 +1026,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
             .rounded(px(12.0))
             .bg(hex(if selected { palette::GOLD } else { 0x4a3c30 }))
             .opacity(if count > 0 { 1.0 } else { 0.45 })
-            .on_layout(move |f: &Bounds<Points>| nudge::mark(app, Anchor::Knight, f))
+            .on_layout(move |_: &Bounds<Points>| nudge::measure(app, Anchor::Knight))
             .element_ref(&app.anchors.get(Anchor::Knight))
             .child(nudge::ring(app, Anchor::Knight))
             .child(glyph_icon(Glyph::Knight, palette::player(seat), 22.0, 26.0))
@@ -1073,7 +1073,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
             .rounded(px(12.0))
             .bg(hex(if casting { palette::GOLD } else { 0x4a3c30 }))
             .opacity(if scrolls > 0 || ready { 1.0 } else { 0.45 })
-            .on_layout(move |f: &Bounds<Points>| nudge::mark(app, Anchor::Spells, f))
+            .on_layout(move |_: &Bounds<Points>| nudge::measure(app, Anchor::Spells))
             .element_ref(&app.anchors.get(Anchor::Spells))
             .child(nudge::ring(app, Anchor::Spells))
             .child(glyph_icon(Glyph::Spellbook, palette::player(seat), 22.0, 26.0))
@@ -1093,14 +1093,12 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
     if vertical {
         view()
             .gap(px(5.0))
-            .on_layout(move |f: &Bounds<Points>| nudge::mark_inventory(app, f))
             .child(resource_block)
             .child(
                 view()
                     .flex_row()
                     .items_center()
                     .gap(px(4.0))
-                    .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Inventory, f))
                     .child(trade_btn)
                     .child(knight_chip)
                     .child(spells_chip),
@@ -1110,7 +1108,6 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
             .flex_row()
             .items_center()
             .gap(px(2.0))
-            .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Inventory, f))
             .child(resource_block)
             .child(trade_btn)
             .child(knight_chip)
@@ -1345,7 +1342,7 @@ fn primary(app: AppState, compact: bool) -> impl IntoElement {
                         app.trade_open.set(false);
                         app.send(Action::EndTurn)
                     })
-                    .on_layout(move |f: &Bounds<Points>| nudge::mark(app, Anchor::EndTurn, f))
+                    .on_layout(move |_: &Bounds<Points>| nudge::measure(app, Anchor::EndTurn))
                     .element_ref(&app.anchors.get(Anchor::EndTurn))
                     .child(nudge::ring(app, Anchor::EndTurn))
                     .child(bold("End turn", if compact { 16.0 } else { 18.0 }, 0xffffff))
@@ -1627,7 +1624,7 @@ fn bottom(app: AppState) -> impl IntoElement {
                                 .max_w(px(MENU_WIDTH))
                                 .gap(px(6.0))
                                 .pointer_events(PointerEvents::BoxNone)
-                                .on_layout(move |f: &Bounds<Points>| nudge::mark_dock(app, f))
+                                .on_layout(move |_: &Bounds<Points>| nudge::measure_all(app))
                                 .child(toast_banner(app))
                                 .child(
                                     view()
@@ -1653,7 +1650,8 @@ fn bottom(app: AppState) -> impl IntoElement {
                                             .pb_safe_area_plus(px(8.0))
                                             .gap(px(7.0))
                                             .on_layout(move |f: &Bounds<Points>| {
-                                                update_hud(app, |h| h.dock = f.size.height.0)
+                                                update_hud(app, |h| h.dock = f.size.height.0);
+                                                nudge::measure_all(app);
                                             })
                                             .child(inventory(app, side))
                                             .child(tray(app, side))
@@ -1662,9 +1660,6 @@ fn bottom(app: AppState) -> impl IntoElement {
                                                     .flex_row()
                                                     .items_center()
                                                     .gap(px(8.0))
-                                                    .on_layout(move |f: &Bounds<Points>| {
-                                                        nudge::mark_row(app, Row::Bottom, f)
-                                                    })
                                                     .child(reaction_button(app, false))
                                                     .child(primary(app, false))
                                                     .child(menu_button(app, false)),
@@ -1705,15 +1700,14 @@ fn bottom(app: AppState) -> impl IntoElement {
                     .pr(px(if is_right { 8.0 } else { 14.0 }))
                     .gap(px(7.0))
                     .on_layout(move |f: &Bounds<Points>| {
-                        nudge::mark_dock(app, f);
                         update_hud(app, |h| h.side_w = f.size.width.0);
+                        nudge::measure_all(app);
                     })
                     .child(inventory(app, side))
                     .child(tray(app, side))
                     .child(
                         view()
                             .gap(px(6.0))
-                            .on_layout(move |f: &Bounds<Points>| nudge::mark_row(app, Row::Bottom, f))
                             .child(primary(app, true))
                             .child(
                                 view()

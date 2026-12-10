@@ -691,8 +691,8 @@ pub fn fx_layer(app: AppState) -> impl IntoElement {
         let left_inset = if side == DockSide::Left { hud.side_w } else { 0.0 };
         let right_inset = if side == DockSide::Right { hud.side_w } else { 0.0 };
         let bottom_inset = if side == DockSide::Bottom { hud.dock + hud.strip } else { hud.strip };
-        let spells_pos = app.spots.with(|s| s.screen_center(Anchor::Spells, side, hud, sz));
-        let trade_pos = app.spots.with(|s| s.screen_center(Anchor::Trade, side, hud, sz));
+        let spells_pos = app.spots.with(|s| s.screen_center(Anchor::Spells));
+        let trade_pos = app.spots.with(|s| s.screen_center(Anchor::Trade));
         let layout = FxLayout {
             size: sz,
             top: safe_area().top.0,
