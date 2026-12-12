@@ -703,7 +703,8 @@ pub fn nearest_resource_tile(g: &Game, from: TileId, resource: Resource) -> Opti
             .tiles
             .iter()
             .filter(|t| {
-                t.resource == resource
+                t.is_productive()
+                    && t.resource == resource
                     && g.structure_at(t.id).is_none()
                     && (allow_same || t.id != from)
             })
@@ -1220,7 +1221,7 @@ pub fn draw_spells(s: &Scene) -> Painter {
             (None, None) => tile_art(p, g, t, px1, true, s.theme),
         };
     }
-    for tile in g.board.tiles.iter().filter(|tile| !tile.barren && tile.rich && g.structure_at(tile.id).is_none() && seen(tile.id)) {
+    for tile in g.board.tiles.iter().filter(|tile| tile.is_productive() && tile.rich && g.structure_at(tile.id).is_none() && seen(tile.id)) {
         p = rich_tile_smoke(p, tile_pos(g, tile.id), tile.id.0 as u32, s.now, px1);
     }
     for (e, t) in spelled(g).filter(|&(_, t)| seen(t)) {
@@ -2097,14 +2098,35 @@ const SPOTS: [(f32, f32); 8] =
 fn tile_art(mut p: Painter, g: &Game, t: TileId, px1: f32, detail: bool, theme: palette::SeasonTheme) -> Painter {
     let tile = g.board.tile(t);
     let c = tile_pos(g, t);
-    let barren = g.structure_at(t).is_some();
-    let base = if barren { theme.clearing } else { theme.tile_color(tile.resource) };
+    let barren = g.structure_at(t).is_some() || tile.barren;
+    let plains = !barren && tile.plains;
+    let base = if barren {
+        theme.clearing
+    } else if plains {
+        palette::mix(theme.clearing, theme.sand, 0.28)
+    } else {
+        theme.tile_color(tile.resource)
+    };
     let outline = hex_points(c, S * 0.96);
     p = poly(p, &outline)
         .fill_style(art::vgrad(c.1 - S, c.1 + S, palette::lighten(base, 0.2), palette::shade(base, 0.8)))
         .fill();
     if barren {
         p = art::ellipse(p, (c.0, c.1 + 0.1 * S), 0.7 * S, 0.5 * S, 0.0).fill_color(hexa(0xffffff, 0.16)).fill();
+    } else if plains {
+        p = poly(p.save(), &outline).clip();
+        let tuft = palette::shade(base, 0.78);
+        for &(ox, oy, rx, ry) in &[
+            (-0.28, -0.12, 0.22, 0.09),
+            (0.24, 0.16, 0.25, 0.10),
+            (-0.08, 0.28, 0.20, 0.08),
+            (0.18, -0.22, 0.18, 0.07),
+        ] {
+            p = art::ellipse(p, (c.0 + ox * S, c.1 + oy * S), rx * S, ry * S, 0.0)
+                .fill_color(hexa(tuft, 0.30))
+                .fill();
+        }
+        p = p.restore();
     } else {
         p = poly(p.save(), &outline).clip();
         p = scenery(p, tile.resource, c, t.0 as u32, base, px1, detail, theme).restore();
@@ -2122,7 +2144,7 @@ fn tile_art(mut p: Painter, g: &Game, t: TileId, px1: f32, detail: bool, theme: 
     p = poly(p, &hex_points(c, S * 0.9)).stroke_color(hexa(0xffffff, 0.2)).line_width(2.0 * px1).stroke();
     p = poly(p, &outline).stroke_color(hex(palette::shade(base, 0.6))).line_width(1.5 * px1).stroke();
     let robbed = g.robber_at(t).is_some();
-    if !barren && tile.rich {
+    if !barren && !plains && tile.rich {
         let (pos, r) = rich_badge_pos(g, t);
         p = art::rich_badge(p, pos, r, 1.5 * px1);
     }
@@ -3394,7 +3416,7 @@ fn enchanted_tile(mut p: Painter, g: &Game, e: &Enchantment, tile: TileId, now: 
         p = poly(p, &outline).stroke_color(hex(glow)).line_width(5.0 * px1).stroke();
     }
     p = poly(p, &hex_points(c, S * 0.92)).stroke_color(hexa(0xffffff, 0.9)).line_width(2.5 * px1).stroke();
-    if !g.board.tile(tile).barren && g.board.tile(tile).rich {
+    if g.board.tile(tile).is_productive() && g.board.tile(tile).rich {
         let (pos, r) = rich_badge_pos(g, tile);
         p = art::rich_badge(p, pos, r, 1.5 * px1);
     }
@@ -4190,7 +4212,8 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         app.view.with(|v| {
             let v = v.as_ref()?;
             let g = v.game.as_ref()?;
-            let tiles: Vec<(u8, bool, bool)> = g.board.tiles.iter().map(|t| (t.resource as u8, t.rich, t.barren)).collect();
+            let tiles: Vec<(u8, bool, bool, bool)> =
+                g.board.tiles.iter().map(|t| (t.resource as u8, t.rich, t.barren, t.plains)).collect();
             let structures: Vec<u16> = g.structures.iter().map(|s| s.tile.0).collect();
             let robbers: Vec<u16> = g.robbers.iter().map(|r| r.tile.0).collect();
             let tile_buildings: Vec<bool> = g.tile_buildings.iter().map(Option::is_some).collect();
@@ -4384,6 +4407,7 @@ mod tests {
         g.structures.clear();
         for t in &mut g.board.tiles {
             t.barren = false;
+            t.plains = false;
         }
         g
     }

@@ -459,6 +459,16 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
             format!("{} generated +{amount} Mana", n(*player))
         }
         Event::UpkeepPaid { player, resources } => format!("{} paid upkeep: {resources}", n(*player)),
+        Event::SettlementWinterDeficit { owner, kind, damage, hp_left, .. } => {
+            if *damage > 0 {
+                format!("{}'s {} froze in Winter (-{damage} HP, {hp_left} left)", n(*owner), kind.name())
+            } else {
+                format!("{}'s {} went cold in Winter (recruitment locked)", n(*owner), kind.name())
+            }
+        }
+        Event::StorageClamped { player, lost } => {
+            format!("{}'s storage overflowed ({lost} lost at cap)", n(*player))
+        }
         Event::TileBuildingStatusChanged { owner, kind, inactive, .. } => match inactive {
             Some(reason) => {
                 format!("{}'s {} became inactive ({})", n(*owner), kind.name(), rules::inactive_label(*reason))
@@ -1897,6 +1907,30 @@ fn resource_breakdown_popover(app: AppState) -> impl IntoElement {
         let mut cons_rows: Vec<View> = Vec::new();
         for src in &bd.consumption_sources {
             match *src {
+                ResourceConsumptionSource::Settlement { kind, amount, funded, .. } => {
+                    let (status_txt, status_col) = if funded {
+                        ("Winter upkeep · Funded".to_owned(), palette::GO)
+                    } else {
+                        ("Unfunded → Cold".to_owned(), palette::DANGER)
+                    };
+                    cons_rows.push(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .flex_1()
+                                    .child(bold(rules::building_title(kind), 11.5, palette::INK))
+                                    .child(bold(format!("-{amount}"), 11.5, palette::DANGER)),
+                            )
+                            .child(bold(status_txt, 11.0, status_col)),
+                    );
+                }
                 ResourceConsumptionSource::SpecialBuilding { kind, amount, supported, funded, .. } => {
                     let (status_txt, status_col) = if !supported {
                         ("No influence".to_owned(), palette::MUTED)
@@ -3263,11 +3297,20 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
                             }
                         } else if ctx.barren {
                             "Neutral structure tile".to_owned()
+                        } else if ctx.plains {
+                            "Open plains · No harvest · Supports military & arcane buildings".to_owned()
                         } else {
                             "Build a Town or Castle nearby to develop this tile".to_owned()
                         };
+                        let tile_title = if ctx.plains {
+                            "Plains".to_owned()
+                        } else if ctx.barren {
+                            "Barren".to_owned()
+                        } else {
+                            ctx.resource.name().to_owned()
+                        };
                         cards.push(status_chip(
-                            ctx.resource.name().to_owned(),
+                            tile_title,
                             sub,
                             Glyph::TileBuilding(TileBuildingKind::Market),
                             color,

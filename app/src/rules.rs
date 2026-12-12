@@ -164,6 +164,8 @@ pub fn blocker_text(blocker: &BlockerReason) -> String {
         }
         BlockerReason::BuildingInactive(InactiveReason::NoInfluence) => "Inactive: lost influence".to_owned(),
         BlockerReason::BuildingInactive(InactiveReason::Unfunded) => "Inactive: unpaid upkeep".to_owned(),
+        BlockerReason::SettlementCold => "Cold in Winter (unpaid upkeep)".to_owned(),
+        BlockerReason::WinterTradeLimitReached { limit } => format!("Winter limit: max {limit} trades/turn"),
         BlockerReason::BuildingCapacityFull { .. } => "Capacity full".to_owned(),
         BlockerReason::AlreadyRecruitedThisTurn => "Already recruited this turn".to_owned(),
         BlockerReason::NoValidTarget => "No valid target".to_owned(),
@@ -198,6 +200,17 @@ pub fn deficit_label(deficit: UnitDeficit) -> String {
 
 pub fn deficit_consequence_text(c: &DeficitConsequence) -> (String, bool) {
     match *c {
+        DeficitConsequence::SettlementCold { kind, count, next_turn_count } => {
+            let name = building_title(kind);
+            if next_turn_count > 0 {
+                (
+                    format!("{name} goes Cold next turn ({next_turn_count}/{count}) — no recruit, decays past grace"),
+                    true,
+                )
+            } else {
+                (format!("{name} Winter upkeep ({count})"), false)
+            }
+        }
         DeficitConsequence::BuildingInactive { kind, count, next_turn_count } => {
             let name = tile_building_title(kind);
             if next_turn_count > 0 {
@@ -380,11 +393,11 @@ pub fn season_brief(season: Season) -> String {
             balance::AUTUMN_WOOD_PRODUCTION_PCT,
         ),
         Season::Winter => format!(
-            "Food {}% · Food upkeep +{}% · Move {} (min {}) · Active bandits",
+            "Food {}% · Unit Food +{}% · Town/Castle Winter upkeep · Max {} Bank/Market trades/t · Move {} · Active bandits",
             balance::WINTER_FOOD_PRODUCTION_PCT,
             balance::WINTER_FOOD_CONSUMPTION_PCT,
+            balance::WINTER_BANK_TRADE_LIMIT,
             balance::WINTER_UNIT_MOVEMENT_DELTA,
-            balance::MIN_UNIT_MOVEMENT,
         ),
     }
 }
@@ -457,6 +470,20 @@ pub fn season_modifier_lines(mods: &SeasonalModifiers) -> Vec<(String, bool)> {
         }
     }
     if mods.bandits_winter_active {
+        lines.push((
+            format!(
+                "Winter settlement upkeep: Town {} · Castle {} (cold locks recruit; -{} HP after {} grace turn, min 1 HP)",
+                balance::WINTER_TOWN_UPKEEP,
+                balance::WINTER_CASTLE_UPKEEP,
+                balance::SETTLEMENT_WINTER_DECAY_DAMAGE,
+                balance::SETTLEMENT_WINTER_UNFUNDED_GRACE_TURNS,
+            ),
+            false,
+        ));
+        lines.push((
+            format!("Winter rationing: max {} Bank/Market trades per turn", balance::WINTER_BANK_TRADE_LIMIT),
+            false,
+        ));
         lines.push(("Winter bandits: high spawn rate & raiding resource tiles".to_owned(), false));
     }
     if lines.is_empty() {
@@ -532,16 +559,28 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
             vec![
                 format!("Setup: place a Town + Road, then an Outpost + Road. Everyone starts with {start}."),
                 format!(
-                    "Deterministic harvesting starts on Round 1: every settlement harvests all adjacent unblocked tiles (Outpost {}, Town {}, Castle {}; {}× on Rich tiles for Towns/Castles; +{} per settlement on Production Rings; {}× under Bounty).",
+                    "Deterministic harvesting starts on Round 1: every settlement harvests adjacent unblocked resource tiles (Outpost {}, Town {}, Castle {}; {}× on Rich tiles for Towns/Castles; +{} per settlement on Production Rings; {}× under Bounty). Open Plains (~{}% of tiles) yield no resource but host Armories, Towers, Arcanums, and Siegeworks.",
                     balance::OUTPOST_YIELD,
                     balance::TOWN_YIELD,
                     balance::CITY_YIELD,
                     balance::RICH_TILE_MULTIPLIER,
                     balance::RING_PRODUCTION_BONUS,
                     balance::BOUNTY_MULTIPLIER,
+                    balance::PLAINS_TILE_PCT,
                 ),
                 format!(
-                    "Recurring upkeep runs after harvesting. Settlements & roads have 0 upkeep. Unfunded special buildings turn Inactive and lose -{} HP/turn after {} consecutive unfunded turns (collapsing at 0 HP); unfunded units suffer starvation (-{} HP), disrepair (-{} HP), Iron degradation (-{} dmg, min {}), or Mana collapse.",
+                    "Storage capacity: each tradeable resource (Wood, Stone, Food, Iron) stores up to {} (+{} per Town, +{} per Castle, max {}). Surplus above capacity is trimmed after turn-start upkeep.",
+                    balance::BASE_STORAGE_CAPACITY,
+                    balance::TOWN_STORAGE_CAPACITY,
+                    balance::CASTLE_STORAGE_CAPACITY,
+                    balance::MAX_STORAGE_CAPACITY,
+                ),
+                format!(
+                    "Recurring upkeep runs after harvesting. Towns ({}) & Castles ({}) require Winter upkeep only; unfunded settlements turn Cold (recruitment locked, -{} HP/turn after {} grace turn, min 1 HP). Unfunded special buildings turn Inactive and lose -{} HP/turn after {} consecutive unfunded turns; unfunded units suffer starvation (-{} HP), disrepair (-{} HP), Iron degradation (-{} dmg, min {}), or Mana collapse.",
+                    balance::WINTER_TOWN_UPKEEP,
+                    balance::WINTER_CASTLE_UPKEEP,
+                    balance::SETTLEMENT_WINTER_DECAY_DAMAGE,
+                    balance::SETTLEMENT_WINTER_UNFUNDED_GRACE_TURNS,
                     balance::BUILDING_DECAY_DAMAGE,
                     balance::BUILDING_UNFUNDED_GRACE_TURNS,
                     balance::STARVATION_DAMAGE,
