@@ -255,6 +255,37 @@ impl Board {
         let t = self.tile(id);
         (2 * t.q + t.r, 3 * t.r)
     }
+
+    /// Tiles within a Town's local influence radius from vertex `v`: the
+    /// adjacent tiles touching `v` (up to 3 on interior vertices), sorted and
+    /// deduplicated.
+    pub fn town_influence_tiles(&self, v: VertexId) -> Vec<TileId> {
+        let Some(vertex) = self.vertices.get(v.index()) else {
+            return Vec::new();
+        };
+        let mut tiles = vertex.tiles.clone();
+        tiles.sort();
+        tiles.dedup();
+        tiles
+    }
+
+    /// Tiles within a Castle's local influence radius from vertex `v`: the
+    /// union of `v.tiles` and `n.tiles` for every neighbor vertex `n` of `v`
+    /// (exact 6 nearby tiles on interior vertices — 3 at distance `1R` plus 3
+    /// outer tiles at distance `2R` — and land-contiguous on coastal/Wild maps),
+    /// sorted and deduplicated.
+    pub fn castle_influence_tiles(&self, v: VertexId) -> Vec<TileId> {
+        let Some(vertex) = self.vertices.get(v.index()) else {
+            return Vec::new();
+        };
+        let mut tiles = vertex.tiles.clone();
+        for n in self.vertex_neighbors(v) {
+            tiles.extend_from_slice(&self.vertex(n).tiles);
+        }
+        tiles.sort();
+        tiles.dedup();
+        tiles
+    }
 }
 
 /// `n` items from whole copies of `set`, topped up with a random part of one

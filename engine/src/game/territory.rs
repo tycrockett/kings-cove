@@ -5,22 +5,60 @@ use std::collections::VecDeque;
 
 use crate::{
     balance,
-    contracts::InfluenceSummary,
+    contracts::{InactiveReason, InfluenceSummary},
     game::{Building, BuildingKind, Event, Game, RuleError, TileBuildingKind},
     types::{EdgeId, PlayerId, TileId, VertexId},
 };
+
+fn tier_satisfies(have: BuildingKind, required: BuildingKind) -> bool {
+    match required {
+        BuildingKind::Outpost => true,
+        BuildingKind::Town => matches!(have, BuildingKind::Town | BuildingKind::City),
+        BuildingKind::City => have == BuildingKind::City,
+    }
+}
 
 impl Game {
     pub(super) fn touches_own_road(&self, player: PlayerId, v: VertexId) -> bool {
         self.board.vertex(v).edges.iter().any(|&e| self.road_owner(e) == Some(player))
     }
 
+    /// True if vertex `v` holds a corner building owned by `player`, or can
+    /// reach at least one corner building owned by `player` along `player`'s
+    /// roads. Ensures disconnected/orphaned road fragments cannot be expanded
+    /// until reconnected to an owned corner building (Edge Case #8).
+    pub fn is_connected_to_settlement(&self, player: PlayerId, v: VertexId) -> bool {
+        if v.index() >= self.board.vertices.len() {
+            return false;
+        }
+        if self.building(v).is_some_and(|b| b.owner == player) {
+            return true;
+        }
+        let mut visited = vec![false; self.board.vertices.len()];
+        let mut queue = VecDeque::new();
+        visited[v.index()] = true;
+        queue.push_back(v);
+        while let Some(curr) = queue.pop_front() {
+            for &e in &self.board.vertex(curr).edges {
+                if self.road_owner(e) != Some(player) {
+                    continue;
+                }
+                for &next in &self.board.edge(e).vertices {
+                    if !visited[next.index()] {
+                        if self.building(next).is_some_and(|b| b.owner == player) {
+                            return true;
+                        }
+                        visited[next.index()] = true;
+                        queue.push_back(next);
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub fn road_connects(&self, player: PlayerId, e: EdgeId) -> bool {
-        self.board
-            .edge(e)
-            .vertices
-            .iter()
-            .any(|&v| self.building(v).is_some_and(|b| b.owner == player) || self.touches_own_road(player, v))
+        self.board.edge(e).vertices.iter().any(|&v| self.is_connected_to_settlement(player, v))
     }
 
     pub fn can_build_road(&self, player: PlayerId, e: EdgeId) -> Result<(), RuleError> {
@@ -45,7 +83,7 @@ impl Game {
         if self.building(v).is_some() {
             return Err(RuleError::VertexTaken);
         }
-        if !self.touches_own_road(player, v) {
+        if !self.touches_own_road(player, v) || !self.is_connected_to_settlement(player, v) {
             return Err(RuleError::NotConnected);
         }
         self.require_funds(player, &balance::OUTPOST_COST)
@@ -72,19 +110,82 @@ impl Game {
         self.board.vertex_neighbors(v).any(|n| self.building(n).is_some_and(|b| b.kind.is_settlement()))
     }
 
-    /// Tiles where `player` may construct specialist tile buildings (pre-flight
-    /// legacy baseline; replaced by local influence rules in Lane 2B).
+    /// Tiles influenced by a corner building of `kind` placed at vertex `v`:
+    /// Outpost = 0 tiles, Town = up to 3 adjacent tiles, Castle (`City`) = up
+    /// to 6 nearby tiles.
+    pub fn settlement_influence_tiles(&self, v: VertexId, kind: BuildingKind) -> Vec<TileId> {
+        match kind {
+            BuildingKind::Outpost => Vec::new(),
+            BuildingKind::Town => self.board.town_influence_tiles(v),
+            BuildingKind::City => self.board.castle_influence_tiles(v),
+        }
+    }
+
+    /// Tiles influenced by whatever corner building currently stands at `v`
+    /// (empty if none or if it is an Outpost).
+    pub fn settlement_influence(&self, v: VertexId) -> Vec<TileId> {
+        match self.building(v) {
+            Some(b) => self.settlement_influence_tiles(v, b.kind),
+            None => Vec::new(),
+        }
+    }
+
+    /// Highest local settlement tier (`Town` or `City`) with which `player`
+    /// influences `tile`. Overlapping owned settlements yield the highest tier
+    /// (`City > Town`).
+    pub fn local_unlock_tier(&self, player: PlayerId, tile: TileId) -> Option<BuildingKind> {
+        if tile.index() >= self.board.tiles.len() {
+            return None;
+        }
+        let mut best: Option<BuildingKind> = None;
+        for &v in &self.board.tile(tile).vertices {
+            if let Some(b) = self.building(v)
+                && b.owner == player
+            {
+                match b.kind {
+                    BuildingKind::City => return Some(BuildingKind::City),
+                    BuildingKind::Town => best = Some(BuildingKind::Town),
+                    BuildingKind::Outpost => {}
+                }
+            }
+            for n in self.board.vertex_neighbors(v) {
+                if let Some(b) = self.building(n)
+                    && b.owner == player
+                    && b.kind == BuildingKind::City
+                {
+                    return Some(BuildingKind::City);
+                }
+            }
+        }
+        best
+    }
+
+    /// Full territorial influence summary for `tile` from `viewer`'s perspective.
+    pub fn influence_at(&self, tile: TileId, viewer: PlayerId) -> InfluenceSummary {
+        let mut owner_tiers: Vec<(PlayerId, BuildingKind)> = self
+            .players
+            .iter()
+            .filter_map(|p| self.local_unlock_tier(p.id, tile).map(|tier| (p.id, tier)))
+            .collect();
+        owner_tiers.sort_by_key(|&(player, _)| player);
+        let viewer_tier = self.local_unlock_tier(viewer, tile);
+        let unlocked_for_viewer = TileBuildingKind::ALL
+            .into_iter()
+            .filter(|&kind| viewer_tier.is_some_and(|tier| tier_satisfies(tier, kind.required_tier())))
+            .collect();
+        InfluenceSummary { tile, owner_tiers, unlocked_for_viewer, ring_owner: self.ring_owner(tile) }
+    }
+
+    /// Sorted, deduplicated union of all tiles influenced by `player`'s Towns
+    /// (3 tiles each) and Castles (6 tiles each). Production rings do NOT expand
+    /// territorial influence.
     pub fn tile_building_zone(&self, player: PlayerId) -> Vec<TileId> {
         let mut tiles: Vec<TileId> = Vec::new();
         for v in &self.board.vertices {
-            if self.building(v.id).is_some_and(|b| b.owner == player && b.kind == BuildingKind::City) {
-                tiles.extend_from_slice(&v.tiles);
-            }
-        }
-        for ringed in self.ringed_tiles(player) {
-            if self.city_on(ringed) {
-                tiles.push(ringed);
-                tiles.extend_from_slice(&self.board.tile(ringed).neighbors);
+            if let Some(b) = self.building(v.id)
+                && b.owner == player
+            {
+                tiles.extend(self.settlement_influence_tiles(v.id, b.kind));
             }
         }
         tiles.sort();
@@ -92,34 +193,56 @@ impl Game {
         tiles
     }
 
-    /// Highest local settlement tier (`Town` or `City`) with which `player`
-    /// influences `tile` (stub; implemented by Lane 2B).
-    pub fn local_unlock_tier(&self, player: PlayerId, tile: TileId) -> Option<BuildingKind> {
-        if self.tile_building_zone(player).contains(&tile) {
-            Some(BuildingKind::City)
-        } else {
-            None
+    /// Sorted, deduplicated tiles where `player`'s local settlement tier
+    /// satisfies `kind.required_tier()`.
+    pub fn tile_building_zone_for(&self, player: PlayerId, kind: TileBuildingKind) -> Vec<TileId> {
+        let required = kind.required_tier();
+        let mut tiles: Vec<TileId> = Vec::new();
+        for v in &self.board.vertices {
+            if let Some(b) = self.building(v.id)
+                && b.owner == player
+                && tier_satisfies(b.kind, required)
+            {
+                tiles.extend(self.settlement_influence_tiles(v.id, b.kind));
+            }
         }
+        tiles.sort();
+        tiles.dedup();
+        tiles
     }
 
-    /// Full territorial influence summary for `tile` from `viewer`'s perspective
-    /// (stub; implemented by Lane 2B).
-    pub fn influence_at(&self, tile: TileId, viewer: PlayerId) -> InfluenceSummary {
-        InfluenceSummary {
-            tile,
-            owner_tiers: Vec::new(),
-            unlocked_for_viewer: if self.local_unlock_tier(viewer, tile).is_some() {
-                TileBuildingKind::ALL.to_vec()
-            } else {
-                Vec::new()
-            },
-            ring_owner: self.ring_owner(tile),
+    /// Reconciles special building support status after settlement construction,
+    /// upgrade, or destruction.
+    ///
+    /// - Unsupported buildings transition to `Some(InactiveReason::NoInfluence)`.
+    /// - Supported buildings that were `Some(InactiveReason::NoInfluence)`
+    ///   immediately reactivate (`None`).
+    /// - `Some(InactiveReason::Unfunded)` is preserved when influence is present.
+    pub(super) fn reconcile_influence(&mut self) {
+        let mut changes: Vec<(TileId, PlayerId, TileBuildingKind, Option<InactiveReason>)> = Vec::new();
+        for i in 0..self.tile_buildings.len() {
+            let Some(tb) = self.tile_buildings[i] else {
+                continue;
+            };
+            let tile = TileId(i as u16);
+            let supported = self
+                .local_unlock_tier(tb.owner, tile)
+                .is_some_and(|tier| tier_satisfies(tier, tb.kind.required_tier()));
+            if !supported {
+                if tb.inactive != Some(InactiveReason::NoInfluence) {
+                    changes.push((tile, tb.owner, tb.kind, Some(InactiveReason::NoInfluence)));
+                }
+            } else if tb.inactive == Some(InactiveReason::NoInfluence) {
+                changes.push((tile, tb.owner, tb.kind, None));
+            }
+        }
+        for (tile, owner, kind, inactive) in changes {
+            if let Some(tb) = self.tile_buildings[tile.index()].as_mut() {
+                tb.inactive = inactive;
+            }
+            self.log(Event::TileBuildingStatusChanged { tile, owner, kind, inactive });
         }
     }
-
-    /// Reconciles special building support status after settlement changes
-    /// (stub; implemented by Lane 2B).
-    pub(super) fn reconcile_influence(&mut self) {}
 
     pub fn can_build_tile_building(
         &self,
@@ -128,9 +251,6 @@ impl Game {
         tile: TileId,
     ) -> Result<(), RuleError> {
         self.require_turn(player)?;
-        if !self.has_city(player) {
-            return Err(RuleError::RequiresCastle);
-        }
         if tile.index() >= self.board.tiles.len() {
             return Err(RuleError::InvalidTarget);
         }
@@ -143,21 +263,23 @@ impl Game {
         if self.robber_at(tile).is_some() || self.unit_at(tile).is_some_and(|u| u.owner != player) {
             return Err(RuleError::TileOccupied);
         }
-        if !self.tile_building_zone(player).contains(&tile) {
-            return Err(RuleError::InvalidTileBuildingSpot);
+        if !self.local_unlock_tier(player, tile).is_some_and(|tier| tier_satisfies(tier, kind.required_tier())) {
+            return Err(RuleError::LocalUnlockRequired);
         }
         self.require_funds(player, &kind.cost())
     }
 
     pub fn tile_building_spots(&self, player: PlayerId, kind: TileBuildingKind) -> Vec<TileId> {
-        self.tile_building_zone(player)
+        self.tile_building_zone_for(player, kind)
             .into_iter()
             .filter(|&t| self.can_build_tile_building(player, kind, t).is_ok())
             .collect()
     }
 
     pub fn has_tile_building_spot(&self, player: PlayerId, kind: TileBuildingKind) -> bool {
-        self.tile_building_zone(player).into_iter().any(|t| self.can_build_tile_building(player, kind, t).is_ok())
+        self.tile_building_zone_for(player, kind)
+            .into_iter()
+            .any(|t| self.can_build_tile_building(player, kind, t).is_ok())
     }
 
     pub fn has_road_spot(&self, player: PlayerId) -> bool {
@@ -173,6 +295,9 @@ impl Game {
     }
 
     pub fn ring_owner(&self, tile: TileId) -> Option<PlayerId> {
+        if tile.index() >= self.board.tiles.len() {
+            return None;
+        }
         let t = self.board.tile(tile);
         let owner = self.road_owner(t.edges[0])?;
         (t.edges[1..].iter().all(|&e| self.road_owner(e) == Some(owner))
@@ -207,39 +332,5 @@ impl Game {
         self.reconcile_influence();
         self.check_victory(player);
         Ok(())
-    }
-
-    /// Supply-line rule (legacy; removed by Lane 2B per Edge Case #8).
-    pub(super) fn collapse_orphaned_roads(&mut self, owner: PlayerId) {
-        let mut visited_v = vec![false; self.board.vertices.len()];
-        let mut reachable_e = vec![false; self.board.edges.len()];
-        let mut queue = VecDeque::new();
-        for (i, b) in self.buildings.iter().enumerate() {
-            if b.is_some_and(|b| b.owner == owner) {
-                visited_v[i] = true;
-                queue.push_back(VertexId(i as u16));
-            }
-        }
-        while let Some(v) = queue.pop_front() {
-            for &e in &self.board.vertex(v).edges {
-                if self.road_owner(e) == Some(owner) {
-                    reachable_e[e.index()] = true;
-                    for &next_v in &self.board.edge(e).vertices {
-                        if !visited_v[next_v.index()] {
-                            visited_v[next_v.index()] = true;
-                            queue.push_back(next_v);
-                        }
-                    }
-                }
-            }
-        }
-        let orphaned: Vec<EdgeId> = (0..self.roads.len())
-            .filter(|&i| self.roads[i].is_some_and(|r| r.owner == owner) && !reachable_e[i])
-            .map(|i| EdgeId(i as u16))
-            .collect();
-        for edge in orphaned {
-            self.roads[edge.index()] = None;
-            self.log(Event::RoadCollapsed { owner, edge });
-        }
     }
 }

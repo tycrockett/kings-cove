@@ -28,8 +28,6 @@ pub const DEFAULT_VICTORY_POINTS: u32 = 20;
 pub const TOWN_POINTS: u32 = 1;
 /// Victory points of a city (castle).
 pub const CITY_POINTS: u32 = 2;
-/// Victory points while holding a ringed tile (legacy; removed in Phase 2B).
-pub const RING_POINTS: u32 = 1;
 /// Permanent victory points earned for razing an enemy castle (legacy; removed in Phase 3A).
 pub const CONQUEST_POINTS: u32 = 1;
 

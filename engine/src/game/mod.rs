@@ -950,7 +950,6 @@ pub enum RuleError {
     Blockading,
     NotBlockading,
     AlreadyForfeited,
-    RequiresCastle,
     InvalidTileBuildingSpot,
     LastSettlementProtected,
     NotDamaged,
@@ -998,8 +997,7 @@ impl fmt::Display for RuleError {
             RuleError::Blockading => "That knight is holding a blockade",
             RuleError::NotBlockading => "That knight has no blockade to lift",
             RuleError::AlreadyForfeited => "You already forfeited this map",
-            RuleError::RequiresCastle => "Build a castle first to unlock specialist buildings",
-            RuleError::InvalidTileBuildingSpot => "Build on a free tile next to your castle or ringed tile",
+            RuleError::InvalidTileBuildingSpot => "Build on a productive tile without a neutral structure",
             RuleError::LastSettlementProtected => "A rival's last settlement cannot be destroyed; raid it with a ram",
             RuleError::NotDamaged => "That structure is already at full health",
             RuleError::CannotConvert => "Move a villager onto your own armory, arcanum, siegeworks or empty tower",
@@ -1126,12 +1124,6 @@ pub enum Event {
         player: PlayerId,
         tile: TileId,
     },
-    RingPaid {
-        player: PlayerId,
-        tile: TileId,
-        resource: Resource,
-        amount: u32,
-    },
     BuiltRoad {
         player: PlayerId,
         edge: EdgeId,
@@ -1253,10 +1245,6 @@ pub enum Event {
     },
     RoadDestroyed {
         attacker: PlayerId,
-        owner: PlayerId,
-        edge: EdgeId,
-    },
-    RoadCollapsed {
         owner: PlayerId,
         edge: EdgeId,
     },
@@ -1680,8 +1668,8 @@ impl Game {
         self.wards_over(tile).any(|e| e.caster != player)
     }
 
-    /// Victory points: towns & castles, held shrines, ringed tiles (with a
-    /// castle), delivered relics, and permanent conquest VP from razed castles.
+    /// Victory points: towns & castles, held shrines, delivered relics,
+    /// and permanent conquest VP from razed castles (conquest_vp removed in Phase 3A).
     pub fn points(&self, player: PlayerId) -> u32 {
         let buildings: u32 =
             self.buildings.iter().flatten().filter(|b| b.owner == player).map(|b| b.kind.points()).sum();
@@ -1690,13 +1678,8 @@ impl Game {
             .iter()
             .filter(|s| s.kind == StructureKind::Shrine && self.unit_at(s.tile).is_some_and(|u| u.owner == player))
             .count() as u32;
-        let rings = self.ringed_tiles(player).into_iter().filter(|&t| self.city_on(t)).count() as u32;
         let p = &self.players[player.index()];
-        buildings
-            + shrines * balance::SHRINE_POINTS
-            + rings * balance::RING_POINTS
-            + p.banked_relics * balance::RELIC_POINTS
-            + p.conquest_vp
+        buildings + shrines * balance::SHRINE_POINTS + p.banked_relics * balance::RELIC_POINTS + p.conquest_vp
     }
 
     pub fn total_settlements(&self) -> u32 {
@@ -1883,6 +1866,9 @@ impl Game {
         let tb = self.tile_building(unit.tile).ok_or(RuleError::CannotConvert)?;
         if tb.owner != player {
             return Err(RuleError::CannotConvert);
+        }
+        if let Some(reason) = tb.inactive {
+            return Err(RuleError::BuildingInactive(reason));
         }
         if tb.kind == TileBuildingKind::Tower && tb.garrisoned {
             return Err(RuleError::CannotConvert);
@@ -3063,7 +3049,6 @@ impl Game {
             }
             self.log(Event::BuildingDestroyed { attacker, owner: b.owner, vertex: v, kind: b.kind, conquest_vp });
             self.award_xp(attacker, balance::XP_PER_ACTION);
-            self.collapse_orphaned_roads(b.owner);
             self.reconcile_influence();
             self.check_victory(attacker);
         } else {
@@ -3079,7 +3064,6 @@ impl Game {
             self.roads[e.index()] = None;
             self.log(Event::RoadDestroyed { attacker, owner: r.owner, edge: e });
             self.award_xp(attacker, balance::XP_PER_ACTION);
-            self.collapse_orphaned_roads(r.owner);
         } else {
             self.roads[e.index()] = Some(r);
         }

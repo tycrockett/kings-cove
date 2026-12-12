@@ -6,7 +6,7 @@ use crate::{
     types::Resources,
 };
 
-pub const STARTING_RESOURCES: Resources = res(1, 1, 1, 1);
+pub const STARTING_RESOURCES: Resources = res(2, 2, 2, 1);
 
 /// How many rich (double-yield) tiles appear per 19 non-barren tiles; rich
 /// tiles never sit side by side.
@@ -16,11 +16,9 @@ pub const RICH_TILE_MULTIPLIER: u32 = 2;
 
 /// Base resources a building collects per adjacent productive tile.
 pub const OUTPOST_YIELD: u32 = 1;
-pub const TOWN_YIELD: u32 = 1;
-pub const CITY_YIELD: u32 = 2;
+pub const TOWN_YIELD: u32 = 2;
+pub const CITY_YIELD: u32 = 3;
 
-/// Legacy flat ring payout (removed by Lane 2A when replaced by RING_PRODUCTION_BONUS).
-pub const RING_INCOME: u32 = 1;
 /// Production bonus added per adjacent harvesting settlement on a ringed tile.
 pub const RING_PRODUCTION_BONUS: u32 = 1;
 /// Harvest multiplier of a Bounty enchantment.

@@ -364,25 +364,23 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
     if let Some(v) = upgrade(BuildingKind::Town) {
         plans.push((Action::UpgradeTown(v), balance::TOWN_UPGRADE_COST));
     }
-    // Once a castle is built, consider building specialist tile buildings.
-    if g.has_city(player) {
-        let want_kinds: &[TileBuildingKind] = match style {
-            Style::Friendly => &[TileBuildingKind::Tower, TileBuildingKind::Arcanum, TileBuildingKind::Armory],
-            Style::Balanced => &[TileBuildingKind::Armory, TileBuildingKind::Arcanum, TileBuildingKind::Tower],
-            Style::Ruthless => &[TileBuildingKind::Armory, TileBuildingKind::Siegeworks, TileBuildingKind::Arcanum],
-        };
-        for &kind in want_kinds {
-            let has_kind = g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == kind);
-            if !has_kind {
-                let spots: Vec<TileId> = g
-                    .tile_building_zone(player)
-                    .into_iter()
-                    .filter(|&t| open(g.can_build_tile_building(player, kind, t)))
-                    .collect();
-                if let Some(&tile) = spots.first() {
-                    plans.push((Action::BuildTileBuilding { kind, tile }, kind.cost()));
-                    break;
-                }
+    // Consider building specialist tile buildings where locally unlocked.
+    let want_kinds: &[TileBuildingKind] = match style {
+        Style::Friendly => &[TileBuildingKind::Tower, TileBuildingKind::Arcanum, TileBuildingKind::Armory],
+        Style::Balanced => &[TileBuildingKind::Armory, TileBuildingKind::Arcanum, TileBuildingKind::Tower],
+        Style::Ruthless => &[TileBuildingKind::Armory, TileBuildingKind::Siegeworks, TileBuildingKind::Arcanum],
+    };
+    for &kind in want_kinds {
+        let has_kind = g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == kind);
+        if !has_kind {
+            let spots: Vec<TileId> = g
+                .tile_building_zone_for(player, kind)
+                .into_iter()
+                .filter(|&t| open(g.can_build_tile_building(player, kind, t)))
+                .collect();
+            if let Some(&tile) = spots.first() {
+                plans.push((Action::BuildTileBuilding { kind, tile }, kind.cost()));
+                break;
             }
         }
     }

@@ -1,5 +1,5 @@
 use kings_cove_engine::{
-    Action, Answer, Board, Event, Game, Phase, PlayerId, Resources, Rng, TileId, Unit, UnitId, UnitKind, balance,
+    Action, Answer, Board, Event, Game, Phase, PlayerId, Rng, TileId, Unit, UnitId, UnitKind, balance,
     balance::{Amount, MapShape, MapSize, Settings},
     bot::{self, Style, Turn},
 };
@@ -70,7 +70,7 @@ fn knights_face_to_face() -> Game {
     g.phase = Phase::Playing;
     g.round = 1;
     for p in &mut g.players {
-        p.resources = Resources::ZERO;
+        p.resources = balance::unit_upkeep(UnitKind::Knight);
         p.cards.villagers = 0;
     }
     let centre = g.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;

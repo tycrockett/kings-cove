@@ -41,7 +41,7 @@ fn board_topology_and_rich_tiles_are_balanced() {
 }
 
 #[test]
-fn setup_runs_in_snake_order_and_round_one_skips_collection() {
+fn setup_runs_in_snake_order_and_round_one_harvests_immediately() {
     let mut rng = Rng::new(7);
     let mut g = Game::new(&names(2), &Settings::default(), &mut rng);
     assert_eq!(g.setup_order(), vec![P0, P1, P1, P0]);
@@ -55,20 +55,20 @@ fn setup_runs_in_snake_order_and_round_one_skips_collection() {
     assert_eq!(g.phase, Phase::Playing);
     assert_eq!(g.round, 1);
     assert_eq!(g.current, P0);
-    // Round 1 skips tile collection: players still hold starting stock + 1 villager token.
-    assert_eq!(g.players[0].resources, balance::STARTING_RESOURCES);
+    // Round 1 harvests immediately on P0's turn start; P1 waits until P1's Turn 1.
+    assert!(g.players[0].resources.total() > balance::STARTING_RESOURCES.total());
     assert_eq!(g.players[0].cards.villagers, balance::STARTING_VILLAGERS);
-    // Round 2 collects automatically at turn start.
+    assert_eq!(g.players[1].resources, balance::STARTING_RESOURCES);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.players[1].resources, balance::STARTING_RESOURCES, "round 1 skips for P1 too");
+    assert!(g.players[1].resources.total() > balance::STARTING_RESOURCES.total(), "P1 harvests on Turn 1");
     let before = g.players[0].resources.total();
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(g.round, 2);
-    assert!(g.players[0].resources.total() >= before, "round 2 harvests at turn start");
+    assert!(g.players[0].resources.total() > before, "round 2 harvests at turn start");
 }
 
 #[test]
-fn buildings_harvest_one_random_adjacent_tile_with_rich_and_bounty_multipliers() {
+fn buildings_harvest_all_adjacent_tiles_with_rich_and_bounty_multipliers() {
     let mut rng = Rng::new(11);
     let mut board = Board::hexagon(1);
     for t in &mut board.tiles {
@@ -82,21 +82,23 @@ fn buildings_harvest_one_random_adjacent_tile_with_rich_and_bounty_multipliers()
     g.current = P1;
     g.buildings[0] = Some(Building { owner: P0, kind: BuildingKind::City, hp: BuildingKind::City.max_hp() });
     g.players[0].resources = Resources::ZERO;
-    // Outposts do NOT double on rich tiles; Towns and Castles do.
+    // Outposts do NOT double on rich tiles; Towns (2) and Castles (3) do.
+    let adj_count = g.board.vertex(VertexId(0)).tiles.len() as u32;
     let rich_tile = g.board.vertex(VertexId(0)).tiles[0];
     assert_eq!(g.tile_yield(rich_tile, BuildingKind::Outpost), balance::OUTPOST_YIELD);
     assert_eq!(g.tile_yield(rich_tile, BuildingKind::Town), balance::TOWN_YIELD * balance::RICH_TILE_MULTIPLIER);
     assert_eq!(g.tile_yield(rich_tile, BuildingKind::City), balance::CITY_YIELD * balance::RICH_TILE_MULTIPLIER);
-    // Ending P1's turn advances to round 2 and harvests P0's castle (2 yield * 2 rich = 4 wood).
+    // Ending P1's turn advances to round 2 and harvests all adjacent tiles of P0's castle (3 * 2 * adj_count).
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(g.round, 2);
-    assert_eq!(g.players[0].resources.wood, 4);
+    assert_eq!(g.players[0].resources.wood, balance::CITY_YIELD * balance::RICH_TILE_MULTIPLIER * adj_count);
 }
 
 #[test]
-fn castle_unlocks_tile_buildings_on_adjacent_tiles_and_ring_expands_zone() {
+fn town_and_castle_unlock_tile_buildings_locally_and_rings_boost_production_only() {
     let (mut g, mut rng) = started_game(5);
-    g.players[0].resources = balance::res(20, 20, 20, 20);
+    g.players[0].resources = balance::res(30, 30, 30, 30);
+    g.robbers.clear();
     let town_v = g
         .buildings
         .iter()
@@ -104,18 +106,27 @@ fn castle_unlocks_tile_buildings_on_adjacent_tiles_and_ring_expands_zone() {
         .map(|i| VertexId(i as u16))
         .unwrap();
     let adj_tile = g.board.vertex(town_v).tiles[0];
-    // Cannot build an armory without a castle.
+    // Town locally unlocks Town-tier buildings (Armory/Tower), NOT Castle-tier (Arcanum/Siegeworks).
     assert_eq!(
-        g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: adj_tile }, &mut rng),
-        Err(RuleError::RequiresCastle)
+        g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Arcanum, tile: adj_tile }, &mut rng),
+        Err(RuleError::LocalUnlockRequired)
     );
-    // Upgrade town to castle -> now adj_tile is legal!
-    g.apply(P0, Action::UpgradeCity(town_v), &mut rng).unwrap();
-    g.robbers.clear();
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: adj_tile }, &mut rng).unwrap();
     assert_eq!(g.tile_building(adj_tile).unwrap().kind, TileBuildingKind::Armory);
 
-    // Complete a ring around adj_tile: expands buildable zone to adj_tile's neighbors!
+    // Upgrade town to castle -> now Castle-tier buildings unlock across its 6-tile influence.
+    g.apply(P0, Action::UpgradeCity(town_v), &mut rng).unwrap();
+    let castle_outer = g
+        .board
+        .castle_influence_tiles(town_v)
+        .into_iter()
+        .find(|&t| t != adj_tile && !g.board.tile(t).barren && g.tile_building(t).is_none())
+        .unwrap();
+    g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Arcanum, tile: castle_outer }, &mut rng).unwrap();
+    assert_eq!(g.tile_building(castle_outer).unwrap().kind, TileBuildingKind::Arcanum);
+
+    // Completing a ring around adj_tile grants no VP and does NOT expand territory.
+    let vp_before = g.points(P0);
     let t = g.board.tile(adj_tile).clone();
     for &v in &t.vertices {
         if g.building(v).is_none() {
@@ -126,9 +137,7 @@ fn castle_unlocks_tile_buildings_on_adjacent_tiles_and_ring_expands_zone() {
         g.roads[e.index()] = Some(Road { owner: P0, hp: balance::ROAD_HP });
     }
     assert_eq!(g.ring_owner(adj_tile), Some(P0));
-    let far_neighbor = t.neighbors.iter().copied().find(|&nb| !g.board.vertex(town_v).tiles.contains(&nb)).unwrap();
-    g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Tower, tile: far_neighbor }, &mut rng).unwrap();
-    assert_eq!(g.tile_building(far_neighbor).unwrap().kind, TileBuildingKind::Tower);
+    assert_eq!(g.points(P0), vp_before, "production rings grant 0 VP");
 }
 
 #[test]
@@ -207,10 +216,11 @@ fn combat_has_no_retaliation_and_supply_lines_collapse_orphaned_roads() {
     g.roads[e0.index()] = Some(Road { owner: P1, hp: 1 });
     g.roads[e1.index()] = Some(Road { owner: P1, hp: balance::ROAD_HP });
     g.units[0].ap = 1;
-    // Knight destroys e0 -> e1 is orphaned from P1's town and collapses immediately!
+    // Knight destroys e0 -> e1 remains on board (no supply-line collapse),
+    // while expansion from orphaned roads is blocked until reconnected.
     g.apply(P0, Action::Attack { unit: UnitId(1), target: Target::Road(e0) }, &mut rng).unwrap();
     assert!(g.road(e0).is_none());
-    assert!(g.road(e1).is_none(), "orphaned road segment collapsed");
+    assert!(g.road(e1).is_some(), "orphaned road segment remains on board");
 }
 
 #[test]
