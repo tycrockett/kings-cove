@@ -102,6 +102,7 @@ fn make_clean_playing_game() -> Game {
     game.structures.clear();
     for t in &mut game.board.tiles {
         t.barren = false;
+        t.plains = false;
         t.rich = false;
         t.resource = Resource::Stone;
     }
@@ -230,8 +231,8 @@ fn selecting_resource_card_shows_contextual_breakdown_trades_runway_and_conseque
     game.units.push(Unit::new(UnitId(2), PlayerId(0), UnitKind::Knight, center));
 
     // Recurring trade: Alice gives 1 Wood -> gets 1 Food from Bob.
-    // Food: 0 prod + 1 incoming trade - 5 upkeep (Market 1 + Armory 1 + Villager 1 + Knight 2) = -4 net.
-    // With 5 Food reserve -> Turn 1 pays 5 (0 left), trade adds +1 -> Turn 2 short -> insufficient in 2 turns!
+    // Food: 0 prod + 1 incoming trade - 2 upkeep (Villager 1 + Knight 1) = -1 net.
+    // With 1 Food reserve -> Turn 1 pays 2 (0 left), trade adds +1 -> Turn 2 short -> insufficient in 2 turns!
     // Iron: 0 prod - 2 upkeep (Armory 1 + Knight 1) = -2 net. With 0 Iron reserve -> insufficient next turn (1 turn)!
     game.recurring_trades.push(RecurringTrade {
         id: RecurringTradeId(1),
@@ -241,7 +242,7 @@ fn selecting_resource_card_shows_contextual_breakdown_trades_runway_and_conseque
         b_gives: Resources { food: 1, ..Resources::ZERO },
         created_round: 2,
     });
-    game.players[0].resources = Resources { wood: 4, stone: 2, food: 5, iron: 0, mana: 0 };
+    game.players[0].resources = Resources { wood: 4, stone: 2, food: 1, iron: 0, mana: 0 };
     game.players[1].resources = Resources { wood: 0, stone: 0, food: 5, iron: 0, mana: 0 };
 
     let mut app = start_game_ui(game.clone(), PHONE, "bottom");

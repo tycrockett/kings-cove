@@ -62,7 +62,7 @@ fn overlaps((ax, ay, aw, ah): (f32, f32, f32, f32), (bx, by, bw, bh): (f32, f32,
 }
 
 fn building(owner: PlayerId, kind: BuildingKind) -> Building {
-    Building { owner, kind, hp: kind.max_hp(), final_stand_granted: false, recruited_this_turn: false }
+    Building::new(owner, kind)
 }
 
 /// Transitions from Bob's turn to Alice's turn so `follow_nudges` evaluates fresh turn-start tips.

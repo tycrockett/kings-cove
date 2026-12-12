@@ -64,18 +64,13 @@ fn make_turn_harvest_scenario() -> (Game, Game, Resource, u32) {
     for t in &mut game.board.tiles {
         t.resource = Resource::Wood;
         t.barren = false;
+        t.plains = false;
         t.rich = false;
     }
     game.robbers.clear();
     let tile = game.board.tiles[0].clone();
     let vertex = tile.vertices[0];
-    game.buildings[vertex.index()] = Some(Building {
-        owner: PlayerId(0),
-        kind: BuildingKind::City,
-        hp: BuildingKind::City.max_hp(),
-        final_stand_granted: false,
-        recruited_this_turn: false,
-    });
+    game.buildings[vertex.index()] = Some(Building::new(PlayerId(0), BuildingKind::City));
     game.phase = Phase::Playing;
     game.round = 1;
     game.current = PlayerId(1);

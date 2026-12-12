@@ -105,7 +105,7 @@ fn season_indicator_reveals_active_modifiers_events_and_approaching_transition_o
     assert!(has_text(&app, "Autumn — Harvest"));
     assert!(has_text(&app, "Event: Bountiful Harvest"));
     assert!(has_text(&app, "2 rounds left"));
-    assert!(has_text(&app, "Food production +75%"));
+    assert!(has_text(&app, "Food production +50%"));
     assert!(has_text(&app, "Wood production +50%"));
     assert!(has_text(&app, "Winter is approaching soon"));
     // Hidden exact season duration must never be shown.

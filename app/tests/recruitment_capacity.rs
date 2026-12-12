@@ -395,14 +395,14 @@ fn recruit_knight_card_is_compact_and_previews_net_income_on_resource_bar() {
         "Upkeep strip must sit below Cost row"
     );
 
-    // 3. Both upkeep deltas (-2 Food, -2 Iron) sit inline on the SAME horizontal row as Upkeep,
+    // 3. Both upkeep deltas (-1 Food, -1 Iron) sit inline on the SAME horizontal row as Upkeep,
     //    keeping the card compact (<= 100pt tall).
     let deltas: Vec<&LayoutNode> = card_texts
         .iter()
         .copied()
-        .filter(|n| n.text.as_ref().unwrap().text.text.as_str() == "-2")
+        .filter(|n| n.text.as_ref().unwrap().text.text.as_str() == "-1")
         .collect();
-    assert_eq!(deltas.len(), 2, "Recruit Knight should have 2 inline upkeep deltas (-2 Food, -2 Iron)");
+    assert_eq!(deltas.len(), 2, "Recruit Knight should have 2 inline upkeep deltas (-1 Food, -1 Iron)");
     assert!(
         (deltas[0].bounds.origin.y.0 - deltas[1].bounds.origin.y.0).abs() <= 1.0,
         "inline upkeep deltas must share one horizontal row: {:?} vs {:?}",
@@ -417,7 +417,7 @@ fn recruit_knight_card_is_compact_and_previews_net_income_on_resource_bar() {
 
     // 4. Selecting the Armory (single available action) live-previews before -> after net income
     //    directly on the affected Food and Iron resource bar chips!
-    for (id, expected_before, expected_after) in [("res-food", "+1", "-1"), ("res-iron", "+3", "+1")] {
+    for (id, expected_before, expected_after) in [("res-food", "+2", "+1"), ("res-iron", "+3", "+2")] {
         let chip = by_test_id(&nodes, id).unwrap_or_else(|| panic!("missing {id}"));
         let chip_texts: Vec<&str> = texts_in(chip.id)
             .into_iter()

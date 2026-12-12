@@ -91,8 +91,8 @@ fn press_test_id(app: &mut Headless, id: &str) {
 #[test]
 fn trade_composer_tabs_keep_each_mode_focused_and_clean() {
     let mut game = make_playing_game();
-    // Give Alice an active Market on tile 9 so Recurring propose is unlocked (while Bank stays 4:1).
-    let market_tile = game.board.tiles[9].id;
+    // Give Alice an active Market on a productive tile so Recurring propose is unlocked (while Bank stays 4:1).
+    let market_tile = game.board.tiles.iter().find(|t| t.is_productive()).expect("productive tile").id;
     let v0 = game.board.tile(market_tile).vertices[0];
     game.buildings[v0.index()] = Some(Building::new(PlayerId(0), BuildingKind::Town));
     game.tile_buildings[market_tile.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Market));

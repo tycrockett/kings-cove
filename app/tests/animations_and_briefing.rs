@@ -46,7 +46,7 @@ fn has_text_containing(app: &Headless, needle: &str) -> bool {
 }
 
 fn building(owner: PlayerId, kind: BuildingKind) -> Building {
-    Building { owner, kind, hp: kind.max_hp(), final_stand_granted: false, recruited_this_turn: false }
+    Building::new(owner, kind)
 }
 
 fn base_playing_game() -> Game {
