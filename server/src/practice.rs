@@ -59,7 +59,7 @@ pub fn game(name: &str, rng: &mut Rng) -> Game {
             .board
             .castle_influence_tiles(v)
             .into_iter()
-            .filter(|&t| !g.board.tile(t).barren && g.structure_at(t).is_none() && g.robber_at(t).is_none())
+            .filter(|&t| g.board.tile(t).is_productive() && g.structure_at(t).is_none() && g.robber_at(t).is_none())
             .collect();
         if let Some(&t) = spots.first() {
             g.tile_buildings[t.index()] = Some(TileBuilding::new(me, TileBuildingKind::Market));
