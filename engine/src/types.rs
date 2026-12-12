@@ -36,12 +36,16 @@ id!(
     PlayerId(u8)
 );
 id!(
-    /// A deployed knight.
+    /// A unit standing on the board.
     UnitId(u32)
 );
 id!(
-    /// A neutral robber.
+    /// A neutral robber / bandit.
     RobberId(u32)
+);
+id!(
+    /// A persistent recurring player trade agreement.
+    RecurringTradeId(u32)
 );
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -50,10 +54,19 @@ pub enum Resource {
     Stone,
     Food,
     Iron,
+    Mana,
 }
 
 impl Resource {
-    pub const ALL: [Resource; 4] = [Resource::Wood, Resource::Stone, Resource::Food, Resource::Iron];
+    pub const ALL: [Resource; 5] =
+        [Resource::Wood, Resource::Stone, Resource::Food, Resource::Iron, Resource::Mana];
+
+    /// Resources that can be exchanged with the bank or traded between players.
+    pub const TRADEABLE: [Resource; 4] = [Resource::Wood, Resource::Stone, Resource::Food, Resource::Iron];
+
+    pub const fn is_tradeable(self) -> bool {
+        !matches!(self, Resource::Mana)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -61,21 +74,24 @@ impl Resource {
             Resource::Stone => "Stone",
             Resource::Food => "Food",
             Resource::Iron => "Iron",
+            Resource::Mana => "Mana",
         }
     }
 }
 
-/// A bundle of resources: an inventory, a cost or one side of a trade.
+/// A bundle of resources: an inventory, a cost, or one side of a trade.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Resources {
     pub wood: u32,
     pub stone: u32,
     pub food: u32,
     pub iron: u32,
+    #[serde(default)]
+    pub mana: u32,
 }
 
 impl Resources {
-    pub const ZERO: Resources = Resources { wood: 0, stone: 0, food: 0, iron: 0 };
+    pub const ZERO: Resources = Resources { wood: 0, stone: 0, food: 0, iron: 0, mana: 0 };
 
     pub fn one(resource: Resource) -> Self {
         let mut r = Self::ZERO;
@@ -89,6 +105,7 @@ impl Resources {
             Resource::Stone => self.stone,
             Resource::Food => self.food,
             Resource::Iron => self.iron,
+            Resource::Mana => self.mana,
         }
     }
 
@@ -98,15 +115,20 @@ impl Resources {
             Resource::Stone => &mut self.stone,
             Resource::Food => &mut self.food,
             Resource::Iron => &mut self.iron,
+            Resource::Mana => &mut self.mana,
         }
     }
 
     pub fn total(&self) -> u32 {
-        self.wood + self.stone + self.food + self.iron
+        self.wood + self.stone + self.food + self.iron + self.mana
     }
 
     pub fn is_empty(&self) -> bool {
         self.total() == 0
+    }
+
+    pub fn is_tradeable_bundle(&self) -> bool {
+        self.mana == 0
     }
 
     /// Holds at least `other` of every resource.

@@ -1,7 +1,7 @@
-//! Economy balance parameters (Lane 2A owned).
+//! Economy balance parameters (Lane 2A owned; Mana upkeep wired for Phase 3).
 
 use crate::{
-    balance::res,
+    balance::{mana, res},
     game::{TileBuildingKind, UnitKind},
     types::Resources,
 };
@@ -11,7 +11,7 @@ pub const STARTING_RESOURCES: Resources = res(2, 2, 2, 1);
 /// How many rich (double-yield) tiles appear per 19 non-barren tiles; rich
 /// tiles never sit side by side.
 pub const RICH_TILES_PER_19: usize = 3;
-/// Harvest multiplier of a rich tile.
+/// Harvest multiplier of a rich tile (applies to Towns and Castles).
 pub const RICH_TILE_MULTIPLIER: u32 = 2;
 
 /// Base resources a building collects per adjacent productive tile.
@@ -40,17 +40,18 @@ pub const fn unit_upkeep(kind: UnitKind) -> Resources {
         UnitKind::Knight => res(0, 0, 1, 1),
         UnitKind::Mage => res(0, 0, 1, 0),
         UnitKind::BatteringRam => res(1, 0, 0, 1),
-        UnitKind::Wolf => Resources::ZERO,  // Mana upkeep wired in Phase 3B
-        UnitKind::Giant => Resources::ZERO, // Mana upkeep wired in Phase 3B
+        UnitKind::Wolf => mana(1),
+        UnitKind::Giant => mana(2),
     }
 }
 
 /// Recurring per-turn upkeep for a special tile building.
 pub const fn tile_building_upkeep(kind: TileBuildingKind) -> Resources {
     match kind {
+        TileBuildingKind::Market => Resources::ZERO,
         TileBuildingKind::Tower => res(0, 1, 0, 0),
         TileBuildingKind::Armory => res(0, 0, 0, 1),
-        TileBuildingKind::Arcanum => Resources::ZERO, // Mana upkeep wired in Phase 3B
+        TileBuildingKind::Arcanum => mana(1),
         TileBuildingKind::Siegeworks => res(1, 0, 0, 0),
     }
 }

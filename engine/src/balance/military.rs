@@ -1,41 +1,70 @@
 //! Military, unit stats, recruitment, and combat parameters (Lane 3A owned).
 
-use crate::{balance::res, types::Resources};
+use crate::{
+    balance::{res, res_mana},
+    contracts::CombatTargetClass,
+    game::UnitKind,
+    types::Resources,
+};
 
-/// Villager tokens every player starts with (legacy; removed in Phase 3A).
-pub const STARTING_VILLAGERS: u32 = 1;
-/// Buying a villager token into hand (legacy; removed in Phase 3A).
-pub const VILLAGER_CARD_COST: Resources = res(0, 0, 3, 0);
+// Direct recruitment costs (GAME_DESIGN.md §10.2).
+pub const VILLAGER_RECRUIT_COST: Resources = res(0, 0, 3, 0);
+pub const KNIGHT_RECRUIT_COST: Resources = res(0, 0, 3, 3);
+pub const MAGE_RECRUIT_COST: Resources = res_mana(0, 0, 3, 2, 2);
+pub const RAM_RECRUIT_COST: Resources = res(4, 0, 0, 3);
 
-// Converting a villager standing on one of your tile buildings (legacy; removed in Phase 3A).
-pub const KNIGHT_CONVERT_COST: Resources = res(0, 0, 2, 2);
-pub const MAGE_CONVERT_COST: Resources = res(0, 0, 2, 2);
-pub const RAM_CONVERT_COST: Resources = res(3, 0, 0, 2);
+/// Recruitment cost for directly recruited units (`None` for summoned creatures).
+pub const fn unit_recruit_cost(kind: UnitKind) -> Option<Resources> {
+    match kind {
+        UnitKind::Villager => Some(VILLAGER_RECRUIT_COST),
+        UnitKind::Knight => Some(KNIGHT_RECRUIT_COST),
+        UnitKind::Mage => Some(MAGE_RECRUIT_COST),
+        UnitKind::BatteringRam => Some(RAM_RECRUIT_COST),
+        UnitKind::Wolf | UnitKind::Giant => None,
+    }
+}
 
-// Unit stats: hit points, action points per turn, and attack damage.
-pub const VILLAGER_HP: u32 = 1;
+// Unit stats: hit points and action points per turn (GAME_DESIGN.md §10.2).
+pub const VILLAGER_HP: u32 = 2;
 pub const VILLAGER_AP: u32 = 1;
-pub const KNIGHT_HP: u32 = 3;
+pub const KNIGHT_HP: u32 = 4;
 pub const KNIGHT_AP: u32 = 1;
-pub const KNIGHT_UNIT_DAMAGE: u32 = 2;
-pub const KNIGHT_BUILDING_DAMAGE: u32 = 1;
 pub const MAGE_HP: u32 = 2;
 pub const MAGE_AP: u32 = 2;
-pub const RAM_HP: u32 = 4;
+pub const RAM_HP: u32 = 5;
 pub const RAM_AP: u32 = 1;
-pub const RAM_BUILDING_DAMAGE: u32 = 2;
-/// Resources stolen when a battering ram raids a player's last settlement (legacy; removed in Phase 3A).
-pub const RAM_RAID_STEAL: u32 = 2;
 pub const WOLF_HP: u32 = 1;
 pub const WOLF_AP: u32 = 2;
-pub const WOLF_UNIT_DAMAGE: u32 = 1;
-pub const GIANT_HP: u32 = 5;
+pub const GIANT_HP: u32 = 6;
 pub const GIANT_AP: u32 = 1;
-pub const GIANT_DAMAGE: u32 = 2;
 
-/// Damage a defense tower deals to each adjacent enemy unit and bandit at the start of its owner's turn.
+/// Centralized deterministic combat effectiveness matrix (GAME_DESIGN.md §5.2).
+pub const fn combat_damage(attacker: UnitKind, target: CombatTargetClass) -> u32 {
+    match (attacker, target) {
+        (UnitKind::Villager, _) => 0,
+        (UnitKind::Mage, _) => 0,
+        (UnitKind::Knight, CombatTargetClass::UnitOrRobber) => 2,
+        (UnitKind::Knight, CombatTargetClass::LightStructure) => 2,
+        (UnitKind::Knight, CombatTargetClass::Settlement) => 1,
+        (UnitKind::BatteringRam, CombatTargetClass::UnitOrRobber) => 1,
+        (UnitKind::BatteringRam, CombatTargetClass::LightStructure) => 3,
+        (UnitKind::BatteringRam, CombatTargetClass::Settlement) => 3,
+        (UnitKind::Wolf, CombatTargetClass::UnitOrRobber) => 1,
+        (UnitKind::Wolf, CombatTargetClass::LightStructure) => 1,
+        (UnitKind::Wolf, CombatTargetClass::Settlement) => 0,
+        (UnitKind::Giant, CombatTargetClass::UnitOrRobber) => 2,
+        (UnitKind::Giant, CombatTargetClass::LightStructure) => 3,
+        (UnitKind::Giant, CombatTargetClass::Settlement) => 2,
+    }
+}
+
+/// Final Stand defensive fortification bonuses on a player's last corner building.
+pub const FINAL_SETTLEMENT_BONUS_HP: u32 = 2;
+pub const FINAL_SETTLEMENT_DAMAGE_REDUCTION: u32 = 1;
+
+/// Damage an active defense tower deals to each adjacent enemy unit and bandit at turn start.
 pub const TOWER_DAMAGE: u32 = 1;
-/// HP restored when a villager repairs an adjacent friendly building, road or tile building.
+/// HP restored when a villager spends their turn repairing an adjacent friendly structure.
 pub const REPAIR_AMOUNT: u32 = 1;
 /// Full rounds a knight's blockade holds after it starts packing up.
 pub const BLOCKADE_LIFT_ROUNDS: u32 = 2;

@@ -41,13 +41,13 @@ fn place_ring(g: &mut Game, owner: PlayerId, tile: TileId, kinds: [BuildingKind;
         g.roads[e.index()] = Some(Road { owner, hp: balance::ROAD_HP });
     }
     for (&v, kind) in t.vertices.iter().zip(kinds) {
-        g.buildings[v.index()] = Some(Building { owner, kind, hp: kind.max_hp() });
+        g.buildings[v.index()] = Some(Building::new(owner, kind));
     }
 }
 
 fn spawn_unit(g: &mut Game, id: u32, owner: PlayerId, kind: UnitKind, tile: TileId) -> UnitId {
     let uid = UnitId(id);
-    g.units.push(Unit::new(uid, owner, kind, tile, g.round));
+    g.units.push(Unit::new(uid, owner, kind, tile));
     uid
 }
 
@@ -58,8 +58,9 @@ fn place_tile_building(
     kind: TileBuildingKind,
     inactive: Option<InactiveReason>,
 ) {
-    g.tile_buildings[tile.index()] =
-        Some(TileBuilding { owner, kind, hp: kind.max_hp(), garrisoned: false, inactive });
+    let mut tb = TileBuilding::new(owner, kind);
+    tb.inactive = inactive;
+    g.tile_buildings[tile.index()] = Some(tb);
 }
 
 fn events_since(g: &Game, seq_before: u64) -> Vec<Event> {
@@ -161,8 +162,8 @@ fn distributed_harvest_collects_all_adjacent_tiles_and_aggregates_per_tile() {
         }
     }
 
-    g.buildings[v_center.index()] = Some(Building { owner: P1, kind: BuildingKind::Town, hp: BuildingKind::Town.max_hp() });
-    g.buildings[other_v.index()] = Some(Building { owner: P1, kind: BuildingKind::Outpost, hp: BuildingKind::Outpost.max_hp() });
+    g.buildings[v_center.index()] = Some(Building::new(P1, BuildingKind::Town));
+    g.buildings[other_v.index()] = Some(Building::new(P1, BuildingKind::Outpost));
 
     // Compute exact expected per-tile amounts.
     let mut expected_tiles: Vec<(TileId, Resource, u32)> = Vec::new();
@@ -275,19 +276,19 @@ fn blocking_precedence_robber_over_blockade_over_frost_emits_once_per_tile() {
     // Place TWO P1 buildings touching EACH of the 3 tiles to verify single block event per tile.
     for &t in &[t_robber, t_blockade, t_frost] {
         let vs = g.board.tile(t).vertices;
-        g.buildings[vs[0].index()] = Some(Building { owner: P1, kind: BuildingKind::Town, hp: BuildingKind::Town.max_hp() });
-        g.buildings[vs[1].index()] = Some(Building { owner: P1, kind: BuildingKind::Outpost, hp: BuildingKind::Outpost.max_hp() });
+        g.buildings[vs[0].index()] = Some(Building::new(P1, BuildingKind::Town));
+        g.buildings[vs[1].index()] = Some(Building::new(P1, BuildingKind::Outpost));
     }
 
     // t_robber: Robber + Blockade + Frost -> Robber wins.
     g.robbers.push(Robber { id: RobberId(1), tile: t_robber, hp: balance::ROBBER_HP, frozen_through_round: 10 });
-    let mut blockader_a = Unit::new(UnitId(10), P0, UnitKind::Knight, t_robber, 1);
+    let mut blockader_a = Unit::new(UnitId(10), P0, UnitKind::Knight, t_robber);
     blockader_a.blockade = Some(Blockade::Holding);
     g.units.push(blockader_a);
     g.enchantments.push(Enchantment { tile: t_robber, spell: Spell::Frost, caster: P0, last_round: 10 });
 
     // t_blockade: Blockade + Frost -> Blockade wins.
-    let mut blockader_b = Unit::new(UnitId(11), P0, UnitKind::Knight, t_blockade, 1);
+    let mut blockader_b = Unit::new(UnitId(11), P0, UnitKind::Knight, t_blockade);
     blockader_b.blockade = Some(Blockade::Holding);
     g.units.push(blockader_b);
     g.enchantments.push(Enchantment { tile: t_blockade, spell: Spell::Frost, caster: P0, last_round: 10 });
@@ -636,7 +637,7 @@ fn reserves_cover_operating_deficit_without_penalties_until_exhausted() {
 
     // Turn 1: net_income.food == -2, but reserves (3) cover upkeep (2) -> 1 Food left, zero deficits.
     let proj1 = g.economy_projection(P1);
-    assert_eq!(proj1.net_income, ResourceDelta { wood: 0, stone: 0, food: -2, iron: 0 });
+    assert_eq!(proj1.net_income, ResourceDelta { wood: 0, stone: 0, food: -2, iron: 0, mana: 0 });
     assert_eq!(proj1.projected_stockpile, balance::res(0, 0, 1, 0));
     assert!(proj1.projected_unit_deficits.is_empty());
 

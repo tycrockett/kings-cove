@@ -21,6 +21,7 @@ pub const CITY_UPGRADE_COST: Resources = res(2, 6, 5, 5);
 pub const CASTLE_UPGRADE_COST: Resources = CITY_UPGRADE_COST;
 
 // Special tile buildings (GAME_DESIGN.md §10.1).
+pub const MARKET_COST: Resources = res(3, 2, 1, 0);
 pub const TOWER_COST: Resources = res(3, 4, 0, 1);
 pub const ARMORY_COST: Resources = res(2, 3, 0, 3);
 pub const ARCANUM_COST: Resources = res(3, 3, 2, 3);

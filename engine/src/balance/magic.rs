@@ -1,18 +1,33 @@
-//! Magic, XP, and spell parameters (Lane 3B owned).
+//! Magic, Mana, XP, and spell parameters (Lane 3B owned).
 
-use crate::{balance::res, types::Resources};
+use crate::game::Spell;
 
 // Experience points and mage upgrades.
 pub const XP_PER_ACTION: u32 = 1;
 pub const MAGE_LV2_XP: u32 = 2;
 pub const MAGE_LV3_XP: u32 = 3;
-/// Personal rounds a mage waits after casting before casting again (legacy; removed in Phase 3B).
-pub const MAGE_SPELL_COOLDOWN: u32 = 3;
 
-/// Global spell costs (legacy; replaced by Mana in Phase 3B).
-pub const WINDFALL_COST: Resources = res(1, 0, 1, 1);
-pub const LUCK_COST: Resources = res(1, 0, 0, 2);
-pub const LURE_COST: Resources = res(0, 0, 1, 2);
+/// Mana generated per owned Castle at the start of each turn.
+pub const CASTLE_MANA_INCOME: u32 = 2;
+/// Mana granted immediately when finding a Mana Crystal exploration item.
+pub const MANA_CRYSTAL_FIND: u32 = 3;
+
+/// Centralized mana expenditure for every Global and Mage spell (GAME_DESIGN.md §6.2).
+pub const fn spell_mana_cost(spell: Spell) -> u32 {
+    match spell {
+        Spell::Windfall => 4,
+        Spell::Luck => 3,
+        Spell::Lure => 2,
+        Spell::Frost => 2,
+        Spell::Bounty => 3,
+        Spell::Mend => 2,
+        Spell::Ward => 4,
+        Spell::Bolt => 2,
+        Spell::Shatter => 4,
+        Spell::SummonWolf => 2,
+        Spell::SummonGiant => 5,
+    }
+}
 
 /// Rounds a frost enchantment freezes a tile.
 pub const FROST_ROUNDS: u32 = 2;
@@ -23,10 +38,8 @@ pub const WARD_ROUNDS: u32 = 2;
 /// Damage a ward deals to enemy units and bandits caught in or entering it.
 pub const WARD_DAMAGE: u32 = 2;
 /// HP restored by a mage's Mend spell.
-pub const MEND_HEAL: u32 = 1;
+pub const MEND_HEAL: u32 = 2;
 /// Damage dealt by a mage's Bolt spell.
-pub const BOLT_DAMAGE: u32 = 1;
+pub const BOLT_DAMAGE: u32 = 2;
 /// Damage dealt by a mage's Shatter spell.
-pub const SHATTER_DAMAGE: u32 = 2;
-/// Rounds the caster's global mana takes to refill after a global spell (legacy; removed in Phase 3B).
-pub const MANA_RECHARGE_ROUNDS: u32 = 4;
+pub const SHATTER_DAMAGE: u32 = 3;

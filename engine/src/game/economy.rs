@@ -19,6 +19,7 @@ fn mortal_deficit_for(resource: Resource) -> (UnitDeficit, u32) {
         Resource::Wood => (UnitDeficit::Disrepair, balance::DISREPAIR_DAMAGE),
         Resource::Iron => (UnitDeficit::EquipmentDegraded, 0),
         Resource::Stone => (UnitDeficit::Disrepair, 0),
+        Resource::Mana => (UnitDeficit::ManaCollapse, 0),
     }
 }
 
@@ -133,6 +134,9 @@ impl Game {
             *self.players[player.index()].resources.get_mut(resource) += amount;
             self.log(Event::Produced { player, tile, resource, amount });
         }
+
+        // Castle mana generation (Phase 3B hook).
+        self.generate_castle_mana(player);
 
         // Held neutral structures (Mines and Lumber Mills), sorted deterministically by TileId.
         let mut held: Vec<Structure> = self
@@ -270,7 +274,7 @@ impl Game {
                     damage,
                 });
                 if died {
-                    self.fall(unit_id);
+                    self.dismiss_summon(unit_id);
                 }
             }
         }
@@ -361,8 +365,24 @@ impl Game {
             }
         }
 
-        // 2. Simulate exact Step 1 -> Step 2 -> Step 3 upkeep against `stockpile + production.total`.
+        // Castle mana income (Phase 3B hook).
+        let castle_mana = self.projected_castle_mana(player);
+        production.castle_mana = castle_mana;
+        production.total.mana += castle_mana;
+
+        // 2. Recurring trades expected at End-of-Round (Phase 3C hook).
+        let recurring_trades = self.project_recurring_trades(player);
+
+        // 3. Simulate exact Step 1 -> Step 2 -> Step 3 upkeep against `stockpile + expected_trades + production.total`.
         let mut sim_stock = stockpile;
+        for rt in &recurring_trades {
+            if rt.expected_to_settle {
+                for r in Resource::TRADEABLE {
+                    let cur = sim_stock.get(r) as i32 + rt.delta.get(r);
+                    *sim_stock.get_mut(r) = cur.max(0) as u32;
+                }
+            }
+        }
         sim_stock.add(&production.total);
         let mut upkeep = UpkeepBreakdown::default();
         let mut projected_inactive_buildings: Vec<TileId> = Vec::new();
@@ -455,14 +475,19 @@ impl Game {
             upkeep.units.push(UnitUpkeepEntry { unit, cost, deficits });
         }
 
-        // 3. Signed net income (`production.total - upkeep.total`).
+        // 4. Signed net income (`production.total + expected_recurring_trades - upkeep.total`).
         let mut net_income = ResourceDelta::from_resources(&production.total);
+        for rt in &recurring_trades {
+            if rt.expected_to_settle {
+                net_income.add_delta(&rt.delta);
+            }
+        }
         net_income.sub_resources(&upkeep.total);
 
         EconomyProjection {
             stockpile,
             production,
-            recurring_trades: Vec::new(),
+            recurring_trades,
             upkeep,
             net_income,
             projected_stockpile: sim_stock,

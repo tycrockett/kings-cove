@@ -33,7 +33,7 @@ fn lattice_dist_sq_4(board: &Board, v: VertexId, t: TileId) -> i32 {
 }
 
 fn place_building(g: &mut Game, owner: PlayerId, v: VertexId, kind: BuildingKind) {
-    g.buildings[v.index()] = Some(Building { owner, kind, hp: kind.max_hp() });
+    g.buildings[v.index()] = Some(Building::new(owner, kind));
 }
 
 fn place_road(g: &mut Game, owner: PlayerId, e: EdgeId) {
@@ -43,7 +43,7 @@ fn place_road(g: &mut Game, owner: PlayerId, e: EdgeId) {
 fn place_unit(g: &mut Game, owner: PlayerId, kind: UnitKind, tile: TileId) -> UnitId {
     let id = UnitId(g.next_piece_id);
     g.next_piece_id += 1;
-    let mut unit = Unit::new(id, owner, kind, tile, g.round);
+    let mut unit = Unit::new(id, owner, kind, tile);
     unit.ap = kind.max_ap();
     g.units.push(unit);
     id
@@ -814,27 +814,9 @@ fn tile_building_status_changed_emitted_in_ascending_tile_id_order() {
 
     // Place special buildings on 3 distinct tiles in reverse TileId order.
     let (t0, t1, t2) = (castle_tiles[0], castle_tiles[2], castle_tiles[5]);
-    g.tile_buildings[t2.index()] = Some(TileBuilding {
-        owner: P0,
-        kind: TileBuildingKind::Arcanum,
-        hp: balance::TILE_BUILDING_HP,
-        garrisoned: false,
-        inactive: None,
-    });
-    g.tile_buildings[t1.index()] = Some(TileBuilding {
-        owner: P0,
-        kind: TileBuildingKind::Siegeworks,
-        hp: balance::TILE_BUILDING_HP,
-        garrisoned: false,
-        inactive: None,
-    });
-    g.tile_buildings[t0.index()] = Some(TileBuilding {
-        owner: P0,
-        kind: TileBuildingKind::Armory,
-        hp: balance::TILE_BUILDING_HP,
-        garrisoned: false,
-        inactive: None,
-    });
+    g.tile_buildings[t2.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
+    g.tile_buildings[t1.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Siegeworks));
+    g.tile_buildings[t0.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Armory));
 
     // Destroying v_castle emits TileBuildingStatusChanged strictly in ascending TileId order.
     g.events.clear();

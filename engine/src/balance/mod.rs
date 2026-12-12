@@ -28,8 +28,6 @@ pub const DEFAULT_VICTORY_POINTS: u32 = 20;
 pub const TOWN_POINTS: u32 = 1;
 /// Victory points of a city (castle).
 pub const CITY_POINTS: u32 = 2;
-/// Permanent victory points earned for razing an enemy castle (legacy; removed in Phase 3A).
-pub const CONQUEST_POINTS: u32 = 1;
 
 pub const MIN_PLAYERS: usize = 2;
 pub const MAX_PLAYERS: usize = 4;
@@ -245,5 +243,13 @@ pub const TILE_RESOURCES: [(Resource, usize); 4] =
 pub const EVENT_HISTORY: usize = 80;
 
 pub const fn res(wood: u32, stone: u32, food: u32, iron: u32) -> Resources {
-    Resources { wood, stone, food, iron }
+    Resources { wood, stone, food, iron, mana: 0 }
+}
+
+pub const fn res_mana(wood: u32, stone: u32, food: u32, iron: u32, mana: u32) -> Resources {
+    Resources { wood, stone, food, iron, mana }
+}
+
+pub const fn mana(amount: u32) -> Resources {
+    Resources { wood: 0, stone: 0, food: 0, iron: 0, mana: amount }
 }

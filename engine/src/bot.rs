@@ -320,7 +320,7 @@ fn build_one(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Ste
     {
         return Step::Offered;
     }
-    match plans.iter().find_map(|(_, cost)| g.bank_step(&have, cost)) {
+    match plans.iter().find_map(|(_, cost)| g.bank_step(player, &have, cost)) {
         Some((give, get)) if g.apply(player, Action::TradeWithBank { give, get }, rng).is_ok() => Step::Done,
         _ => Step::Stuck,
     }
@@ -457,11 +457,8 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         None => {}
     }
 
-    // Villager: convert if standing on own tile building, or repair adjacent damaged structure.
+    // Villager: repair adjacent damaged structure.
     if unit.kind == UnitKind::Villager {
-        if g.can_convert_unit(stakes.me, unit.id).is_ok() {
-            return Some(Action::ConvertUnit { unit: unit.id });
-        }
         if let Some(&target) = g.repair_targets(stakes.me, unit.id).first() {
             return Some(Action::Repair { unit: unit.id, target });
         }
@@ -470,7 +467,6 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
     // Mage: try casting a spell first if ready.
     if unit.kind == UnitKind::Mage
         && !unit.cast_this_turn
-        && g.round >= unit.spell_ready_round
         && let Some(action) = best_mage_spell(g, stakes, unit)
     {
         return Some(action);
@@ -479,18 +475,6 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
     // Hold a structure tile unless carrying a relic to deliver.
     if unit.relics == 0 && g.structure_at(unit.tile).is_some() {
         return None;
-    }
-
-    // Raid a protected last settlement with a battering ram.
-    if unit.kind == UnitKind::BatteringRam
-        && let Some(&v) = g.raid_targets(stakes.me, unit.id).first()
-        && let Some(b) = g.building(v)
-        && stakes.weights[b.owner.index()] > 0
-    {
-        let steal = pick_raid_steal(&g.players[b.owner.index()].resources, &g.players[stakes.me.index()].resources);
-        if g.can_raid_settlement(stakes.me, unit.id, v, &steal).is_ok() {
-            return Some(Action::RaidSettlement { unit: unit.id, vertex: v, steal });
-        }
     }
 
     // Evaluate combat attacks.
@@ -542,23 +526,6 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         Some((_, to)) => Some(Action::MoveUnit { unit: unit.id, to }),
         None => None,
     }
-}
-
-fn pick_raid_steal(victim: &Resources, mine: &Resources) -> Resources {
-    let mut avail = *victim;
-    let mut steal = Resources::ZERO;
-    for _ in 0..balance::RAM_RAID_STEAL {
-        let Some(r) = Resource::ALL
-            .into_iter()
-            .filter(|&r| avail.get(r) > 0)
-            .min_by_key(|&r| mine.get(r))
-        else {
-            break;
-        };
-        *avail.get_mut(r) -= 1;
-        *steal.get_mut(r) += 1;
-    }
-    steal
 }
 
 fn best_mage_spell(g: &Game, stakes: &Stakes, unit: &Unit) -> Option<Action> {
@@ -618,19 +585,6 @@ fn goals(g: &Game, stakes: &Stakes, unit: &Unit) -> Vec<(TileId, i64)> {
                         list.push((t, BANK_RELIC_BONUS * i64::from(unit.relics)));
                     }
                 }
-            }
-        }
-    }
-    // Villager heading to own tile building to convert or garrison.
-    if unit.kind == UnitKind::Villager {
-        let have = g.players[stakes.me.index()].resources;
-        for (i, tb) in g.tile_buildings.iter().enumerate() {
-            if let Some(tb) = tb
-                && tb.owner == stakes.me
-                && !(tb.kind == TileBuildingKind::Tower && tb.garrisoned)
-                && have.covers(&tb.kind.convert_cost())
-            {
-                list.push((TileId(i as u16), CONVERT_BONUS));
             }
         }
     }
@@ -697,35 +651,46 @@ fn hex_distance(g: &Game, a: TileId, b: TileId) -> i64 {
 }
 
 fn recruit(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
-    let stakes = Stakes::new(g, player, style);
-    let dummy = Unit::new(crate::UnitId(0), player, UnitKind::Villager, TileId(0), g.round);
-    let goals = goals(g, &stakes, &dummy);
     let on_board = g.units.iter().filter(|u| u.owner == player && !u.kind.is_summon()).count() as u32;
     let wanted = style.desired_units();
-    if !goals.is_empty() && on_board + g.players[player.index()].cards.villagers < wanted {
-        let _ = g.apply(player, Action::BuyVillager, rng);
+    if on_board >= wanted {
+        return;
     }
-    for _ in on_board..wanted {
-        if g.players[player.index()].cards.villagers == 0 {
-            return;
+    // Prefer direct military recruitment from active special buildings, then Villagers from settlements.
+    for idx in 0..g.tile_buildings.len() {
+        let Some(tb) = g.tile_buildings[idx] else { continue };
+        if tb.owner != player {
+            continue;
         }
-        let tiles: Vec<TileId> = g.deploy_tiles(player).into_iter().filter(|&t| !g.warded_against(t, player)).collect();
-        let near = |t: TileId| goals.iter().map(|&(goal, bonus)| bonus - STEP_COST * hex_distance(g, t, goal)).max();
-        let Some(tile) = best(&tiles, |&t| near(t)) else {
-            return;
-        };
-        if g.apply(player, Action::Deploy { tile }, rng).is_err() {
-            return;
+        let Some(kind) = tb.kind.recruits() else { continue };
+        let source = crate::RecruitSource::TileBuilding(TileId(idx as u16));
+        if let Some(tile) = g.recruit_tiles(player, kind, source).into_iter().find(|&t| !g.warded_against(t, player)) {
+            if g.apply(player, Action::Recruit { kind, source, tile }, rng).is_ok() {
+                return;
+            }
+        }
+    }
+    for idx in 0..g.buildings.len() {
+        let Some(b) = g.buildings[idx] else { continue };
+        if b.owner != player || !b.kind.is_settlement() {
+            continue;
+        }
+        let source = crate::RecruitSource::Settlement(VertexId(idx as u16));
+        if let Some(tile) =
+            g.recruit_tiles(player, UnitKind::Villager, source).into_iter().find(|&t| !g.warded_against(t, player))
+        {
+            if g.apply(player, Action::Recruit { kind: UnitKind::Villager, source, tile }, rng).is_ok() {
+                return;
+            }
         }
     }
 }
 
 fn cast_global_spell(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
     let me = &g.players[player.index()];
-    if g.round < me.mana_ready_round && me.scrolls.is_empty() {
+    if me.resources.mana == 0 && me.scrolls.is_empty() {
         return;
     }
-    let castle = g.has_city(player);
     let stakes = Stakes::new(g, player, style);
 
     let mut chosen: Option<(Spell, [TileId; 2], usize, i64)> = None;
@@ -733,7 +698,7 @@ fn cast_global_spell(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng
         if value <= 0 || chosen.is_some_and(|(_, _, _, best)| value < best) {
             return;
         }
-        let free = castle || me.scrolls.contains(&spell);
+        let free = me.scrolls.contains(&spell);
         if (free || value >= PAID_SPELL_MIN) && g.can_cast(player, spell, tiles).is_ok() {
             let mut buf = [TileId(0); 2];
             buf[..tiles.len()].copy_from_slice(tiles);

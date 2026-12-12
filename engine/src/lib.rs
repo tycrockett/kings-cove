@@ -11,14 +11,16 @@ pub mod types;
 
 pub use board::{Board, Edge, Tile, Vertex};
 pub use contracts::{
-    BuildingUpkeepEntry, EconomyProjection, InactiveReason, InfluenceSummary, ProductionBreakdown,
+    ActionOption, BlockerReason, BuildingUpkeepEntry, CombatPreview, CombatTargetClass, EconomyProjection,
+    InactiveReason, InfluenceSummary, ProductionBreakdown, RecruitSource, RecurringSkipReason,
     RecurringTradeProjection, ResourceDelta, StructureIncomeProjection, TileHarvestProjection, UnitDeficit,
-    UnitUpkeepEntry, UpkeepBreakdown,
+    UnitUpkeepEntry, UpkeepBreakdown, VictoryReason,
 };
 pub use game::{
-    Action, Answer, Blockade, Building, BuildingKind, Cards, Enchantment, Event, Game, Item, ItemKind, LoggedEvent,
-    MageBranch, MageSpellTarget, Market, Phase, Player, RepairTarget, Road, Robber, RuleError, SetupPlacing, Spell,
-    Structure, StructureKind, Target, TileBuilding, TileBuildingKind, TradeOffer, Unit, UnitKind, suggest_offer,
+    Action, Answer, Blockade, Building, BuildingKind, Enchantment, Event, GAME_SCHEMA_VERSION, Game, Item, ItemKind,
+    LoggedEvent, MageBranch, MageSpellTarget, Phase, Player, RecurringTrade, RecurringTradeProposal, RepairTarget,
+    Road, Robber, RuleError, SetupPlacing, Spell, Structure, StructureKind, Target, TileBuilding, TileBuildingKind,
+    TradeOffer, Unit, UnitKind, suggest_offer,
 };
 pub use rng::Rng;
-pub use types::{EdgeId, PlayerId, Resource, Resources, RobberId, TileId, UnitId, VertexId};
+pub use types::{EdgeId, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TileId, UnitId, VertexId};

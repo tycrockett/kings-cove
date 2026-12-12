@@ -316,7 +316,7 @@ impl Game {
     pub(super) fn build_outpost(&mut self, player: PlayerId, v: VertexId) -> Result<(), RuleError> {
         self.can_build_outpost(player, v)?;
         self.pay(player, &balance::OUTPOST_COST);
-        self.buildings[v.index()] = Some(Building { owner: player, kind: BuildingKind::Outpost, hp: balance::OUTPOST_HP });
+        self.buildings[v.index()] = Some(Building::new(player, BuildingKind::Outpost));
         self.log(Event::Built { player, vertex: v, kind: BuildingKind::Outpost });
         self.reconcile_influence();
         self.check_victory(player);
@@ -325,9 +325,17 @@ impl Game {
 
     pub(super) fn upgrade(&mut self, player: PlayerId, v: VertexId, to: BuildingKind) -> Result<(), RuleError> {
         self.can_upgrade(player, v, to)?;
-        let (_, cost) = self.building(v).and_then(|b| b.kind.upgrade()).expect("checked");
+        let prev = self.building(v).expect("checked");
+        let (_, cost) = prev.kind.upgrade().expect("checked");
         self.pay(player, &cost);
-        self.buildings[v.index()] = Some(Building { owner: player, kind: to, hp: to.max_hp() });
+        let bonus = if prev.final_stand_granted { balance::FINAL_SETTLEMENT_BONUS_HP } else { 0 };
+        self.buildings[v.index()] = Some(Building {
+            owner: player,
+            kind: to,
+            hp: to.max_hp() + bonus,
+            recruited_this_turn: prev.recruited_this_turn,
+            final_stand_granted: prev.final_stand_granted,
+        });
         self.log(Event::Upgraded { player, vertex: v, to });
         self.reconcile_influence();
         self.check_victory(player);
