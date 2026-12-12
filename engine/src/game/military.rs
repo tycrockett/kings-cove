@@ -472,9 +472,6 @@ impl Game {
                 if t != attacker.tile && !self.board.are_adjacent(attacker.tile, t) {
                     return Err(RuleError::NotAdjacent);
                 }
-                if self.unit_at(t).is_some_and(|u| u.owner != attacker.owner) {
-                    return Err(RuleError::ClearUnitFirst);
-                }
                 (CombatTargetClass::LightStructure, tb.hp, false, None)
             }
         };

@@ -429,7 +429,7 @@ fn tooltips_hide_under_modals_and_targeting_modes_and_resume_cleanly() {
     let mut app = start_and_trigger(after.clone(), WIDE, "bottom", false, "Free spell: Windfall");
 
     // Opening a contextual resource breakdown popover hides tooltips (even while MagicReady is queued next).
-    app.press("9").unwrap();
+    app.press("res-wood").unwrap();
     app.wait_for("Recurring consumption").unwrap();
     app.settle();
     assert!(

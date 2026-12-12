@@ -9,7 +9,7 @@ use std::rc::Rc;
 use kings_cove_engine::{
     Action, ActionEconomyImpact, Blockade, BlockerReason, BuildingKind, Event, Game, Phase, PlayerId, RecruitSource,
     RepairTarget, Resource, ResourceConsumptionSource, ResourceDelta, ResourceProductionSource, Resources, Season,
-    SetupPlacing, TileBuildingKind, UnitId, UnitKind, VictoryReason, balance,
+    SetupPlacing, Target, TileBuildingKind, TileId, UnitId, UnitKind, VictoryReason, balance,
 };
 use kings_cove_protocol::{Reaction, SentReaction};
 use nsh_core::{LayoutCurve, LayoutTransition, MouseEvent, TouchPhase, element::TouchEvent, prelude::*};
@@ -862,11 +862,30 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
             Mode::Cast(spell, first) => rules::spell_hint(spell, first.is_some()),
             Mode::MageSpell(_, spell) => rules::spell_hint(spell, false),
             Mode::ConfirmAttack(u, target) => match g.combat_preview(u, target) {
-                Ok(preview) => format!(
-                    "Tap again to attack {} ({})",
-                    rules::target_label(g, names, target),
-                    rules::combat_preview_badge(&preview)
-                ),
+                Ok(preview) => {
+                    let multi = attack_target_tile(g, target).is_some_and(|tile| {
+                        g.unit_context(seat, u).is_some_and(|ctx| {
+                            ctx.attack_previews
+                                .iter()
+                                .filter(|p| attack_target_tile(g, p.target) == Some(tile))
+                                .count()
+                                > 1
+                        })
+                    });
+                    if multi {
+                        format!(
+                            "Tap again to attack {} ({}) · or pick unit/building below",
+                            rules::target_label(g, names, target),
+                            rules::combat_preview_badge(&preview)
+                        )
+                    } else {
+                        format!(
+                            "Tap again to attack {} ({})",
+                            rules::target_label(g, names, target),
+                            rules::combat_preview_badge(&preview)
+                        )
+                    }
+                }
                 Err(_) => "Tap target again to attack".to_owned(),
             },
             Mode::ConfirmWardMove(_, _) => {
@@ -2199,6 +2218,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
             Some(g.hud_summary(mv.seat))
         })?;
         let mine = summary.economy.stockpile;
+        let storage_cap = summary.economy.storage_capacity;
         let mana_cap = summary.economy.mana_capacity;
         let net = summary.economy.net_income;
         let before = shown.replace(Some(mine));
@@ -2206,8 +2226,11 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
 
         let make_chip = |r: Resource| {
             let n = mine.get(r);
-            let stockpile_str = if r == Resource::Mana { format!("{n}/{mana_cap}") } else { n.to_string() };
-            let (delta_str, delta_col) = format_delta(net.get(r));
+            let cap = if r == Resource::Mana { mana_cap } else { storage_cap };
+            let over_cap = cap > 0 && n > cap;
+            let progress = if cap == 0 { 0.0 } else { (n as f32 / cap as f32).clamp(0.0, 1.0) };
+            let net_val = net.get(r);
+            let (delta_str, _) = format_delta(net_val);
             let is_selected = selected_res == Some(r);
             let preview_change = preview.as_ref().and_then(|imp| {
                 let b = imp.net_before.get(r);
@@ -2224,8 +2247,8 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
                 Some(
                     view()
                         .absolute()
-                        .top(px(-8.0))
-                        .right(px(if vertical { -3.0 } else { -1.0 }))
+                        .top(px(-6.0))
+                        .right(px(if vertical { -2.0 } else { 0.0 }))
                         .px(px(4.0))
                         .py(px(1.0))
                         .min_w(px(18.0))
@@ -2242,59 +2265,105 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
                         .child(bold(format!("+{gain}"), 10.5, 0xffffff)),
                 )
             });
-            let val_size = if vertical { 12.5 } else { 12.0 };
-            let values_row = if let Some((b, a)) = preview_change {
-                let (b_str, _) = format_delta(b);
-                let (a_str, a_col) = format_delta(a);
-                let small = if vertical { 10.5 } else { 10.0 };
-                let after_sz = if vertical { 12.0 } else { 11.5 };
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(2.5))
-                    .child(bold(stockpile_str.clone(), after_sz, palette::INK))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(1.0))
-                            .child(label(b_str, small, palette::MUTED))
-                            .child(label("→", small, palette::MUTED))
-                            .child(bold(a_str, after_sz, a_col)),
-                    )
-            } else {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(3.0))
-                    .child(bold(stockpile_str, val_size, palette::INK))
-                    .child(bold(delta_str, val_size, delta_col))
-            };
+
+            // Single horizontal line: clean icon + bold dark count + tinted +/-n pill.
+            let icon_s = if vertical { 21.0 } else { 17.0 };
+            let icon = resource_icon(r, icon_s);
+            let reserve_sz: f32 = if vertical { 15.0 } else { 14.0 };
+            let delta_sz: f32 = if vertical { 10.5 } else { 10.0 };
+
+            // Mana normally regenerates passively (+1 up to cap), so hide its delta pill
+            // unless there is an active deficit (summon upkeep) or live action preview.
+            let show_delta = r != Resource::Mana || net_val < 0 || preview_change.is_some();
+
+            let delta_pill = show_delta.then(|| {
+                if let Some((b, a)) = preview_change {
+                    let (b_str, _) = format_delta(b);
+                    let (a_str, a_col) = format_delta(a);
+                    let small = if vertical { 9.5 } else { 9.0 };
+                    let pill_bg = if a < 0 {
+                        hexa(palette::DANGER, 0.14)
+                    } else if a > b {
+                        hexa(palette::GO, 0.14)
+                    } else {
+                        hexa(palette::GOLD, 0.22)
+                    };
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(1.0))
+                        .px(px(3.5))
+                        .py(px(1.0))
+                        .rounded(px(5.5))
+                        .bg(pill_bg)
+                        .child(label(b_str, small, palette::MUTED))
+                        .child(label("→", small, palette::MUTED))
+                        .child(bold(a_str, delta_sz, a_col))
+                } else {
+                    let (pill_bg, pill_fg) = if net_val > 0 {
+                        (hexa(palette::GO, 0.14), palette::GO)
+                    } else if net_val < 0 {
+                        (hexa(palette::DANGER, 0.14), palette::DANGER)
+                    } else {
+                        (hexa(palette::INK, 0.06), palette::MUTED)
+                    };
+                    view()
+                        .items_center()
+                        .justify_center()
+                        .px(px(3.5))
+                        .py(px(1.0))
+                        .rounded(px(5.5))
+                        .bg(pill_bg)
+                        .child(bold(delta_str, delta_sz, pill_fg))
+                }
+            });
+
+            let main_row = view()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(if vertical { 5.0 } else { 3.5 }))
+                .child(delta_pill)
+                .child(icon)
+                .child(bold(n.to_string(), reserve_sz, palette::INK));
+
+            // Thin horizontal capacity fill bar directly underneath (replaces /cap text noise).
+            let fill_ratio = if over_cap { 1.0 } else { progress };
+            let bar_col = if over_cap { 0xd97706 } else { palette::resource(r) };
+            let cap_bar = view()
+                .flex_row()
+                .w_full()
+                .h(px(3.0))
+                .rounded(px(1.5))
+                .bg(hexa(palette::INK, 0.10))
+                .child((fill_ratio > 0.001).then(|| {
+                    view().w(px(0.0)).h(px(3.0)).rounded(px(1.5)).flex_grow(fill_ratio).bg(hex(bar_col))
+                }))
+                .child((fill_ratio < 0.999).then(|| view().w(px(0.0)).h(px(3.0)).flex_grow(1.0 - fill_ratio)));
+
+            // Flat on parchment at rest; highlight only when selected or actively previewing a change.
             let (bg, border) = if is_selected {
-                (Some(hexa(palette::GOLD, 0.22)), hexa(palette::INK, 0.0))
+                (Some(hexa(palette::GOLD, 0.22)), hexa(0xb8860b, 0.35))
             } else if let Some((b, a)) = preview_change {
                 if a < 0 {
-                    (Some(hexa(palette::DANGER, 0.14)), hexa(palette::DANGER, 0.42))
+                    (Some(hexa(palette::DANGER, 0.12)), hexa(palette::DANGER, 0.40))
                 } else if a > b {
-                    (Some(hexa(palette::GO, 0.14)), hexa(palette::GO, 0.38))
+                    (Some(hexa(palette::GO, 0.12)), hexa(palette::GO, 0.38))
                 } else {
-                    (Some(hexa(palette::GOLD, 0.24)), hexa(0xb8860b, 0.36))
+                    (Some(hexa(palette::GOLD, 0.20)), hexa(0xb8860b, 0.34))
                 }
             } else {
                 (None, hexa(palette::INK, 0.0))
             };
             let chip = view()
-                .flex_1()
-                .items_center()
                 .justify_center()
-                .gap(px(2.0))
-                .py(px(2.0))
+                .gap(px(3.5))
+                .px(px(if vertical { 4.5 } else { 2.0 }))
+                .py(px(3.0))
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(border)
-                .opacity(if n > 0 || net.get(r) != 0 || is_selected || preview_change.is_some() { 1.0 } else { 0.65 })
+                .opacity(if n > 0 || net_val != 0 || is_selected || preview_change.is_some() { 1.0 } else { 0.68 })
                 .test_id(resource_test_id(r))
                 .active(|s| s.opacity(0.75).scale(0.96))
                 .on_press(move || {
@@ -2306,9 +2375,10 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
                         *cur = if *cur == Some(r) { None } else { Some(r) };
                     });
                 })
-                .child(resource_icon(r, if vertical { 22.0 } else { 20.0 }))
-                .child(values_row)
+                .child(main_row)
+                .child(cap_bar)
                 .child(gain_badge);
+            let chip = if vertical { chip.flex_1() } else { chip };
             let chip = if let Some(bg) = bg { chip.bg(bg) } else { chip };
             if before.is_some_and(|b| n > b.get(r)) {
                 chip.bind_motion(&motion().entering(MotionPreset::Tada.spec().timing(|t| t.delay(delay))))
@@ -2321,24 +2391,29 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
             let row1 = view()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(10.0))
                 .child(make_chip(Resource::Wood))
                 .child(make_chip(Resource::Stone));
             let row2 = view()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(10.0))
                 .child(make_chip(Resource::Food))
                 .child(make_chip(Resource::Iron));
-            let mana_row =
-                summary.show_mana.then(|| view().flex_row().items_center().gap(px(6.0)).child(make_chip(Resource::Mana)));
-            view().gap(px(6.0)).child(row1).child(row2).child(mana_row)
+            let mana_section = summary.show_mana.then(|| {
+                view()
+                    .gap(px(5.0))
+                    .child(view().w_full().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
+                    .child(view().flex_row().items_center().gap(px(10.0)).child(make_chip(Resource::Mana)))
+            });
+            view().gap(px(6.0)).child(row1).child(row2).child(mana_section)
         } else {
-            let mut chips: Vec<View> = Resource::TRADEABLE.into_iter().map(make_chip).collect();
+            let mut items: Vec<View> = Resource::TRADEABLE.into_iter().map(make_chip).collect();
             if summary.show_mana {
-                chips.push(make_chip(Resource::Mana));
+                items.push(view().w(px(1.0)).h(px(22.0)).bg(hexa(palette::INK, 0.14)));
+                items.push(make_chip(Resource::Mana));
             }
-            view().flex_row().flex_1().items_center().gap(px(4.0)).child(chips)
+            view().flex_row().flex_1().items_center().justify_between().gap(px(4.0)).px(px(2.0)).child(items)
         };
 
         Some(bar)
@@ -2387,7 +2462,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
     if vertical {
         view().gap(px(5.0)).child(resource_block).child(trade_chip)
     } else {
-        view().flex_row().items_center().gap(px(3.0)).child(resource_block).child(trade_chip)
+        view().flex_row().items_center().gap(px(8.0)).child(resource_block).child(trade_chip)
     }
 }
 
@@ -2607,6 +2682,31 @@ fn status_chip(title: String, subtitle: String, glyph: Glyph, color: u32, vertic
     }
 }
 
+fn attack_target_tile(g: &Game, target: Target) -> Option<TileId> {
+    match target {
+        Target::Robber(r) => g.robber(r).map(|r| r.tile),
+        Target::Unit(u) => g.unit(u).map(|u| u.tile),
+        Target::TileBuilding(t) => Some(t),
+        Target::Building(_) | Target::Road(_) => None,
+    }
+}
+
+fn short_tile_target_label(g: &Game, target: Target) -> String {
+    match target {
+        Target::Robber(_) => "Bandit".to_owned(),
+        Target::Unit(u) => g.unit(u).map(|u| rules::unit_title(u.kind).to_owned()).unwrap_or_else(|| "Unit".to_owned()),
+        Target::TileBuilding(t) => g
+            .tile_building(t)
+            .map(|tb| rules::tile_building_title(tb.kind).to_owned())
+            .unwrap_or_else(|| "Building".to_owned()),
+        Target::Building(v) => g
+            .building(v)
+            .map(|b| rules::building_title(b.kind).to_owned())
+            .unwrap_or_else(|| "Building".to_owned()),
+        Target::Road(_) => "Road".to_owned(),
+    }
+}
+
 /// Inline confirmation bar for `Mode::ConfirmAttack` or `Mode::ConfirmWardMove`
 /// (replaces the legacy full-screen `attack_confirm` modal).
 fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
@@ -2614,7 +2714,7 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
     let busy = app.busy.get();
     match mode {
         Mode::ConfirmAttack(u, target) => {
-            let (target_name, badge, extra) = app.view.with(|v| {
+            let (target_name, badge, extra, tile_choices, can_move_tile) = app.view.with(|v| {
                 let mv = v.as_ref()?;
                 let g = mv.game.as_ref()?;
                 let preview = g.combat_preview(u, target).ok()?;
@@ -2628,30 +2728,98 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                 if preview.xp_gained > 0 {
                     notes.push(format!("+{} XP", preview.xp_gained));
                 }
-                Some((rules::target_label(g, &mv.players, target), rules::combat_preview_badge(&preview), notes.join(" · ")))
+                let tile_choices: Vec<(Target, String)> = attack_target_tile(g, target)
+                    .and_then(|tile| {
+                        let ctx = g.unit_context(mv.seat, u)?;
+                        let choices: Vec<(Target, String)> = ctx
+                            .attack_previews
+                            .into_iter()
+                            .filter(|p| attack_target_tile(g, p.target) == Some(tile))
+                            .map(|p| (p.target, format!("{} (-{})", short_tile_target_label(g, p.target), p.damage)))
+                            .collect();
+                        (choices.len() > 1).then_some(choices)
+                    })
+                    .unwrap_or_default();
+                let can_move_tile = match target {
+                    Target::TileBuilding(tile) if g.can_move(mv.seat, u, tile).is_ok() => {
+                        Some((tile, g.warded_against(tile, mv.seat)))
+                    }
+                    _ => None,
+                };
+                Some((
+                    rules::target_label(g, &mv.players, target),
+                    rules::combat_preview_badge(&preview),
+                    notes.join(" · "),
+                    tile_choices,
+                    can_move_tile,
+                ))
             })?;
+            let switcher = (!tile_choices.is_empty()).then(|| {
+                let mut row = view().flex_row().flex_wrap().items_center().gap(px(5.0)).pt(px(2.0));
+                for (choice, choice_label) in tile_choices {
+                    let active = choice == target;
+                    let mut chip = view()
+                        .px(px(9.0))
+                        .py(px(4.0))
+                        .rounded(px(12.0))
+                        .bg(hex(if active { palette::DANGER } else { palette::PAPER_DIM }))
+                        .active(|s| s.opacity(0.75).scale(0.96))
+                        .on_press(move || {
+                            sound::play(Cue::Tap, 0.25, 1.0);
+                            app.mode.set(Mode::ConfirmAttack(u, choice));
+                        })
+                        .child(bold(choice_label, 11.0, if active { 0xffffff } else { palette::INK }));
+                    if !active {
+                        chip = chip.border_1().border_color(hexa(palette::INK, 0.16));
+                    }
+                    row = row.child(chip);
+                }
+                row
+            });
             let info = view()
                 .flex_1()
-                .gap(px(1.0))
+                .gap(px(2.0))
                 .child(bold(format!("Attack {target_name}"), 12.5, palette::INK))
                 .child(bold(badge, 11.5, palette::DANGER))
-                .child((!extra.is_empty()).then(|| label(extra, 10.0, palette::MUTED)));
-            let btns = view()
+                .child((!extra.is_empty()).then(|| label(extra, 10.0, palette::MUTED)))
+                .child(switcher);
+            let mut btns = view()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
                 .child(pill("Attack", palette::DANGER, 0xffffff, !busy, move || {
                     app.send(Action::Attack { unit: u, target });
-                    let keep = app.view.with_untracked(|v| {
-                        let mv = v.as_ref()?;
-                        let g = mv.game.as_ref()?;
-                        g.unit_context(mv.seat, u).map(|ctx| ctx.has_remaining_actions)
-                    }).unwrap_or(false);
+                    let keep = app
+                        .view
+                        .with_untracked(|v| {
+                            let mv = v.as_ref()?;
+                            let g = mv.game.as_ref()?;
+                            g.unit_context(mv.seat, u).map(|ctx| ctx.has_remaining_actions)
+                        })
+                        .unwrap_or(false);
                     app.mode.set(if keep { Mode::Unit(u) } else { Mode::Idle });
-                }))
-                .child(pill("Cancel", palette::PAPER_DIM, palette::INK, true, move || {
-                    app.mode.set(Mode::Unit(u));
                 }));
+            if let Some((to, warded)) = can_move_tile {
+                btns = btns.child(pill("Move", palette::GOLD, palette::INK, !busy, move || {
+                    if warded {
+                        app.mode.set(Mode::ConfirmWardMove(u, to));
+                    } else {
+                        app.send(Action::MoveUnit { unit: u, to });
+                        let keep = app
+                            .view
+                            .with_untracked(|v| {
+                                let mv = v.as_ref()?;
+                                let g = mv.game.as_ref()?;
+                                g.unit_context(mv.seat, u).map(|ctx| ctx.has_remaining_actions)
+                            })
+                            .unwrap_or(false);
+                        app.mode.set(if keep { Mode::Unit(u) } else { Mode::Idle });
+                    }
+                }));
+            }
+            btns = btns.child(pill("Cancel", palette::PAPER_DIM, palette::INK, true, move || {
+                app.mode.set(Mode::Unit(u));
+            }));
             let bar = view()
                 .rounded(px(14.0))
                 .bg(hex(0xfff4f2))

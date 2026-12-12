@@ -96,6 +96,13 @@ pub fn structure_pos(g: &Game, t: TileId) -> (f32, f32) {
     (x, y - 0.12 * S)
 }
 
+/// Where a specialist tile building (Armory, Market, Tower, Arcanum, Siegeworks)
+/// stands on its tile: above the unit/bandit spot.
+pub fn tile_building_pos(g: &Game, t: TileId) -> (f32, f32) {
+    let (x, y) = tile_pos(g, t);
+    (x, y - 0.14 * S)
+}
+
 fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
     ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
 }
@@ -279,7 +286,7 @@ fn target_world_pos(g: &Game, target: Target) -> Option<(f32, f32)> {
         Target::Unit(u) => piece_pos(g, g.unit(u)?.tile),
         Target::Building(v) => vertex_pos(g, v),
         Target::Road(e) => edge_mid(g, e),
-        Target::TileBuilding(t) => tile_pos(g, t),
+        Target::TileBuilding(t) => tile_building_pos(g, t),
     })
 }
 
@@ -449,13 +456,32 @@ fn spot_distance(g: &Game, spot: Spot, p: (f32, f32)) -> f32 {
     }
 }
 
+fn opt_attack_target(opt: &Opt) -> Option<Target> {
+    match &opt.then {
+        Then::Pick(Mode::ConfirmAttack(_, target)) => Some(*target),
+        Then::Send(Action::Attack { target, .. }) => Some(*target),
+        _ => None,
+    }
+}
+
 pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
     let opts = options(g, seat, mode);
     let best = opts
         .iter()
-        .map(|o| (spot_distance(g, o.spot, p), o))
-        .filter(|(d, _)| *d <= 1.0)
-        .min_by(|a, b| a.0.total_cmp(&b.0));
+        .map(|o| {
+            let primary = spot_distance(g, o.spot, p);
+            let attack_target = opt_attack_target(o);
+            // On a tile that has both an attackable enemy building and a move option,
+            // prefer the attack so tapping a red-highlighted tile attacks as shown.
+            let rank: u8 = if attack_target.is_some() { 0 } else { 1 };
+            // When multiple attack targets share one tile (e.g., an enemy unit at
+            // `piece_pos` and an enemy tile building at `tile_building_pos`), pick
+            // whichever target the tap landed closer to.
+            let secondary = attack_target.and_then(|t| target_world_pos(g, t)).map_or(0.0, |pos| dist(pos, p));
+            ((primary, rank, secondary), o)
+        })
+        .filter(|((d, _, _), _)| *d <= 1.0)
+        .min_by(|a, b| a.0.0.total_cmp(&b.0.0).then_with(|| a.0.1.cmp(&b.0.1)).then_with(|| a.0.2.total_cmp(&b.0.2)));
     if let Some((_, o)) = best {
         return match &o.then {
             Then::Pick(next) => Tap::Select(*next),
@@ -1594,27 +1620,47 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     }
 
     // Tile highlights (distinguishing Move gold, Attack red, Repair teal, Recruit blue).
+    // Deduplicate per tile so a tile with multiple legal options (e.g., an enemy unit +
+    // enemy tile building, or move + attack) only renders one crisp highlight, preferring
+    // confirming > attack > repair/recruit > move.
+    let mut tile_opts: Vec<(TileId, OptKind, bool)> = Vec::new();
+    let kind_rank = |k: OptKind| match k {
+        OptKind::Attack => 3u8,
+        OptKind::Repair => 2,
+        OptKind::Recruit => 1,
+        OptKind::Move => 0,
+    };
     for o in s.opts {
         if let Spot::Tile(t) = o.spot {
-            let c = tile_pos(g, t);
-            if !on_screen(s, c, S) {
-                continue;
+            if let Some(slot) = tile_opts.iter_mut().find(|(id, _, _)| *id == t) {
+                let better = (o.confirming, kind_rank(o.kind)) > (slot.2, kind_rank(slot.1));
+                if better {
+                    *slot = (t, o.kind, o.confirming);
+                }
+            } else {
+                tile_opts.push((t, o.kind, o.confirming));
             }
-            let color = opt_color(o.kind);
-            let fill_a = if o.confirming { 0.42 } else { 0.26 };
-            let stroke_w = if o.confirming { 5.5 * px1 } else { 3.8 * px1 };
-            p = poly(p, &hex_points(c, S * 0.88))
-                .fill_color(hexa(color, fill_a))
-                .fill()
-                .stroke_color(hex(color))
-                .line_width(stroke_w)
+        }
+    }
+    for (t, kind, confirming) in tile_opts {
+        let c = tile_pos(g, t);
+        if !on_screen(s, c, S) {
+            continue;
+        }
+        let color = opt_color(kind);
+        let fill_a = if confirming { 0.42 } else { 0.26 };
+        let stroke_w = if confirming { 5.5 * px1 } else { 3.8 * px1 };
+        p = poly(p, &hex_points(c, S * 0.88))
+            .fill_color(hexa(color, fill_a))
+            .fill()
+            .stroke_color(hex(color))
+            .line_width(stroke_w)
+            .stroke();
+        if confirming {
+            p = poly(p, &hex_points(c, S * 0.94))
+                .stroke_color(hex(palette::GOLD))
+                .line_width(2.5 * px1)
                 .stroke();
-            if o.confirming {
-                p = poly(p, &hex_points(c, S * 0.94))
-                    .stroke_color(hex(palette::GOLD))
-                    .line_width(2.5 * px1)
-                    .stroke();
-            }
         }
     }
 
@@ -1693,7 +1739,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         if !on_screen(s, c, S) {
             continue;
         }
-        let at = (c.0, c.1 - 0.14 * S);
+        let at = tile_building_pos(g, tile);
         let active = tb.inactive.is_none();
         p = p.save().global_alpha(if active { 1.0 } else { 0.6 });
         p = art::tile_building(p, at, tb.kind, palette::player(tb.owner), active, tb_u, 1.5 * px1);
@@ -1965,6 +2011,13 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     match s.mode {
         Mode::ConfirmAttack(unit, target) => {
             if let (Ok(preview), Some(at)) = (g.combat_preview(unit, target), target_world_pos(g, target)) {
+                let r = match target {
+                    Target::Road(_) => 0.26 * S,
+                    Target::TileBuilding(_) => 0.34 * S,
+                    _ => 0.38 * S,
+                };
+                p = circle(p, at, r + 2.0 * px1).stroke_color(hex(palette::GOLD)).line_width(3.0 * px1).stroke();
+                p = circle(p, at, r).stroke_color(hex(palette::DANGER)).line_width(2.5 * px1).stroke();
                 p = combat_preview_pill(p, at, &preview, px1);
             }
         }
@@ -4527,6 +4580,89 @@ mod tests {
         match resolve_tap(&g, PlayerId(0), Mode::Road, edge_mid(&g, road_e)) {
             Tap::Act(Action::BuildRoad(e), Mode::Road) => assert_eq!(e, road_e),
             _ => panic!("expected Tap::Act(BuildRoad, Mode::Road)"),
+        }
+    }
+
+    #[test]
+    fn resolve_tap_disambiguates_unit_and_building_on_same_tile() {
+        let mut g = playing_game();
+        g.units.clear();
+        g.robbers.clear();
+        g.tile_buildings.fill(None);
+        let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
+        let nb = g.board.tile(center).neighbors[0];
+
+        let ram_id = UnitId(100);
+        let enemy_id = UnitId(101);
+        let mut ram = kings_cove_engine::Unit::new(ram_id, PlayerId(0), UnitKind::BatteringRam, center);
+        ram.ap = 1;
+        g.units.push(ram);
+        g.units.push(kings_cove_engine::Unit::new(enemy_id, PlayerId(1), UnitKind::Knight, nb));
+        g.tile_buildings[nb.index()] = Some(TileBuilding::new(PlayerId(1), TileBuildingKind::Armory));
+
+        // Tapping near the unit arms an attack on the unit.
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(ram_id), piece_pos(&g, nb)) {
+            Tap::Select(Mode::ConfirmAttack(u, Target::Unit(t))) => {
+                assert_eq!(u, ram_id);
+                assert_eq!(t, enemy_id);
+            }
+            _ => panic!("expected ConfirmAttack on enemy unit"),
+        }
+
+        // Tapping near the tile building arms an attack on the tile building.
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(ram_id), tile_building_pos(&g, nb)) {
+            Tap::Select(Mode::ConfirmAttack(u, Target::TileBuilding(t))) => {
+                assert_eq!(u, ram_id);
+                assert_eq!(t, nb);
+            }
+            _ => panic!("expected ConfirmAttack on tile building"),
+        }
+
+        // While armed on the unit, tapping the building switches to the building.
+        match resolve_tap(&g, PlayerId(0), Mode::ConfirmAttack(ram_id, Target::Unit(enemy_id)), tile_building_pos(&g, nb)) {
+            Tap::Select(Mode::ConfirmAttack(u, Target::TileBuilding(t))) => {
+                assert_eq!(u, ram_id);
+                assert_eq!(t, nb);
+            }
+            _ => panic!("expected switching ConfirmAttack to tile building"),
+        }
+
+        // While armed on the building, tapping the building again executes the attack.
+        match resolve_tap(
+            &g,
+            PlayerId(0),
+            Mode::ConfirmAttack(ram_id, Target::TileBuilding(nb)),
+            tile_building_pos(&g, nb),
+        ) {
+            Tap::Act(Action::Attack { unit, target }, _) => {
+                assert_eq!(unit, ram_id);
+                assert_eq!(target, Target::TileBuilding(nb));
+            }
+            _ => panic!("expected executing Attack on tile building"),
+        }
+    }
+
+    #[test]
+    fn resolve_tap_prefers_attack_over_move_on_undefended_enemy_tile_building() {
+        let mut g = playing_game();
+        g.units.clear();
+        g.robbers.clear();
+        g.tile_buildings.fill(None);
+        let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
+        let nb = g.board.tile(center).neighbors[0];
+
+        let ram_id = UnitId(200);
+        let mut ram = kings_cove_engine::Unit::new(ram_id, PlayerId(0), UnitKind::BatteringRam, center);
+        ram.ap = 1;
+        g.units.push(ram);
+        g.tile_buildings[nb.index()] = Some(TileBuilding::new(PlayerId(1), TileBuildingKind::Armory));
+
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(ram_id), tile_pos(&g, nb)) {
+            Tap::Select(Mode::ConfirmAttack(u, Target::TileBuilding(t))) => {
+                assert_eq!(u, ram_id);
+                assert_eq!(t, nb);
+            }
+            _ => panic!("expected tapping undefended enemy building tile to arm ConfirmAttack"),
         }
     }
 }

@@ -116,7 +116,7 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
     assert!(move_btn.bounds.size.width.0 < 360.0, "primary button should not stretch full screen");
 
     // Selecting a resource card opens a lightweight contextual breakdown popover (NOT a 640pt full-screen modal).
-    app.press("3").unwrap();
+    app.press("res-wood").unwrap();
     app.wait_for("Recurring consumption").unwrap();
     let nodes = app.screen().layout_nodes();
     by_text(&nodes, "Wood");
@@ -145,7 +145,7 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
     // Tapping a different resource card switches directly to Stone, and Close dismisses it.
     app.set_viewport(WIDE).unwrap();
     app.settle();
-    app.press("2").unwrap();
+    app.press("res-stone").unwrap();
     app.wait_for("Stone").unwrap();
     app.press("Close").unwrap();
     app.wait_for_gone("Recurring consumption", std::time::Duration::from_secs(2)).unwrap();

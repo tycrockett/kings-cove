@@ -131,7 +131,9 @@ fn resource_cards_show_stockpile_net_income_and_conditional_mana() {
         "Mana card must be hidden during setup"
     );
 
-    // During Playing with 0 Castles: Mana card appears with 0/3 capacity and +1/turn; Wood shows +6, Food -1.
+    // During Playing with 0 Castles: Mana card appears with reserve + net/turn (progress bar
+    // shows capacity without /cap text clutter); Wood shows 9 +6, Food 2 -1, Stone 3 0.
+    game.players[0].resources.wood = 9;
     let app = start_game_ui(game.clone(), PHONE, "bottom");
     let nodes = app.screen().layout_nodes();
     let mana_card_base = by_test_id(&nodes, "res-mana").expect("Mana card must appear during active play");
@@ -140,33 +142,24 @@ fn resource_cards_show_stockpile_net_income_and_conditional_mana() {
         .map(|n| n.text.as_ref().unwrap().text.text.as_str())
         .collect();
     assert!(
-        mana_base_texts.contains(&"0/3") && mana_base_texts.contains(&"+1"),
-        "Base Mana card texts: {mana_base_texts:?}"
+        mana_base_texts.contains(&"0") && !mana_base_texts.contains(&"+1") && !mana_base_texts.contains(&"/3"),
+        "Base Mana card should stay compact without +1 or /cap noise: {mana_base_texts:?}"
     );
 
     let wood_card = by_test_id(&nodes, "res-wood").expect("Wood card");
     let wood_nodes = texts_inside(&nodes, wood_card.id);
     let wood_texts: Vec<&str> = wood_nodes.iter().map(|n| n.text.as_ref().unwrap().text.text.as_str()).collect();
-    assert!(wood_texts.contains(&"5") && wood_texts.contains(&"+6"), "Wood card texts: {wood_texts:?}");
-    let wood_stockpile = wood_nodes.iter().find(|n| n.text.as_ref().unwrap().text.text == "5").unwrap();
-    let wood_delta = wood_nodes.iter().find(|n| n.text.as_ref().unwrap().text.text == "+6").unwrap();
-    assert_eq!(wood_stockpile.parent, wood_delta.parent, "stockpile and delta must share a side-by-side row");
-    let values_row = nodes.iter().find(|n| n.id == wood_stockpile.parent).expect("values row");
-    let wood_icon = nodes
-        .iter()
-        .find(|n| n.parent == wood_card.id && n.id != values_row.id && n.bounds.size.width.0 > 0.0)
-        .expect("icon above values row");
     assert!(
-        wood_delta.bounds.origin.x.0 >= wood_stockpile.bounds.origin.x.0 + wood_stockpile.bounds.size.width.0 - 0.5,
-        "delta must sit to the right of stockpile: stockpile={:?} delta={:?}",
-        wood_stockpile.bounds,
-        wood_delta.bounds
+        wood_texts.contains(&"9") && wood_texts.contains(&"+6") && !wood_texts.contains(&"/10"),
+        "Wood card texts: {wood_texts:?}"
     );
+    let wood_reserve = wood_nodes.iter().find(|n| n.text.as_ref().unwrap().text.text == "9").unwrap();
+    let wood_delta = wood_nodes.iter().find(|n| n.text.as_ref().unwrap().text.text == "+6").unwrap();
     assert!(
-        values_row.bounds.origin.y.0 >= wood_icon.bounds.origin.y.0 + wood_icon.bounds.size.height.0 - 0.5,
-        "values row must sit below icon: icon={:?} values_row={:?}",
-        wood_icon.bounds,
-        values_row.bounds
+        wood_reserve.bounds.origin.x.0 >= wood_delta.bounds.origin.x.0 + wood_delta.bounds.size.width.0 - 0.5,
+        "reserve count must sit to the right of net delta pill: delta={:?} reserve={:?}",
+        wood_delta.bounds,
+        wood_reserve.bounds
     );
 
     let food_card = by_test_id(&nodes, "res-food").expect("Food card");
@@ -174,33 +167,41 @@ fn resource_cards_show_stockpile_net_income_and_conditional_mana() {
         .into_iter()
         .map(|n| n.text.as_ref().unwrap().text.text.as_str())
         .collect();
-    assert!(food_texts.contains(&"2") && food_texts.contains(&"-1"), "Food card texts: {food_texts:?}");
+    assert!(
+        food_texts.contains(&"2") && food_texts.contains(&"-1") && !food_texts.contains(&"/10"),
+        "Food card texts: {food_texts:?}"
+    );
 
     let stone_card = by_test_id(&nodes, "res-stone").expect("Stone card");
     let stone_texts: Vec<&str> = texts_inside(&nodes, stone_card.id)
         .into_iter()
         .map(|n| n.text.as_ref().unwrap().text.text.as_str())
         .collect();
-    assert!(stone_texts.contains(&"3") && stone_texts.contains(&"0"), "Stone card texts: {stone_texts:?}");
     assert!(
-        (wood_card.bounds.size.width.0 - stone_card.bounds.size.width.0).abs() <= 1.0
-            && (wood_card.bounds.size.width.0 - food_card.bounds.size.width.0).abs() <= 1.0,
-        "resource items must be evenly distributed: wood={} stone={} food={}",
-        wood_card.bounds.size.width.0,
-        stone_card.bounds.size.width.0,
-        food_card.bounds.size.width.0
+        stone_texts.contains(&"3") && stone_texts.contains(&"0") && !stone_texts.contains(&"/10"),
+        "Stone card texts: {stone_texts:?}"
+    );
+    let wood_right = wood_card.bounds.origin.x.0 + wood_card.bounds.size.width.0;
+    let stone_left = stone_card.bounds.origin.x.0;
+    let stone_right = stone_left + stone_card.bounds.size.width.0;
+    let food_left = food_card.bounds.origin.x.0;
+    let gap_ws = stone_left - wood_right;
+    let gap_sf = food_left - stone_right;
+    assert!(
+        gap_ws >= 4.0 && gap_sf >= 4.0 && (gap_ws - gap_sf).abs() <= 1.5,
+        "resource items must be evenly spaced without colliding: gap_ws={gap_ws} gap_sf={gap_sf}"
     );
 
-    // Once Castle expands Mana capacity (+3 -> 6): Mana card shows 0/6 and net +1.
+    // Once Castle expands Mana (+3 -> 6) and storage (+3 vs Town +2 -> 11) capacity:
+    // tapping Mana or Wood reveals exact 0/6 and 9/11 in the breakdown popover.
     game.buildings[v0.index()] = Some(Building::new(PlayerId(0), BuildingKind::City));
-    let app2 = start_game_ui(game, PHONE, "bottom");
-    let nodes2 = app2.screen().layout_nodes();
-    let mana_card = by_test_id(&nodes2, "res-mana").expect("Mana card must appear with expanded capacity");
-    let mana_texts: Vec<&str> = texts_inside(&nodes2, mana_card.id)
-        .into_iter()
-        .map(|n| n.text.as_ref().unwrap().text.text.as_str())
-        .collect();
-    assert!(mana_texts.contains(&"0/6") && mana_texts.contains(&"+1"), "Mana card texts: {mana_texts:?}");
+    let mut app2 = start_game_ui(game, PHONE, "bottom");
+    app2.press("res-mana").unwrap();
+    app2.settle();
+    assert!(has_text_containing(&app2, "0/6"), "Mana breakdown should show expanded 0/6 cap");
+    app2.press("res-wood").unwrap();
+    app2.settle();
+    assert!(has_text_containing(&app2, "9/11"), "Wood breakdown should show expanded 9/11 cap");
 }
 
 #[test]

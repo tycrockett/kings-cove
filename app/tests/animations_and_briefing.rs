@@ -90,7 +90,7 @@ fn no_mandatory_turn_briefing_and_economy_breakdown_opens_on_demand() {
     assert!(!has_text_containing(&app, "Recurring consumption"), "resource breakdown stays closed until requested");
 
     // Tapping a resource card opens its lightweight contextual breakdown popover.
-    app.press("9").unwrap();
+    app.press("res-wood").unwrap();
     app.wait_for("Wood").unwrap();
     assert!(has_text_containing(&app, "Reserves"), "reserves should be displayed");
     assert!(has_text_containing(&app, "Production"), "production section should be displayed");

@@ -254,7 +254,7 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 - Combat is **100% deterministic** with **no retaliation** and **no randomness**.
 - Attacking costs `1 AP`.
 - **Flexible combat with natural strengths and weaknesses:** Military units are no longer hard-banned from attacking other target classes (e.g., Knights can damage Towns/Castles weakly; Battering Rams can damage units weakly), except civilian Villagers and spell-focused Mages who do not make melee attacks.
-- Attacking a `TileBuilding` still requires clearing any enemy unit standing on that tile first (`RuleError::ClearUnitFirst`).
+- When an enemy unit occupies an enemy `TileBuilding`, attackers may choose to target either the unit or the `TileBuilding` directly.
 
 #### Provisional Unit Stats & Damage Matrix `[PROVISIONAL]`
 

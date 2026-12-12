@@ -684,26 +684,32 @@ fn iron_upkeep_degradation_reduces_damage_by_one_min_one_and_recovers_next_turn(
 }
 
 #[test]
-fn attacking_tile_building_requires_clearing_enemy_unit_first() {
+fn can_attack_tile_building_or_occupying_enemy_unit_independently() {
     let mut g = custom_game(2);
     let center = center_tile(&g);
     let nb = g.board.tile(center).neighbors[0];
 
     place_tile_building(&mut g, nb, P1, TileBuildingKind::Armory, None);
-    let defender = spawn_unit(&mut g, P1, UnitKind::Villager, nb, 1);
-    let attacker = spawn_unit(&mut g, P0, UnitKind::Knight, center, 2);
+    let defender = spawn_unit(&mut g, P1, UnitKind::Knight, nb, 1);
+    let attacker = spawn_unit(&mut g, P0, UnitKind::BatteringRam, center, 3);
 
-    // Blocked while enemy unit stands on the TileBuilding.
-    assert_eq!(g.can_attack(P0, attacker, Target::TileBuilding(nb)), Err(RuleError::ClearUnitFirst));
-    assert_eq!(g.combat_preview(attacker, Target::TileBuilding(nb)), Err(RuleError::ClearUnitFirst));
+    // Both the enemy unit and the tile building on the same tile are legal targets.
+    let targets = g.attack_targets(P0, attacker);
+    assert!(targets.contains(&Target::Unit(defender)));
+    assert!(targets.contains(&Target::TileBuilding(nb)));
+    assert!(g.can_attack(P0, attacker, Target::Unit(defender)).is_ok());
+    assert!(g.can_attack(P0, attacker, Target::TileBuilding(nb)).is_ok());
 
-    // Defeat the enemy Villager (2 HP vs Knight 2 dmg).
-    assert_preview_matches_attack(&mut g, P0, attacker, Target::Unit(defender));
-    assert!(g.unit(defender).is_none());
-
-    // Now attacking the TileBuilding is legal and matches preview.
+    // Ram can attack and destroy the tile building directly without clearing the unit first.
+    let tb_hp = g.tile_building(nb).unwrap().hp;
     assert_preview_matches_attack(&mut g, P0, attacker, Target::TileBuilding(nb));
-    assert_eq!(g.tile_building(nb).unwrap().hp, balance::TILE_BUILDING_HP - 2);
+    assert_eq!(g.tile_building(nb).map(|tb| tb.hp).unwrap_or(0), tb_hp.saturating_sub(3));
+    // Enemy unit remains alive and intact on the tile.
+    assert_eq!(g.unit(defender).unwrap().hp, balance::KNIGHT_HP);
+
+    // And the ram can still attack the enemy unit on the same tile.
+    assert_preview_matches_attack(&mut g, P0, attacker, Target::Unit(defender));
+    assert_eq!(g.unit(defender).unwrap().hp, balance::KNIGHT_HP - 1);
 }
 
 #[test]
