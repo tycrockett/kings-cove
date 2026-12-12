@@ -35,7 +35,7 @@ King's Cove has **five** economic resources `[CONFIRMED]`:
 | **Stone** | Material | Quarry tiles, Mines | Yes / Yes |
 | **Food** | Material | Farmland tiles | Yes / Yes |
 | **Iron** | Material | Mountain tiles, Mines | Yes / Yes |
-| **Mana** | Arcane | Castles (`+2/turn`), Mana Crystals | No / No `[EDGE-CASE #1]` |
+| **Mana** | Arcane | Turn regen (`+1/turn` up to capacity: base `3`, `+3` per Castle), Mana Crystals | No / No `[EDGE-CASE #1]` |
 
 - All player stockpiles are non-negative integers (`u32`). Stockpiles **never** go negative `[CONFIRMED]`.
 - **Resource deficits** (`production < consumption`) are permitted while existing reserves can cover the shortfall `[CONFIRMED]`.
@@ -88,7 +88,7 @@ At the start of a player's turn, **every** corner settlement owned by that playe
 | **Market** | `0` (exempt) | Always funded while supported by influence |
 | **Defense Tower** | `1 Stone` | Temporarily **Inactive** (does not auto-fire this turn) |
 | **Armory** | `1 Iron` | Temporarily **Inactive** (cannot recruit Knights this turn) |
-| **Arcanum** | `1 Mana` | Temporarily **Inactive** (cannot recruit Mages this turn) |
+| **Arcanum** | `1 Food` | Temporarily **Inactive** (cannot recruit Mages this turn) |
 | **Siegeworks** | `1 Wood` | Temporarily **Inactive** (cannot recruit Battering Rams this turn) |
 
 *(Note: A special building that is already inactive due to lost territorial influence does **not** consume upkeep.)* `[EDGE-CASE #4]`
@@ -197,7 +197,7 @@ A vertex `v = (vx, vy)` on the integer lattice `(2q + r, 3r)` has physical squar
 |---|---:|---:|---|---:|---:|---|
 | **Outpost** | 0 | 1 | None | 0 | 0 | None (can upgrade to Town) |
 | **Town** | 1 | 2 | 3 adjacent tiles | 0 | 0 | Villager recruitment, Market, Armory, Defense Tower |
-| **Castle** | 2 | 3 | 6 nearby tiles | +2 `[PROVISIONAL]` | 0 | All Town unlocks + Arcanum, Siegeworks |
+| **Castle** | 2 | 3 | 6 nearby tiles | +3 cap | 0 | All Town unlocks + Arcanum, Siegeworks |
 
 ### 4.2 Special Buildings (`TileBuildingKind`) `[CONFIRMED]`
 
@@ -208,7 +208,7 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 | **Market** | Town | Grants 2:1 bank sell rate for underlying tile's resource (non-stacking) + unlocks recurring player trade agreements | `0` |
 | **Armory** | Town | Directly recruits **Knights** | `1 Iron` |
 | **Defense Tower** | Town | Automatically fires at adjacent enemy units & bandits at owner's turn start (no Villager garrisoning required) | `1 Stone` |
-| **Arcanum** | Castle | Directly recruits **Mages** | `1 Mana` |
+| **Arcanum** | Castle | Directly recruits **Mages** | `1 Food` |
 | **Siegeworks** | Castle | Directly recruits **Battering Rams** | `1 Wood` |
 
 ---
@@ -227,6 +227,27 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 - **Recruitment timing & cadence** `[CONFIRMED]` `[EDGE-CASE #9]`:
   - Newly recruited units spawn with **`0 AP`** (exhausted on the turn recruited; ready on the owner's next turn).
   - Each Town/Castle (for Villagers) and each active special building (for Knight/Mage/Ram) may recruit **at most 1 unit per turn** (`recruited_this_turn` flag reset on `begin_turn`). This rewards building multiple production sites and prevents instant single-turn army bursts from one building.
+- **Local Building-Specific Recruitment Capacity** `[CONFIRMED]` `[EDGE-CASE #16]`:
+  - Every recruitment building enforces a **local, per-building unit capacity** (centralized in `engine/src/balance/military.rs`), never pooled globally:
+    - **Town:** `2` Villagers (`TOWN_VILLAGER_CAPACITY`)
+    - **Castle:** `4` Villagers (`CASTLE_VILLAGER_CAPACITY`)
+    - **Armory:** `3` Knights (`ARMORY_KNIGHT_CAPACITY`)
+    - **Arcanum:** `2` Mages (`ARCANUM_MAGE_CAPACITY`)
+    - **Siegeworks:** `2` Battering Rams (`SIEGEWORKS_RAM_CAPACITY`)
+  - **Originating-building association:** Each directly recruited unit stores `recruit_origin` pointing to its originating building (`Settlement(VertexId)` or `TileBuilding(TileId)`). Recruitment requires `occupied < max` at the selected building (`RuleError::BuildingCapacityFull` when exhausted).
+  - **Free movement & zero micromanagement:** Units travel freely across the map with no proximity restrictions, and there is no manual unit assignment, reassignment, or garrison management. Existing recruitment costs and recurring upkeep remain unchanged.
+  - **Unit death:** When a unit dies, it is removed from the board and immediately frees 1 capacity slot at its originating building.
+  - **Settlement upgrades:** Upgrading `Town → Castle` preserves all existing Villager associations at that vertex while raising max capacity (`2 → 4`).
+  - **Non-building units:** Summoned creatures (`Wolf`, `Giant`, tethered to their Summoner Mage) and exploration `ItemKind::Recruit` Villagers are not recruited from buildings (`recruit_origin = None`) and do not consume building capacity.
+  - **Temporary building inactivity (`NoInfluence` / `Unfunded`):** Inactive recruiting buildings are not destroyed; their associated units stay alive, functional, and bound to that building. Recruitment is blocked while inactive, and unit deaths continue to free slots at that building.
+  - **Destruction & Reconstruction Edge-Case Rules (Anti-Exploit):**
+    1. **Surviving units on destruction:** When a recruitment building is destroyed (`hp == 0`), its living associated units remain **alive and functional** and transition to `RecruitOrigin::Orphaned` (unless the player is eliminated by losing their final corner building).
+    2. **No spillover to existing buildings:** Orphaned units never spill into already-standing recruitment buildings; existing buildings keep strictly local occupancy and unit deaths at existing buildings always free local slots there.
+    3. **Automatic orphan adoption on construction or capacity-increasing upgrade:** Whenever a player constructs a recruiting special building (`Armory`, `Arcanum`, `Siegeworks`) or upgrades a settlement (`Outpost → Town`, `Town → Castle`) — whether on the **same location** or a **different location** — that building automatically adopts up to its available free capacity (`max - occupied`) of the player's living `Orphaned` units of the matching `UnitKind` in deterministic ascending `UnitId` order.
+       - *Same-spot or cross-tile rebuild exploit prevented:* Rebuilding a destroyed `3/3` Armory on the same tile or any other tile immediately adopts the 3 orphaned Knights (`3/3`, 0 free slots). Deliberate demolition/destruction and reconstruction can never yield extra capacity.
+       - *Settlement tier mismatch:* If a `4/4` Castle is destroyed (4 orphaned Villagers) and the player rebuilds an Outpost (0 cap, adopts 0) and upgrades it to a Town (cap 2), the Town adopts the 2 lowest-`UnitId` orphaned Villagers (`2/2`); the remaining 2 stay `Orphaned` until adopted by a Castle upgrade (`4/4`) or another Town (`2/2`).
+       - *Different building kind or owner:* Orphan adoption strictly matches both `owner` and recruited `UnitKind`. An Arcanum built on a razed Armory's tile starts `0/2 Mages` (Knights stay orphaned for a future Armory); an enemy Armory built on the razed tile starts `0/3 Knights`.
+  - **Contextual UI presentation:** Occupied and maximum capacity (e.g., `2/3 Knights`) are shown contextually when selecting a recruitment building, and recruitment is disabled when local capacity is exhausted. No capacity indicators are added to the main HUD.
 
 ### 5.2 Deterministic Flexible Combat Matrix `[CONFIRMED]`
 
@@ -273,13 +294,13 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 ### 6.1 Mana Economy `[CONFIRMED]`
 
 - **Mana** is the fifth resource stored in `Player.resources.mana`.
-- **Generation:** Each owned **Castle** generates **`+2 Mana`** `[PROVISIONAL]` at the start of the owner's turn.
+- **Generation & Capacity:** Every turn generates a flat **`+1 Mana`** (`BASE_MANA_INCOME`) up to the player's **Mana capacity** (`BASE_MANA_CAPACITY = 3`, plus **`+3`** `CASTLE_MANA_CAPACITY` per owned Castle). Passive regeneration never exceeds capacity.
 - **No cooldowns:** Legacy `mana_ready_round` (global 4-round cooldown) and `spell_ready_round` (Mage 3-round cooldown) are **completely removed**.
 - **Shared pool:** Both Global spells (`CastSpell`) and Mage spells (`CastMageSpell`) deduct their `mana_cost` directly from `player.resources.mana`.
   - Free **Scrolls** (from exploration items) still cast their stored Global spell for `0 Mana`.
   - A Mage still requires `1 AP` and may cast at most **1 spell per turn** (`cast_this_turn`), preventing single-unit infinite cast loops while leaving mana as the strategic limiter.
   - Global spells have no round cooldown and may be cast whenever the player can pay their mana cost `[EDGE-CASE #11]`.
-- **Mana Crystal item:** Grants **`+3 Mana`** `[PROVISIONAL]` immediately to the finder's mana stockpile.
+- **Mana Crystal item:** Grants **`+3 Mana`** `[PROVISIONAL]` immediately to the finder's mana stockpile (may exceed Mana capacity).
 
 ### 6.2 Spell Catalog & Mana Costs `[PROVISIONAL]`
 
@@ -379,7 +400,7 @@ Executed atomically in this exact sequence:
    - Settlements & special buildings: `recruited_this_turn = false`.
 3. **Distributed Harvesting & Income** (runs on **every round including Round 1**):
    - Every owned corner building harvests all adjacent unblocked productive tiles (applying Rich, Production Ring, and Bounty modifiers) → emit `Event::Produced` / `Event::ProductionBlocked` / `Event::ProductionBlockaded` / `Event::ProductionStopped`.
-   - Each owned Castle generates `+CASTLE_MANA_INCOME` Mana → emit `Event::ManaGenerated`.
+   - Generate flat `+BASE_MANA_INCOME` Mana (capped at `BASE_MANA_CAPACITY + castles * CASTLE_MANA_CAPACITY`) → emit `Event::ManaGenerated` when `amount > 0`.
    - Held neutral structures (`Mine`, `LumberMill`) pay income → emit `Event::StructurePaid`.
 4. **Upkeep & Deficit Resolution** (deterministic priority order from Section 2.4):
    - Special buildings (influence-supported only, by `TileId`): pay upkeep or set `Inactive(Unfunded)` → emit `Event::UpkeepPaid` / `Event::TileBuildingStatusChanged`.
@@ -423,7 +444,7 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 | `ROAD_COST` | `2W, 2S` | Scaled for distributed harvest |
 | `OUTPOST_COST` | `3W, 2S, 2F` | New expansion node (1/tile; tuned in Phase 5) |
 | `TOWN_UPGRADE_COST` | `2W, 4S, 3F, 2I` | Doubles tile harvest + unlocks 3-tile influence (tuned in Phase 5) |
-| `CASTLE_UPGRADE_COST` | `3W, 6S, 5F, 5I` | Triples tile harvest + 6-tile influence + 2 Mana/turn (tuned in Phase 5) |
+| `CASTLE_UPGRADE_COST` | `3W, 6S, 5F, 5I` | Triples tile harvest + 6-tile influence + 3 Mana capacity (tuned in Phase 5) |
 | `MARKET_COST` | `3W, 3S, 2F` | Town-tier; 0 upkeep (tuned in Phase 5 so Market is a meaningful fork vs Outpost) |
 | `ARMORY_COST` | `2W, 3S, 2I` | Town-tier; 1 Iron upkeep (tuned in Phase 5) |
 | `TOWER_COST` | `2W, 3S, 1I` | Town-tier; 1 Stone upkeep, `TOWER_DAMAGE = 1` (tuned in Phase 5) |
@@ -452,10 +473,17 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 | `FINAL_SETTLEMENT_DAMAGE_REDUCTION` | `1` (min `1` dmg) |
 | `RICH_TILE_MULTIPLIER` | `2` |
 | `RING_PRODUCTION_BONUS` | `+2` per adjacent harvesting settlement (tuned in Phase 5) |
-| `CASTLE_MANA_INCOME` | `2` per Castle per turn |
+| `BASE_MANA_INCOME` | `1` flat per turn (up to Mana capacity) |
+| `BASE_MANA_CAPACITY` | `3` base Mana capacity |
+| `CASTLE_MANA_CAPACITY` | `+3` Mana capacity per Castle |
 | `MANA_CRYSTAL_FIND` | `3` Mana |
 | `BANK_TRADE_RATE` | `4` |
 | `MARKET_TRADE_RATE` | `2` |
+| `TOWN_VILLAGER_CAPACITY` | `2` Villagers per Town |
+| `CASTLE_VILLAGER_CAPACITY` | `4` Villagers per Castle |
+| `ARMORY_KNIGHT_CAPACITY` | `3` Knights per Armory |
+| `ARCANUM_MAGE_CAPACITY` | `2` Mages per Arcanum |
+| `SIEGEWORKS_RAM_CAPACITY` | `2` Battering Rams per Siegeworks |
 
 ---
 
@@ -479,7 +507,8 @@ Review these deterministic decisions before Phase 2 dispatch — changing any of
 | **12** | What happens to a **Summon** if its Summoner Mage dies? | Summon is **immediately dismissed** (`SummonDismissed`), fixing the existing orphaned-summon bug. | Summon persists as long as player pays Mana upkeep. |
 | **13** | Who must own an active **Market** for recurring trades? | **Proposer** must own an active Market to propose (and at least one party must have an active Market for settlement). | Require **both** parties to own an active Market. |
 | **14** | **When** do recurring trade agreements settle? | Once per round at **End-of-Round** (before Round `R+1` starts), in ascending `RecurringTradeId` order, fully atomic. | At the start of `party_a`'s turn between harvest and upkeep. |
-| **15** | What does `ItemKind::Recruit` grant without villager cards? | Spawns a free `Villager` (`0 AP`) on an adjacent free tile (fallback: near owned settlement, else `+3 Food`). | Replace with Food/Iron supply bundle. |
+| **15** | What does `ItemKind::Recruit` grant without villager cards? | Spawns a free `Villager` (`0 AP`) on an adjacent free tile (fallback: near owned settlement, else `+3 Food`), with `recruit_origin = None` (does not consume building capacity). | Replace with Food/Iron supply bundle. |
+| **16** | What happens to unit capacity when a recruitment building is **destroyed and rebuilt**? | Living associated units remain alive & functional and become `Orphaned` (without affecting existing buildings). Any newly built/upgraded compatible building by that owner (same or different spot) automatically adopts up to its free capacity of living `Orphaned` units of matching `UnitKind` in ascending `UnitId` order, preventing demolition/reconstruction capacity exploits. | Same-tile-only tracking (vulnerable to cross-tile rebuild cycling) or global capacity pooling. |
 
 ---
 
