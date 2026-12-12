@@ -71,7 +71,11 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                 break;
             }
             let Some((give, get)) = g.bank_step(p, &have, &cost) else { break };
-            if g.apply(p, Action::TradeWithBank { give, get }, rng).is_err() {
+            let action = match g.market_tile_for(p, give) {
+                Some(tile) => Action::TradeAtMarket { tile, get },
+                None => Action::TradeWithBank { give, get },
+            };
+            if g.apply(p, action, rng).is_err() {
                 break;
             }
         }
@@ -88,19 +92,21 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
             Archetype::EconomicExpansion => {
                 // Prioritize upgrading Town -> Castle, Outpost -> Town, and building Outposts/Roads.
                 if let Some(v) = best_upgrade_vertex(g, p, BuildingKind::City) {
-                    bank_toward(g, balance::CITY_UPGRADE_COST, rng);
+                    let cost = g.upgrade_cost(BuildingKind::Town).map(|(_, c)| c).unwrap_or(balance::CITY_UPGRADE_COST);
+                    bank_toward(g, cost, rng);
                     did = g.apply(p, Action::UpgradeCity(v), rng).is_ok();
                 }
                 if !did && let Some(v) = best_upgrade_vertex(g, p, BuildingKind::Town) {
-                    bank_toward(g, balance::TOWN_UPGRADE_COST, rng);
+                    let cost = g.upgrade_cost(BuildingKind::Outpost).map(|(_, c)| c).unwrap_or(balance::TOWN_UPGRADE_COST);
+                    bank_toward(g, cost, rng);
                     did = g.apply(p, Action::UpgradeTown(v), rng).is_ok();
                 }
                 if !did && let Some(v) = best_outpost_vertex(g, p) {
-                    bank_toward(g, balance::OUTPOST_COST, rng);
+                    bank_toward(g, g.outpost_cost(), rng);
                     did = g.apply(p, Action::BuildOutpost(v), rng).is_ok();
                 }
                 if !did && best_outpost_vertex(g, p).is_none() && let Some(e) = ring_or_expand_road(g, p) {
-                    bank_toward(g, balance::ROAD_COST, rng);
+                    bank_toward(g, g.road_cost(), rng);
                     did = g.apply(p, Action::BuildRoad(e), rng).is_ok();
                 }
             }

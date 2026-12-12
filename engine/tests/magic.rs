@@ -72,7 +72,7 @@ fn full_round_back_to(g: &mut Game, player: PlayerId, rng: &mut Rng) {
 }
 
 #[test]
-fn castle_mana_generation_zero_one_two_destruction_and_projection() {
+fn passive_mana_rate_capacity_castles_overflow_and_projection() {
     let mut g = custom_game();
     let mut rng = Rng::new(1);
 
@@ -80,63 +80,90 @@ fn castle_mana_generation_zero_one_two_destruction_and_projection() {
     let v0 = g.board.tile(TileId(0)).vertices[0];
     let v1 = g.board.tile(TileId(0)).vertices[3];
 
-    // 0 Castles (only a Town): projected_castle_mana == 0, no ManaGenerated event.
+    // 0 Castles (only a Town): base capacity is 3, passive rate is +1/turn.
     g.buildings[v0.index()] = Some(Building::new(P1, BuildingKind::Town));
-    assert_eq!(g.projected_castle_mana(P1), 0);
+    assert_eq!(g.mana_capacity(P1), balance::BASE_MANA_CAPACITY);
+    assert_eq!(g.projected_mana_income(P1), balance::BASE_MANA_INCOME);
     let proj0 = g.economy_projection(P1);
-    assert_eq!(proj0.production.castle_mana, 0);
-    assert_eq!(proj0.production.total.mana, 0);
+    assert_eq!(proj0.mana_capacity, 3);
+    assert_eq!(proj0.production.passive_mana, 1);
+    assert_eq!(proj0.production.total.mana, 1);
 
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(g.current, P1);
-    assert_eq!(g.players[P1.index()].resources.mana, 0);
-    assert!(!events_since(&g, seq).iter().any(|e| matches!(e, Event::ManaGenerated { .. })));
+    assert_eq!(g.players[P1.index()].resources.mana, 1);
+    assert_eq!(g.players[P1.index()].resources, proj0.projected_stockpile);
+    assert!(events_since(&g, seq).contains(&Event::ManaGenerated {
+        player: P1,
+        castles: 0,
+        amount: balance::BASE_MANA_INCOME,
+    }));
 
-    // End P1's turn back to P0, then upgrade P1's Town to 1 Castle.
+    // Fill to base capacity (3/3): next turn generates 0 mana and emits no ManaGenerated event.
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    g.buildings[v0.index()] = Some(Building::new(P1, BuildingKind::City));
-    assert_eq!(g.projected_castle_mana(P1), balance::CASTLE_MANA_INCOME);
-    let proj1 = g.economy_projection(P1);
-    assert_eq!(proj1.production.castle_mana, 2);
-    assert_eq!(proj1.production.total.mana, 2);
-    assert_eq!(proj1.net_income.mana, 2);
-    assert_eq!(proj1.projected_stockpile.mana, 2);
+    g.players[P1.index()].resources.mana = balance::BASE_MANA_CAPACITY;
+    assert_eq!(g.projected_mana_income(P1), 0);
+    let proj_full = g.economy_projection(P1);
+    assert_eq!(proj_full.production.passive_mana, 0);
+    assert_eq!(proj_full.projected_stockpile.mana, 3);
 
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.players[P1.index()].resources.mana, 2);
+    assert_eq!(g.players[P1.index()].resources.mana, 3);
+    assert!(!events_since(&g, seq).iter().any(|e| matches!(e, Event::ManaGenerated { .. })));
+
+    // Upgrade Town to 1 Castle: capacity jumps 3 -> 6, rate stays +1/turn!
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    g.buildings[v0.index()] = Some(Building::new(P1, BuildingKind::City));
+    assert_eq!(g.mana_capacity(P1), balance::BASE_MANA_CAPACITY + balance::CASTLE_MANA_CAPACITY);
+    assert_eq!(g.projected_mana_income(P1), balance::BASE_MANA_INCOME);
+    let proj1 = g.economy_projection(P1);
+    assert_eq!(proj1.mana_capacity, 6);
+    assert_eq!(proj1.production.passive_mana, 1);
+    assert_eq!(proj1.production.total.mana, 1);
+    assert_eq!(proj1.net_income.mana, 1);
+    assert_eq!(proj1.projected_stockpile.mana, 4);
+
+    let seq = g.event_seq;
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.players[P1.index()].resources.mana, 4);
     assert_eq!(g.players[P1.index()].resources, proj1.projected_stockpile);
     assert!(events_since(&g, seq).contains(&Event::ManaGenerated {
         player: P1,
         castles: 1,
-        amount: balance::CASTLE_MANA_INCOME,
+        amount: balance::BASE_MANA_INCOME,
     }));
 
-    // Add a 2nd Castle + an Arcanum (1M upkeep) and verify projection & execution match.
+    // Add a 2nd Castle (cap 9) + an Arcanum (1F, 0M upkeep): rate is still flat +1/turn, Arcanum costs 0 Mana!
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    g.players[P1.index()].resources.food = 2;
     g.buildings[v1.index()] = Some(Building::new(P1, BuildingKind::City));
     g.tile_buildings[TileId(0).index()] = Some(TileBuilding::new(P1, TileBuildingKind::Arcanum));
-    assert_eq!(g.projected_castle_mana(P1), 2 * balance::CASTLE_MANA_INCOME);
+    assert_eq!(g.mana_capacity(P1), 9);
+    assert_eq!(g.projected_mana_income(P1), balance::BASE_MANA_INCOME);
     let proj2 = g.economy_projection(P1);
-    assert_eq!(proj2.production.castle_mana, 4);
-    assert_eq!(proj2.production.total.mana, 4);
-    assert_eq!(proj2.upkeep.total.mana, 1);
-    assert_eq!(proj2.net_income.mana, 3);
-    assert_eq!(proj2.projected_stockpile.mana, 2 + 4 - 1);
+    assert_eq!(proj2.mana_capacity, 9);
+    assert_eq!(proj2.production.passive_mana, 1);
+    assert_eq!(proj2.production.total.mana, 1);
+    assert_eq!(proj2.upkeep.total.mana, 0);
+    assert_eq!(proj2.net_income.mana, 1);
+    assert_eq!(proj2.projected_stockpile.mana, 5);
 
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(g.players[P1.index()].resources.mana, 5);
     assert_eq!(g.players[P1.index()].resources, proj2.projected_stockpile);
-    assert!(events_since(&g, seq).contains(&Event::ManaGenerated { player: P1, castles: 2, amount: 4 }));
+    assert!(events_since(&g, seq).contains(&Event::ManaGenerated { player: P1, castles: 2, amount: 1 }));
 
-    // Destroy both Castles: existing mana remains, projected income drops to 0, next turn generates 0 mana.
+    // Destroy both Castles: cap drops back to 3, existing 5 mana is preserved (not deleted),
+    // and passive regen pauses (0/turn) until mana drops below cap.
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     g.buildings[v0.index()] = None;
     g.buildings[v1.index()] = None;
     g.tile_buildings[TileId(0).index()] = None;
-    assert_eq!(g.projected_castle_mana(P1), 0);
+    assert_eq!(g.mana_capacity(P1), 3);
+    assert_eq!(g.projected_mana_income(P1), 0);
     assert_eq!(g.players[P1.index()].resources.mana, 5);
 
     let seq = g.event_seq;
@@ -876,10 +903,10 @@ fn summon_mana_upkeep_funded_unfunded_collapse_and_summoner_death_dismissal() {
     .unwrap();
     let giant_id = g.unit_at(giant_tile).unwrap().id;
 
-    // 1) Funded upkeep: reserves 1M + Castle +2M = 3M -> pays Wolf (1M) + Giant (2M) -> 0M remaining, both full HP!
-    g.players[P0.index()].resources.mana = 1;
+    // 1) Funded upkeep: reserves 2M + passive +1M = 3M -> pays Wolf (1M) + Giant (2M) -> 0M remaining, both full HP!
+    g.players[P0.index()].resources.mana = 2;
     let proj = g.economy_projection(P0);
-    assert_eq!(proj.production.castle_mana, 2);
+    assert_eq!(proj.production.passive_mana, 1);
     assert_eq!(proj.upkeep.total.mana, 3);
     assert_eq!(proj.projected_stockpile.mana, 0);
     assert!(proj.projected_unit_deficits.is_empty());
@@ -889,28 +916,35 @@ fn summon_mana_upkeep_funded_unfunded_collapse_and_summoner_death_dismissal() {
     assert_eq!(g.unit(wolf_id).unwrap().hp, balance::WOLF_HP);
     assert_eq!(g.unit(giant_id).unwrap().hp, balance::GIANT_HP);
 
-    // 2) Remove Castle so mana income is 0, set reserves to 0M:
-    //    - Wolf (1 HP) collapses immediately (UnitUpkeepDeficit(ManaCollapse, 1) + SummonDismissed).
-    //    - Giant (6 HP) loses 2 HP (6 -> 4) and emits UnitUpkeepDeficit(ManaCollapse, 2).
+    // 2) With 0M reserves, passive +1M funds wolf_id (1M), leaving 0M:
+    //    - A second Wolf (higher UnitId) collapses immediately (UnitUpkeepDeficit(ManaCollapse, 1) + SummonDismissed).
+    //    - Giant (6 HP, 2M upkeep) loses 2 HP (6 -> 4) and emits UnitUpkeepDeficit(ManaCollapse, 2).
     g.buildings[v_castle.index()] = None;
+    let wolf2_tile = g.board.tile(TileId(11)).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
+    let wolf2_id = UnitId(g.next_piece_id);
+    g.next_piece_id += 1;
+    let mut wolf2 = Unit::new(wolf2_id, P0, UnitKind::Wolf, wolf2_tile);
+    wolf2.summoner = Some(mage_a);
+    g.units.push(wolf2);
     g.players[P0.index()].resources.mana = 0;
 
     let proj_deficit = g.economy_projection(P0);
-    assert!(proj_deficit.projected_unit_deficits.contains(&(wolf_id, vec![UnitDeficit::ManaCollapse])));
+    assert!(proj_deficit.projected_unit_deficits.contains(&(wolf2_id, vec![UnitDeficit::ManaCollapse])));
     assert!(proj_deficit.projected_unit_deficits.contains(&(giant_id, vec![UnitDeficit::ManaCollapse])));
 
     let seq = g.event_seq;
     full_round_back_to(&mut g, P0, &mut rng);
     let evs = events_since(&g, seq);
-    assert!(g.unit(wolf_id).is_none(), "unfunded Wolf must collapse immediately");
+    assert!(g.unit(wolf_id).is_some(), "first Wolf is funded by passive +1M");
+    assert!(g.unit(wolf2_id).is_none(), "second unfunded Wolf must collapse immediately");
     assert_eq!(g.unit(giant_id).unwrap().hp, 4, "unfunded Giant must take -2 HP");
     assert!(evs.contains(&Event::UnitUpkeepDeficit {
-        unit: wolf_id,
+        unit: wolf2_id,
         owner: P0,
         deficit: UnitDeficit::ManaCollapse,
         damage: balance::WOLF_MANA_COLLAPSE_DAMAGE,
     }));
-    assert!(evs.contains(&Event::SummonDismissed { player: P0, unit: wolf_id, tile: wolf_tile }));
+    assert!(evs.contains(&Event::SummonDismissed { player: P0, unit: wolf2_id, tile: wolf2_tile }));
     assert!(evs.contains(&Event::UnitUpkeepDeficit {
         unit: giant_id,
         owner: P0,
@@ -918,13 +952,16 @@ fn summon_mana_upkeep_funded_unfunded_collapse_and_summoner_death_dismissal() {
         damage: balance::GIANT_MANA_COLLAPSE_DAMAGE,
     }));
 
-    // 3) Partial Mana (1M < 2M Giant upkeep): atomic check deducts 0M, Giant loses 2 HP (4 -> 2).
-    g.players[P0.index()].resources.mana = 1;
+    // 3) Partial Mana (0M reserves + passive +1M = 1M < 2M Giant upkeep after dismissing wolf_id):
+    //    atomic check deducts 0M (leaving 1M), Giant loses 2 HP (4 -> 2).
+    g.units.retain(|u| u.id != wolf_id);
+    g.players[P0.index()].resources.mana = 0;
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.players[P0.index()].resources.mana, 1, "partial mana must not be deducted for unfunded Giant");
     assert_eq!(g.unit(giant_id).unwrap().hp, 2);
 
-    // 4) Third unfunded turn: Giant drops 2 -> 0 and is dismissed!
+    // 4) Third unfunded turn (0M reserves + passive +1M = 1M < 2M): Giant drops 2 -> 0 and is dismissed!
+    g.players[P0.index()].resources.mana = 0;
     let seq = g.event_seq;
     full_round_back_to(&mut g, P0, &mut rng);
     let evs = events_since(&g, seq);
@@ -1030,39 +1067,93 @@ fn mana_crystal_pickup_grants_three_mana_and_summon_ignores_items() {
 }
 
 #[test]
-fn arcanum_unfunded_mana_upkeep_becomes_inactive_and_reactivates_when_funded() {
+fn arcanum_food_upkeep_becomes_inactive_without_mana_drain_and_reactivates_when_funded() {
     let mut g = custom_game();
     let mut rng = Rng::new(11);
 
-    // Give P0 a Castle on v0 (generates +2M) and an Arcanum on TileId(0) (costs 1M).
+    // Give P0 a Castle on v0 (cap 6, passive +1M/turn) and an Arcanum on TileId(0) (1 Stone, 2 Food upkeep, 0 Mana upkeep).
     let v0 = g.board.tile(TileId(0)).vertices[0];
     g.buildings[v0.index()] = Some(Building::new(P0, BuildingKind::City));
     g.tile_buildings[TileId(0).index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
+    g.players[P0.index()].resources.stone = 1;
+    g.players[P0.index()].resources.food = 2;
 
-    // Funded: Castle +2M covers Arcanum 1M -> stays Active, 1M left.
+    // Funded: 1 Stone + 2 Food covers Arcanum upkeep; passive +1M is preserved intact (0 Mana drained).
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(TileId(0)).unwrap().inactive, None);
+    assert_eq!(g.players[P0.index()].resources.stone, 0);
+    assert_eq!(g.players[P0.index()].resources.food, 0);
     assert_eq!(g.players[P0.index()].resources.mana, 1);
 
-    // Spend remaining mana and add a 2nd Arcanum + remove Castle? Wait: keep Castle? No, remove Castle would make NoInfluence!
-    // Instead, place 3 Arcanums within the 1 Castle's 6-tile influence (total 3M upkeep > 2M Castle income, 0M reserve)!
-    g.players[P0.index()].resources.mana = 0;
+    // Place 3 Arcanums within the 1 Castle's 6-tile influence and give 2 Stone + 4 Food:
+    // Deterministic TileId order: first 2 Arcanums funded (2S, 4F), 3rd Arcanum becomes Inactive(Unfunded),
+    // and passive +1M still accumulates (1 -> 2)!
     let castle_tiles = g.board.castle_influence_tiles(v0);
     assert!(castle_tiles.len() >= 3);
     for &t in &castle_tiles[..3] {
         g.tile_buildings[t.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
     }
+    g.players[P0.index()].resources.stone = 2;
+    g.players[P0.index()].resources.food = 4;
 
-    // Deterministic TileId order: first 2 Arcanums funded (2M), 3rd Arcanum becomes Inactive(Unfunded)!
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(castle_tiles[0]).unwrap().inactive, None);
     assert_eq!(g.tile_building(castle_tiles[1]).unwrap().inactive, None);
     assert_eq!(g.tile_building(castle_tiles[2]).unwrap().inactive, Some(InactiveReason::Unfunded));
-    assert_eq!(g.players[P0.index()].resources.mana, 0);
+    assert_eq!(g.players[P0.index()].resources.stone, 0);
+    assert_eq!(g.players[P0.index()].resources.food, 0);
+    assert_eq!(g.players[P0.index()].resources.mana, 2);
 
-    // Grant 1 extra Mana reserve -> next turn all 3 Arcanums are funded and 3rd reactivates!
-    g.players[P0.index()].resources.mana = 1;
+    // Grant 3 Stone + 6 Food -> next turn all 3 Arcanums are funded and 3rd reactivates!
+    g.players[P0.index()].resources.stone = 3;
+    g.players[P0.index()].resources.food = 6;
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(castle_tiles[2]).unwrap().inactive, None);
-    assert_eq!(g.players[P0.index()].resources.mana, 0);
+    assert_eq!(g.players[P0.index()].resources.stone, 0);
+    assert_eq!(g.players[P0.index()].resources.food, 0);
+    assert_eq!(g.players[P0.index()].resources.mana, 3);
+}
+
+#[test]
+fn mana_crystal_can_overfill_capacity_and_capped_runway_handles_wolf_vs_giant() {
+    let mut g = custom_game();
+    let mut rng = Rng::new(17);
+
+    // 0 Castles -> base capacity 3. Put P0 at 2/3 Mana and walk a Knight onto a ManaCrystal (+3M -> 5/3).
+    let start = TileId(0);
+    let crystal_tile = g.board.tile(start).neighbors[0];
+    let knight = UnitId(g.next_piece_id);
+    g.next_piece_id += 1;
+    let mut u = Unit::new(knight, P0, UnitKind::Knight, start);
+    u.ap = 1;
+    g.units.push(u);
+    g.items.push(Item { tile: crystal_tile, kind: Some(ItemKind::ManaCrystal), revealed: true, count: 1, last_round: 20 });
+    g.players[P0.index()].resources.mana = 2;
+
+    g.apply(P0, Action::MoveUnit { unit: knight, to: crystal_tile }, &mut rng).unwrap();
+    assert_eq!(g.mana_capacity(P0), 3);
+    assert_eq!(g.players[P0.index()].resources.mana, 5, "ManaCrystal must be allowed to overfill capacity");
+    assert_eq!(g.projected_mana_income(P0), 0, "passive regen pauses while at or above capacity");
+
+    // Next turn preserves overflow (5/3) without clamping or generating extra mana.
+    full_round_back_to(&mut g, P0, &mut rng);
+    assert_eq!(g.players[P0.index()].resources.mana, 5);
+
+    // Wolf (1M upkeep) at 3/3 cap: drops to 2/3 next turn then stabilizes forever -> NO deficit runway warning!
+    g.players[P0.index()].resources.mana = 3;
+    let wolf_tile = g.board.tile(TileId(1)).neighbors[0];
+    let mut wolf = Unit::new(UnitId(200), P0, UnitKind::Wolf, wolf_tile);
+    wolf.summoner = Some(UnitId(199));
+    g.units.push(wolf);
+    let bd_wolf = g.resource_breakdown(P0, Resource::Mana);
+    assert_eq!(bd_wolf.turns_until_insufficient, None, "Wolf at 3/3 cap stabilizes at 2/3 forever");
+
+    // Replace Wolf with Giant (2M upkeep) at 3/3 cap:
+    // Turn 1: 3 + 0 - 2 = 1; Turn 2: 1 + 1 - 2 = 0; Turn 3: 0 + 1 < 2 -> insufficient in 3 turns!
+    g.units.retain(|u| u.id != UnitId(200));
+    let mut giant = Unit::new(UnitId(201), P0, UnitKind::Giant, wolf_tile);
+    giant.summoner = Some(UnitId(199));
+    g.units.push(giant);
+    let bd_giant = g.resource_breakdown(P0, Resource::Mana);
+    assert_eq!(bd_giant.turns_until_insufficient, Some(3));
 }

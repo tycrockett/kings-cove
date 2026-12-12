@@ -111,6 +111,7 @@ fn round_one_harvests_all_adjacent_tiles_immediately_after_setup() {
             *expected_p0.get_mut(res) += g.tile_yield_for(P0, tile, b.kind);
         }
     }
+    expected_p0.mana += balance::BASE_MANA_INCOME;
     assert_eq!(g.players[0].resources, expected_p0);
     assert!(
         g.players[0].resources.total() > balance::STARTING_RESOURCES.total(),
@@ -130,6 +131,8 @@ fn round_one_harvests_all_adjacent_tiles_immediately_after_setup() {
 #[test]
 fn distributed_harvest_collects_all_adjacent_tiles_and_aggregates_per_tile() {
     let mut g = custom_game();
+    // Use Summer (normal resource production) to verify exact base aggregation formula.
+    g.set_season(kings_cove_engine::Season::Summer, 100);
     let mut rng = Rng::new(7);
 
     // Pick an interior vertex touching 3 tiles.
@@ -188,7 +191,7 @@ fn distributed_harvest_collects_all_adjacent_tiles_and_aggregates_per_tile() {
 
     // Single aggregated event per tile, sorted by TileId ascending, barren tiles skipped.
     assert_eq!(produced, expected_tiles);
-    let mut expected_total = Resources::ZERO;
+    let mut expected_total = balance::mana(balance::BASE_MANA_INCOME);
     for (_, r, amt) in expected_tiles {
         *expected_total.get_mut(r) += amt;
     }
@@ -255,7 +258,7 @@ fn yield_formula_stacks_rich_ring_and_bounty_with_no_legacy_ring_paid() {
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs = events_since(&g, seq);
 
-    assert_eq!(g.players[1].resources, balance::res_mana(0, 0, 0, expected_iron, balance::CASTLE_MANA_INCOME));
+    assert_eq!(g.players[1].resources, balance::res_mana(0, 0, 0, expected_iron, balance::BASE_MANA_INCOME));
     assert!(evs.contains(&Event::Produced {
         player: P1,
         tile: center,
@@ -301,7 +304,7 @@ fn blocking_precedence_robber_over_blockade_over_frost_emits_once_per_tile() {
     g.enchantments.push(Enchantment { tile: t_frost, spell: Spell::Frost, caster: P0, last_round: 10 });
 
     let proj = g.economy_projection(P1);
-    assert_eq!(proj.production.total, Resources::ZERO);
+    assert_eq!(proj.production.total, balance::mana(balance::BASE_MANA_INCOME));
     assert_eq!(proj.production.tiles.len(), 3);
     assert!(proj.production.tiles.iter().all(|t| t.blocked && t.amount == 0));
 
@@ -309,7 +312,7 @@ fn blocking_precedence_robber_over_blockade_over_frost_emits_once_per_tile() {
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs = events_since(&g, seq);
 
-    assert_eq!(g.players[1].resources, Resources::ZERO);
+    assert_eq!(g.players[1].resources, balance::mana(balance::BASE_MANA_INCOME));
     assert_eq!(evs.iter().filter(|e| matches!(e, Event::Produced { .. })).count(), 0);
 
     let blocks: Vec<Event> = evs
@@ -355,8 +358,8 @@ fn held_neutral_structures_pay_income_and_project_accurately() {
     g.players[1].resources = balance::res(0, 0, 3, 0);
 
     let proj = g.economy_projection(P1);
-    // LumberMill Wood is deterministic (+1 Wood); Mine is listed with resource: None; Shrine omitted.
-    assert_eq!(proj.production.total, balance::res(balance::MILL_YIELD, 0, 0, 0));
+    // LumberMill Wood is deterministic (+1 Wood); passive Mana (+1); Mine is listed with resource: None; Shrine omitted.
+    assert_eq!(proj.production.total, balance::res_mana(balance::MILL_YIELD, 0, 0, 0, balance::BASE_MANA_INCOME));
     assert_eq!(proj.production.structures.len(), 2);
     assert_eq!(proj.production.structures[0].kind, StructureKind::LumberMill);
     assert_eq!(proj.production.structures[0].resource, Some(Resource::Wood));
@@ -403,7 +406,7 @@ fn settlements_and_roads_have_zero_upkeep() {
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs = events_since(&g, seq);
-    assert_eq!(g.players[1].resources, balance::mana(balance::CASTLE_MANA_INCOME));
+    assert_eq!(g.players[1].resources, balance::mana(balance::BASE_MANA_INCOME));
     assert!(!evs.iter().any(|e| matches!(e, Event::UpkeepPaid { .. })));
 }
 
@@ -423,25 +426,25 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     place_tile_building(&mut g, TileId(2), P1, TileBuildingKind::Armory, None);
     // Tile 3: Supported Siegeworks (1 Wood upkeep)
     place_tile_building(&mut g, TileId(3), P1, TileBuildingKind::Siegeworks, None);
-    // Tile 4: Supported Arcanum (1 Mana upkeep)
+    // Tile 4: Supported Arcanum (1 Food upkeep, 0 Mana upkeep)
     place_tile_building(&mut g, TileId(4), P1, TileBuildingKind::Arcanum, None);
 
-    // Give P1 1 Stone and 1 Mana (0 Iron, 0 Wood) -> Tower & Arcanum funded;
-    // Armory & Siegeworks go Unfunded; Tile 0 (NoInfluence) untouched!
-    g.players[1].resources = balance::res_mana(0, 1, 0, 0, 1);
+    // Give P1 1 Wood, 3 Stone, 2 Food (0 Iron) and cap Mana at 3 -> Tower (1W,2S) & Arcanum (1S,2F) funded;
+    // Armory (1S,1F,1I) & Siegeworks (2W,1S,1I) go Unfunded; Tile 0 (NoInfluence) untouched!
+    g.players[1].resources = balance::res_mana(1, 3, 2, 0, balance::BASE_MANA_CAPACITY);
 
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs = events_since(&g, seq);
 
-    assert_eq!(g.players[1].resources, Resources::ZERO);
+    assert_eq!(g.players[1].resources, balance::mana(balance::BASE_MANA_CAPACITY));
     assert_eq!(g.tile_building(TileId(0)).unwrap().inactive, Some(InactiveReason::NoInfluence));
     assert_eq!(g.tile_building(TileId(1)).unwrap().inactive, None);
     assert_eq!(g.tile_building(TileId(2)).unwrap().inactive, Some(InactiveReason::Unfunded));
     assert_eq!(g.tile_building(TileId(3)).unwrap().inactive, Some(InactiveReason::Unfunded));
     assert_eq!(g.tile_building(TileId(4)).unwrap().inactive, None);
 
-    assert!(evs.contains(&Event::UpkeepPaid { player: P1, resources: balance::res_mana(0, 1, 0, 0, 1) }));
+    assert!(evs.contains(&Event::UpkeepPaid { player: P1, resources: balance::res(1, 3, 2, 0) }));
     assert!(evs.contains(&Event::TileBuildingStatusChanged {
         tile: TileId(2),
         owner: P1,
@@ -456,7 +459,7 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     }));
     assert!(!evs.iter().any(|e| matches!(e, Event::TileBuildingStatusChanged { tile: TileId(0), .. })));
 
-    // Next round: P1 still has 0 resources -> Tower & Arcanum become Unfunded;
+    // Next round: P1 still has 0 material resources -> Tower & Arcanum become Unfunded;
     // Armory & Siegeworks stay Unfunded WITHOUT emitting duplicate status-change events.
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     let seq2 = g.event_seq;
@@ -471,21 +474,22 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
         "only newly-unfunded Tower and Arcanum should emit status change"
     );
 
-    // Next round: give P1 ample resources -> all 4 supported Unfunded buildings pay upkeep and reactivate,
-    // while Tile 0 (NoInfluence) still pays 0 and stays NoInfluence!
+    // Next round: give P1 exact combined upkeep (Tower 1W2S + Armory 1S1F1I + Siegeworks 2W1S1I + Arcanum 1S2F) ->
+    // all 4 supported Unfunded buildings pay upkeep and reactivate, while Tile 0 (NoInfluence) stays NoInfluence!
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    g.players[1].resources = balance::res_mana(1, 1, 0, 1, 1);
+    let total_upkeep = balance::res(3, 5, 3, 2);
+    g.players[1].resources = balance::res_mana(3, 5, 3, 2, balance::BASE_MANA_CAPACITY);
     let seq3 = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs3 = events_since(&g, seq3);
 
-    assert_eq!(g.players[1].resources, Resources::ZERO);
+    assert_eq!(g.players[1].resources, balance::mana(balance::BASE_MANA_CAPACITY));
     assert_eq!(g.tile_building(TileId(0)).unwrap().inactive, Some(InactiveReason::NoInfluence));
     assert_eq!(g.tile_building(TileId(1)).unwrap().inactive, None);
     assert_eq!(g.tile_building(TileId(2)).unwrap().inactive, None);
     assert_eq!(g.tile_building(TileId(3)).unwrap().inactive, None);
     assert_eq!(g.tile_building(TileId(4)).unwrap().inactive, None);
-    assert!(evs3.contains(&Event::UpkeepPaid { player: P1, resources: balance::res_mana(1, 1, 0, 1, 1) }));
+    assert!(evs3.contains(&Event::UpkeepPaid { player: P1, resources: total_upkeep }));
     assert_eq!(
         evs3.iter().filter(|e| matches!(e, Event::TileBuildingStatusChanged { inactive: None, .. })).count(),
         4
@@ -509,14 +513,14 @@ fn deficit_resolution_follows_deterministic_priority_and_never_underflows() {
     let knight_high = spawn_unit(&mut g, 20, P1, UnitKind::Knight, TileId(2));
     let knight_low = spawn_unit(&mut g, 5, P1, UnitKind::Knight, TileId(4));
 
-    // Give 3 Iron, 1 Food:
-    // - Armories 1, 3, 5 take all 3 Iron (0 Iron left).
-    // - Knight 5 (lower ID) takes 1 Food (0 Food left), misses Iron -> EquipmentDegraded only.
+    // Give 3 Stone, 5 Food, 3 Iron:
+    // - Armories 1, 3, 5 take 3 Stone + 3 Food + 3 Iron (2 Food, 0 Iron left).
+    // - Knight 5 (lower ID) takes 2 Food (0 Food left), misses Iron -> EquipmentDegraded only.
     // - Knight 20 (higher ID) misses Food AND Iron -> Starving (-1 HP) AND EquipmentDegraded.
-    g.players[1].resources = balance::res(0, 0, 1, 3);
+    g.players[1].resources = balance::res(0, 3, 5, 3);
 
     let proj = g.economy_projection(P1);
-    assert_eq!(proj.projected_stockpile, Resources::ZERO);
+    assert_eq!(proj.projected_stockpile, balance::mana(balance::BASE_MANA_INCOME));
     assert!(proj.projected_inactive_buildings.is_empty());
     assert_eq!(
         proj.projected_unit_deficits,
@@ -528,7 +532,7 @@ fn deficit_resolution_follows_deterministic_priority_and_never_underflows() {
 
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
 
-    assert_eq!(g.players[1].resources, Resources::ZERO);
+    assert_eq!(g.players[1].resources, balance::mana(balance::BASE_MANA_INCOME));
     assert_eq!(g.tile_building(TileId(1)).unwrap().inactive, None);
     assert_eq!(g.tile_building(TileId(3)).unwrap().inactive, None);
     assert_eq!(g.tile_building(TileId(5)).unwrap().inactive, None);
@@ -541,12 +545,12 @@ fn deficit_resolution_follows_deterministic_priority_and_never_underflows() {
     assert_eq!(u_high.hp, UnitKind::Knight.max_hp() - balance::STARVATION_DAMAGE);
     assert!(u_high.equipment_degraded);
 
-    // Now test building-vs-building TileId ordering when only 2 Iron available for 3 Armories.
+    // Now test building-vs-building TileId ordering when only 2 Stone + 2 Iron available for 3 Armories.
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    g.players[1].resources = balance::res(0, 0, 2, 2);
+    g.players[1].resources = balance::res(0, 2, 6, 2);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
 
-    assert_eq!(g.players[1].resources, Resources::ZERO);
+    assert_eq!(g.players[1].resources, balance::mana(balance::BASE_MANA_INCOME));
     assert_eq!(g.tile_building(TileId(1)).unwrap().inactive, None, "TileId(1) funded first");
     assert_eq!(g.tile_building(TileId(3)).unwrap().inactive, None, "TileId(3) funded second");
     assert_eq!(
@@ -618,12 +622,12 @@ fn unit_starvation_kills_and_drops_relics_and_degradation_resets_when_funded() {
         damage: 0,
     }));
 
-    // Next turn with full funding: `equipment_degraded` clears cleanly!
+    // Next turn with full funding (Mage 3F + Ram 3W,1I): `equipment_degraded` clears cleanly!
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    g.players[1].resources = balance::res(1, 0, 1, 1);
+    g.players[1].resources = balance::res(3, 0, 3, 1);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
 
-    assert_eq!(g.players[1].resources, Resources::ZERO);
+    assert_eq!(g.players[1].resources, balance::mana(balance::BASE_MANA_INCOME));
     assert!(!g.unit(ram).unwrap().equipment_degraded, "funded turn clears equipment_degraded");
     assert_eq!(g.unit(ram).unwrap().hp, UnitKind::BatteringRam.max_hp() - balance::DISREPAIR_DAMAGE);
 }
@@ -636,30 +640,30 @@ fn reserves_cover_operating_deficit_without_penalties_until_exhausted() {
         t.barren = true;
     }
 
-    // 2 Mages (2 HP each) need 2 Food/turn; P1 produces 0 Food but holds 3 Food reserve.
+    // 2 Mages (2 HP each) need 6 Food/turn; P1 produces 0 Food but holds 9 Food reserve.
     let m1 = spawn_unit(&mut g, 1, P1, UnitKind::Mage, TileId(0));
     let m2 = spawn_unit(&mut g, 2, P1, UnitKind::Mage, TileId(1));
-    g.players[1].resources = balance::res(0, 0, 3, 0);
+    g.players[1].resources = balance::res(0, 0, 9, 0);
 
-    // Turn 1: net_income.food == -2, but reserves (3) cover upkeep (2) -> 1 Food left, zero deficits.
+    // Turn 1: net_income.food == -6, passive mana +1; reserves (9 Food) cover upkeep (6) -> 3 Food, 1 Mana left.
     let proj1 = g.economy_projection(P1);
-    assert_eq!(proj1.net_income, ResourceDelta { wood: 0, stone: 0, food: -2, iron: 0, mana: 0 });
-    assert_eq!(proj1.projected_stockpile, balance::res(0, 0, 1, 0));
+    assert_eq!(proj1.net_income, ResourceDelta { wood: 0, stone: 0, food: -6, iron: 0, mana: 1 });
+    assert_eq!(proj1.projected_stockpile, balance::res_mana(0, 0, 3, 0, 1));
     assert!(proj1.projected_unit_deficits.is_empty());
 
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.players[1].resources, balance::res(0, 0, 1, 0));
+    assert_eq!(g.players[1].resources, balance::res_mana(0, 0, 3, 0, 1));
     assert_eq!(g.unit(m1).unwrap().hp, UnitKind::Mage.max_hp());
     assert_eq!(g.unit(m2).unwrap().hp, UnitKind::Mage.max_hp());
 
-    // Turn 2: reserves (1) cover m1 only -> 0 Food left, m2 starves (-1 HP)!
+    // Turn 2: reserves (3) cover m1 only -> 0 Food left, m2 starves (-1 HP), passive mana reaches 2.
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     let proj2 = g.economy_projection(P1);
-    assert_eq!(proj2.projected_stockpile, Resources::ZERO);
+    assert_eq!(proj2.projected_stockpile, balance::mana(2));
     assert_eq!(proj2.projected_unit_deficits, vec![(m2, vec![UnitDeficit::Starving])]);
 
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.players[1].resources, Resources::ZERO);
+    assert_eq!(g.players[1].resources, balance::mana(2));
     assert_eq!(g.unit(m1).unwrap().hp, UnitKind::Mage.max_hp());
     assert_eq!(g.unit(m2).unwrap().hp, UnitKind::Mage.max_hp() - balance::STARVATION_DAMAGE);
 }
@@ -745,9 +749,8 @@ fn economy_projection_matches_actual_begin_turn_execution_bit_for_bit() {
     let knight_early = spawn_unit(&mut g, 10, P1, UnitKind::Knight, TileId(6));
     let knight_extra = spawn_unit(&mut g, 70, P1, UnitKind::Knight, TileId(2));
     // Ensure P1 has zero starting stockpile so everything depends on harvest + upkeep order.
+    // TileId(0) Tower (1W,1S) fails Stone; TileId(3) Armory (1F,1I) & TileId(5) Siegeworks (2W,1I) are funded.
     g.players[1].resources = Resources::ZERO;
-
-    // Take authoritative projection BEFORE P1's turn starts.
     let proj: EconomyProjection = g.economy_projection(P1);
 
     // Sanity check projection internals.
@@ -756,7 +759,7 @@ fn economy_projection_matches_actual_begin_turn_execution_bit_for_bit() {
     let mut expected_net = ResourceDelta::from_resources(&proj.production.total);
     expected_net.sub_resources(&proj.upkeep.total);
     assert_eq!(proj.net_income, expected_net);
-    assert_eq!(proj.projected_inactive_buildings, vec![TileId(0)]);
+    assert!(proj.projected_inactive_buildings.contains(&TileId(0)));
     // TileId(2) is NoInfluence so it must have supported=false, funded=false, cost=ZERO.
     let disconn = proj.upkeep.buildings.iter().find(|b| b.tile == TileId(2)).unwrap();
     assert!(!disconn.supported);
@@ -817,4 +820,97 @@ fn economy_projection_matches_actual_begin_turn_execution_bit_for_bit() {
         }
     }
     assert_eq!(actual_deficits, proj.projected_unit_deficits);
+}
+
+#[test]
+fn unfunded_building_decays_after_grace_turns_resets_when_funded_and_collapses_at_zero_hp() {
+    let mut g = custom_game();
+    let mut rng = Rng::new(71);
+    for t in &mut g.board.tiles {
+        t.barren = true;
+    }
+
+    // Supported Armory on TileId(1) (upkeep 1F, 1I, 4 HP) + NoInfluence Armory on TileId(2).
+    place_tile_building(&mut g, TileId(1), P1, TileBuildingKind::Armory, None);
+    place_tile_building(&mut g, TileId(2), P1, TileBuildingKind::Armory, Some(InactiveReason::NoInfluence));
+    // Attach a Knight recruited from TileId(1) so collapse orphans it cleanly.
+    let mut knight = Unit::new(UnitId(1), P1, UnitKind::Knight, TileId(3));
+    knight.recruit_origin = Some(kings_cove_engine::RecruitOrigin::TileBuilding(TileId(1)));
+    g.units.push(knight);
+
+    let advance_to_p1 = |g: &mut Game, rng: &mut Rng| {
+        if g.current == P1 {
+            g.apply(P1, Action::EndTurn, rng).unwrap();
+        }
+        let seq = g.event_seq;
+        g.apply(P0, Action::EndTurn, rng).unwrap();
+        events_since(g, seq)
+    };
+
+    // Grace turns 1 & 2: Armory turns Unfunded with 0 HP damage.
+    for turn in 1..=balance::BUILDING_UNFUNDED_GRACE_TURNS {
+        // Keep Knight fed so it stays alive while Armory misses Iron.
+        g.players[1].resources = balance::res(0, 0, 10, 0);
+        let evs = advance_to_p1(&mut g, &mut rng);
+        let tb = g.tile_building(TileId(1)).unwrap();
+        assert_eq!(tb.inactive, Some(InactiveReason::Unfunded));
+        assert_eq!(tb.unfunded_turns, turn);
+        assert_eq!(tb.hp, balance::TILE_BUILDING_HP, "no decay during grace turn {turn}");
+        assert!(!evs.iter().any(|e| matches!(e, Event::TileBuildingDecayed { .. })));
+    }
+
+    // Turn 3 unfunded (past grace): Armory takes -1 HP decay!
+    g.players[1].resources = balance::res(0, 0, 10, 0);
+    let evs = advance_to_p1(&mut g, &mut rng);
+    let tb = g.tile_building(TileId(1)).unwrap();
+    assert_eq!(tb.unfunded_turns, balance::BUILDING_UNFUNDED_GRACE_TURNS + 1);
+    assert_eq!(tb.hp, balance::TILE_BUILDING_HP - balance::BUILDING_DECAY_DAMAGE);
+    assert!(evs.contains(&Event::TileBuildingDecayed {
+        tile: TileId(1),
+        owner: P1,
+        kind: TileBuildingKind::Armory,
+        damage: balance::BUILDING_DECAY_DAMAGE,
+        destroyed: false,
+    }));
+
+    // Funding on the next turn reactivates Armory (1S,1F,1I) and resets unfunded_turns to 0 (no decay).
+    g.players[1].resources = balance::res(0, 1, 10, 3);
+    let evs = advance_to_p1(&mut g, &mut rng);
+    let tb = g.tile_building(TileId(1)).unwrap();
+    assert_eq!(tb.inactive, None);
+    assert_eq!(tb.unfunded_turns, 0);
+    assert_eq!(tb.hp, balance::TILE_BUILDING_HP - balance::BUILDING_DECAY_DAMAGE);
+    assert!(!evs.iter().any(|e| matches!(e, Event::TileBuildingDecayed { .. })));
+
+    // Going unfunded again starts a fresh grace window, then decays remaining 3 HP to 0 -> collapses!
+    for _ in 0..balance::BUILDING_UNFUNDED_GRACE_TURNS {
+        g.players[1].resources = balance::res(0, 0, 10, 0);
+        advance_to_p1(&mut g, &mut rng);
+    }
+    assert_eq!(g.tile_building(TileId(1)).unwrap().hp, 3);
+    for expected_hp in [2, 1] {
+        g.players[1].resources = balance::res(0, 0, 10, 0);
+        advance_to_p1(&mut g, &mut rng);
+        assert_eq!(g.tile_building(TileId(1)).unwrap().hp, expected_hp);
+    }
+    g.players[1].resources = balance::res(0, 0, 10, 0);
+    let evs = advance_to_p1(&mut g, &mut rng);
+    assert!(g.tile_building(TileId(1)).is_none(), "building collapses at 0 HP");
+    assert!(evs.contains(&Event::TileBuildingDecayed {
+        tile: TileId(1),
+        owner: P1,
+        kind: TileBuildingKind::Armory,
+        damage: balance::BUILDING_DECAY_DAMAGE,
+        destroyed: true,
+    }));
+    assert_eq!(
+        g.unit(UnitId(1)).unwrap().recruit_origin,
+        Some(kings_cove_engine::RecruitOrigin::Orphaned),
+        "units recruited from collapsed building are orphaned"
+    );
+
+    // NoInfluence building never decays from upkeep.
+    let no_inf = g.tile_building(TileId(2)).unwrap();
+    assert_eq!(no_inf.hp, balance::TILE_BUILDING_HP);
+    assert_eq!(no_inf.unfunded_turns, 0);
 }

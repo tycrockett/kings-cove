@@ -89,16 +89,16 @@ fn territory_balance_constants_match_spec() {
     assert_eq!(balance::CITY_HP, 7);
     assert_eq!(balance::TILE_BUILDING_HP, 4);
 
-    assert_eq!(balance::ROAD_COST, balance::res(2, 2, 0, 0));
-    assert_eq!(balance::OUTPOST_COST, balance::res(3, 2, 2, 0));
-    assert_eq!(balance::TOWN_UPGRADE_COST, balance::res(2, 4, 3, 2));
-    assert_eq!(balance::CITY_UPGRADE_COST, balance::res(3, 6, 5, 5));
-    assert_eq!(balance::CASTLE_UPGRADE_COST, balance::res(3, 6, 5, 5));
+    assert_eq!(balance::ROAD_COST, balance::res(3, 2, 0, 0));
+    assert_eq!(balance::OUTPOST_COST, balance::res(3, 3, 2, 0));
+    assert_eq!(balance::TOWN_UPGRADE_COST, balance::res(2, 4, 4, 3));
+    assert_eq!(balance::CITY_UPGRADE_COST, balance::res(4, 7, 6, 6));
+    assert_eq!(balance::CASTLE_UPGRADE_COST, balance::res(4, 7, 6, 6));
 
-    assert_eq!(balance::TOWER_COST, balance::res(2, 3, 0, 1));
-    assert_eq!(balance::ARMORY_COST, balance::res(2, 3, 0, 2));
-    assert_eq!(balance::ARCANUM_COST, balance::res(3, 3, 2, 2));
-    assert_eq!(balance::SIEGEWORKS_COST, balance::res(4, 3, 0, 2));
+    assert_eq!(balance::TOWER_COST, balance::res(3, 4, 0, 2));
+    assert_eq!(balance::ARMORY_COST, balance::res(3, 4, 0, 2));
+    assert_eq!(balance::ARCANUM_COST, balance::res(4, 3, 3, 3));
+    assert_eq!(balance::SIEGEWORKS_COST, balance::res(5, 4, 0, 3));
 }
 
 #[test]

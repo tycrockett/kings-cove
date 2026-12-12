@@ -92,8 +92,8 @@ fn establish_recurring(
 fn commerce_balance_constants_match_spec() {
     assert_eq!(balance::BANK_TRADE_RATE, 4);
     assert_eq!(balance::MARKET_TRADE_RATE, 2);
-    assert_eq!(balance::MARKET_COST, balance::res(3, 3, 2, 0));
-    assert_eq!(balance::tile_building_upkeep(TileBuildingKind::Market), Resources::ZERO);
+    assert_eq!(balance::MARKET_COST, balance::res(4, 4, 3, 0));
+    assert_eq!(balance::tile_building_upkeep(TileBuildingKind::Market), balance::res(1, 0, 1, 0));
 }
 
 #[test]
@@ -165,20 +165,25 @@ fn market_grants_2_to_1_rate_matching_underlying_tile_resource() {
     assert!(g.has_active_market(P0));
     assert!(!g.has_active_market(P1));
 
-    // P0 gets 2:1 on Wood only; other tradeable resources remain 4:1; Mana rejected.
-    assert_eq!(g.bank_rate(P0, Resource::Wood), Ok(balance::MARKET_TRADE_RATE));
-    assert_eq!(g.bank_rate(P0, Resource::Stone), Ok(balance::BANK_TRADE_RATE));
-    assert_eq!(g.bank_rate(P0, Resource::Food), Ok(balance::BANK_TRADE_RATE));
-    assert_eq!(g.bank_rate(P0, Resource::Iron), Ok(balance::BANK_TRADE_RATE));
+    // Standard bank rate is ALWAYS 4:1 even with an active Market; Market 2:1 lives on the Market tile.
+    assert_eq!(g.bank_rate(P0, Resource::Wood), Ok(balance::BANK_TRADE_RATE));
+    assert_eq!(g.best_trade_rate(P0, Resource::Wood), Ok(balance::MARKET_TRADE_RATE));
+    assert_eq!(g.best_trade_rate(P0, Resource::Stone), Ok(balance::BANK_TRADE_RATE));
+    assert_eq!(g.best_trade_rate(P0, Resource::Food), Ok(balance::BANK_TRADE_RATE));
+    assert_eq!(g.best_trade_rate(P0, Resource::Iron), Ok(balance::BANK_TRADE_RATE));
     assert_eq!(g.bank_rate(P0, Resource::Mana), Err(RuleError::NonTradeableResource));
 
     // P1 does not benefit from P0's Market.
-    assert_eq!(g.bank_rate(P1, Resource::Wood), Ok(balance::BANK_TRADE_RATE));
+    assert_eq!(g.best_trade_rate(P1, Resource::Wood), Ok(balance::BANK_TRADE_RATE));
 
-    // P0 trades 2 Wood -> 1 Iron.
+    // P0 cannot trade 2 Wood at the 4:1 bank, but CAN trade 2 Wood -> 1 Iron directly at the Wood Market tile.
     g.players[0].resources = balance::res(2, 2, 0, 0);
+    assert_eq!(
+        g.apply(P0, Action::TradeWithBank { give: Resource::Wood, get: Resource::Iron }, &mut rng),
+        Err(RuleError::CannotAfford)
+    );
     let seq = g.event_seq;
-    g.apply(P0, Action::TradeWithBank { give: Resource::Wood, get: Resource::Iron }, &mut rng)
+    g.apply(P0, Action::TradeAtMarket { tile: wood_tile, get: Resource::Iron }, &mut rng)
         .expect("2:1 market trade");
     assert_eq!(g.players[0].resources, balance::res(0, 2, 0, 1));
     assert_eq!(
@@ -191,7 +196,7 @@ fn market_grants_2_to_1_rate_matching_underlying_tile_resource() {
         }]
     );
 
-    // 2 Stone is still insufficient since P0 has no Stone Market.
+    // 2 Stone is still insufficient at the 4:1 bank since P0 has no Stone Market.
     assert_eq!(
         g.apply(P0, Action::TradeWithBank { give: Resource::Stone, get: Resource::Iron }, &mut rng),
         Err(RuleError::CannotAfford)
@@ -211,23 +216,23 @@ fn duplicate_markets_do_not_stack_and_distinct_markets_unlock_each_resource() {
     place_market(&mut g, P0, wood_b, None);
 
     // Two Markets on Wood MUST remain 2:1 (never 1:1).
-    assert_eq!(g.bank_rate(P0, Resource::Wood), Ok(2));
+    assert_eq!(g.best_trade_rate(P0, Resource::Wood), Ok(2));
     g.players[0].resources = balance::res(1, 0, 0, 0);
     assert_eq!(
-        g.apply(P0, Action::TradeWithBank { give: Resource::Wood, get: Resource::Food }, &mut rng),
+        g.apply(P0, Action::TradeAtMarket { tile: wood_a, get: Resource::Food }, &mut rng),
         Err(RuleError::CannotAfford)
     );
     g.players[0].resources = balance::res(2, 0, 0, 0);
-    g.apply(P0, Action::TradeWithBank { give: Resource::Wood, get: Resource::Food }, &mut rng)
+    g.apply(P0, Action::TradeAtMarket { tile: wood_a, get: Resource::Food }, &mut rng)
         .expect("2:1 non-stacking trade");
     assert_eq!(g.players[0].resources, balance::res(0, 0, 1, 0));
 
     // Adding a Stone Market gives 2:1 on both Wood and Stone, while Food and Iron stay 4:1.
     place_market(&mut g, P0, stone_a, None);
-    assert_eq!(g.bank_rate(P0, Resource::Wood), Ok(2));
-    assert_eq!(g.bank_rate(P0, Resource::Stone), Ok(2));
-    assert_eq!(g.bank_rate(P0, Resource::Food), Ok(4));
-    assert_eq!(g.bank_rate(P0, Resource::Iron), Ok(4));
+    assert_eq!(g.best_trade_rate(P0, Resource::Wood), Ok(2));
+    assert_eq!(g.best_trade_rate(P0, Resource::Stone), Ok(2));
+    assert_eq!(g.best_trade_rate(P0, Resource::Food), Ok(4));
+    assert_eq!(g.best_trade_rate(P0, Resource::Iron), Ok(4));
 }
 
 #[test]
@@ -242,17 +247,17 @@ fn inactive_market_reverts_to_4_to_1_and_restoring_restores_2_to_1() {
     g.buildings[v.index()] = Some(Building::new(P0, BuildingKind::Outpost));
     place_market(&mut g, P0, wood_tile, Some(InactiveReason::NoInfluence));
     assert!(!g.has_active_market(P0));
-    assert_eq!(g.bank_rate(P0, Resource::Wood), Ok(4));
+    assert_eq!(g.best_trade_rate(P0, Resource::Wood), Ok(4));
     g.players[0].resources = balance::res(2, 0, 0, 0);
     assert_eq!(
-        g.apply(P0, Action::TradeWithBank { give: Resource::Wood, get: Resource::Stone }, &mut rng),
-        Err(RuleError::CannotAfford)
+        g.apply(P0, Action::TradeAtMarket { tile: wood_tile, get: Resource::Stone }, &mut rng),
+        Err(RuleError::InvalidTarget)
     );
 
-    // Unfunded Market also reverts rate to 4:1.
+    // Unfunded Market also blocks 2:1 market trading.
     g.tile_buildings[wood_tile.index()].as_mut().unwrap().inactive = Some(InactiveReason::Unfunded);
     assert!(!g.has_active_market(P0));
-    assert_eq!(g.bank_rate(P0, Resource::Wood), Ok(4));
+    assert_eq!(g.best_trade_rate(P0, Resource::Wood), Ok(4));
 
     // Upgrade Outpost -> Town reconciles influence and restores NoInfluence Market to Active (2:1).
     g.tile_buildings[wood_tile.index()].as_mut().unwrap().inactive = Some(InactiveReason::NoInfluence);
@@ -260,12 +265,12 @@ fn inactive_market_reverts_to_4_to_1_and_restoring_restores_2_to_1() {
     g.apply(P0, Action::UpgradeTown(v), &mut rng).expect("upgrade outpost to town");
     assert_eq!(g.tile_building(wood_tile).unwrap().inactive, None);
     assert!(g.has_active_market(P0));
-    assert_eq!(g.bank_rate(P0, Resource::Wood), Ok(2));
+    assert_eq!(g.best_trade_rate(P0, Resource::Wood), Ok(2));
 
     // Barren tile safety: a Market on a barren tile does not count as active or grant 2:1.
     g.board.tiles[wood_tile.index()].barren = true;
     assert!(!g.has_active_market(P0));
-    assert_eq!(g.bank_rate(P0, Resource::Wood), Ok(4));
+    assert_eq!(g.best_trade_rate(P0, Resource::Wood), Ok(4));
 }
 
 #[test]
@@ -652,14 +657,15 @@ fn recurring_trade_atomic_round_end_settlement_and_skip_without_partial_transfer
     let id = establish_recurring(&mut g, P0, P1, balance::res(2, 0, 0, 0), balance::res(0, 0, 0, 1), &mut rng);
 
     // Round 1 end: both funded -> exact atomic swap.
-    g.players[0].resources = balance::res(3, 0, 0, 0);
+    // Give P0 Wood + Food buffer to keep Market (1W, 1F) funded across rounds.
+    g.players[0].resources = balance::res(4, 0, 10, 0);
     g.players[1].resources = balance::res(0, 0, 0, 2);
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end triggers end_round");
     assert_eq!(g.round, 2);
-    assert_eq!(g.players[0].resources, balance::res(1, 0, 0, 1));
-    assert_eq!(g.players[1].resources, balance::res(2, 0, 0, 1));
+    assert_eq!(g.players[0].resources, balance::res_mana(1, 0, 9, 1, 1));
+    assert_eq!(g.players[1].resources, balance::res_mana(2, 0, 0, 1, 1));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSettled {
         id,
         party_a: P0,
@@ -674,22 +680,22 @@ fn recurring_trade_atomic_round_end_settlement_and_skip_without_partial_transfer
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end");
     assert_eq!(g.round, 3);
-    assert_eq!(g.players[0].resources, balance::res(1, 0, 0, 1));
-    assert_eq!(g.players[1].resources, balance::res(2, 0, 0, 1));
+    assert_eq!(g.players[0].resources, balance::res_mana(0, 0, 8, 1, 2));
+    assert_eq!(g.players[1].resources, balance::res_mana(2, 0, 0, 1, 2));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSkipped {
         id,
         reason: RecurringSkipReason::InsufficientResources,
     }));
     assert_eq!(g.recurring_trades.len(), 1, "skipped agreement must remain active");
 
-    // Round 3 end: P0 funded (2 Wood), P1 short (0 Iron) -> ZERO partial transfer!
-    g.players[0].resources = balance::res(2, 0, 0, 0);
+    // Round 3 end: P0 funded (4 Wood -> 3 Wood after Round 4 Market upkeep), P1 short (0 Iron) -> ZERO partial transfer!
+    g.players[0].resources = balance::res(4, 0, 5, 0);
     g.players[1].resources = balance::res(0, 0, 0, 0);
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end");
-    assert_eq!(g.players[0].resources, balance::res(2, 0, 0, 0));
-    assert_eq!(g.players[1].resources, balance::res(0, 0, 0, 0));
+    assert_eq!(g.players[0].resources, balance::res_mana(3, 0, 4, 0, 1));
+    assert_eq!(g.players[1].resources, balance::res_mana(0, 0, 0, 0, 1));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSkipped {
         id,
         reason: RecurringSkipReason::InsufficientResources,
@@ -700,8 +706,8 @@ fn recurring_trade_atomic_round_end_settlement_and_skip_without_partial_transfer
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end");
-    assert_eq!(g.players[0].resources, balance::res(0, 0, 0, 1));
-    assert_eq!(g.players[1].resources, balance::res(2, 0, 0, 0));
+    assert_eq!(g.players[0].resources, balance::res_mana(0, 0, 3, 1, 2));
+    assert_eq!(g.players[1].resources, balance::res_mana(2, 0, 0, 0, 1));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSettled {
         id,
         party_a: P0,
@@ -729,21 +735,23 @@ fn recurring_trade_suspends_on_no_active_market_and_resumes_when_restored() {
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end");
-    assert_eq!(g.players[0].resources, balance::res(2, 0, 0, 0));
-    assert_eq!(g.players[1].resources, balance::res(0, 2, 0, 0));
+    assert_eq!(g.players[0].resources, balance::res_mana(2, 0, 0, 0, 1));
+    assert_eq!(g.players[1].resources, balance::res_mana(0, 2, 0, 0, 1));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSkipped {
         id,
         reason: RecurringSkipReason::NoActiveMarket,
     }));
     assert_eq!(g.recurring_trades.len(), 1, "suspended agreement stays active");
 
-    // P1 gets an active Market (while P0's is still inactive) -> settlement resumes!
+    // P1 gets an active Market (funded with Wood + Food) while P0's is still inactive -> settlement resumes!
     place_market(&mut g, P1, m1, None);
+    g.players[1].resources.wood = 2;
+    g.players[1].resources.food = 2;
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end");
-    assert_eq!(g.players[0].resources, balance::res(1, 1, 0, 0));
-    assert_eq!(g.players[1].resources, balance::res(1, 1, 0, 0));
+    assert_eq!(g.players[0].resources, balance::res_mana(1, 1, 0, 0, 2));
+    assert_eq!(g.players[1].resources, balance::res_mana(2, 1, 1, 0, 2));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSettled {
         id,
         party_a: P0,
@@ -979,7 +987,9 @@ fn recurring_trade_phase_inactive_guards_and_turn_change_clears_pending() {
 
     let id = establish_recurring(&mut g, P0, P1, balance::res(1, 0, 0, 0), balance::res(0, 1, 0, 0), &mut rng);
 
-    // Pending proposal is cleared on EndTurn so next player can propose freely.
+    // Pending proposal is cleared on EndTurn so next player (with funded Market) can propose freely.
+    g.players[1].resources.wood = 2;
+    g.players[1].resources.food = 2;
     g.apply(
         P0,
         Action::ProposeRecurringTrade { to: P2, give: balance::res(1, 0, 0, 0), want: balance::res(0, 0, 1, 0) },

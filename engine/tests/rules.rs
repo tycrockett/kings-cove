@@ -90,7 +90,7 @@ fn buildings_harvest_all_adjacent_tiles_with_rich_and_bounty_multipliers() {
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(g.round, 2);
     assert_eq!(g.players[0].resources.wood, balance::CITY_YIELD * balance::RICH_TILE_MULTIPLIER * adj_count);
-    assert_eq!(g.players[0].resources.mana, balance::CASTLE_MANA_INCOME);
+    assert_eq!(g.players[0].resources.mana, balance::BASE_MANA_INCOME);
 }
 
 #[test]
