@@ -112,31 +112,40 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
     assert_centered(dock_panel, WIDE.width.0, 440.0, "bottom dock panel");
     assert!(move_btn.bounds.size.width.0 < 360.0, "primary button should not stretch full screen");
 
-    // On-demand Economy Breakdown sheet: centered at 640pt (matching rulebook/spellbook), clamps on short screen.
+    // Selecting a resource card opens a lightweight contextual breakdown popover (NOT a 640pt full-screen modal).
     app.press("3").unwrap();
-    app.wait_for("Economy Breakdown").unwrap();
+    app.wait_for("Recurring consumption").unwrap();
     let nodes = app.screen().layout_nodes();
-    let close_btn = parent_of(&nodes, by_text(&nodes, "Close"));
-    let header = parent_of(&nodes, close_btn);
-    let sheet_panel = parent_of(&nodes, header);
-    assert_centered(sheet_panel, WIDE.width.0, 640.0, "economy breakdown sheet");
-    let tall_h = sheet_panel.bounds.size.height.0;
-    assert!(tall_h > 250.0 && tall_h <= WIDE.height.0, "economy sheet should fit tall viewport, got {tall_h}");
+    by_text(&nodes, "Wood");
+    by_text(&nodes, "Reserves");
+    by_text(&nodes, "Production");
+    by_text(&nodes, "Recurring trades");
+    by_text(&nodes, "Net income");
+    by_text(&nodes, "Deficit consequences");
+    let header = parent_of(&nodes, by_text(&nodes, "Wood"));
+    let body = parent_of(&nodes, header);
+    let scroll_wrap = parent_of(&nodes, body);
+    let popover_panel = parent_of(&nodes, scroll_wrap);
+    assert_centered(popover_panel, WIDE.width.0, 424.0, "contextual resource breakdown popover");
+    let tall_h = popover_panel.bounds.size.height.0;
+    assert!(tall_h > 140.0 && tall_h <= WIDE.height.0, "popover should fit tall viewport, got {tall_h}");
 
-    // Short landscape viewport: sheet clamps within the viewport height.
+    // Short landscape viewport: popover clamps cleanly within the viewport height.
     app.set_viewport(SHORT).unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
-    let close_btn = parent_of(&nodes, by_text(&nodes, "Close"));
-    let sheet_panel = parent_of(&nodes, parent_of(&nodes, close_btn));
-    let short_h = sheet_panel.bounds.size.height.0;
-    assert!(short_h > 100.0 && short_h <= SHORT.height.0 - 20.0, "sheet should fit short viewport, got {short_h}");
+    let header = parent_of(&nodes, by_text(&nodes, "Wood"));
+    let popover_panel = parent_of(&nodes, parent_of(&nodes, parent_of(&nodes, header)));
+    let short_h = popover_panel.bounds.size.height.0;
+    assert!(short_h > 100.0 && short_h <= SHORT.height.0 - 20.0, "popover should fit short viewport, got {short_h}");
 
-    // Dismiss Economy Breakdown and open History.
+    // Tapping a different resource card switches directly to Stone, and Close dismisses it.
     app.set_viewport(WIDE).unwrap();
     app.settle();
+    app.press("2").unwrap();
+    app.wait_for("Stone").unwrap();
     app.press("Close").unwrap();
-    app.wait_for_gone("Economy Breakdown", std::time::Duration::from_secs(2)).unwrap();
+    app.wait_for_gone("Recurring consumption", std::time::Duration::from_secs(2)).unwrap();
 
     // History opens centered at 440pt - 16pt margins.
     app.press("Tap a glowing spot for your starting town").unwrap();
@@ -146,8 +155,8 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
     assert_centered(history_panel, WIDE.width.0, 424.0, "history panel");
 
     // Spellbook opens centered at 640pt (matching rulebook).
-    app.press("×2").unwrap();
-    app.wait_for("Spells").unwrap();
+    app.press("×2 free").unwrap();
+    app.wait_for("Close").unwrap();
     let nodes = app.screen().layout_nodes();
     let close_btn = parent_of(&nodes, by_text(&nodes, "Close"));
     let header = parent_of(&nodes, close_btn);
@@ -366,10 +375,10 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
     let mut game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
     game.phase = Phase::Playing;
     game.current = PlayerId(0);
-    // Add 3 ready units so the vertical quick-action bar has 5 items (Road, Outpost + 3 units):
+    // Add 5 ready units so opening the Units drawer in the side dock has 6 items (Back + 5 units):
     // fits on tall WIDE (800pt), overflows on SHORT (420pt).
     let open_tiles: Vec<_> =
-        game.board.tiles.iter().filter(|t| !t.barren && game.robber_at(t.id).is_none()).map(|t| t.id).take(3).collect();
+        game.board.tiles.iter().filter(|t| !t.barren && game.robber_at(t.id).is_none()).map(|t| t.id).take(5).collect();
     for (idx, &tile) in open_tiles.iter().enumerate() {
         let mut u = Unit::new(UnitId(idx as u32 + 1), PlayerId(0), UnitKind::Knight, tile);
         u.ap = UnitKind::Knight.max_ap();
@@ -400,11 +409,13 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
     )])));
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
-    app.wait_for("Road").unwrap();
+    app.wait_for("Units").unwrap();
+    app.press("Units").unwrap();
+    app.wait_for("Knight").unwrap();
     app.settle();
 
-    // Tall desktop viewport: all quick-bar items fit, so the tray is not scrollable.
-    let err = app.scroll("Road", px(60.0)).expect_err("tray should not scroll when all items fit");
+    // Tall desktop viewport: all unit drawer items fit, so the tray is not scrollable.
+    let err = app.scroll("Knight", px(60.0)).expect_err("tray should not scroll when all items fit");
     assert!(err.contains("scrollable"), "expected scrollable=false error, got: {err}");
 
     // Short viewport: items overflow between inventory and footer, so the tray
@@ -418,12 +429,12 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
         "footer should stay inside short viewport when tray overflows, got bottom={}",
         menu_btn.bounds.origin.y.0 + menu_btn.bounds.size.height.0
     );
-    app.scroll("Road", px(60.0)).expect("tray should scroll when items overflow on short viewport");
+    app.scroll("Knight", px(60.0)).expect("tray should scroll when items overflow on short viewport");
 
     // Growing back to tall desktop disables scrolling again.
     app.set_viewport(WIDE).unwrap();
     app.settle();
-    let err = app.scroll("Road", px(60.0)).expect_err("tray should stop scrolling once items fit again");
+    let err = app.scroll("Knight", px(60.0)).expect_err("tray should stop scrolling once items fit again");
     assert!(err.contains("scrollable"), "expected scrollable=false error, got: {err}");
 }
 
@@ -573,18 +584,55 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
     )])));
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
-    app.wait_for("Mage").unwrap();
+    app.wait_for("Units").unwrap();
     app.settle();
 
-    // Legacy Basic/Special/Units menus are gone; board-first idle bar shows Road, Outpost, and ready unit chips.
+    // Root idle bar shows exactly 3 category cards: Build, Spells, and Units; Trade sits in the top-right resource row.
     let nodes = app.screen().layout_nodes();
-    by_text(&nodes, "Road");
-    by_text(&nodes, "Outpost");
-    by_text(&nodes, "Mage");
-    by_text(&nodes, "Lv 1 · 2 AP");
+    by_text(&nodes, "Build");
+    by_text(&nodes, "Spells");
+    by_text(&nodes, "Units");
+    by_text(&nodes, "1 ready");
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Road")));
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Outpost")));
     assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Basic")));
     assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Special")));
-    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Units")));
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Mage")));
+    let trade_node = nodes
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("tray-trade"))
+        .expect("tray-trade chip");
+    let spells_node = nodes
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("hud-spells"))
+        .expect("hud-spells card");
+    assert!(
+        trade_node.bounds.origin.y.0 + trade_node.bounds.size.height.0 <= spells_node.bounds.origin.y.0 + 1.0,
+        "Trade chip should stay above the action tray in the resource row"
+    );
+
+    // Tapping Build opens the Build drawer with Back + Road + Outpost, and Back returns to the 3-card root.
+    app.press("Build").unwrap();
+    app.wait_for("Road").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Back");
+    by_text(&nodes, "Road");
+    by_text(&nodes, "Outpost");
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Spells")));
+    app.press("Back").unwrap();
+    app.wait_for("Spells").unwrap();
+    app.settle();
+
+    // Tapping Units opens the Units drawer with Back + the ready Mage chip.
+    app.press("Units").unwrap();
+    app.wait_for("Mage").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Back");
+    by_text(&nodes, "Mage");
+    by_text(&nodes, "Lv 1 · 2 AP");
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Build")));
 
     // Tapping the Mage chip selects it inline and shows contextual Mage actions (no cooldowns, Mana costs).
     app.press("Mage").unwrap();
@@ -594,14 +642,157 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
     by_text(&nodes, "Frost");
     by_text(&nodes, "Bounty");
     by_text(&nodes, "Upgrade");
-    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Road")));
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Build")));
 
-    // Deselecting via Back restores the compact idle bar directly in one tap.
+    // Deselecting a unit opened from Units via Back returns to the Units drawer;
+    // pressing Back again returns to the 3-card root bar.
     app.press("Back").unwrap();
+    app.wait_for("Lv 1 · 2 AP").unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
-    by_text(&nodes, "Road");
-    by_text(&nodes, "Outpost");
+    by_text(&nodes, "Back");
     by_text(&nodes, "Mage");
     assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Frost")));
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Build")));
+
+    app.press("Back").unwrap();
+    app.wait_for("Build").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Build");
+    by_text(&nodes, "Spells");
+    by_text(&nodes, "Units");
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Mage")));
+}
+
+#[test]
+fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone() {
+    let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
+    let session_json = serde_json::to_string(&session).unwrap();
+    let mut rng = Rng::new(42);
+    let mut game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
+    game.phase = Phase::Playing;
+    game.current = PlayerId(0);
+    let open_tiles: Vec<_> =
+        game.board.tiles.iter().filter(|t| !t.barren && game.robber_at(t.id).is_none()).map(|t| t.id).take(4).collect();
+    // Insert in scrambled order: 0-AP Knight first, ready Villager second, 0-AP Villager third, ready Knight fourth.
+    let mut tired_knight = Unit::new(UnitId(1), PlayerId(0), UnitKind::Knight, open_tiles[0]);
+    tired_knight.ap = 0;
+    let mut ready_villager = Unit::new(UnitId(2), PlayerId(0), UnitKind::Villager, open_tiles[1]);
+    ready_villager.ap = 1;
+    let mut tired_villager = Unit::new(UnitId(3), PlayerId(0), UnitKind::Villager, open_tiles[2]);
+    tired_villager.ap = 0;
+    let mut ready_knight = Unit::new(UnitId(4), PlayerId(0), UnitKind::Knight, open_tiles[3]);
+    ready_knight.ap = 1;
+    game.units.extend([tired_knight, ready_villager, tired_villager, ready_knight]);
+
+    let view = MatchView {
+        code: "ABCD".into(),
+        version: 1,
+        seat: PlayerId(0),
+        players: vec!["Alice".into(), "Bob".into()],
+        game: Some(game),
+        ended: false,
+        settings: Settings::default(),
+        random: false,
+        reactions: vec![],
+        bots: vec![None, None],
+        can_undo: false,
+        tournament: None,
+    };
+
+    let narrow = Size { width: Points(360.0), height: Points(760.0) };
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = narrow;
+    cfg.storage = Some(MemoryStorage::new([("session".to_owned(), session_json)]));
+    cfg.network = Some(std::sync::Arc::new(StubNetwork::new([(
+        "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
+        json_ok(&view),
+    )])));
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("2 ready").unwrap();
+    app.settle();
+
+    // All 3 root cards stay inside the 360px narrow viewport with zero horizontal clipping.
+    let nodes = app.screen().layout_nodes();
+    for title in ["Build", "Spells", "Units"] {
+        let card = parent_of(&nodes, by_text(&nodes, title));
+        assert!(
+            card.bounds.origin.x.0 >= 0.0 && card.bounds.origin.x.0 + card.bounds.size.width.0 <= narrow.width.0 + 0.5,
+            "{title} card overflowed narrow viewport: {:?}",
+            card.bounds
+        );
+    }
+
+    // Open Units drawer and check ordering: ready Knight (1 AP) -> ready Villager (1 AP) -> 0-AP Knight -> 0-AP Villager.
+    app.press("Units").unwrap();
+    app.wait_for("0 AP · 4 HP").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    let ready_k = by_text(&nodes, "1 AP · 4 HP");
+    let ready_v = by_text(&nodes, "1 AP · 2 HP");
+    let tired_k = by_text(&nodes, "0 AP · 4 HP");
+    let tired_v = by_text(&nodes, "0 AP · 2 HP");
+    assert!(
+        ready_k.bounds.origin.x.0 < ready_v.bounds.origin.x.0
+            && ready_v.bounds.origin.x.0 < tired_k.bounds.origin.x.0
+            && tired_k.bounds.origin.x.0 < tired_v.bounds.origin.x.0,
+        "units must be ordered ready-first then kind: ready_k={} ready_v={} tired_k={} tired_v={}",
+        ready_k.bounds.origin.x.0,
+        ready_v.bounds.origin.x.0,
+        tired_k.bounds.origin.x.0,
+        tired_v.bounds.origin.x.0
+    );
+
+    // 0-AP unit cards are dimmed and disabled (non-pressable), while ready units remain bright and pressable.
+    assert!(
+        app.press("0 AP · 4 HP").is_err(),
+        "dimmed 0-AP unit card should not be pressable"
+    );
+
+    // Pressing Back from the Units drawer returns directly to the 3-card root.
+    app.press("Back").unwrap();
+    app.wait_for("Build").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Build");
+    by_text(&nodes, "Spells");
+    by_text(&nodes, "Units");
+
+    // Holding a ready unit decrements the ready count, moves it after ready units (before 0-AP),
+    // keeps it selectable, and lets the player Resume it.
+    app.press("Units").unwrap();
+    app.wait_for("1 AP · 4 HP").unwrap();
+    app.press("1 AP · 4 HP").unwrap();
+    app.wait_for("Hold").unwrap();
+    app.press("Hold").unwrap();
+    app.wait_for("1 ready").unwrap();
+    app.settle();
+
+    app.press("Units").unwrap();
+    app.wait_for("Holding · 1 AP").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    let ready_v = by_text(&nodes, "1 AP · 2 HP");
+    let held_k = by_text(&nodes, "Holding · 1 AP");
+    let tired_k = by_text(&nodes, "0 AP · 4 HP");
+    assert!(
+        ready_v.bounds.origin.x.0 < held_k.bounds.origin.x.0
+            && held_k.bounds.origin.x.0 < tired_k.bounds.origin.x.0,
+        "held unit must sit between ready and 0-AP units: ready_v={} held_k={} tired_k={}",
+        ready_v.bounds.origin.x.0,
+        held_k.bounds.origin.x.0,
+        tired_k.bounds.origin.x.0
+    );
+
+    // Selecting the held unit shows Resume, which restores it to the ready count.
+    app.press("Holding · 1 AP").unwrap();
+    app.wait_for("Resume").unwrap();
+    app.press("Resume").unwrap();
+    app.wait_for("Hold").unwrap();
+    app.press("Back").unwrap();
+    app.wait_for("1 AP · 4 HP").unwrap();
+    app.press("Back").unwrap();
+    app.wait_for("2 ready").unwrap();
 }

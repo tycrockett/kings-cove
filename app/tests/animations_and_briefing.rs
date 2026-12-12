@@ -84,19 +84,27 @@ fn no_mandatory_turn_briefing_and_economy_breakdown_opens_on_demand() {
     app.wait_for("End turn").unwrap();
     app.settle();
 
-    // No blocking turn-briefing modal appears on turn start.
+    // No blocking turn-briefing modal or dedicated economy screen appears on turn start.
     assert!(!has_text_containing(&app, "Turn Briefing"), "blocking turn briefing modal must be removed");
-    assert!(!has_text_containing(&app, "Economy Breakdown"), "economy sheet stays closed until requested");
+    assert!(!has_text_containing(&app, "Economy Breakdown"), "dedicated economy screen must not exist");
+    assert!(!has_text_containing(&app, "Recurring consumption"), "resource breakdown stays closed until requested");
 
-    // Tapping a resource counter in the compact HUD opens the on-demand Economy Breakdown.
+    // Tapping a resource card opens its lightweight contextual breakdown popover.
     app.press("9").unwrap();
-    app.wait_for("Economy Breakdown").unwrap();
-    assert!(has_text_containing(&app, "Mana"), "Mana row should appear when Castle/Mana is active");
-    assert!(has_text_containing(&app, "Next Turn Net Income"), "net income breakdown should be shown");
+    app.wait_for("Wood").unwrap();
+    assert!(has_text_containing(&app, "Reserves"), "reserves should be displayed");
+    assert!(has_text_containing(&app, "Production"), "production section should be displayed");
+    assert!(has_text_containing(&app, "Recurring consumption"), "consumption section should be displayed");
+    assert!(has_text_containing(&app, "Net income"), "net income row should be displayed");
+
+    // Tapping the Mana card switches directly to the Mana breakdown (passive +1 Mana/turn, cap 6 with 1 Castle).
+    app.press("res-mana").unwrap();
+    app.wait_for("Mana").unwrap();
+    assert!(has_text_containing(&app, "Turn regen (cap 6)"), "Mana production source with cap should be shown");
 
     app.press("Close").unwrap();
     app.settle();
-    assert!(!has_text_containing(&app, "Economy Breakdown"), "economy sheet should hide after Close");
+    assert!(!has_text_containing(&app, "Recurring consumption"), "popover should hide after Close");
     assert!(has_text_containing(&app, "End turn"), "End turn button should remain visible");
 }
 
@@ -227,6 +235,7 @@ fn spell_flair_combat_blockade_construction_and_market_trade_render_cleanly() {
         hp: balance::TILE_BUILDING_HP,
         inactive: None,
         recruited_this_turn: false,
+        unfunded_turns: 0,
     });
     // Active Market on tile_a (Wood/Food/etc.) for 2:1 exchange.
     let market_res = game.board.tile(tile_a).resource;
@@ -236,6 +245,7 @@ fn spell_flair_combat_blockade_construction_and_market_trade_render_cleanly() {
         hp: balance::TILE_BUILDING_HP,
         inactive: None,
         recruited_this_turn: false,
+        unfunded_turns: 0,
     });
 
     let before = game.clone();
@@ -257,7 +267,7 @@ fn spell_flair_combat_blockade_construction_and_market_trade_render_cleanly() {
     after.apply(PlayerId(0), Action::BuildRoad(next_edge), &mut rng).unwrap();
     after.apply(PlayerId(0), Action::Attack { unit: k1, target: Target::Unit(k2) }, &mut rng).unwrap();
     let get_res = if market_res == Resource::Wood { Resource::Stone } else { Resource::Wood };
-    after.apply(PlayerId(0), Action::TradeWithBank { give: market_res, get: get_res }, &mut rng).unwrap();
+    after.apply(PlayerId(0), Action::TradeAtMarket { tile: tile_a, get: get_res }, &mut rng).unwrap();
 
     let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
     let session_json = serde_json::to_string(&session).unwrap();

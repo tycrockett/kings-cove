@@ -107,6 +107,7 @@ fn enable_stone_market(game: &mut Game) {
         hp: balance::TILE_BUILDING_HP,
         inactive: None,
         recruited_this_turn: false,
+        unfunded_turns: 0,
     });
     game.players[0].resources = Resources { wood: 0, stone: 7, food: 0, iron: 0, mana: 0 };
 }
@@ -177,60 +178,19 @@ fn tip_geometry<'a>(nodes: &'a [LayoutNode], tip_text: &str) -> (&'a LayoutNode,
     (bubble, segments)
 }
 
-/// Locates the `Trade` and optional `Spells` action chips from the inventory row.
-/// `spells_label` is the mana or scroll count text inside the Spells chip (e.g. "4" or "×1").
-fn trade_and_spells_chips<'a>(nodes: &'a [LayoutNode], spells_label: &str) -> (&'a LayoutNode, &'a LayoutNode) {
-    // Pick the text node whose parent is the Spells chip (which has sibling Trade chip immediately before it).
-    let spells_text = nodes
+fn by_test_id<'a>(nodes: &'a [LayoutNode], id: &str) -> &'a LayoutNode {
+    nodes
         .iter()
-        .rev()
-        .find(|n| {
-            if !n.text.as_ref().is_some_and(|t| t.text.text.as_str() == spells_label) {
-                return false;
-            }
-            let chip = parent_of(nodes, n);
-            let row = parent_of(nodes, chip);
-            let siblings: Vec<_> = nodes.iter().filter(|c| c.parent == row.id).collect();
-            siblings.iter().position(|c| c.id == chip.id).is_some_and(|i| i >= 1)
-                && chip.bounds.size.height.0 >= 28.0
-                && chip.bounds.size.height.0 <= 50.0
-        })
-        .unwrap_or_else(|| panic!("missing spells chip with text {spells_label:?}"));
-    let spells = parent_of(nodes, spells_text);
-    let row = parent_of(nodes, spells);
-    let row_children: Vec<&LayoutNode> = nodes.iter().filter(|n| n.parent == row.id).collect();
-    let s_idx = row_children.iter().position(|n| n.id == spells.id).expect("spells in row");
-    assert!(s_idx >= 1, "expected trade immediately before spells");
-    (row_children[s_idx - 1], spells)
+        .find(|n| n.test_id.as_deref() == Some(id))
+        .unwrap_or_else(|| panic!("missing test_id {id:?}"))
 }
 
-/// Locates the Trade chip when Spells is hidden (Trade is the visible sibling right of the resource bar).
-fn trade_chip_only<'a>(nodes: &'a [LayoutNode], resource_text: &str) -> &'a LayoutNode {
-    // Walk up from the dock resource chip (`y > 100`, not the top bar card count)
-    // until we reach the inventory row whose visible sibling sits right of the resource bar.
-    let mut cur = nodes
-        .iter()
-        .find(|n| n.text.as_ref().is_some_and(|t| t.text.text.as_str() == resource_text) && n.bounds.origin.y.0 > 100.0)
-        .unwrap_or_else(|| panic!("missing dock resource text node {resource_text:?}"));
-    let res_y = cur.bounds.origin.y.0;
-    for _ in 0..8 {
-        let Some(p) = nodes.iter().find(|n| n.id == cur.parent) else { break };
-        let cur_right = cur.bounds.origin.x.0 + cur.bounds.size.width.0;
-        if cur.bounds.size.width.0 > 120.0
-            && let Some(trade) = nodes.iter().find(|n| {
-                n.parent == p.id
-                    && n.id != cur.id
-                    && n.bounds.origin.x.0 >= cur_right - 1.0
-                    && n.bounds.size.width.0 >= 24.0
-                    && n.bounds.size.width.0 <= 64.0
-                    && (n.bounds.origin.y.0 - res_y).abs() <= 24.0
-            })
-        {
-            return trade;
-        }
-        cur = p;
-    }
-    panic!("trade chip sibling right of resource bar for {resource_text:?}");
+fn trade_card(nodes: &[LayoutNode]) -> &LayoutNode {
+    by_test_id(nodes, "tray-trade")
+}
+
+fn spells_chip(nodes: &[LayoutNode]) -> &LayoutNode {
+    by_test_id(nodes, "hud-spells")
 }
 
 fn end_turn_button(nodes: &[LayoutNode]) -> &LayoutNode {
@@ -297,7 +257,7 @@ fn bottom_dock_tooltips_connect_accurately_for_all_anchors_and_viewports() {
         app.settle();
         let nodes = app.screen().layout_nodes();
         let (bubble, segs) = tip_geometry(&nodes, "Spells ready!");
-        let (_, spells) = trade_and_spells_chips(&nodes, "4");
+        let spells = spells_chip(&nodes);
         let br = rect_of(bubble);
         let ar = rect_of(spells);
 
@@ -325,7 +285,7 @@ fn bottom_dock_tooltips_connect_accurately_for_all_anchors_and_viewports() {
     let app = start_and_trigger(after, NARROW_PHONE, "bottom", false, "Market: 2 Stone → 1 of anything");
     let nodes = app.screen().layout_nodes();
     let (bubble, segs) = tip_geometry(&nodes, "Market: 2 Stone → 1 of anything");
-    let trade = trade_chip_only(&nodes, "7");
+    let trade = trade_card(&nodes);
     let br = rect_of(bubble);
     let ar = rect_of(trade);
     assert_in_viewport(br, NARROW_PHONE, "Trade/narrow");
@@ -342,14 +302,15 @@ fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
     let sidebar_left = WIDE.width.0 - 240.0;
     let sidebar_right = 240.0;
 
-    // 1. Right dock + Spells ("Spells ready!"): uses gutter elbow and stays strictly left of sidebar.
+    // 1. Right dock + Spells ("Spells ready!"): edge-adjacent full-width chip -> straight horizontal connector.
     let mut after = base_playing_game();
     enable_spells(&mut after);
     let app = start_and_trigger(after.clone(), WIDE, "right", false, "Spells ready!");
 
     let nodes = app.screen().layout_nodes();
     let (bubble, segs) = tip_geometry(&nodes, "Spells ready!");
-    let (trade, spells) = trade_and_spells_chips(&nodes, "4");
+    let trade = trade_card(&nodes);
+    let spells = spells_chip(&nodes);
     let br = rect_of(bubble);
     let sr_spells = rect_of(spells);
 
@@ -361,22 +322,17 @@ fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
     );
     assert!(!overlaps(br, rect_of(trade)), "Right/Spells: bubble must not overlap Trade");
     assert!(!overlaps(br, sr_spells), "Right/Spells: bubble must not overlap Spells");
-    assert_eq!(segs.len(), 2, "Right/Spells: expected 2-segment gutter elbow connector");
-    let horiz = segs.iter().find(|s| s.bounds.size.width.0 > s.bounds.size.height.0).expect("horizontal segment");
-    let stub = segs.iter().find(|s| s.bounds.size.height.0 >= s.bounds.size.width.0).expect("vertical stub");
-    let hr = rect_of(horiz);
-    let vr = rect_of(stub);
-    assert!(hr.1 >= sr_spells.1 + sr_spells.3 + 2.5, "Right/Spells: horizontal line should run in gutter below chips");
-    assert!(
-        ((vr.0 + vr.2 * 0.5) - (sr_spells.0 + sr_spells.2 * 0.5)).abs() <= 2.0,
-        "Right/Spells: vertical stub must align with Spells center"
-    );
+    assert_eq!(segs.len(), 1, "Right/Spells: expected straight horizontal connector");
+    let sr = rect_of(segs[0]);
+    assert!(((sr.0 + sr.2) - (sr_spells.0 - 3.0)).abs() <= 2.0, "Right/Spells: line must meet Spells left ring edge");
+    assert!((sr.0 - (br.0 + br.2)).abs() <= 2.0, "Right/Spells: line must meet bubble right edge");
 
     // 2. Left dock + Spells ("Spells ready!"): edge-adjacent -> straight horizontal line outside left sidebar.
     let app = start_and_trigger(after, WIDE, "left", false, "Spells ready!");
     let nodes = app.screen().layout_nodes();
     let (bubble, segs) = tip_geometry(&nodes, "Spells ready!");
-    let (trade, spells) = trade_and_spells_chips(&nodes, "4");
+    let trade = trade_card(&nodes);
+    let spells = spells_chip(&nodes);
     let br = rect_of(bubble);
     let ar = rect_of(spells);
 
@@ -392,7 +348,7 @@ fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
     assert!((sr.0 - (ar.0 + ar.2 + 3.0)).abs() <= 2.0, "Left/Spells: line should start at Spells right ring edge");
     assert!(((sr.0 + sr.2) - br.0).abs() <= 2.0, "Left/Spells: line should end at bubble left edge");
 
-    // 3. Left dock + Trade ("Market: 2 Stone → 1 of anything"): with Spells also visible, Trade is inner -> gutter elbow!
+    // 3. Left dock + Trade ("Market: 2 Stone → 1 of anything"): full-width tray card -> straight horizontal connector.
     let mut after = base_playing_game();
     enable_stone_market(&mut after);
     // Keep Spells chip mounted (Castle present) with 0 Mana so MarketDeal is the active nudge.
@@ -401,25 +357,24 @@ fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
     let app = start_and_trigger(after.clone(), WIDE, "left", false, "Market: 2 Stone → 1 of anything");
     let nodes = app.screen().layout_nodes();
     let (bubble, segs) = tip_geometry(&nodes, "Market: 2 Stone → 1 of anything");
-    let (trade, spells) = trade_and_spells_chips(&nodes, "0");
+    let trade = trade_card(&nodes);
+    let spells = spells_chip(&nodes);
     let br = rect_of(bubble);
     let tr = rect_of(trade);
     assert_in_viewport(br, WIDE, "Left/Trade");
     assert!(br.0 >= sidebar_right + 8.0, "Left/Trade: bubble must sit outside left sidebar");
     assert!(!overlaps(br, rect_of(spells)));
-    assert_eq!(segs.len(), 2, "Left/Trade: expected 2-segment gutter elbow");
-    let stub = segs.iter().find(|s| s.bounds.size.height.0 >= s.bounds.size.width.0).expect("vertical stub");
-    let vr = rect_of(stub);
-    assert!(
-        ((vr.0 + vr.2 * 0.5) - (tr.0 + tr.2 * 0.5)).abs() <= 2.0,
-        "Left/Trade: vertical stub must align with Trade center"
-    );
+    assert_eq!(segs.len(), 1, "Left/Trade: expected straight horizontal connector");
+    let sr = rect_of(segs[0]);
+    assert!((sr.0 - (tr.0 + tr.2 + 3.0)).abs() <= 2.0, "Left/Trade: line should start at Trade right ring edge");
+    assert!(((sr.0 + sr.2) - br.0).abs() <= 2.0, "Left/Trade: line should end at bubble left edge");
 
     // 4. Right dock + Trade ("Market: 2 Stone → 1 of anything"): edge-adjacent -> straight horizontal line.
     let app = start_and_trigger(after, WIDE, "right", false, "Market: 2 Stone → 1 of anything");
     let nodes = app.screen().layout_nodes();
     let (bubble, segs) = tip_geometry(&nodes, "Market: 2 Stone → 1 of anything");
-    let (trade, spells) = trade_and_spells_chips(&nodes, "0");
+    let trade = trade_card(&nodes);
+    let spells = spells_chip(&nodes);
     let br = rect_of(bubble);
     let tr = rect_of(trade);
     assert_in_viewport(br, WIDE, "Right/Trade");
@@ -473,22 +428,24 @@ fn tooltips_hide_under_modals_and_targeting_modes_and_resume_cleanly() {
 
     let mut app = start_and_trigger(after.clone(), WIDE, "bottom", false, "Free spell: Windfall");
 
-    // Opening Economy Breakdown hides tooltips (even while MagicReady is queued next).
+    // Opening a contextual resource breakdown popover hides tooltips (even while MagicReady is queued next).
     app.press("9").unwrap();
-    app.wait_for("Economy Breakdown").unwrap();
+    app.wait_for("Recurring consumption").unwrap();
     app.settle();
     assert!(
         !app.screen().texts().iter().any(|t| *t == "Spells ready!" || *t == "Free spell: Windfall"),
-        "tooltips must stay hidden while Economy Breakdown sheet is open"
+        "tooltips must stay hidden while resource breakdown popover is open"
     );
 
-    // Closing Economy Breakdown reveals the queued MagicReady tooltip cleanly.
+    // Closing the resource breakdown popover reveals the queued MagicReady tooltip cleanly.
     app.press("Close").unwrap();
-    app.wait_for_gone("Economy Breakdown", Duration::from_secs(2)).unwrap();
+    app.wait_for_gone("Recurring consumption", Duration::from_secs(2)).unwrap();
     app.wait_for("Spells ready!").unwrap();
     app.settle();
 
-    // Entering Road targeting mode hides tooltips.
+    // Opening Build and entering Road targeting mode hides tooltips.
+    app.press("Build").unwrap();
+    app.wait_for("Road").unwrap();
     app.press("Road").unwrap();
     app.settle();
     assert!(
@@ -514,7 +471,7 @@ fn tooltips_hide_under_modals_and_targeting_modes_and_resume_cleanly() {
 
     let nodes = app2.screen().layout_nodes();
     let (bubble, segs) = tip_geometry(&nodes, "Spells ready!");
-    let (_, spells) = trade_and_spells_chips(&nodes, "×1");
+    let spells = spells_chip(&nodes);
     let br = rect_of(bubble);
     let sp = rect_of(spells);
     assert_in_viewport(br, WIDE, "SpellsReady/after-dock-switch");
