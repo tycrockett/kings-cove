@@ -3,8 +3,8 @@
 //! middle of a game so every kind of piece is on the board from the first turn.
 
 use kings_cove_engine::{
-    Action, Building, BuildingKind, Game, Phase, PlayerId, Rng, RuleError, TileId, Unit, UnitId, UnitKind, VertexId,
-    balance,
+    Action, Building, BuildingKind, Game, Phase, PlayerId, Rng, RuleError, TileBuilding, TileBuildingKind, TileId,
+    Unit, UnitId, UnitKind, VertexId, balance,
     balance::{Amount, Settings},
 };
 
@@ -12,17 +12,22 @@ use kings_cove_engine::{
 pub const RIVAL: &str = "Rival";
 
 const PLAYER_STOCK: u32 = 12;
-const PLAYER_TOKENS: u32 = 2;
+const PLAYER_MANA: u32 = 8;
+
+/// Settings used for practice matches (shared by [`game`] and `Store::practice`).
+pub fn settings() -> Settings {
+    Settings { shrines: Amount::Few, mines: Amount::Few, mills: Amount::Few, ..Settings::default() }
+}
 
 /// A game of `name` against [`RIVAL`], setup done, on the player's first
-/// turn: the player's first town is a castle, the player has a knight, a
-/// villager and a mage (plus XP to try upgrading), the rival has a knight
-/// adjacent to fight, and a full stock of resources.
+/// turn: the player's first town is a castle with a Market and Armory nearby,
+/// the player has a knight, a villager and a mage (plus XP and Mana), the rival
+/// has a knight adjacent to fight, and a full stock of resources.
 pub fn game(name: &str, rng: &mut Rng) -> Game {
     let me = PlayerId(0);
+    let rival = PlayerId(1);
     let names = [name.to_owned(), RIVAL.to_owned()];
-    let settings = Settings { shrines: Amount::Few, mines: Amount::Few, mills: Amount::Few, ..Settings::default() };
-    let mut g = Game::new(&names, &settings, rng);
+    let mut g = Game::new(&names, &settings(), rng);
     while matches!(g.phase, Phase::Setup { .. }) {
         let p = g.current;
         let corners = g.setup_vertices(p);
@@ -33,16 +38,36 @@ pub fn game(name: &str, rng: &mut Rng) -> Game {
         g.apply(p, Action::SetupRoad(e), rng).expect("a legal side");
     }
 
-    let castle = g.buildings.iter().position(|b| b.is_some_and(|b| b.owner == me && b.kind == BuildingKind::Town));
-    if let Some(v) = castle {
-        g.buildings[v] = Some(Building { owner: me, kind: BuildingKind::City, hp: BuildingKind::City.max_hp() });
+    let castle_v = g
+        .buildings
+        .iter()
+        .position(|b| b.is_some_and(|b| b.owner == me && b.kind == BuildingKind::Town))
+        .map(|i| VertexId(i as u16));
+    if let Some(v) = castle_v {
+        g.buildings[v.index()] = Some(Building::new(me, BuildingKind::City));
     }
-    let player = &mut g.players[me.index()];
-    player.resources = balance::res(PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK);
-    player.cards.villagers = PLAYER_TOKENS;
-    player.xp = 3;
 
-    let rival = PlayerId(1);
+    g.players[me.index()].resources =
+        balance::res_mana(PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK, PLAYER_MANA);
+    g.players[me.index()].xp = 3;
+    g.players[rival.index()].resources = balance::res(PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK);
+
+    // Place a Market and Armory within the Castle's influence zone when spots exist.
+    if let Some(v) = castle_v {
+        let spots: Vec<TileId> = g
+            .board
+            .castle_influence_tiles(v)
+            .into_iter()
+            .filter(|&t| !g.board.tile(t).barren && g.structure_at(t).is_none() && g.robber_at(t).is_none())
+            .collect();
+        if let Some(&t) = spots.first() {
+            g.tile_buildings[t.index()] = Some(TileBuilding::new(me, TileBuildingKind::Market));
+        }
+        if let Some(&t) = spots.get(1) {
+            g.tile_buildings[t.index()] = Some(TileBuilding::new(me, TileBuildingKind::Armory));
+        }
+    }
+
     let tiles = home_tiles(&g, me);
     deploy(&mut g, me, UnitKind::Knight, &tiles, rng);
     let tiles = home_tiles(&g, me);
@@ -63,9 +88,16 @@ fn free_tiles(g: &Game, tiles: &[TileId]) -> Vec<TileId> {
 }
 
 fn home_tiles(g: &Game, owner: PlayerId) -> Vec<TileId> {
-    let deploy = g.deploy_tiles(owner);
-    if !deploy.is_empty() {
-        return deploy;
+    let by_settlements: Vec<TileId> = g
+        .board
+        .vertices
+        .iter()
+        .filter(|v| g.building(v.id).is_some_and(|b| b.owner == owner && b.kind.is_settlement()))
+        .flat_map(|v| v.tiles.iter().copied())
+        .collect();
+    let near = free_tiles(g, &by_settlements);
+    if !near.is_empty() {
+        return near;
     }
     let by_buildings: Vec<TileId> = g
         .board
@@ -82,7 +114,7 @@ fn deploy(g: &mut Game, owner: PlayerId, kind: UnitKind, tiles: &[TileId], rng: 
     let Some(tile) = rng.pick(tiles) else { return };
     let id = UnitId(g.next_piece_id);
     g.next_piece_id += 1;
-    let mut unit = Unit::new(id, owner, kind, tile, g.round);
+    let mut unit = Unit::new(id, owner, kind, tile);
     if g.current == owner {
         unit.ap = kind.max_ap();
     }

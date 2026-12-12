@@ -251,7 +251,7 @@ fn yield_formula_stacks_rich_ring_and_bounty_with_no_legacy_ring_paid() {
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs = events_since(&g, seq);
 
-    assert_eq!(g.players[1].resources, balance::res(0, 0, 0, expected_iron));
+    assert_eq!(g.players[1].resources, balance::res_mana(0, 0, 0, expected_iron, balance::CASTLE_MANA_INCOME));
     assert!(evs.contains(&Event::Produced {
         player: P1,
         tile: center,
@@ -399,7 +399,7 @@ fn settlements_and_roads_have_zero_upkeep() {
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs = events_since(&g, seq);
-    assert_eq!(g.players[1].resources, Resources::ZERO);
+    assert_eq!(g.players[1].resources, balance::mana(balance::CASTLE_MANA_INCOME));
     assert!(!evs.iter().any(|e| matches!(e, Event::UpkeepPaid { .. })));
 }
 
@@ -419,12 +419,12 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     place_tile_building(&mut g, TileId(2), P1, TileBuildingKind::Armory, None);
     // Tile 3: Supported Siegeworks (1 Wood upkeep)
     place_tile_building(&mut g, TileId(3), P1, TileBuildingKind::Siegeworks, None);
-    // Tile 4: Supported Arcanum (0 upkeep until Phase 3B Mana)
+    // Tile 4: Supported Arcanum (1 Mana upkeep)
     place_tile_building(&mut g, TileId(4), P1, TileBuildingKind::Arcanum, None);
 
-    // Give P1 1 Stone and 0 Iron, 0 Wood -> Tower funded; Armory & Siegeworks go Unfunded;
-    // Tile 0 (NoInfluence) untouched!
-    g.players[1].resources = balance::res(0, 1, 0, 0);
+    // Give P1 1 Stone and 1 Mana (0 Iron, 0 Wood) -> Tower & Arcanum funded;
+    // Armory & Siegeworks go Unfunded; Tile 0 (NoInfluence) untouched!
+    g.players[1].resources = balance::res_mana(0, 1, 0, 0, 1);
 
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
@@ -437,7 +437,7 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     assert_eq!(g.tile_building(TileId(3)).unwrap().inactive, Some(InactiveReason::Unfunded));
     assert_eq!(g.tile_building(TileId(4)).unwrap().inactive, None);
 
-    assert!(evs.contains(&Event::UpkeepPaid { player: P1, resources: balance::res(0, 1, 0, 0) }));
+    assert!(evs.contains(&Event::UpkeepPaid { player: P1, resources: balance::res_mana(0, 1, 0, 0, 1) }));
     assert!(evs.contains(&Event::TileBuildingStatusChanged {
         tile: TileId(2),
         owner: P1,
@@ -452,24 +452,25 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     }));
     assert!(!evs.iter().any(|e| matches!(e, Event::TileBuildingStatusChanged { tile: TileId(0), .. })));
 
-    // Next round: P1 still has 0 resources -> Tower becomes Unfunded; Armory & Siegeworks stay Unfunded
-    // WITHOUT emitting duplicate status-change events.
+    // Next round: P1 still has 0 resources -> Tower & Arcanum become Unfunded;
+    // Armory & Siegeworks stay Unfunded WITHOUT emitting duplicate status-change events.
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     let seq2 = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs2 = events_since(&g, seq2);
 
     assert_eq!(g.tile_building(TileId(1)).unwrap().inactive, Some(InactiveReason::Unfunded));
+    assert_eq!(g.tile_building(TileId(4)).unwrap().inactive, Some(InactiveReason::Unfunded));
     assert_eq!(
         evs2.iter().filter(|e| matches!(e, Event::TileBuildingStatusChanged { .. })).count(),
-        1,
-        "only newly-unfunded Tower should emit status change"
+        2,
+        "only newly-unfunded Tower and Arcanum should emit status change"
     );
 
-    // Next round: give P1 ample resources -> all 3 supported Unfunded buildings pay upkeep and reactivate,
+    // Next round: give P1 ample resources -> all 4 supported Unfunded buildings pay upkeep and reactivate,
     // while Tile 0 (NoInfluence) still pays 0 and stays NoInfluence!
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    g.players[1].resources = balance::res(1, 1, 0, 1);
+    g.players[1].resources = balance::res_mana(1, 1, 0, 1, 1);
     let seq3 = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs3 = events_since(&g, seq3);
@@ -479,10 +480,11 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     assert_eq!(g.tile_building(TileId(1)).unwrap().inactive, None);
     assert_eq!(g.tile_building(TileId(2)).unwrap().inactive, None);
     assert_eq!(g.tile_building(TileId(3)).unwrap().inactive, None);
-    assert!(evs3.contains(&Event::UpkeepPaid { player: P1, resources: balance::res(1, 1, 0, 1) }));
+    assert_eq!(g.tile_building(TileId(4)).unwrap().inactive, None);
+    assert!(evs3.contains(&Event::UpkeepPaid { player: P1, resources: balance::res_mana(1, 1, 0, 1, 1) }));
     assert_eq!(
         evs3.iter().filter(|e| matches!(e, Event::TileBuildingStatusChanged { inactive: None, .. })).count(),
-        3
+        4
     );
 }
 
@@ -669,7 +671,7 @@ fn summoned_units_are_included_in_step_three_after_mortals() {
     let wolf = spawn_unit(&mut g, 1, P1, UnitKind::Wolf, TileId(0));
     let giant = spawn_unit(&mut g, 2, P1, UnitKind::Giant, TileId(1));
     let villager = spawn_unit(&mut g, 10, P1, UnitKind::Villager, TileId(2));
-    g.players[1].resources = balance::res(0, 0, 1, 0);
+    g.players[1].resources = balance::res_mana(0, 0, 1, 0, 3);
 
     let proj = g.economy_projection(P1);
     // Mortal unit comes before summoned units regardless of UnitId!

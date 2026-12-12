@@ -393,7 +393,10 @@ fn overlapping_influence_same_player_and_multi_player_exclusive_placement() {
 
     let s0 = g.influence_at(center, P0);
     assert_eq!(s0.owner_tiers, vec![(P0, BuildingKind::Town), (P1, BuildingKind::City)]);
-    assert_eq!(s0.unlocked_for_viewer, vec![TileBuildingKind::Armory, TileBuildingKind::Tower]);
+    assert_eq!(
+        s0.unlocked_for_viewer,
+        vec![TileBuildingKind::Market, TileBuildingKind::Armory, TileBuildingKind::Tower]
+    );
 
     let s1 = g.influence_at(center, P1);
     assert_eq!(s1.owner_tiers, vec![(P0, BuildingKind::Town), (P1, BuildingKind::City)]);

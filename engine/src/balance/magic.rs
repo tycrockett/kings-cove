@@ -29,6 +29,8 @@ pub const fn spell_mana_cost(spell: Spell) -> u32 {
     }
 }
 
+/// Harvest multiplier applied by the Global `Luck` spell on the targeted tile.
+pub const LUCK_MULTIPLIER: u32 = 2;
 /// Rounds a frost enchantment freezes a tile.
 pub const FROST_ROUNDS: u32 = 2;
 /// Rounds a bounty enchantment doubles a tile's yield.

@@ -130,10 +130,17 @@ fn main() {
     };
     let accounts = AccountStore::open(&db_path, accounts_config).unwrap_or_else(|e| panic!("{db_path}: {e}"));
 
-    let store = match std::fs::read_to_string(&data_path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| panic!("{data_path}: {e}")),
+    let mut store = match std::fs::read_to_string(&data_path) {
+        Ok(text) => match serde_json::from_str::<Store>(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Warning: {data_path} incompatible with current schema ({e}); starting fresh store");
+                Store::new(random_seed())
+            }
+        },
         Err(_) => Store::new(random_seed()),
     };
+    store.sanitize_loaded();
 
     let resend_status = if email.api_key.is_some() { "resend" } else { "console-dev" };
     let checkout_status = if stripe.is_some() {

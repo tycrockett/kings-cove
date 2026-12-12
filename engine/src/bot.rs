@@ -17,7 +17,6 @@ const NEW_RESOURCE_BONUS: u32 = 2;
 const ITEM_BONUS: i64 = 12;
 const RELIC_BONUS: i64 = 30;
 const BANK_RELIC_BONUS: i64 = 60;
-const CONVERT_BONUS: i64 = 24;
 const WARD_UNIT: i64 = 6;
 const STEP_COST: i64 = 3;
 const BLOCKADE_MIN: i64 = 8;
@@ -74,7 +73,7 @@ impl Style {
     }
 
     fn trades_with(self, g: &Game, me: PlayerId, other: PlayerId) -> bool {
-        if g.is_forfeited(other) {
+        if g.is_inactive_player(other) {
             return false;
         }
         let theirs = g.points(other);
@@ -110,8 +109,8 @@ pub enum Turn {
 }
 
 pub fn play_turn(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Result<Turn, RuleError> {
-    if g.is_forfeited(player) {
-        return Err(RuleError::AlreadyForfeited);
+    if g.is_inactive_player(player) {
+        return Err(if g.is_eliminated(player) { RuleError::PlayerEliminated } else { RuleError::AlreadyForfeited });
     }
     if g.current != player {
         return Err(RuleError::NotYourTurn);
@@ -124,6 +123,17 @@ pub fn play_turn(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) ->
 }
 
 pub fn answer_trade(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
+    // Also respond to any pending bilateral recurring trade proposal targeting this bot.
+    if let Some(proposal) = g.pending_recurring_trade.as_ref().filter(|p| p.to == player).cloned() {
+        let have = g.players[player.index()].resources;
+        let (got, paid) = (worth(&have, &proposal.give), worth(&have, &proposal.want));
+        let action = if style.trades_with(g, player, proposal.from) && style.accepts(got, paid) {
+            Action::AcceptRecurringTrade
+        } else {
+            Action::DeclineRecurringTrade
+        };
+        let _ = g.apply(player, action, rng);
+    }
     let Ok(offer) = g.trade_for(player) else {
         return;
     };
@@ -157,7 +167,7 @@ fn counter(
 ) -> Option<(Resources, Resources)> {
     let steps = |(give, want): (Resources, Resources)| {
         let mut next = Vec::new();
-        for r in Resource::ALL {
+        for r in Resource::TRADEABLE {
             if want.get(r) > 0 && want.total() > 1 {
                 let mut fewer = want;
                 *fewer.get_mut(r) -= 1;
@@ -211,7 +221,7 @@ fn settle_offer(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
 }
 
 fn worth(have: &Resources, bundle: &Resources) -> u32 {
-    Resource::ALL.iter().map(|&r| bundle.get(r) * 12 / (1 + have.get(r))).sum()
+    Resource::TRADEABLE.iter().map(|&r| bundle.get(r) * 12 / (1 + have.get(r))).sum()
 }
 
 fn setup(g: &mut Game, player: PlayerId, rng: &mut Rng) -> Result<Turn, RuleError> {
@@ -336,10 +346,14 @@ fn proposed_this_turn(g: &Game, player: PlayerId) -> bool {
 
 fn offer_for(g: &Game, player: PlayerId, style: Style, cost: &Resources) -> Option<Action> {
     let have = g.players[player.index()].resources;
-    let get =
-        Resource::ALL.into_iter().filter(|&r| cost.get(r) > have.get(r)).max_by_key(|&r| cost.get(r) - have.get(r))?;
-    let give =
-        Resource::ALL.into_iter().filter(|&r| have.get(r) > cost.get(r)).max_by_key(|&r| have.get(r) - cost.get(r))?;
+    let get = Resource::TRADEABLE
+        .into_iter()
+        .filter(|&r| cost.get(r) > have.get(r))
+        .max_by_key(|&r| cost.get(r) - have.get(r))?;
+    let give = Resource::TRADEABLE
+        .into_iter()
+        .filter(|&r| have.get(r) > cost.get(r))
+        .max_by_key(|&r| have.get(r) - cost.get(r))?;
     let to = g
         .players
         .iter()
@@ -364,11 +378,26 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
     if let Some(v) = upgrade(BuildingKind::Town) {
         plans.push((Action::UpgradeTown(v), balance::TOWN_UPGRADE_COST));
     }
-    // Consider building specialist tile buildings where locally unlocked.
+    // Consider building specialist tile buildings where locally unlocked (including Market).
     let want_kinds: &[TileBuildingKind] = match style {
-        Style::Friendly => &[TileBuildingKind::Tower, TileBuildingKind::Arcanum, TileBuildingKind::Armory],
-        Style::Balanced => &[TileBuildingKind::Armory, TileBuildingKind::Arcanum, TileBuildingKind::Tower],
-        Style::Ruthless => &[TileBuildingKind::Armory, TileBuildingKind::Siegeworks, TileBuildingKind::Arcanum],
+        Style::Friendly => &[
+            TileBuildingKind::Market,
+            TileBuildingKind::Tower,
+            TileBuildingKind::Arcanum,
+            TileBuildingKind::Armory,
+        ],
+        Style::Balanced => &[
+            TileBuildingKind::Market,
+            TileBuildingKind::Armory,
+            TileBuildingKind::Arcanum,
+            TileBuildingKind::Tower,
+        ],
+        Style::Ruthless => &[
+            TileBuildingKind::Armory,
+            TileBuildingKind::Market,
+            TileBuildingKind::Siegeworks,
+            TileBuildingKind::Arcanum,
+        ],
     };
     for &kind in want_kinds {
         let has_kind = g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == kind);
@@ -644,25 +673,30 @@ fn routes(g: &Game, owner: PlayerId, from: TileId) -> Vec<Option<(u32, TileId)>>
     routes
 }
 
-fn hex_distance(g: &Game, a: TileId, b: TileId) -> i64 {
-    let (a, b) = (g.board.tile(a), g.board.tile(b));
-    let (dq, dr) = (i64::from(a.q - b.q), i64::from(a.r - b.r));
-    (dq.abs() + dr.abs() + (dq + dr).abs()) / 2
-}
-
 fn recruit(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
     let on_board = g.units.iter().filter(|u| u.owner == player && !u.kind.is_summon()).count() as u32;
     let wanted = style.desired_units();
     if on_board >= wanted {
         return;
     }
+    let proj = g.economy_projection(player);
+    let sustainable = |kind: UnitKind| -> bool {
+        let up = balance::unit_upkeep(kind);
+        Resource::ALL.iter().all(|&r| {
+            let need = up.get(r) as i32;
+            need == 0 || proj.net_income.get(r) >= need || proj.projected_stockpile.get(r) >= up.get(r) * 2
+        })
+    };
     // Prefer direct military recruitment from active special buildings, then Villagers from settlements.
     for idx in 0..g.tile_buildings.len() {
         let Some(tb) = g.tile_buildings[idx] else { continue };
-        if tb.owner != player {
+        if tb.owner != player || tb.inactive.is_some() {
             continue;
         }
         let Some(kind) = tb.kind.recruits() else { continue };
+        if !sustainable(kind) {
+            continue;
+        }
         let source = crate::RecruitSource::TileBuilding(TileId(idx as u16));
         if let Some(tile) = g.recruit_tiles(player, kind, source).into_iter().find(|&t| !g.warded_against(t, player)) {
             if g.apply(player, Action::Recruit { kind, source, tile }, rng).is_ok() {
@@ -670,17 +704,19 @@ fn recruit(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
             }
         }
     }
-    for idx in 0..g.buildings.len() {
-        let Some(b) = g.buildings[idx] else { continue };
-        if b.owner != player || !b.kind.is_settlement() {
-            continue;
-        }
-        let source = crate::RecruitSource::Settlement(VertexId(idx as u16));
-        if let Some(tile) =
-            g.recruit_tiles(player, UnitKind::Villager, source).into_iter().find(|&t| !g.warded_against(t, player))
-        {
-            if g.apply(player, Action::Recruit { kind: UnitKind::Villager, source, tile }, rng).is_ok() {
-                return;
+    if sustainable(UnitKind::Villager) {
+        for idx in 0..g.buildings.len() {
+            let Some(b) = g.buildings[idx] else { continue };
+            if b.owner != player || !b.kind.is_settlement() {
+                continue;
+            }
+            let source = crate::RecruitSource::Settlement(VertexId(idx as u16));
+            if let Some(tile) =
+                g.recruit_tiles(player, UnitKind::Villager, source).into_iter().find(|&t| !g.warded_against(t, player))
+            {
+                if g.apply(player, Action::Recruit { kind: UnitKind::Villager, source, tile }, rng).is_ok() {
+                    return;
+                }
             }
         }
     }

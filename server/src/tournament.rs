@@ -137,7 +137,7 @@ impl Pod {
             for (local_i, &entrant) in entrants.iter().enumerate() {
                 let seat = &seats[entrant.index()];
                 let p = PlayerId(local_i as u8);
-                if seat.bot && !game.is_forfeited(p) {
+                if seat.bot && !game.is_inactive_player(p) {
                     bot::answer_trade(game, p, seat.style, rng);
                 }
             }
@@ -149,7 +149,7 @@ impl Pod {
                 break;
             };
             let seat = &seats[entrant.index()];
-            if !seat.bot || game.is_forfeited(p) {
+            if !seat.bot || game.is_inactive_player(p) {
                 break;
             }
             let awaits_person = game.trade.as_ref().is_some_and(|t| {
@@ -261,6 +261,16 @@ impl Tournament {
 
     pub fn is_over(&self) -> bool {
         self.ended || self.champion().is_some()
+    }
+
+    pub fn sanitize_loaded(&mut self) {
+        for round in &mut self.rounds {
+            for pod in round {
+                if let Some(g) = pod.game.as_mut() {
+                    g.ensure_invariants();
+                }
+            }
+        }
     }
 
     pub fn can_start_next_round(&self) -> bool {

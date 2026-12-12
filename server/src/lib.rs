@@ -157,18 +157,20 @@ impl Match {
     /// their turns, until it is a person's turn, the bot whose turn it is
     /// waits on a person's answer to its offer, or the game is over.
     fn play_bots(&mut self) {
+        const MAX_BOT_STEPS: usize = 20_000;
         let Match { seats, game, rng, .. } = self;
         let Some(game) = game.as_mut() else {
             return;
         };
-        loop {
+        for _ in 0..MAX_BOT_STEPS {
             for (i, seat) in seats.iter().enumerate().filter(|(_, s)| s.bot) {
                 let p = PlayerId(i as u8);
-                if game.is_forfeited(p) {
+                if game.is_inactive_player(p) {
                     continue;
                 }
                 if seat.passive {
                     let _ = game.apply(p, Action::DeclineTrade, rng);
+                    let _ = game.apply(p, Action::DeclineRecurringTrade, rng);
                 } else {
                     bot::answer_trade(game, p, seat.style, rng);
                 }
@@ -302,7 +304,26 @@ impl Store {
         };
         let me = Seat::person(name, token.clone());
         let code = self.open(vec![me, rival], Some((game, rng)));
+        if let Some(m) = self.matches.get_mut(&code) {
+            m.settings = practice::settings();
+        }
         Ok(Session { code, token, seat: PlayerId(0) })
+    }
+
+    /// Ensures loaded games satisfy current schema version & length invariants;
+    /// drops incompatible pre-refactor matches cleanly rather than panicking.
+    pub fn sanitize_loaded(&mut self) {
+        self.matches.retain(|_, m| {
+            let Some(g) = m.game.as_mut() else { return true };
+            if g.schema_version < kings_cove_engine::GAME_SCHEMA_VERSION {
+                return false;
+            }
+            g.ensure_invariants();
+            true
+        });
+        for t in self.tournaments.values_mut() {
+            t.sanitize_loaded();
+        }
     }
 
     /// A new match of `seats` under a fresh code, its game already dealt
@@ -1208,14 +1229,35 @@ mod tests {
     fn only_the_latest_plain_action_is_undoable() {
         let (mut store, me, edge) = ready_practice(1);
         store.act(&me.code, &me.token, Action::BuildRoad(edge)).unwrap();
-        let bought = store.act(&me.code, &me.token, Action::BuyVillager).unwrap();
-        assert!(bought.can_undo);
+        let traded = store
+            .act(
+                &me.code,
+                &me.token,
+                Action::TradeWithBank {
+                    give: kings_cove_engine::Resource::Wood,
+                    get: kings_cove_engine::Resource::Iron,
+                },
+            )
+            .unwrap();
+        assert!(traded.can_undo);
         let back = store.undo(&me.code, &me.token).unwrap().game.unwrap();
         assert!(back.roads[edge.index()].is_some(), "the road before it stays");
         assert!(!store.view(&me.code, &me.token).unwrap().can_undo);
         let ended = store.act(&me.code, &me.token, Action::EndTurn).unwrap();
         assert!(!ended.can_undo);
         assert!(store.undo(&me.code, &me.token).is_err());
+    }
+
+    #[test]
+    fn match_view_redacts_unrevealed_items() {
+        let (store, me, _) = ready_practice(7);
+        let internal = store.matches[&me.code].game.as_ref().unwrap();
+        assert!(internal.items.iter().any(|i| !i.revealed && i.kind.is_some()), "server knows hidden item kinds");
+        let view = store.view(&me.code, &me.token).unwrap().game.unwrap();
+        assert!(
+            view.items.iter().filter(|i| !i.revealed).all(|i| i.kind.is_none()),
+            "client MatchView redacts hidden item kinds"
+        );
     }
 
     #[test]

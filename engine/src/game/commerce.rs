@@ -3,8 +3,10 @@
 
 use crate::{
     balance,
-    contracts::RecurringTradeProjection,
-    game::{Answer, Event, Game, Phase, RuleError, TileBuildingKind, TradeOffer},
+    contracts::{RecurringSkipReason, RecurringTradeProjection, ResourceDelta},
+    game::{
+        Answer, Event, Game, Phase, RecurringTrade, RecurringTradeProposal, RuleError, TileBuildingKind, TradeOffer,
+    },
     types::{PlayerId, RecurringTradeId, Resource, Resources},
 };
 
@@ -27,21 +29,38 @@ pub fn suggest_offer(have: &Resources, cost: &Resources) -> (Resources, Resource
 }
 
 impl Game {
-    /// True if `player` owns at least one Active Market special building.
+    /// True if `player` owns at least one Active Market special building on a productive tile.
     pub fn has_active_market(&self, player: PlayerId) -> bool {
-        self.tile_buildings
-            .iter()
-            .flatten()
-            .any(|tb| tb.owner == player && tb.kind == TileBuildingKind::Market && tb.inactive.is_none())
+        self.tile_buildings.iter().enumerate().any(|(i, slot)| {
+            slot.is_some_and(|tb| {
+                tb.owner == player
+                    && tb.kind == TileBuildingKind::Market
+                    && tb.inactive.is_none()
+                    && self.board.tiles.get(i).is_some_and(|t| !t.barren)
+            })
+        })
     }
 
     /// Bank sell rate for `player` selling `give` (`2` with an active Market on
-    /// a tile producing `give`, otherwise `4`). Rejects non-tradeable resources (Mana).
-    pub fn bank_rate(&self, _player: PlayerId, give: Resource) -> Result<u32, RuleError> {
+    /// a tile producing `give`, otherwise `4`). Non-stacking across duplicate
+    /// Markets on the same resource. Rejects non-tradeable resources (Mana).
+    pub fn bank_rate(&self, player: PlayerId, give: Resource) -> Result<u32, RuleError> {
         if !give.is_tradeable() {
             return Err(RuleError::NonTradeableResource);
         }
-        Ok(balance::BANK_TRADE_RATE) // Implemented by Lane 3C
+        let has_matching_market = self.tile_buildings.iter().enumerate().any(|(i, slot)| {
+            slot.is_some_and(|tb| {
+                tb.owner == player
+                    && tb.kind == TileBuildingKind::Market
+                    && tb.inactive.is_none()
+                    && self.board.tiles.get(i).is_some_and(|t| !t.barren && t.resource == give)
+            })
+        });
+        if has_matching_market {
+            Ok(balance::MARKET_TRADE_RATE)
+        } else {
+            Ok(balance::BANK_TRADE_RATE)
+        }
     }
 
     /// One bank trade step helping `player` afford `cost` from `have` (tradeable resources only).
@@ -197,6 +216,9 @@ impl Game {
             Some(Answer::Counter { give, want }) => (give, want),
             _ => return Err(RuleError::NotAnswered),
         };
+        if self.is_inactive_player(with) {
+            return Err(RuleError::InvalidTrade);
+        }
         self.require_funds(player, &give)?;
         if !self.players[with.index()].resources.covers(&want) {
             return Err(RuleError::TraderCannotPay);
@@ -229,49 +251,231 @@ impl Game {
         self.log(Event::Traded { from, to, give, want });
     }
 
-    // ----- Recurring trade agreements (implemented by Lane 3C) -----
+    // ----- Recurring trade agreements (Lane 3C) -----
 
     pub fn can_propose_recurring_trade(
         &self,
-        _player: PlayerId,
-        _to: PlayerId,
-        _give: Resources,
-        _want: Resources,
+        player: PlayerId,
+        to: PlayerId,
+        give: Resources,
+        want: Resources,
     ) -> Result<(), RuleError> {
-        Err(RuleError::RequiresActiveMarket) // Implemented by Lane 3C
+        self.require_turn(player)?;
+        if !self.has_active_market(player) {
+            return Err(RuleError::RequiresActiveMarket);
+        }
+        if self.pending_recurring_trade.is_some() {
+            return Err(RuleError::RecurringTradeAlreadyPending);
+        }
+        if to.index() >= self.players.len() {
+            return Err(RuleError::NoSuchPlayer);
+        }
+        if to == player || self.is_inactive_player(to) {
+            return Err(RuleError::InvalidTrade);
+        }
+        if !give.is_tradeable_bundle() || !want.is_tradeable_bundle() {
+            return Err(RuleError::NonTradeableResource);
+        }
+        if give.is_empty() || want.is_empty() {
+            return Err(RuleError::InvalidTrade);
+        }
+        Ok(())
     }
 
     pub(super) fn propose_recurring_trade(
         &mut self,
-        _player: PlayerId,
-        _to: PlayerId,
-        _give: Resources,
-        _want: Resources,
+        player: PlayerId,
+        to: PlayerId,
+        give: Resources,
+        want: Resources,
     ) -> Result<(), RuleError> {
-        Err(RuleError::RequiresActiveMarket) // Implemented by Lane 3C
+        self.can_propose_recurring_trade(player, to, give, want)?;
+        self.pending_recurring_trade = Some(RecurringTradeProposal { from: player, to, give, want });
+        self.log(Event::RecurringTradeProposed { from: player, to, give, want });
+        Ok(())
     }
 
-    pub(super) fn accept_recurring_trade(&mut self, _player: PlayerId) -> Result<(), RuleError> {
-        Err(RuleError::NoPendingRecurringTrade) // Implemented by Lane 3C
+    pub(super) fn accept_recurring_trade(&mut self, player: PlayerId) -> Result<(), RuleError> {
+        if matches!(self.phase, Phase::Finished { .. }) {
+            return Err(RuleError::GameOver);
+        }
+        if self.is_inactive_player(player) {
+            return Err(RuleError::NoPendingRecurringTrade);
+        }
+        let valid = self
+            .pending_recurring_trade
+            .as_ref()
+            .is_some_and(|p| p.to == player && !self.is_inactive_player(p.from));
+        if !valid {
+            return Err(RuleError::NoPendingRecurringTrade);
+        }
+        let proposal = self.pending_recurring_trade.take().expect("checked");
+        let id = RecurringTradeId(self.next_recurring_trade_id);
+        self.next_recurring_trade_id += 1;
+        self.recurring_trades.push(RecurringTrade {
+            id,
+            party_a: proposal.from,
+            party_b: proposal.to,
+            a_gives: proposal.give,
+            b_gives: proposal.want,
+            created_round: self.round,
+        });
+        self.log(Event::RecurringTradeEstablished {
+            id,
+            party_a: proposal.from,
+            party_b: proposal.to,
+            a_gives: proposal.give,
+            b_gives: proposal.want,
+        });
+        Ok(())
     }
 
-    pub(super) fn decline_recurring_trade(&mut self, _player: PlayerId) -> Result<(), RuleError> {
-        Err(RuleError::NoPendingRecurringTrade) // Implemented by Lane 3C
+    pub(super) fn decline_recurring_trade(&mut self, player: PlayerId) -> Result<(), RuleError> {
+        if matches!(self.phase, Phase::Finished { .. }) {
+            return Err(RuleError::GameOver);
+        }
+        if self.is_inactive_player(player) {
+            return Err(RuleError::NoPendingRecurringTrade);
+        }
+        let valid = self.pending_recurring_trade.as_ref().is_some_and(|p| p.to == player);
+        if !valid {
+            return Err(RuleError::NoPendingRecurringTrade);
+        }
+        let proposal = self.pending_recurring_trade.take().expect("checked");
+        self.log(Event::RecurringTradeDeclined { from: proposal.from, to: proposal.to });
+        Ok(())
     }
 
-    pub(super) fn cancel_recurring_trade(&mut self, _player: PlayerId, _id: RecurringTradeId) -> Result<(), RuleError> {
-        Err(RuleError::NoSuchRecurringTrade) // Implemented by Lane 3C
+    pub(super) fn cancel_recurring_trade(&mut self, player: PlayerId, id: RecurringTradeId) -> Result<(), RuleError> {
+        match self.phase {
+            Phase::Finished { .. } => return Err(RuleError::GameOver),
+            Phase::Setup { .. } => return Err(RuleError::SetupInProgress),
+            Phase::Playing => {}
+        }
+        if self.is_eliminated(player) {
+            return Err(RuleError::PlayerEliminated);
+        }
+        if self.is_forfeited(player) {
+            return Err(RuleError::AlreadyForfeited);
+        }
+        let pos = self
+            .recurring_trades
+            .iter()
+            .position(|rt| rt.id == id && (rt.party_a == player || rt.party_b == player))
+            .ok_or(RuleError::NoSuchRecurringTrade)?;
+        self.recurring_trades.remove(pos);
+        self.log(Event::RecurringTradeCancelled { id, by: Some(player) });
+        Ok(())
     }
 
-    pub(super) fn cancel_all_recurring_for_player(&mut self, _player: PlayerId) {
-        // Implemented by Lane 3C
+    pub(super) fn cancel_all_recurring_for_player(&mut self, player: PlayerId) {
+        if self.pending_recurring_trade.as_ref().is_some_and(|p| p.from == player || p.to == player) {
+            self.pending_recurring_trade = None;
+        }
+        let mut cancelled_ids: Vec<RecurringTradeId> = self
+            .recurring_trades
+            .iter()
+            .filter(|rt| rt.party_a == player || rt.party_b == player)
+            .map(|rt| rt.id)
+            .collect();
+        cancelled_ids.sort();
+        self.recurring_trades.retain(|rt| rt.party_a != player && rt.party_b != player);
+        for id in cancelled_ids {
+            self.log(Event::RecurringTradeCancelled { id, by: None });
+        }
     }
 
+    /// Atomically settles all active recurring trade agreements in ascending
+    /// `RecurringTradeId` order at End-of-Round.
     pub(super) fn settle_recurring_trades(&mut self) {
-        // Implemented by Lane 3C
+        let mut trades = self.recurring_trades.clone();
+        trades.sort_by_key(|rt| rt.id);
+        for rt in trades {
+            let a = rt.party_a.index();
+            let b = rt.party_b.index();
+            if a >= self.players.len()
+                || b >= self.players.len()
+                || self.is_inactive_player(rt.party_a)
+                || self.is_inactive_player(rt.party_b)
+            {
+                self.log(Event::RecurringTradeSkipped { id: rt.id, reason: RecurringSkipReason::PartyInactive });
+                continue;
+            }
+            if !self.has_active_market(rt.party_a) && !self.has_active_market(rt.party_b) {
+                self.log(Event::RecurringTradeSkipped { id: rt.id, reason: RecurringSkipReason::NoActiveMarket });
+                continue;
+            }
+            if !self.players[a].resources.covers(&rt.a_gives) || !self.players[b].resources.covers(&rt.b_gives) {
+                self.log(Event::RecurringTradeSkipped {
+                    id: rt.id,
+                    reason: RecurringSkipReason::InsufficientResources,
+                });
+                continue;
+            }
+            self.players[a].resources.remove(&rt.a_gives);
+            self.players[b].resources.add(&rt.a_gives);
+            self.players[b].resources.remove(&rt.b_gives);
+            self.players[a].resources.add(&rt.b_gives);
+            self.log(Event::RecurringTradeSettled {
+                id: rt.id,
+                party_a: rt.party_a,
+                party_b: rt.party_b,
+                a_gives: rt.a_gives,
+                b_gives: rt.b_gives,
+            });
+        }
     }
 
-    pub fn project_recurring_trades(&self, _player: PlayerId) -> Vec<RecurringTradeProjection> {
-        Vec::new() // Implemented by Lane 3C
+    /// Simulates exact ascending-`id` atomic settlement across all players'
+    /// current stockpiles and returns projected recurring trades involving `player`.
+    pub fn project_recurring_trades(&self, player: PlayerId) -> Vec<RecurringTradeProjection> {
+        let mut sim_stocks: Vec<Resources> = self.players.iter().map(|p| p.resources).collect();
+        let mut indices: Vec<usize> = (0..self.recurring_trades.len()).collect();
+        indices.sort_by_key(|&i| self.recurring_trades[i].id);
+
+        let mut projections = Vec::new();
+        for idx in indices {
+            let rt = &self.recurring_trades[idx];
+            let a = rt.party_a.index();
+            let b = rt.party_b.index();
+
+            let skip_reason = if a >= sim_stocks.len()
+                || b >= sim_stocks.len()
+                || self.is_inactive_player(rt.party_a)
+                || self.is_inactive_player(rt.party_b)
+            {
+                Some(RecurringSkipReason::PartyInactive)
+            } else if !self.has_active_market(rt.party_a) && !self.has_active_market(rt.party_b) {
+                Some(RecurringSkipReason::NoActiveMarket)
+            } else if !sim_stocks[a].covers(&rt.a_gives) || !sim_stocks[b].covers(&rt.b_gives) {
+                Some(RecurringSkipReason::InsufficientResources)
+            } else {
+                sim_stocks[a].remove(&rt.a_gives);
+                sim_stocks[b].add(&rt.a_gives);
+                sim_stocks[b].remove(&rt.b_gives);
+                sim_stocks[a].add(&rt.b_gives);
+                None
+            };
+
+            if rt.party_a == player || rt.party_b == player {
+                let (partner, give, receive) = if rt.party_a == player {
+                    (rt.party_b, rt.a_gives, rt.b_gives)
+                } else {
+                    (rt.party_a, rt.b_gives, rt.a_gives)
+                };
+                let mut delta = ResourceDelta::from_resources(&receive);
+                delta.sub_resources(&give);
+                projections.push(RecurringTradeProjection {
+                    id: rt.id,
+                    partner,
+                    give,
+                    receive,
+                    delta,
+                    expected_to_settle: skip_reason.is_none(),
+                    skip_reason,
+                });
+            }
+        }
+        projections
     }
 }

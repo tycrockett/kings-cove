@@ -4,24 +4,44 @@
 
 use crate::{
     balance,
-    game::{Event, Game, MageBranch, MageSpellTarget, RuleError, Spell},
+    game::{
+        BuildingKind, Enchantment, Event, Game, MageBranch, MageSpellTarget, RepairTarget, RuleError, Spell, Unit,
+        UnitKind,
+    },
     types::{PlayerId, Resources, TileId, UnitId},
 };
 
 impl Game {
     /// Mana that `player`'s owned Castles will generate on their next turn.
-    pub fn projected_castle_mana(&self, _player: PlayerId) -> u32 {
-        0 // Implemented by Lane 3B
+    pub fn projected_castle_mana(&self, player: PlayerId) -> u32 {
+        let castles = self
+            .buildings
+            .iter()
+            .flatten()
+            .filter(|b| b.owner == player && b.kind == BuildingKind::City)
+            .count() as u32;
+        castles * balance::CASTLE_MANA_INCOME
     }
 
     /// Turn-start Castle mana generation (called by `economy::harvest_turn`).
-    pub(super) fn generate_castle_mana(&mut self, _player: PlayerId) {
-        // Implemented by Lane 3B
+    pub(super) fn generate_castle_mana(&mut self, player: PlayerId) {
+        let castles = self
+            .buildings
+            .iter()
+            .flatten()
+            .filter(|b| b.owner == player && b.kind == BuildingKind::City)
+            .count() as u32;
+        if castles == 0 {
+            return;
+        }
+        let amount = castles * balance::CASTLE_MANA_INCOME;
+        self.players[player.index()].resources.mana += amount;
+        self.log(Event::ManaGenerated { player, castles, amount });
     }
 
     /// Effective mana cost to cast `spell` (`0` if global spell and player holds a matching Scroll).
     pub fn spell_mana_cost(&self, player: PlayerId, spell: Spell) -> u32 {
-        if spell.is_global() && self.players[player.index()].scrolls.contains(&spell) {
+        if spell.is_global() && self.players.get(player.index()).is_some_and(|p| p.scrolls.contains(&spell)) {
             0
         } else {
             balance::spell_mana_cost(spell)
@@ -33,6 +53,8 @@ impl Game {
         balance::mana(self.spell_mana_cost(player, spell))
     }
 
+    /// A non-barren, non-blocked tile touched by at least one of `player`'s
+    /// corner buildings (legal target for Global `Luck`).
     pub fn is_luck_tile(&self, player: PlayerId, tile: TileId) -> bool {
         if tile.index() >= self.board.tiles.len() || self.board.tile(tile).barren {
             return false;
@@ -43,58 +65,411 @@ impl Game {
         self.board.tile(tile).vertices.iter().any(|&v| self.building(v).is_some_and(|b| b.owner == player))
     }
 
-    pub fn has_spell_target(&self, _player: PlayerId, _spell: Spell) -> bool {
-        false // Implemented by Lane 3B
+    pub fn has_spell_target(&self, player: PlayerId, spell: Spell) -> bool {
+        if !spell.is_global() || self.require_turn(player).is_err() {
+            return false;
+        }
+        let has_scroll = self.players[player.index()].scrolls.contains(&spell);
+        if !has_scroll && self.require_funds(player, &balance::mana(balance::spell_mana_cost(spell))).is_err() {
+            return false;
+        }
+        match spell {
+            Spell::Windfall => self.buildings.iter().flatten().any(|b| b.owner == player),
+            Spell::Luck => self.board.tile_ids().any(|t| self.is_luck_tile(player, t)),
+            Spell::Lure => !self.robbers.is_empty() && self.board.tile_ids().any(|t| !self.occupied(t)),
+            _ => false,
+        }
     }
 
-    pub fn can_cast(&self, _player: PlayerId, _spell: Spell, _tiles: &[TileId]) -> Result<(), RuleError> {
-        Err(RuleError::SpellTarget) // Implemented by Lane 3B
+    pub fn can_cast(&self, player: PlayerId, spell: Spell, tiles: &[TileId]) -> Result<(), RuleError> {
+        self.require_turn(player)?;
+        if !spell.is_global() {
+            return Err(RuleError::SpellNotKnown);
+        }
+        if tiles.len() != spell.targets() || tiles.iter().any(|t| t.index() >= self.board.tiles.len()) {
+            return Err(RuleError::InvalidTarget);
+        }
+        match spell {
+            Spell::Windfall => {
+                if !self.buildings.iter().flatten().any(|b| b.owner == player) {
+                    return Err(RuleError::SpellTarget);
+                }
+            }
+            Spell::Luck => {
+                if !self.is_luck_tile(player, tiles[0]) {
+                    return Err(RuleError::SpellTarget);
+                }
+            }
+            Spell::Lure => {
+                self.robber_at(tiles[0]).ok_or(RuleError::NoSuchRobber)?;
+                if self.occupied(tiles[1]) {
+                    return Err(RuleError::TileOccupied);
+                }
+            }
+            _ => return Err(RuleError::SpellNotKnown),
+        }
+        if self.players[player.index()].scrolls.contains(&spell) {
+            Ok(())
+        } else {
+            self.require_funds(player, &balance::mana(balance::spell_mana_cost(spell)))
+        }
     }
 
-    pub(super) fn cast(&mut self, _player: PlayerId, _spell: Spell, _tiles: &[TileId]) -> Result<(), RuleError> {
-        Err(RuleError::SpellTarget) // Implemented by Lane 3B
+    pub(super) fn cast(&mut self, player: PlayerId, spell: Spell, tiles: &[TileId]) -> Result<(), RuleError> {
+        self.can_cast(player, spell, tiles)?;
+        if let Some(i) = self.players[player.index()].scrolls.iter().position(|&s| s == spell) {
+            self.players[player.index()].scrolls.remove(i);
+        } else {
+            self.pay(player, &balance::mana(balance::spell_mana_cost(spell)));
+        }
+        self.log(Event::SpellCast { player, spell, tiles: tiles.to_vec() });
+        self.award_xp(player, balance::XP_PER_ACTION);
+        match spell {
+            Spell::Windfall => {
+                let mut gained = Resources::ZERO;
+                let mut per_tile: Vec<(TileId, u32)> = Vec::new();
+                for (v, b) in self.buildings.iter().enumerate() {
+                    let Some(b) = b else { continue };
+                    if b.owner != player {
+                        continue;
+                    }
+                    let adj: Vec<TileId> = self.board.vertices[v].tiles.clone();
+                    for t in adj {
+                        if self.board.tile(t).barren || self.tile_harvest_blocked(t).is_some() {
+                            continue;
+                        }
+                        let amt = self.tile_yield_for(player, t, b.kind);
+                        if let Some(entry) = per_tile.iter_mut().find(|(id, _)| *id == t) {
+                            entry.1 += amt;
+                        } else {
+                            per_tile.push((t, amt));
+                        }
+                    }
+                }
+                per_tile.sort_by_key(|(t, _)| *t);
+                for (tile, amount) in per_tile {
+                    if amount == 0 {
+                        continue;
+                    }
+                    let resource = self.board.tile(tile).resource;
+                    *gained.get_mut(resource) += amount;
+                    *self.players[player.index()].resources.get_mut(resource) += amount;
+                    self.log(Event::Produced { player, tile, resource, amount });
+                }
+                self.log(Event::WindfallPaid { player, gained });
+            }
+            Spell::Luck => {
+                let tile = tiles[0];
+                let resource = self.board.tile(tile).resource;
+                let mut amount = 0u32;
+                for &v in &self.board.tile(tile).vertices {
+                    if let Some(b) = self.building(v)
+                        && b.owner == player
+                    {
+                        amount += self.tile_yield_for(player, tile, b.kind) * balance::LUCK_MULTIPLIER;
+                    }
+                }
+                if amount > 0 {
+                    *self.players[player.index()].resources.get_mut(resource) += amount;
+                    self.log(Event::Produced { player, tile, resource, amount });
+                }
+            }
+            Spell::Lure => {
+                let (from, to) = (tiles[0], tiles[1]);
+                let round = self.round;
+                let r = self.robbers.iter_mut().find(|r| r.tile == from).expect("checked");
+                r.tile = to;
+                r.frozen_through_round = round;
+                let robber = r.id;
+                self.log(Event::RobberRelocated { player, robber, from, to });
+                self.robber_landed(to);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     pub fn can_upgrade_mage(
         &self,
-        _player: PlayerId,
-        _id: UnitId,
-        _branch: Option<MageBranch>,
+        player: PlayerId,
+        id: UnitId,
+        branch: Option<MageBranch>,
     ) -> Result<(MageBranch, u8, u32), RuleError> {
-        Err(RuleError::InvalidTarget) // Implemented by Lane 3B
+        self.require_turn(player)?;
+        let unit = self.unit(id).ok_or(RuleError::NoSuchUnit)?;
+        if unit.owner != player {
+            return Err(RuleError::NotYourUnit);
+        }
+        if unit.kind != UnitKind::Mage {
+            return Err(RuleError::InvalidTarget);
+        }
+        match unit.mage_level {
+            1 => {
+                let b = branch.ok_or(RuleError::InvalidTarget)?;
+                let cost = balance::MAGE_LV2_XP;
+                if self.players[player.index()].xp < cost {
+                    return Err(RuleError::NotEnoughXp);
+                }
+                Ok((b, 2, cost))
+            }
+            2 => {
+                let b = unit.mage_branch.ok_or(RuleError::InvalidTarget)?;
+                let cost = balance::MAGE_LV3_XP;
+                if self.players[player.index()].xp < cost {
+                    return Err(RuleError::NotEnoughXp);
+                }
+                Ok((b, 3, cost))
+            }
+            _ => Err(RuleError::MageMaxLevel),
+        }
     }
 
     pub(super) fn upgrade_mage(
         &mut self,
-        _player: PlayerId,
-        _unit: UnitId,
-        _branch: Option<MageBranch>,
+        player: PlayerId,
+        unit: UnitId,
+        branch: Option<MageBranch>,
     ) -> Result<(), RuleError> {
-        Err(RuleError::InvalidTarget) // Implemented by Lane 3B
+        let (chosen_branch, level, cost) = self.can_upgrade_mage(player, unit, branch)?;
+        self.players[player.index()].xp -= cost;
+        let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
+        u.mage_branch = Some(chosen_branch);
+        u.mage_level = level;
+        self.log(Event::MageUpgraded { player, unit, branch: chosen_branch, level });
+        Ok(())
     }
 
     pub fn can_cast_mage_spell(
         &self,
-        _player: PlayerId,
-        _id: UnitId,
-        _spell: Spell,
-        _target: MageSpellTarget,
+        player: PlayerId,
+        id: UnitId,
+        spell: Spell,
+        target: MageSpellTarget,
     ) -> Result<(), RuleError> {
-        Err(RuleError::SpellTarget) // Implemented by Lane 3B
+        if !spell.is_mage() {
+            return Err(RuleError::SpellNotKnown);
+        }
+        let unit = self.free_unit(player, id)?;
+        if unit.kind != UnitKind::Mage {
+            return Err(RuleError::InvalidTarget);
+        }
+        if !unit.knows_spell(spell) {
+            return Err(RuleError::SpellNotKnown);
+        }
+        if unit.cast_this_turn {
+            return Err(RuleError::AlreadyCastThisTurn);
+        }
+        self.require_funds(player, &balance::mana(balance::spell_mana_cost(spell)))?;
+
+        let in_tile_range = |t: TileId| t == unit.tile || self.board.are_adjacent(unit.tile, t);
+        match (spell, target) {
+            (Spell::Frost | Spell::Bounty, MageSpellTarget::Tile(t)) => {
+                if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                if self.board.tile(t).barren || self.structure_at(t).is_some() {
+                    return Err(RuleError::SpellTarget);
+                }
+                Ok(())
+            }
+            (Spell::Ward, MageSpellTarget::Tile(t)) => {
+                if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                Ok(())
+            }
+            (Spell::Mend, MageSpellTarget::Tile(t)) => {
+                if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                let unit_hurt = self.unit_at(t).is_some_and(|u| u.owner == player && u.hp < u.kind.max_hp());
+                let tb_hurt = self.tile_building(t).is_some_and(|tb| tb.owner == player && tb.hp < tb.kind.max_hp());
+                if unit_hurt || tb_hurt { Ok(()) } else { Err(RuleError::NotDamaged) }
+            }
+            (Spell::Mend, MageSpellTarget::Building(v)) => {
+                let b = self.building(v).ok_or(RuleError::SpellTarget)?;
+                if b.owner != player || !self.board.vertex(v).tiles.contains(&unit.tile) {
+                    return Err(RuleError::SpellTarget);
+                }
+                if b.hp >= self.building_max_hp(v) {
+                    return Err(RuleError::NotDamaged);
+                }
+                Ok(())
+            }
+            (Spell::Mend, MageSpellTarget::Road(e)) => {
+                let r = self.road(e).ok_or(RuleError::SpellTarget)?;
+                if r.owner != player || !self.board.edge(e).tiles.contains(&unit.tile) {
+                    return Err(RuleError::SpellTarget);
+                }
+                if r.hp >= balance::ROAD_HP {
+                    return Err(RuleError::NotDamaged);
+                }
+                Ok(())
+            }
+            (Spell::Bolt, MageSpellTarget::Tile(t)) => {
+                if t.index() >= self.board.tiles.len() || !self.board.are_adjacent(unit.tile, t) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                let has_enemy = self.unit_at(t).is_some_and(|u| u.owner != player) || self.robber_at(t).is_some();
+                if has_enemy { Ok(()) } else { Err(RuleError::SpellTarget) }
+            }
+            (Spell::Shatter, MageSpellTarget::Tile(t)) => {
+                if t.index() >= self.board.tiles.len() || !self.board.are_adjacent(unit.tile, t) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                let has_enemy = self.unit_at(t).is_some_and(|u| u.owner != player)
+                    || self.robber_at(t).is_some()
+                    || self.tile_building(t).is_some_and(|tb| tb.owner != player);
+                if has_enemy { Ok(()) } else { Err(RuleError::SpellTarget) }
+            }
+            (Spell::Shatter, MageSpellTarget::Building(v)) => {
+                let b = self.building(v).ok_or(RuleError::SpellTarget)?;
+                if b.owner == player || !self.board.vertex(v).tiles.contains(&unit.tile) {
+                    return Err(RuleError::SpellTarget);
+                }
+                Ok(())
+            }
+            (Spell::Shatter, MageSpellTarget::Road(e)) => {
+                let r = self.road(e).ok_or(RuleError::SpellTarget)?;
+                if r.owner == player || !self.board.edge(e).tiles.contains(&unit.tile) {
+                    return Err(RuleError::SpellTarget);
+                }
+                Ok(())
+            }
+            (Spell::SummonWolf | Spell::SummonGiant, MageSpellTarget::Tile(t)) => {
+                if t.index() >= self.board.tiles.len() || !self.board.are_adjacent(unit.tile, t) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                if self.occupied(t) {
+                    return Err(RuleError::TileOccupied);
+                }
+                Ok(())
+            }
+            _ => Err(RuleError::SpellTarget),
+        }
     }
 
-    pub fn mage_spell_targets(&self, _player: PlayerId, _id: UnitId, _spell: Spell) -> Vec<MageSpellTarget> {
-        Vec::new() // Implemented by Lane 3B
+    pub fn mage_spell_targets(&self, player: PlayerId, id: UnitId, spell: Spell) -> Vec<MageSpellTarget> {
+        let Some(unit) = self.unit(id) else { return Vec::new() };
+        let tile = self.board.tile(unit.tile);
+        let mut out = Vec::new();
+        for t in std::iter::once(unit.tile).chain(tile.neighbors.iter().copied()) {
+            let mt = MageSpellTarget::Tile(t);
+            if self.can_cast_mage_spell(player, id, spell, mt).is_ok() {
+                out.push(mt);
+            }
+        }
+        if matches!(spell, Spell::Mend | Spell::Shatter) {
+            for &v in &tile.vertices {
+                let mt = MageSpellTarget::Building(v);
+                if self.can_cast_mage_spell(player, id, spell, mt).is_ok() {
+                    out.push(mt);
+                }
+            }
+            for &e in &tile.edges {
+                let mt = MageSpellTarget::Road(e);
+                if self.can_cast_mage_spell(player, id, spell, mt).is_ok() {
+                    out.push(mt);
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn cast_mage_spell(
         &mut self,
-        _player: PlayerId,
-        _unit: UnitId,
-        _spell: Spell,
-        _target: MageSpellTarget,
+        player: PlayerId,
+        unit: UnitId,
+        spell: Spell,
+        target: MageSpellTarget,
     ) -> Result<(), RuleError> {
-        Err(RuleError::SpellTarget) // Implemented by Lane 3B
+        self.can_cast_mage_spell(player, unit, spell, target)?;
+        self.pay(player, &balance::mana(balance::spell_mana_cost(spell)));
+        let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
+        u.ap -= 1;
+        u.cast_this_turn = true;
+        self.log(Event::MageSpellCast { player, unit, spell, target });
+        self.award_xp(player, balance::XP_PER_ACTION);
+
+        if let Some(dur) = spell.duration_rounds()
+            && let MageSpellTarget::Tile(t) = target
+        {
+            while let Some(i) = self.enchantments.iter().position(|e| e.touches(t)) {
+                self.lift(i);
+            }
+            let last_round = self.round + dur - 1;
+            self.enchantments.push(Enchantment { tile: t, spell, caster: player, last_round });
+            if spell == Spell::Ward {
+                self.ward_strike(t, player);
+            }
+            return Ok(());
+        }
+
+        match (spell, target) {
+            (Spell::Mend, MageSpellTarget::Tile(t)) => {
+                if let Some(target_id) =
+                    self.unit_at(t).filter(|u| u.owner == player && u.hp < u.kind.max_hp()).map(|u| u.id)
+                {
+                    let u = self.units.iter_mut().find(|u| u.id == target_id).expect("exists");
+                    u.hp = (u.hp + balance::MEND_HEAL).min(u.kind.max_hp());
+                    let hp = u.hp;
+                    self.log(Event::UnitHealed { player, unit: target_id, tile: t, hp });
+                } else if let Some(tb) = self.tile_buildings[t.index()].as_mut()
+                    && tb.owner == player
+                    && tb.hp < tb.kind.max_hp()
+                {
+                    tb.hp = (tb.hp + balance::MEND_HEAL).min(tb.kind.max_hp());
+                    let hp = tb.hp;
+                    self.log(Event::Repaired { player, target: RepairTarget::TileBuilding(t), hp });
+                }
+            }
+            (Spell::Mend, MageSpellTarget::Building(v)) => {
+                let max_hp = self.building_max_hp(v);
+                if let Some(b) = self.buildings[v.index()].as_mut() {
+                    b.hp = (b.hp + balance::MEND_HEAL).min(max_hp);
+                    let hp = b.hp;
+                    self.log(Event::Repaired { player, target: RepairTarget::Building(v), hp });
+                }
+            }
+            (Spell::Mend, MageSpellTarget::Road(e)) => {
+                if let Some(r) = self.roads[e.index()].as_mut() {
+                    r.hp = (r.hp + balance::MEND_HEAL).min(balance::ROAD_HP);
+                    let hp = r.hp;
+                    self.log(Event::Repaired { player, target: RepairTarget::Road(e), hp });
+                }
+            }
+            (Spell::Bolt, MageSpellTarget::Tile(t)) => {
+                self.damage_tile_occupant(player, t, balance::BOLT_DAMAGE);
+            }
+            (Spell::Shatter, MageSpellTarget::Tile(t)) => {
+                if self.unit_at(t).is_some_and(|u| u.owner != player) || self.robber_at(t).is_some() {
+                    self.damage_tile_occupant(player, t, balance::SHATTER_DAMAGE);
+                } else if self.tile_building(t).is_some_and(|tb| tb.owner != player) {
+                    self.damage_tile_building(player, t, balance::SHATTER_DAMAGE);
+                }
+            }
+            (Spell::Shatter, MageSpellTarget::Building(v)) => {
+                self.damage_building(player, v, balance::SHATTER_DAMAGE);
+            }
+            (Spell::Shatter, MageSpellTarget::Road(e)) => {
+                self.damage_road(player, e, balance::SHATTER_DAMAGE);
+            }
+            (Spell::SummonWolf | Spell::SummonGiant, MageSpellTarget::Tile(t)) => {
+                let kind = if spell == Spell::SummonWolf { UnitKind::Wolf } else { UnitKind::Giant };
+                // Dismiss any existing summon belonging to this mage (max 1 per mage).
+                self.dismiss_summons_of(unit);
+                let id = UnitId(self.next_id());
+                let mut summoned = Unit::new(id, player, kind, t);
+                summoned.summoner = Some(unit);
+                self.units.push(summoned);
+                self.log(Event::Summoned { player, mage: unit, unit: id, kind, tile: t });
+                if self.ward_hits_unit(player, id, t) {
+                    self.arrived(player, id, t);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     pub(super) fn lift(&mut self, index: usize) {

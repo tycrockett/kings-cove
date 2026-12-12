@@ -62,6 +62,37 @@ pub const fn combat_damage(attacker: UnitKind, target: CombatTargetClass) -> u32
 pub const FINAL_SETTLEMENT_BONUS_HP: u32 = 2;
 pub const FINAL_SETTLEMENT_DAMAGE_REDUCTION: u32 = 1;
 
+/// Combat damage penalty applied to non-zero attacks while Iron upkeep is unpaid.
+pub const DEGRADED_DAMAGE_PENALTY: u32 = 1;
+/// Minimum effective damage dealt by any non-zero attack after penalties or reductions.
+pub const MIN_EFFECTIVE_DAMAGE: u32 = 1;
+
+/// Effective raw attack damage for `attacker` against `target`, accounting for
+/// Iron upkeep degradation (`-1`, minimum `1` when base damage is non-zero).
+pub const fn effective_attack_damage(attacker: UnitKind, target: CombatTargetClass, degraded: bool) -> u32 {
+    let base = combat_damage(attacker, target);
+    if base == 0 {
+        0
+    } else if degraded {
+        let reduced = base.saturating_sub(DEGRADED_DAMAGE_PENALTY);
+        if reduced < MIN_EFFECTIVE_DAMAGE { MIN_EFFECTIVE_DAMAGE } else { reduced }
+    } else {
+        base
+    }
+}
+
+/// Applies Final Stand incoming damage reduction (`-1`, clamped to minimum `1`
+/// when `raw_damage > 0`). Returns `(effective_damage, reduction_applied)`.
+pub const fn apply_final_stand_reduction(raw_damage: u32) -> (u32, u32) {
+    if raw_damage == 0 {
+        (0, 0)
+    } else {
+        let reduced = raw_damage.saturating_sub(FINAL_SETTLEMENT_DAMAGE_REDUCTION);
+        let effective = if reduced < MIN_EFFECTIVE_DAMAGE { MIN_EFFECTIVE_DAMAGE } else { reduced };
+        (effective, raw_damage - effective)
+    }
+}
+
 /// Damage an active defense tower deals to each adjacent enemy unit and bandit at turn start.
 pub const TOWER_DAMAGE: u32 = 1;
 /// HP restored when a villager spends their turn repairing an adjacent friendly structure.

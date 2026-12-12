@@ -5,6 +5,7 @@ pub mod board;
 pub mod bot;
 pub mod contracts;
 pub mod game;
+pub mod queries;
 pub mod rng;
 pub mod tournament;
 pub mod types;
@@ -21,6 +22,10 @@ pub use game::{
     LoggedEvent, MageBranch, MageSpellTarget, Phase, Player, RecurringTrade, RecurringTradeProposal, RepairTarget,
     Road, Robber, RuleError, SetupPlacing, Spell, Structure, StructureKind, Target, TileBuilding, TileBuildingKind,
     TradeOffer, Unit, UnitKind, suggest_offer,
+};
+pub use queries::{
+    EdgeContext, GlobalSpellOption, MageSpellOption, MageUpgradeContext, PlayerHudSummary, RecruitContext, TileContext,
+    UnitContext, UpgradeContext, VertexContext,
 };
 pub use rng::Rng;
 pub use types::{EdgeId, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TileId, UnitId, VertexId};

@@ -58,7 +58,7 @@ fn bots_of_every_style_play_a_match_to_a_winner_with_trades_units_spells_and_str
     }
     let count = |f: fn(&Event) -> bool| seen.iter().filter(|e| f(e)).count();
     assert!(count(|e| matches!(e, Event::Traded { .. })) > 0, "bots trade with each other");
-    assert!(count(|e| matches!(e, Event::Deployed { .. })) > 0, "bots deploy villagers");
+    assert!(count(|e| matches!(e, Event::UnitRecruited { .. })) > 0, "bots recruit units");
     assert!(count(|e| matches!(e, Event::UnitMoved { .. })) > 0, "bots move units");
     assert!(count(|e| matches!(e, Event::SpellCast { .. })) > 0, "bots cast global spells");
     assert!(count(|e| matches!(e, Event::StructureTaken { .. })) > 0, "bots take structures");
@@ -71,12 +71,11 @@ fn knights_face_to_face() -> Game {
     g.round = 1;
     for p in &mut g.players {
         p.resources = balance::unit_upkeep(UnitKind::Knight);
-        p.cards.villagers = 0;
     }
     let centre = g.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;
     let next: TileId = g.board.tile(centre).neighbors[0];
     for (id, owner, tile) in [(1, P0, centre), (2, P1, next)] {
-        let mut unit = Unit::new(UnitId(id), owner, UnitKind::Knight, tile, 1);
+        let mut unit = Unit::new(UnitId(id), owner, UnitKind::Knight, tile);
         unit.ap = UnitKind::Knight.max_ap();
         g.units.push(unit);
     }

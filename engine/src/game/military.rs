@@ -4,10 +4,18 @@
 
 use crate::{
     balance,
-    contracts::{CombatPreview, RecruitSource},
-    game::{Blockade, Event, Game, Item, ItemKind, RepairTarget, RuleError, Target, TileBuildingKind, Unit, UnitKind},
+    contracts::{CombatPreview, CombatTargetClass, RecruitSource},
+    game::{
+        Answer, Blockade, Event, Game, Item, ItemKind, RepairTarget, RuleError, Target, TileBuildingKind, Unit,
+        UnitKind,
+    },
     types::{EdgeId, PlayerId, RobberId, TileId, UnitId, VertexId},
 };
+
+struct ResolvedAttack {
+    preview: CombatPreview,
+    raw_damage: u32,
+}
 
 impl Game {
     pub fn player_corner_buildings(&self, player: PlayerId) -> u32 {
@@ -48,26 +56,97 @@ impl Game {
 
     pub fn can_recruit(
         &self,
-        _player: PlayerId,
-        _kind: UnitKind,
-        _source: RecruitSource,
-        _tile: TileId,
+        player: PlayerId,
+        kind: UnitKind,
+        source: RecruitSource,
+        tile: TileId,
     ) -> Result<(), RuleError> {
-        Err(RuleError::InvalidTarget) // Implemented by Lane 3A
+        self.require_turn(player)?;
+        let cost = balance::unit_recruit_cost(kind).ok_or(RuleError::InvalidTarget)?;
+        if tile.index() >= self.board.tiles.len() {
+            return Err(RuleError::InvalidTarget);
+        }
+        match source {
+            RecruitSource::Settlement(v) => {
+                let b = self.building(v).ok_or(RuleError::InvalidTarget)?;
+                if b.owner != player || !b.kind.is_settlement() || kind != UnitKind::Villager {
+                    return Err(RuleError::InvalidTarget);
+                }
+                if b.recruited_this_turn {
+                    return Err(RuleError::AlreadyRecruitedThisTurn);
+                }
+                if !self.board.vertex(v).tiles.contains(&tile) {
+                    return Err(RuleError::NotAdjacent);
+                }
+            }
+            RecruitSource::TileBuilding(tb_tile) => {
+                let tb = self.tile_building(tb_tile).ok_or(RuleError::InvalidTarget)?;
+                if tb.owner != player || tb.kind.recruits() != Some(kind) {
+                    return Err(RuleError::InvalidTarget);
+                }
+                if let Some(reason) = tb.inactive {
+                    return Err(RuleError::BuildingInactive(reason));
+                }
+                if tb.recruited_this_turn {
+                    return Err(RuleError::AlreadyRecruitedThisTurn);
+                }
+                if tile != tb_tile && !self.board.are_adjacent(tb_tile, tile) {
+                    return Err(RuleError::NotAdjacent);
+                }
+            }
+        }
+        if self.occupied(tile) || self.item_at(tile).is_some() {
+            return Err(RuleError::TileOccupied);
+        }
+        self.require_funds(player, &cost)
     }
 
-    pub fn recruit_tiles(&self, _player: PlayerId, _kind: UnitKind, _source: RecruitSource) -> Vec<TileId> {
-        Vec::new() // Implemented by Lane 3A
+    pub fn recruit_tiles(&self, player: PlayerId, kind: UnitKind, source: RecruitSource) -> Vec<TileId> {
+        let mut candidates: Vec<TileId> = match source {
+            RecruitSource::Settlement(v) => {
+                if v.index() >= self.board.vertices.len() {
+                    return Vec::new();
+                }
+                self.board.vertex(v).tiles.clone()
+            }
+            RecruitSource::TileBuilding(tb_tile) => {
+                if tb_tile.index() >= self.board.tiles.len() {
+                    return Vec::new();
+                }
+                std::iter::once(tb_tile).chain(self.board.tile(tb_tile).neighbors.iter().copied()).collect()
+            }
+        };
+        candidates.retain(|&t| self.can_recruit(player, kind, source, t).is_ok());
+        candidates.sort();
+        candidates.dedup();
+        candidates
     }
 
     pub(super) fn recruit(
         &mut self,
-        _player: PlayerId,
-        _kind: UnitKind,
-        _source: RecruitSource,
-        _tile: TileId,
+        player: PlayerId,
+        kind: UnitKind,
+        source: RecruitSource,
+        tile: TileId,
     ) -> Result<(), RuleError> {
-        Err(RuleError::InvalidTarget) // Implemented by Lane 3A
+        self.can_recruit(player, kind, source, tile)?;
+        let cost = balance::unit_recruit_cost(kind).expect("checked");
+        self.pay(player, &cost);
+        match source {
+            RecruitSource::Settlement(v) => {
+                self.buildings[v.index()].as_mut().expect("checked").recruited_this_turn = true;
+            }
+            RecruitSource::TileBuilding(tb_tile) => {
+                self.tile_buildings[tb_tile.index()].as_mut().expect("checked").recruited_this_turn = true;
+            }
+        }
+        let id = UnitId(self.next_id());
+        self.units.push(Unit::new(id, player, kind, tile));
+        self.log(Event::UnitRecruited { unit: id, owner: player, kind, source, tile });
+        if self.ward_hits_unit(player, id, tile) {
+            self.arrived(player, id, tile);
+        }
+        Ok(())
     }
 
     pub fn can_move(&self, player: PlayerId, id: UnitId, to: TileId) -> Result<(), RuleError> {
@@ -225,8 +304,106 @@ impl Game {
         Ok(())
     }
 
-    pub fn can_attack(&self, _player: PlayerId, _id: UnitId, _target: Target) -> Result<(), RuleError> {
-        Err(RuleError::InvalidTarget) // Implemented by Lane 3A
+    fn validate_attack_geometry(&self, attacker: &Unit, target: Target) -> Result<ResolvedAttack, RuleError> {
+        let (class, target_hp_before, final_stand, eliminates_owner) = match target {
+            Target::Robber(rid) => {
+                if attacker.kind.unit_damage() == 0 {
+                    return Err(RuleError::InvalidTarget);
+                }
+                let robber = self.robber(rid).ok_or(RuleError::NoSuchRobber)?;
+                if !self.board.are_adjacent(attacker.tile, robber.tile) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                (CombatTargetClass::UnitOrRobber, robber.hp, false, None)
+            }
+            Target::Unit(uid) => {
+                if attacker.kind.unit_damage() == 0 {
+                    return Err(RuleError::InvalidTarget);
+                }
+                let other = self.unit(uid).ok_or(RuleError::NoSuchUnit)?;
+                if other.owner == attacker.owner {
+                    return Err(RuleError::InvalidTarget);
+                }
+                if !self.board.are_adjacent(attacker.tile, other.tile) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                (CombatTargetClass::UnitOrRobber, other.hp, false, None)
+            }
+            Target::Building(v) => {
+                let b = self.building(v).ok_or(RuleError::InvalidTarget)?;
+                let class = if b.kind.is_settlement() {
+                    CombatTargetClass::Settlement
+                } else {
+                    CombatTargetClass::LightStructure
+                };
+                if b.owner == attacker.owner || attacker.kind.base_damage(class) == 0 {
+                    return Err(RuleError::InvalidTarget);
+                }
+                if !self.board.vertex(v).tiles.contains(&attacker.tile) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                let is_final = self.is_final_settlement(v);
+                (class, b.hp, is_final, is_final.then_some(b.owner))
+            }
+            Target::Road(e) => {
+                let r = self.road(e).ok_or(RuleError::InvalidTarget)?;
+                if r.owner == attacker.owner || attacker.kind.road_damage() == 0 {
+                    return Err(RuleError::InvalidTarget);
+                }
+                if !self.board.edge(e).tiles.contains(&attacker.tile) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                (CombatTargetClass::LightStructure, r.hp, false, None)
+            }
+            Target::TileBuilding(t) => {
+                let tb = self.tile_building(t).ok_or(RuleError::InvalidTarget)?;
+                if tb.owner == attacker.owner || attacker.kind.tile_building_damage() == 0 {
+                    return Err(RuleError::InvalidTarget);
+                }
+                if t != attacker.tile && !self.board.are_adjacent(attacker.tile, t) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                if self.unit_at(t).is_some_and(|u| u.owner != attacker.owner) {
+                    return Err(RuleError::ClearUnitFirst);
+                }
+                (CombatTargetClass::LightStructure, tb.hp, false, None)
+            }
+        };
+
+        let raw_damage = balance::effective_attack_damage(attacker.kind, class, attacker.equipment_degraded);
+        if raw_damage == 0 {
+            return Err(RuleError::InvalidTarget);
+        }
+        let (damage, final_stand_reduction) = if final_stand {
+            balance::apply_final_stand_reduction(raw_damage)
+        } else {
+            (raw_damage, 0)
+        };
+        let target_hp_after = target_hp_before.saturating_sub(damage);
+        let destroys_target = target_hp_after == 0;
+        let eliminates_player = if destroys_target { eliminates_owner } else { None };
+        let xp_gained = if destroys_target { balance::XP_PER_ACTION } else { 0 };
+
+        Ok(ResolvedAttack {
+            preview: CombatPreview {
+                attacker: attacker.id,
+                target,
+                damage,
+                target_hp_before,
+                target_hp_after,
+                destroys_target,
+                eliminates_player,
+                final_stand_reduction,
+                attacker_degraded: attacker.equipment_degraded,
+                xp_gained,
+            },
+            raw_damage,
+        })
+    }
+
+    pub fn can_attack(&self, player: PlayerId, id: UnitId, target: Target) -> Result<(), RuleError> {
+        let attacker = self.free_unit(player, id)?;
+        self.validate_attack_geometry(attacker, target).map(|_| ())
     }
 
     pub fn attack_targets(&self, player: PlayerId, id: UnitId) -> Vec<Target> {
@@ -244,12 +421,52 @@ impl Game {
         candidates.into_iter().filter(|&t| self.can_attack(player, id, t).is_ok()).collect()
     }
 
-    pub fn combat_preview(&self, _attacker: UnitId, _target: Target) -> Result<CombatPreview, RuleError> {
-        Err(RuleError::InvalidTarget) // Implemented by Lane 3A
+    pub fn combat_preview(&self, attacker: UnitId, target: Target) -> Result<CombatPreview, RuleError> {
+        let unit = self.unit(attacker).ok_or(RuleError::NoSuchUnit)?;
+        if unit.ap == 0 {
+            return Err(RuleError::UnitExhausted);
+        }
+        if unit.blockade.is_some() {
+            return Err(RuleError::Blockading);
+        }
+        self.validate_attack_geometry(unit, target).map(|r| r.preview)
     }
 
-    pub(super) fn attack(&mut self, _player: PlayerId, _id: UnitId, _target: Target) -> Result<(), RuleError> {
-        Err(RuleError::InvalidTarget) // Implemented by Lane 3A
+    pub(super) fn attack(&mut self, player: PlayerId, id: UnitId, target: Target) -> Result<(), RuleError> {
+        let (attacker_tile, resolved) = {
+            let attacker = self.free_unit(player, id)?;
+            let resolved = self.validate_attack_geometry(attacker, target)?;
+            (attacker.tile, resolved)
+        };
+        if let Some(u) = self.units.iter_mut().find(|u| u.id == id) {
+            u.ap = u.ap.saturating_sub(1);
+        }
+        match target {
+            Target::Robber(rid) => {
+                let tile = self.robber(rid).expect("checked").tile;
+                let dmg = resolved.preview.damage;
+                self.log(Event::UnitAttacked { attacker: player, unit: id, from: attacker_tile, to: tile, damage: dmg });
+                self.damage_robber(player, rid, dmg);
+            }
+            Target::Unit(uid) => {
+                let tile = self.unit(uid).expect("checked").tile;
+                let dmg = resolved.preview.damage;
+                self.log(Event::UnitAttacked { attacker: player, unit: id, from: attacker_tile, to: tile, damage: dmg });
+                self.damage_unit(Some(player), uid, dmg);
+            }
+            Target::Building(v) => {
+                self.damage_building(player, v, resolved.raw_damage);
+            }
+            Target::Road(e) => {
+                self.damage_road(player, e, resolved.preview.damage);
+            }
+            Target::TileBuilding(t) => {
+                let dmg = resolved.preview.damage;
+                self.log(Event::UnitAttacked { attacker: player, unit: id, from: attacker_tile, to: t, damage: dmg });
+                self.damage_tile_building(player, t, dmg);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn fire_active_towers(&mut self, player: PlayerId) {
@@ -316,19 +533,116 @@ impl Game {
         }
     }
 
-    pub(super) fn damage_building(&mut self, attacker: PlayerId, v: VertexId, damage: u32) {
+    pub(super) fn damage_building(&mut self, attacker: PlayerId, v: VertexId, raw_damage: u32) {
         let Some(mut b) = self.building(v) else { return };
+        let (damage, _) = if self.is_final_settlement(v) {
+            balance::apply_final_stand_reduction(raw_damage)
+        } else {
+            (raw_damage, 0)
+        };
         b.hp = b.hp.saturating_sub(damage);
         self.log(Event::BuildingDamaged { owner: b.owner, vertex: v, kind: b.kind, damage, hp_left: b.hp });
         if b.hp == 0 {
+            let victim = b.owner;
             self.buildings[v.index()] = None;
-            self.log(Event::BuildingDestroyed { attacker, owner: b.owner, vertex: v, kind: b.kind });
-            self.award_xp(attacker, balance::XP_PER_ACTION);
+            self.log(Event::BuildingDestroyed { attacker, owner: victim, vertex: v, kind: b.kind });
+            if attacker != victim {
+                self.award_xp(attacker, balance::XP_PER_ACTION);
+            }
             self.reconcile_influence();
+            match self.player_corner_buildings(victim) {
+                1 => self.check_final_stand(victim),
+                0 => self.eliminate_player(victim, Some(attacker)),
+                _ => {}
+            }
             self.check_victory(attacker);
         } else {
             self.buildings[v.index()] = Some(b);
         }
+    }
+
+    /// Grants the one-time Final Stand HP fortification when `owner` is reduced
+    /// to a single surviving corner building.
+    pub(super) fn check_final_stand(&mut self, owner: PlayerId) {
+        if self.player_corner_buildings(owner) != 1 {
+            return;
+        }
+        let Some(v_idx) = self.buildings.iter().position(|b| b.is_some_and(|b| b.owner == owner)) else {
+            return;
+        };
+        let b = self.buildings[v_idx].as_mut().expect("found");
+        if b.final_stand_granted {
+            return;
+        }
+        b.final_stand_granted = true;
+        b.hp += balance::FINAL_SETTLEMENT_BONUS_HP;
+        self.log(Event::FinalStandActivated {
+            vertex: VertexId(v_idx as u16),
+            owner,
+            bonus_hp: balance::FINAL_SETTLEMENT_BONUS_HP,
+        });
+    }
+
+    /// Eliminates `victim` after their last corner building is destroyed:
+    /// drops carried relics, clears remaining units/roads/tile buildings,
+    /// cancels trades, logs `PlayerEliminated`, and checks `LastSurvivor`.
+    pub(super) fn eliminate_player(&mut self, victim: PlayerId, by: Option<PlayerId>) {
+        if self.players[victim.index()].eliminated {
+            return;
+        }
+        self.players[victim.index()].eliminated = true;
+
+        let mut removed_units = Vec::new();
+        let mut kept_units = Vec::new();
+        for unit in std::mem::take(&mut self.units) {
+            if unit.owner == victim {
+                removed_units.push(unit);
+            } else {
+                kept_units.push(unit);
+            }
+        }
+        self.units = kept_units;
+        for unit in removed_units {
+            if unit.relics > 0 {
+                self.items.push(Item {
+                    tile: unit.tile,
+                    kind: Some(ItemKind::Relic),
+                    revealed: true,
+                    count: unit.relics,
+                    last_round: self.round + balance::ITEM_ROUNDS,
+                });
+                self.log(Event::RelicDropped { player: victim, tile: unit.tile, count: unit.relics });
+            }
+        }
+
+        for slot in &mut self.roads {
+            if slot.is_some_and(|r| r.owner == victim) {
+                *slot = None;
+            }
+        }
+        for slot in &mut self.tile_buildings {
+            if slot.is_some_and(|tb| tb.owner == victim) {
+                *slot = None;
+            }
+        }
+
+        if let Some(offer) = self.trade.as_ref() {
+            if offer.from == victim || offer.to == Some(victim) {
+                self.trade = None;
+            } else if offer.to.is_none() {
+                let done = {
+                    let recips = self.trade_recipients(offer);
+                    recips.is_empty() || recips.iter().all(|&p| offer.answer(p) == Some(Answer::Decline))
+                };
+                if done {
+                    self.trade = None;
+                }
+            }
+        }
+        self.cancel_all_recurring_for_player(victim);
+
+        self.log(Event::PlayerEliminated { player: victim, by });
+        self.check_last_survivor_victory();
     }
 
     pub(super) fn damage_road(&mut self, attacker: PlayerId, e: EdgeId, damage: u32) {
