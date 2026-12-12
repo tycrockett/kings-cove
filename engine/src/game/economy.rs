@@ -4,10 +4,15 @@
 use crate::{
     balance,
     contracts::{
-        BuildingUpkeepEntry, EconomyProjection, InactiveReason, ProductionBreakdown, ResourceDelta,
-        StructureIncomeProjection, TileHarvestProjection, UnitDeficit, UnitUpkeepEntry, UpkeepBreakdown,
+        ActionEconomyImpact, BuildingUpkeepEntry, DeficitConsequence, EconomyProjection, InactiveReason,
+        ProductionBreakdown, RecurringSkipReason, ResourceConsumptionSource, ResourceDelta, ResourceEconomyBreakdown,
+        ResourceProductionSource, ResourceTradeFlow, StructureIncomeProjection, TileHarvestProjection, UnitDeficit,
+        UnitUpkeepEntry, UpkeepBreakdown,
     },
-    game::{BuildingKind, Event, Game, HarvestBlock, Structure, StructureKind, UnitKind},
+    game::{
+        Action, Blockade, Building, BuildingKind, Event, Game, HarvestBlock, MageSpellTarget, RecruitSource, Road,
+        Season, Spell, StarvationWarning, Structure, StructureKind, TileBuilding, TileBuildingKind, Unit, UnitKind,
+    },
     rng::Rng,
     types::{PlayerId, Resource, Resources, TileId, UnitId, VertexId},
 };
@@ -46,8 +51,8 @@ impl Game {
     }
 
     /// Resources harvested from `tile` by a building of `kind` (accounting for
-    /// Rich tile — Towns & Castles only — and Bounty multipliers, without
-    /// player-specific ring bonuses).
+    /// Rich tile — Towns & Castles only — Bounty, and active seasonal production modifiers,
+    /// without player-specific ring bonuses).
     pub fn tile_yield(&self, tile: TileId, kind: BuildingKind) -> u32 {
         let base = kind.yield_per_tile();
         let rich_base = if self.board.tile(tile).rich && kind != BuildingKind::Outpost {
@@ -60,12 +65,13 @@ impl Game {
         } else {
             1
         };
-        rich_base * bounty_mult
+        let raw = rich_base * bounty_mult;
+        self.seasonal_modifiers().apply_production(self.board.tile(tile).resource, raw)
     }
 
     /// Resources harvested from `tile` by `player`'s building of `kind`,
     /// applying the exact deterministic formula:
-    /// `(rich_base + ring_bonus) * bounty_mult`.
+    /// `seasonal((rich_base + ring_bonus) * bounty_mult)`.
     pub fn tile_yield_for(&self, player: PlayerId, tile: TileId, kind: BuildingKind) -> u32 {
         let base = kind.yield_per_tile();
         let rich_base = if self.board.tile(tile).rich && kind != BuildingKind::Outpost {
@@ -83,7 +89,8 @@ impl Game {
         } else {
             1
         };
-        (rich_base + ring_bonus) * bounty_mult
+        let raw = (rich_base + ring_bonus) * bounty_mult;
+        self.seasonal_modifiers().apply_production(self.board.tile(tile).resource, raw)
     }
 
     /// Turn-start distributed harvesting & held-structure income (runs starting Round 1).
@@ -135,8 +142,8 @@ impl Game {
             self.log(Event::Produced { player, tile, resource, amount });
         }
 
-        // Castle mana generation (Phase 3B hook).
-        self.generate_castle_mana(player);
+        // Passive mana generation (flat +1/turn, capped at mana_capacity).
+        self.generate_mana(player);
 
         // Held neutral structures (Mines and Lumber Mills), sorted deterministically by TileId.
         let mut held: Vec<Structure> = self
@@ -152,7 +159,10 @@ impl Game {
                 StructureKind::Mine => {
                     (rng.pick(&[Resource::Iron, Resource::Stone]).expect("two ores"), balance::MINE_YIELD)
                 }
-                StructureKind::LumberMill => (Resource::Wood, balance::MILL_YIELD),
+                StructureKind::LumberMill => (
+                    Resource::Wood,
+                    self.seasonal_modifiers().apply_production(Resource::Wood, balance::MILL_YIELD),
+                ),
             };
             *self.players[player.index()].resources.get_mut(resource) += amount;
             self.log(Event::StructurePaid { player, tile, kind, resource, amount });
@@ -173,28 +183,53 @@ impl Game {
                 continue;
             }
             let tile = TileId(idx as u16);
-            let cost = balance::tile_building_upkeep(tb.kind);
+            let cost = self.tile_building_upkeep_effective(tb.kind);
             if cost.is_empty() || self.players[player.index()].resources.covers(&cost) {
                 if !cost.is_empty() {
                     self.players[player.index()].resources.remove(&cost);
                     upkeep_paid.add(&cost);
                 }
-                if tb.inactive == Some(InactiveReason::Unfunded) {
-                    if let Some(slot) = self.tile_buildings[idx].as_mut() {
+                if let Some(slot) = self.tile_buildings[idx].as_mut() {
+                    slot.unfunded_turns = 0;
+                    if tb.inactive == Some(InactiveReason::Unfunded) {
                         slot.inactive = None;
                     }
+                }
+                if tb.inactive == Some(InactiveReason::Unfunded) {
                     self.log(Event::TileBuildingStatusChanged { tile, owner: player, kind: tb.kind, inactive: None });
                 }
-            } else if tb.inactive != Some(InactiveReason::Unfunded) {
+            } else {
+                let next_unfunded = tb.unfunded_turns.saturating_add(1);
                 if let Some(slot) = self.tile_buildings[idx].as_mut() {
+                    slot.unfunded_turns = next_unfunded;
                     slot.inactive = Some(InactiveReason::Unfunded);
                 }
-                self.log(Event::TileBuildingStatusChanged {
-                    tile,
-                    owner: player,
-                    kind: tb.kind,
-                    inactive: Some(InactiveReason::Unfunded),
-                });
+                if tb.inactive != Some(InactiveReason::Unfunded) {
+                    self.log(Event::TileBuildingStatusChanged {
+                        tile,
+                        owner: player,
+                        kind: tb.kind,
+                        inactive: Some(InactiveReason::Unfunded),
+                    });
+                }
+                if next_unfunded > balance::BUILDING_UNFUNDED_GRACE_TURNS {
+                    let damage = balance::BUILDING_DECAY_DAMAGE;
+                    let remaining_hp = tb.hp.saturating_sub(damage);
+                    let destroyed = remaining_hp == 0;
+                    if destroyed {
+                        self.tile_buildings[idx] = None;
+                        self.orphan_units_of(player, RecruitSource::TileBuilding(tile));
+                    } else if let Some(slot) = self.tile_buildings[idx].as_mut() {
+                        slot.hp = remaining_hp;
+                    }
+                    self.log(Event::TileBuildingDecayed {
+                        tile,
+                        owner: player,
+                        kind: tb.kind,
+                        damage,
+                        destroyed,
+                    });
+                }
             }
         }
 
@@ -208,7 +243,7 @@ impl Game {
         mortal_ids.sort();
         for unit_id in mortal_ids {
             let Some(kind) = self.unit(unit_id).map(|u| u.kind) else { continue };
-            let cost = balance::unit_upkeep(kind);
+            let cost = self.unit_upkeep_effective(kind);
             let mut died = false;
             for r in Resource::ALL {
                 let need = cost.get(r);
@@ -249,7 +284,7 @@ impl Game {
         summon_ids.sort();
         for unit_id in summon_ids {
             let Some(kind) = self.unit(unit_id).map(|u| u.kind) else { continue };
-            let cost = balance::unit_upkeep(kind);
+            let cost = self.unit_upkeep_effective(kind);
             if cost.is_empty() {
                 continue;
             }
@@ -354,21 +389,23 @@ impl Game {
                     });
                 }
                 StructureKind::LumberMill => {
-                    *production.total.get_mut(Resource::Wood) += balance::MILL_YIELD;
+                    let mill_yield = self.seasonal_modifiers().apply_production(Resource::Wood, balance::MILL_YIELD);
+                    *production.total.get_mut(Resource::Wood) += mill_yield;
                     production.structures.push(StructureIncomeProjection {
                         tile,
                         kind,
                         resource: Some(Resource::Wood),
-                        amount: balance::MILL_YIELD,
+                        amount: mill_yield,
                     });
                 }
             }
         }
 
-        // Castle mana income (Phase 3B hook).
-        let castle_mana = self.projected_castle_mana(player);
-        production.castle_mana = castle_mana;
-        production.total.mana += castle_mana;
+        // Passive mana income (flat +1/turn, capped at mana_capacity).
+        let mana_capacity = self.mana_capacity(player);
+        let passive_mana = self.projected_mana_income(player);
+        production.passive_mana = passive_mana;
+        production.total.mana += passive_mana;
 
         // 2. Recurring trades expected at End-of-Round (Phase 3C hook).
         let recurring_trades = self.project_recurring_trades(player);
@@ -406,7 +443,7 @@ impl Game {
                 });
                 continue;
             }
-            let cost = balance::tile_building_upkeep(tb.kind);
+            let cost = self.tile_building_upkeep_effective(tb.kind);
             upkeep.total.add(&cost);
             let funded = if cost.is_empty() || sim_stock.covers(&cost) {
                 if !cost.is_empty() {
@@ -429,7 +466,7 @@ impl Game {
             .collect();
         mortals.sort_by_key(|(id, _)| *id);
         for (unit, kind) in mortals {
-            let cost = balance::unit_upkeep(kind);
+            let cost = self.unit_upkeep_effective(kind);
             upkeep.total.add(&cost);
             let mut deficits = Vec::new();
             for r in Resource::ALL {
@@ -459,7 +496,7 @@ impl Game {
             .collect();
         summons.sort_by_key(|(id, _)| *id);
         for (unit, kind) in summons {
-            let cost = balance::unit_upkeep(kind);
+            let cost = self.unit_upkeep_effective(kind);
             upkeep.total.add(&cost);
             let mut deficits = Vec::new();
             if !cost.is_empty() {
@@ -486,6 +523,7 @@ impl Game {
 
         EconomyProjection {
             stockpile,
+            mana_capacity,
             production,
             recurring_trades,
             upkeep,
@@ -494,5 +532,500 @@ impl Game {
             projected_inactive_buildings,
             projected_unit_deficits,
         }
+    }
+
+    /// Authoritative per-resource economic breakdown for `player`, derived directly
+    /// from [`Game::economy_projection`].
+    pub fn resource_breakdown(&self, player: PlayerId, resource: Resource) -> ResourceEconomyBreakdown {
+        let eco = self.economy_projection(player);
+        self.resource_breakdown_from(player, &eco, resource)
+    }
+
+    /// Authoritative per-resource economic breakdown derived from an already-computed
+    /// [`EconomyProjection`] for `player`.
+    pub fn resource_breakdown_from(
+        &self,
+        _player: PlayerId,
+        eco: &EconomyProjection,
+        resource: Resource,
+    ) -> ResourceEconomyBreakdown {
+        let reserves = eco.stockpile.get(resource);
+        let total_production = eco.production.total.get(resource);
+        let mut production_sources = Vec::new();
+
+        for t in &eco.production.tiles {
+            if t.resource == resource {
+                production_sources.push(ResourceProductionSource::TileHarvest {
+                    tile: t.tile,
+                    amount: t.amount,
+                    rich: t.rich,
+                    ringed: t.ringed,
+                    bounty: t.bounty,
+                    blocked: t.blocked,
+                });
+            }
+        }
+        if resource == Resource::Mana {
+            production_sources.push(ResourceProductionSource::PassiveMana {
+                amount: eco.production.passive_mana,
+                capacity: eco.mana_capacity,
+                at_cap: reserves >= eco.mana_capacity,
+            });
+        }
+        for st in &eco.production.structures {
+            if st.resource == Some(resource) {
+                production_sources.push(ResourceProductionSource::HeldStructure {
+                    tile: st.tile,
+                    kind: st.kind,
+                    amount: st.amount,
+                    random_pool: false,
+                });
+            } else if st.resource.is_none()
+                && st.kind == StructureKind::Mine
+                && matches!(resource, Resource::Iron | Resource::Stone)
+            {
+                production_sources.push(ResourceProductionSource::HeldStructure {
+                    tile: st.tile,
+                    kind: st.kind,
+                    amount: st.amount,
+                    random_pool: true,
+                });
+            }
+        }
+
+        let total_consumption = eco.upkeep.total.get(resource);
+        let mut consumption_sources = Vec::new();
+        let mut immediate_deficit = false;
+
+        // Track applicable deficit consequences grouped deterministically.
+        let mut avail_r = reserves + total_production;
+        let mut building_groups: Vec<(TileBuildingKind, u32, u32)> = Vec::new();
+        for b in &eco.upkeep.buildings {
+            let nominal = self.tile_building_upkeep_effective(b.kind).get(resource);
+            if nominal == 0 {
+                continue;
+            }
+            let amount = if b.supported { b.cost.get(resource) } else { 0 };
+            if b.supported {
+                let short_here = !b.funded && avail_r < amount;
+                if b.funded {
+                    avail_r = avail_r.saturating_sub(amount);
+                }
+                if short_here {
+                    immediate_deficit = true;
+                }
+                if let Some(entry) = building_groups.iter_mut().find(|(k, _, _)| *k == b.kind) {
+                    entry.1 += 1;
+                    if short_here {
+                        entry.2 += 1;
+                    }
+                } else {
+                    building_groups.push((b.kind, 1, u32::from(short_here)));
+                }
+            }
+            consumption_sources.push(ResourceConsumptionSource::SpecialBuilding {
+                tile: b.tile,
+                kind: b.kind,
+                amount,
+                supported: b.supported,
+                funded: b.funded,
+            });
+        }
+
+        let mut unit_groups: Vec<(UnitDeficit, u32, u32, u32)> = Vec::new();
+        for u in &eco.upkeep.units {
+            let amount = u.cost.get(resource);
+            if amount == 0 {
+                continue;
+            }
+            let Some(unit) = self.unit(u.unit) else { continue };
+            let (expected_def, damage) = if unit.kind.is_summon() {
+                (UnitDeficit::ManaCollapse, summon_collapse_damage(unit.kind))
+            } else {
+                mortal_deficit_for(resource)
+            };
+            let deficit = u.deficits.contains(&expected_def).then_some(expected_def);
+            if deficit.is_some() {
+                immediate_deficit = true;
+            }
+            if let Some(entry) = unit_groups.iter_mut().find(|(d, dmg, _, _)| *d == expected_def && *dmg == damage) {
+                entry.2 += 1;
+                if deficit.is_some() {
+                    entry.3 += 1;
+                }
+            } else {
+                unit_groups.push((expected_def, damage, 1, u32::from(deficit.is_some())));
+            }
+            consumption_sources.push(ResourceConsumptionSource::Unit {
+                unit: u.unit,
+                kind: unit.kind,
+                amount,
+                deficit,
+            });
+        }
+
+        let mut incoming_trades = Vec::new();
+        let mut outgoing_trades = Vec::new();
+        let mut total_incoming_trades = 0u32;
+        let mut total_outgoing_trades = 0u32;
+
+        for rt in &eco.recurring_trades {
+            let inc = rt.receive.get(resource);
+            if inc > 0 {
+                if rt.expected_to_settle {
+                    total_incoming_trades += inc;
+                }
+                incoming_trades.push(ResourceTradeFlow {
+                    id: rt.id,
+                    partner: rt.partner,
+                    amount: inc,
+                    expected_to_settle: rt.expected_to_settle,
+                    skip_reason: rt.skip_reason,
+                });
+            }
+            let out = rt.give.get(resource);
+            if out > 0 {
+                if rt.expected_to_settle {
+                    total_outgoing_trades += out;
+                }
+                outgoing_trades.push(ResourceTradeFlow {
+                    id: rt.id,
+                    partner: rt.partner,
+                    amount: out,
+                    expected_to_settle: rt.expected_to_settle,
+                    skip_reason: rt.skip_reason,
+                });
+            }
+        }
+
+        let mut deficit_consequences = Vec::new();
+        for (kind, count, next_turn_count) in building_groups {
+            deficit_consequences.push(DeficitConsequence::BuildingInactive { kind, count, next_turn_count });
+        }
+        for (deficit, damage, count, next_turn_count) in unit_groups {
+            deficit_consequences.push(DeficitConsequence::UnitPenalty { deficit, damage, count, next_turn_count });
+        }
+        if !outgoing_trades.is_empty() {
+            let count = outgoing_trades.len() as u32;
+            let next_turn_count = outgoing_trades
+                .iter()
+                .filter(|t| t.skip_reason == Some(RecurringSkipReason::InsufficientResources))
+                .count() as u32;
+            if next_turn_count > 0 && reserves < outgoing_trades.iter().map(|t| t.amount).sum::<u32>() {
+                immediate_deficit = true;
+            }
+            deficit_consequences.push(DeficitConsequence::RecurringTradeSkips { count, next_turn_count });
+        }
+
+        let net_income = eco.net_income.get(resource);
+        let projected_reserves = eco.projected_stockpile.get(resource);
+        let turns_until_insufficient = if resource == Resource::Mana {
+            if immediate_deficit {
+                Some(1)
+            } else if total_consumption > balance::BASE_MANA_INCOME {
+                let cap = eco.mana_capacity;
+                let mut stock = reserves;
+                let mut turn = 0u32;
+                loop {
+                    turn += 1;
+                    stock += balance::BASE_MANA_INCOME.min(cap.saturating_sub(stock));
+                    if stock < total_consumption {
+                        break Some(turn);
+                    }
+                    stock -= total_consumption;
+                }
+            } else {
+                None
+            }
+        } else if net_income < 0 {
+            let d = (-net_income) as u32;
+            let turns = if immediate_deficit || reserves < d {
+                1
+            } else {
+                let t_upkeep = reserves / d + 1;
+                if total_outgoing_trades > 0 {
+                    let t_trade = if reserves < total_outgoing_trades {
+                        1
+                    } else {
+                        (reserves - total_outgoing_trades) / d + 2
+                    };
+                    t_upkeep.min(t_trade)
+                } else {
+                    t_upkeep
+                }
+            };
+            Some(turns)
+        } else {
+            None
+        };
+
+        ResourceEconomyBreakdown {
+            resource,
+            reserves,
+            capacity: (resource == Resource::Mana).then_some(eco.mana_capacity),
+            total_production,
+            production_sources,
+            total_consumption,
+            consumption_sources,
+            total_incoming_trades,
+            incoming_trades,
+            total_outgoing_trades,
+            outgoing_trades,
+            net_income,
+            projected_reserves,
+            turns_until_insufficient,
+            immediate_deficit,
+            deficit_consequences,
+        }
+    }
+
+    /// Authoritative recurring-economy impact preview for a candidate action.
+    ///
+    /// Evaluates the structural production, upkeep, and recurring-trade changes
+    /// against `self.economy_projection(player)` so the UI never duplicates
+    /// economic math.
+    pub fn action_economy_impact(&self, player: PlayerId, action: &Action) -> ActionEconomyImpact {
+        let before = self.economy_projection(player);
+        let one_time_cost = match action {
+            Action::BuildRoad(_) => self.road_cost(),
+            Action::BuildOutpost(_) => self.outpost_cost(),
+            Action::UpgradeTown(_) => {
+                self.upgrade_cost(BuildingKind::Outpost).map(|(_, c)| c).unwrap_or(balance::TOWN_UPGRADE_COST)
+            }
+            Action::UpgradeCity(_) => {
+                self.upgrade_cost(BuildingKind::Town).map(|(_, c)| c).unwrap_or(balance::CITY_UPGRADE_COST)
+            }
+            Action::BuildTileBuilding { kind, .. } => self.tile_building_cost(*kind),
+            Action::Recruit { kind, .. } => balance::unit_recruit_cost(*kind).unwrap_or(Resources::ZERO),
+            Action::CastMageSpell { spell, .. } => balance::mana(balance::spell_mana_cost(*spell)),
+            Action::CastSpell { spell, .. } => {
+                let has_scroll = self.player(player).is_some_and(|p| p.scrolls.contains(spell));
+                if has_scroll { Resources::ZERO } else { balance::mana(balance::spell_mana_cost(*spell)) }
+            }
+            _ => Resources::ZERO,
+        };
+
+        // Steady-state recurring trade proposal / acceptance preview.
+        match action {
+            Action::ProposeRecurringTrade { give, want, .. } => {
+                let mut trade_delta = ResourceDelta::from_resources(want);
+                trade_delta.sub_resources(give);
+                let mut net_after = before.net_income;
+                net_after.add_delta(&trade_delta);
+                return ActionEconomyImpact {
+                    one_time_cost: Resources::ZERO,
+                    production_delta: ResourceDelta::ZERO,
+                    upkeep_delta: ResourceDelta::ZERO,
+                    trade_delta,
+                    net_before: before.net_income,
+                    net_after,
+                };
+            }
+            Action::AcceptRecurringTrade => {
+                if let Some(prop) = &self.pending_recurring_trade {
+                    let (give, receive) =
+                        if player == prop.to { (prop.want, prop.give) } else { (prop.give, prop.want) };
+                    let mut trade_delta = ResourceDelta::from_resources(&receive);
+                    trade_delta.sub_resources(&give);
+                    let mut net_after = before.net_income;
+                    net_after.add_delta(&trade_delta);
+                    return ActionEconomyImpact {
+                        one_time_cost: Resources::ZERO,
+                        production_delta: ResourceDelta::ZERO,
+                        upkeep_delta: ResourceDelta::ZERO,
+                        trade_delta,
+                        net_before: before.net_income,
+                        net_after,
+                    };
+                }
+                return ActionEconomyImpact {
+                    one_time_cost: Resources::ZERO,
+                    net_before: before.net_income,
+                    net_after: before.net_income,
+                    ..Default::default()
+                };
+            }
+            _ => {}
+        }
+
+        let mut sim = self.clone();
+        let mutated = match action {
+            Action::BuildRoad(edge) => {
+                if edge.index() < sim.roads.len() {
+                    sim.roads[edge.index()] = Some(Road { owner: player, hp: balance::ROAD_HP });
+                    true
+                } else {
+                    false
+                }
+            }
+            Action::BuildOutpost(vertex) => {
+                if vertex.index() < sim.buildings.len() {
+                    sim.buildings[vertex.index()] = Some(Building::new(player, BuildingKind::Outpost));
+                    sim.reconcile_influence();
+                    true
+                } else {
+                    false
+                }
+            }
+            Action::UpgradeTown(vertex) => {
+                if vertex.index() < sim.buildings.len() {
+                    sim.buildings[vertex.index()] = Some(Building::new(player, BuildingKind::Town));
+                    sim.reconcile_influence();
+                    true
+                } else {
+                    false
+                }
+            }
+            Action::UpgradeCity(vertex) => {
+                if vertex.index() < sim.buildings.len() {
+                    sim.buildings[vertex.index()] = Some(Building::new(player, BuildingKind::City));
+                    sim.reconcile_influence();
+                    true
+                } else {
+                    false
+                }
+            }
+            Action::BuildTileBuilding { kind, tile } => {
+                if tile.index() < sim.tile_buildings.len() {
+                    sim.tile_buildings[tile.index()] = Some(TileBuilding::new(player, *kind));
+                    sim.reconcile_influence();
+                    true
+                } else {
+                    false
+                }
+            }
+            Action::Recruit { kind, tile, .. } => {
+                let id = UnitId(sim.next_piece_id);
+                sim.next_piece_id += 1;
+                sim.units.push(Unit::new(id, player, *kind, *tile));
+                true
+            }
+            Action::CastMageSpell { unit, spell: spell @ (Spell::SummonWolf | Spell::SummonGiant), target } => {
+                let summon_kind = if *spell == Spell::SummonWolf { UnitKind::Wolf } else { UnitKind::Giant };
+                sim.units.retain(|u| u.summoner != Some(*unit));
+                let tile = match target {
+                    MageSpellTarget::Tile(t) => *t,
+                    _ => TileId(0),
+                };
+                let id = UnitId(sim.next_piece_id);
+                sim.next_piece_id += 1;
+                let mut u = Unit::new(id, player, summon_kind, tile);
+                u.summoner = Some(*unit);
+                sim.units.push(u);
+                true
+            }
+            Action::LayBlockade { unit } => {
+                if let Some(u) = sim.units.iter_mut().find(|u| u.id == *unit) {
+                    u.blockade = Some(Blockade::Holding);
+                    true
+                } else {
+                    false
+                }
+            }
+            Action::CancelRecurringTrade { id } => {
+                let len_before = sim.recurring_trades.len();
+                sim.recurring_trades.retain(|rt| rt.id != *id);
+                sim.recurring_trades.len() != len_before
+            }
+            _ => false,
+        };
+
+        if !mutated {
+            return ActionEconomyImpact {
+                one_time_cost,
+                net_before: before.net_income,
+                net_after: before.net_income,
+                ..Default::default()
+            };
+        }
+
+        let after = sim.economy_projection(player);
+        let production_delta = ResourceDelta::diff_resources(&after.production.total, &before.production.total);
+        let upkeep_delta = ResourceDelta::diff_resources(&after.upkeep.total, &before.upkeep.total);
+        let trade_sum = |proj: &EconomyProjection| {
+            let mut d = ResourceDelta::ZERO;
+            for rt in &proj.recurring_trades {
+                if rt.expected_to_settle {
+                    d.add_delta(&rt.delta);
+                }
+            }
+            d
+        };
+        let mut trade_delta = trade_sum(&after);
+        trade_delta.sub_delta(&trade_sum(&before));
+
+        ActionEconomyImpact {
+            one_time_cost,
+            production_delta,
+            upkeep_delta,
+            trade_delta,
+            net_before: before.net_income,
+            net_after: after.net_income,
+        }
+    }
+
+    /// Authoritative pre-attrition starvation warning for `player`, evaluated before
+    /// any unit takes Food starvation damage. Never triggers solely because it is Winter
+    /// when reserves and production cover all unit Food requirements.
+    pub fn starvation_warning(&self, player: PlayerId) -> Option<StarvationWarning> {
+        let eco = self.economy_projection(player);
+        self.starvation_warning_from(player, &eco)
+    }
+
+    pub fn starvation_warning_from(&self, player: PlayerId, eco: &EconomyProjection) -> Option<StarvationWarning> {
+        let starving_units = eco
+            .projected_unit_deficits
+            .iter()
+            .filter(|(_, deficits)| deficits.contains(&UnitDeficit::Starving))
+            .count() as u32;
+        if starving_units > 0 {
+            let mut available = eco.stockpile.food as i32 + eco.production.total.food as i32;
+            for rt in &eco.recurring_trades {
+                if rt.expected_to_settle {
+                    available += rt.delta.food;
+                }
+            }
+            let available = available.max(0) as u32;
+            let food_shortfall = eco.upkeep.total.food.saturating_sub(available).max(1);
+            return Some(StarvationWarning::Immediate { starving_units, food_shortfall });
+        }
+
+        let food_units = self
+            .units
+            .iter()
+            .filter(|u| u.owner == player && self.unit_upkeep_effective(u.kind).food > 0)
+            .count() as u32;
+        if food_units == 0 {
+            return None;
+        }
+
+        let food_bd = self.resource_breakdown_from(player, eco, Resource::Food);
+        if let Some(turns) = food_bd.turns_until_insufficient
+            && turns <= 3
+        {
+            return Some(StarvationWarning::Approaching {
+                turns_until_shortage: turns,
+                at_risk_units: food_units,
+            });
+        }
+
+        if self.season.current == Season::Autumn && self.season.approaching {
+            let mut winter_sim = self.clone();
+            winter_sim.set_season(Season::Winter, balance::SEASON_DEFAULT_DURATION);
+            let winter_eco = winter_sim.economy_projection(player);
+            let winter_starving = winter_eco
+                .projected_unit_deficits
+                .iter()
+                .filter(|(_, d)| d.contains(&UnitDeficit::Starving))
+                .count() as u32;
+            if winter_starving > 0 || winter_eco.net_income.food < 0 {
+                return Some(StarvationWarning::WinterRisk {
+                    at_risk_units: if winter_starving > 0 { winter_starving } else { food_units },
+                    projected_winter_deficit: winter_eco.net_income.food,
+                });
+            }
+        }
+
+        None
     }
 }

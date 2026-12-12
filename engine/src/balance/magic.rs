@@ -7,9 +7,13 @@ pub const XP_PER_ACTION: u32 = 1;
 pub const MAGE_LV2_XP: u32 = 2;
 pub const MAGE_LV3_XP: u32 = 3;
 
-/// Mana generated per owned Castle at the start of each turn.
-pub const CASTLE_MANA_INCOME: u32 = 2;
-/// Mana granted immediately when finding a Mana Crystal exploration item.
+/// Flat passive Mana generated at the start of each turn (up to `mana_capacity`).
+pub const BASE_MANA_INCOME: u32 = 1;
+/// Base Mana capacity every player starts with.
+pub const BASE_MANA_CAPACITY: u32 = 3;
+/// Additional Mana capacity granted per owned Castle.
+pub const CASTLE_MANA_CAPACITY: u32 = 3;
+/// Mana granted immediately when finding a Mana Crystal exploration item (may exceed capacity).
 pub const MANA_CRYSTAL_FIND: u32 = 3;
 
 /// Centralized mana expenditure for every Global and Mage spell (GAME_DESIGN.md §6.2, tuned in Phase 5).

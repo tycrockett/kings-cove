@@ -5,6 +5,7 @@ pub mod economy;
 pub mod exploration;
 pub mod magic;
 pub mod military;
+pub mod seasons;
 pub mod territory;
 
 pub use commerce::*;
@@ -12,6 +13,7 @@ pub use economy::*;
 pub use exploration::*;
 pub use magic::*;
 pub use military::*;
+pub use seasons::*;
 pub use territory::*;
 
 use serde::{Deserialize, Serialize};

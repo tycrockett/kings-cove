@@ -12,29 +12,36 @@ use crate::{
 };
 
 impl Game {
-    /// Mana that `player`'s owned Castles will generate on their next turn.
-    pub fn projected_castle_mana(&self, player: PlayerId) -> u32 {
-        let castles = self
-            .buildings
+    /// Number of Castles currently owned by `player`.
+    pub fn castle_count(&self, player: PlayerId) -> u32 {
+        self.buildings
             .iter()
             .flatten()
             .filter(|b| b.owner == player && b.kind == BuildingKind::City)
-            .count() as u32;
-        castles * balance::CASTLE_MANA_INCOME
+            .count() as u32
     }
 
-    /// Turn-start Castle mana generation (called by `economy::harvest_turn`).
-    pub(super) fn generate_castle_mana(&mut self, player: PlayerId) {
-        let castles = self
-            .buildings
-            .iter()
-            .flatten()
-            .filter(|b| b.owner == player && b.kind == BuildingKind::City)
-            .count() as u32;
-        if castles == 0 {
+    /// Maximum Mana `player` can accumulate passively (`BASE_MANA_CAPACITY + castles * CASTLE_MANA_CAPACITY`).
+    /// Exploration Mana Crystals may exceed this cap.
+    pub fn mana_capacity(&self, player: PlayerId) -> u32 {
+        balance::BASE_MANA_CAPACITY + self.castle_count(player) * balance::CASTLE_MANA_CAPACITY
+    }
+
+    /// Passive Mana `player` will generate at the start of their next turn
+    /// (`BASE_MANA_INCOME`, capped so passive generation never exceeds `mana_capacity`).
+    pub fn projected_mana_income(&self, player: PlayerId) -> u32 {
+        let cur = self.player(player).map_or(0, |p| p.resources.mana);
+        let cap = self.mana_capacity(player);
+        balance::BASE_MANA_INCOME.min(cap.saturating_sub(cur))
+    }
+
+    /// Turn-start passive mana generation (called by `economy::harvest_turn`).
+    pub(super) fn generate_mana(&mut self, player: PlayerId) {
+        let amount = self.projected_mana_income(player);
+        if amount == 0 {
             return;
         }
-        let amount = castles * balance::CASTLE_MANA_INCOME;
+        let castles = self.castle_count(player);
         self.players[player.index()].resources.mana += amount;
         self.log(Event::ManaGenerated { player, castles, amount });
     }

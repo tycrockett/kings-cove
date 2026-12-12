@@ -24,6 +24,11 @@ pub const RING_PRODUCTION_BONUS: u32 = 2;
 /// Harvest multiplier of a Bounty enchantment.
 pub const BOUNTY_MULTIPLIER: u32 = 2;
 
+/// Consecutive unfunded turns before an inactive special building starts decaying.
+pub const BUILDING_UNFUNDED_GRACE_TURNS: u32 = 2;
+/// HP damage applied per turn to a special building once unfunded past the grace period.
+pub const BUILDING_DECAY_DAMAGE: u32 = 1;
+
 /// Damage applied per turn to an unfunded starving unit (Food deficit).
 pub const STARVATION_DAMAGE: u32 = 1;
 /// Damage applied per turn to an unfunded siege unit (Wood deficit).
@@ -37,9 +42,9 @@ pub const GIANT_MANA_COLLAPSE_DAMAGE: u32 = 2;
 pub const fn unit_upkeep(kind: UnitKind) -> Resources {
     match kind {
         UnitKind::Villager => res(0, 0, 1, 0),
-        UnitKind::Knight => res(0, 0, 1, 1),
-        UnitKind::Mage => res(0, 0, 1, 0),
-        UnitKind::BatteringRam => res(1, 0, 0, 1),
+        UnitKind::Knight => res(0, 0, 2, 2),
+        UnitKind::Mage => res(0, 0, 3, 0),
+        UnitKind::BatteringRam => res(3, 0, 0, 1),
         UnitKind::Wolf => mana(1),
         UnitKind::Giant => mana(2),
     }
@@ -48,10 +53,10 @@ pub const fn unit_upkeep(kind: UnitKind) -> Resources {
 /// Recurring per-turn upkeep for a special tile building.
 pub const fn tile_building_upkeep(kind: TileBuildingKind) -> Resources {
     match kind {
-        TileBuildingKind::Market => Resources::ZERO,
-        TileBuildingKind::Tower => res(0, 1, 0, 0),
-        TileBuildingKind::Armory => res(0, 0, 0, 1),
-        TileBuildingKind::Arcanum => mana(1),
-        TileBuildingKind::Siegeworks => res(1, 0, 0, 0),
+        TileBuildingKind::Market => res(1, 0, 1, 0),
+        TileBuildingKind::Tower => res(1, 2, 0, 0),
+        TileBuildingKind::Armory => res(0, 1, 1, 1),
+        TileBuildingKind::Arcanum => res(0, 1, 2, 0),
+        TileBuildingKind::Siegeworks => res(2, 1, 0, 1),
     }
 }

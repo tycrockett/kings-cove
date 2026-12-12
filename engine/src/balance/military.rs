@@ -3,15 +3,41 @@
 use crate::{
     balance::{res, res_mana},
     contracts::CombatTargetClass,
-    game::UnitKind,
+    game::{BuildingKind, TileBuildingKind, UnitKind},
     types::Resources,
 };
 
-// Direct recruitment costs (GAME_DESIGN.md §10.2, tuned in Phase 5).
-pub const VILLAGER_RECRUIT_COST: Resources = res(0, 0, 3, 0);
-pub const KNIGHT_RECRUIT_COST: Resources = res(0, 0, 3, 2);
-pub const MAGE_RECRUIT_COST: Resources = res_mana(0, 0, 3, 2, 2);
-pub const RAM_RECRUIT_COST: Resources = res(3, 0, 0, 2);
+// Direct recruitment costs (GAME_DESIGN.md §10.2).
+pub const VILLAGER_RECRUIT_COST: Resources = res(0, 0, 4, 0);
+pub const KNIGHT_RECRUIT_COST: Resources = res(0, 0, 4, 3);
+pub const MAGE_RECRUIT_COST: Resources = res_mana(0, 0, 4, 3, 2);
+pub const RAM_RECRUIT_COST: Resources = res(5, 0, 0, 3);
+
+// Local per-building unit recruitment capacities (centralized & configurable, GAME_DESIGN.md §5.1 / §10.3).
+pub const TOWN_VILLAGER_CAPACITY: u32 = 2;
+pub const CASTLE_VILLAGER_CAPACITY: u32 = 4;
+pub const ARMORY_KNIGHT_CAPACITY: u32 = 3;
+pub const ARCANUM_MAGE_CAPACITY: u32 = 2;
+pub const SIEGEWORKS_RAM_CAPACITY: u32 = 2;
+
+/// Local Villager recruitment capacity for a corner building (`0` for Outpost).
+pub const fn settlement_recruit_capacity(kind: BuildingKind) -> u32 {
+    match kind {
+        BuildingKind::Outpost => 0,
+        BuildingKind::Town => TOWN_VILLAGER_CAPACITY,
+        BuildingKind::City => CASTLE_VILLAGER_CAPACITY,
+    }
+}
+
+/// Local unit recruitment capacity for a special tile building (`0` for non-recruiting buildings).
+pub const fn tile_building_recruit_capacity(kind: TileBuildingKind) -> u32 {
+    match kind {
+        TileBuildingKind::Armory => ARMORY_KNIGHT_CAPACITY,
+        TileBuildingKind::Arcanum => ARCANUM_MAGE_CAPACITY,
+        TileBuildingKind::Siegeworks => SIEGEWORKS_RAM_CAPACITY,
+        TileBuildingKind::Market | TileBuildingKind::Tower => 0,
+    }
+}
 
 /// Recruitment cost for directly recruited units (`None` for summoned creatures).
 pub const fn unit_recruit_cost(kind: UnitKind) -> Option<Resources> {

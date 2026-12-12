@@ -331,7 +331,13 @@ fn build_one(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Ste
         return Step::Offered;
     }
     match plans.iter().find_map(|(_, cost)| g.bank_step(player, &have, cost)) {
-        Some((give, get)) if g.apply(player, Action::TradeWithBank { give, get }, rng).is_ok() => Step::Done,
+        Some((give, get)) => {
+            let action = match g.market_tile_for(player, give) {
+                Some(tile) => Action::TradeAtMarket { tile, get },
+                None => Action::TradeWithBank { give, get },
+            };
+            if g.apply(player, action, rng).is_ok() { Step::Done } else { Step::Stuck }
+        }
         _ => Step::Stuck,
     }
 }
@@ -373,10 +379,12 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
     };
     let mut plans = Vec::new();
     if let Some(v) = upgrade(BuildingKind::City) {
-        plans.push((Action::UpgradeCity(v), balance::CITY_UPGRADE_COST));
+        let cost = g.upgrade_cost(BuildingKind::Town).map(|(_, c)| c).unwrap_or(balance::CITY_UPGRADE_COST);
+        plans.push((Action::UpgradeCity(v), cost));
     }
     if let Some(v) = upgrade(BuildingKind::Town) {
-        plans.push((Action::UpgradeTown(v), balance::TOWN_UPGRADE_COST));
+        let cost = g.upgrade_cost(BuildingKind::Outpost).map(|(_, c)| c).unwrap_or(balance::TOWN_UPGRADE_COST);
+        plans.push((Action::UpgradeTown(v), cost));
     }
     // Consider building specialist tile buildings where locally unlocked (including Market).
     let want_kinds: &[TileBuildingKind] = match style {
@@ -408,14 +416,14 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
                 .filter(|&t| open(g.can_build_tile_building(player, kind, t)))
                 .collect();
             if let Some(&tile) = spots.first() {
-                plans.push((Action::BuildTileBuilding { kind, tile }, kind.cost()));
+                plans.push((Action::BuildTileBuilding { kind, tile }, g.tile_building_cost(kind)));
                 break;
             }
         }
     }
     let outposts: Vec<VertexId> = corners.iter().copied().filter(|&v| open(g.can_build_outpost(player, v))).collect();
     match best(&outposts, |&v| spot_value(g, &touched, v)) {
-        Some(v) => plans.push((Action::BuildOutpost(v), balance::OUTPOST_COST)),
+        Some(v) => plans.push((Action::BuildOutpost(v), g.outpost_cost())),
         None => {
             let best_road = g
                 .board
@@ -430,7 +438,7 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
                 .reduce(|a, b| if b.1 > a.1 { b } else { a })
                 .map(|(e, _)| e);
             if let Some(e) = best_road {
-                plans.push((Action::BuildRoad(e), balance::ROAD_COST));
+                plans.push((Action::BuildRoad(e), g.road_cost()));
             }
         }
     }
@@ -450,8 +458,8 @@ fn upgrade_mages(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
 fn command_units(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
     let ids: Vec<crate::UnitId> = g.units.iter().filter(|u| u.owner == player && u.ap > 0).map(|u| u.id).collect();
     for id in ids {
-        // Loop up to 3 iterations so 2-AP units (Mage, Wolf) can spend all AP.
-        for _ in 0..3 {
+        // Loop up to 4 iterations so Summer-boosted 3-AP units (Mage, Wolf) can spend all AP.
+        for _ in 0..4 {
             if g.winner().is_some() {
                 return;
             }
@@ -680,8 +688,9 @@ fn recruit(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
         return;
     }
     let proj = g.economy_projection(player);
+    let mods = g.seasonal_modifiers();
     let sustainable = |kind: UnitKind| -> bool {
-        let up = balance::unit_upkeep(kind);
+        let up = mods.apply_unit_upkeep(balance::unit_upkeep(kind), kind.is_military());
         Resource::ALL.iter().all(|&r| {
             let need = up.get(r) as i32;
             need == 0 || proj.net_income.get(r) >= need || proj.projected_stockpile.get(r) >= up.get(r) * 2

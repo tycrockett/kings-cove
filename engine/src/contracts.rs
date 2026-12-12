@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    game::{BuildingKind, RuleError, StructureKind, Target, TileBuildingKind},
+    game::{BuildingKind, RuleError, StructureKind, Target, TileBuildingKind, UnitKind},
     types::{PlayerId, RecurringTradeId, Resource, Resources, TileId, UnitId, VertexId},
 };
 
@@ -68,6 +68,18 @@ impl ResourceDelta {
             *self.get_mut(k) += other.get(k);
         }
     }
+
+    pub fn sub_delta(&mut self, other: &ResourceDelta) {
+        for k in Resource::ALL {
+            *self.get_mut(k) -= other.get(k);
+        }
+    }
+
+    pub fn diff_resources(after: &Resources, before: &Resources) -> Self {
+        let mut d = ResourceDelta::from_resources(after);
+        d.sub_resources(before);
+        d
+    }
 }
 
 /// How the match was won.
@@ -87,6 +99,47 @@ pub enum RecruitSource {
     Settlement(VertexId),
     /// Active Armory, Arcanum, or Siegeworks recruiting its specialist unit.
     TileBuilding(TileId),
+}
+
+/// Originating recruitment building association stored on each directly recruited unit.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecruitOrigin {
+    /// Associated with a standing settlement (`Town` or `City`) at `VertexId`.
+    Settlement(VertexId),
+    /// Associated with a standing recruiting special building at `TileId`.
+    TileBuilding(TileId),
+    /// Originating recruitment building was destroyed while this unit survived.
+    /// The unit stays alive and functional and is automatically adopted by the
+    /// owner's next newly built or upgraded compatible recruitment building.
+    Orphaned,
+}
+
+impl From<RecruitSource> for RecruitOrigin {
+    fn from(source: RecruitSource) -> Self {
+        match source {
+            RecruitSource::Settlement(v) => RecruitOrigin::Settlement(v),
+            RecruitSource::TileBuilding(t) => RecruitOrigin::TileBuilding(t),
+        }
+    }
+}
+
+/// Authoritative local recruitment capacity status for a single recruitment building.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BuildingCapacity {
+    pub unit_kind: UnitKind,
+    pub occupied: u32,
+    pub max: u32,
+}
+
+impl BuildingCapacity {
+    pub const fn remaining(self) -> u32 {
+        self.max.saturating_sub(self.occupied)
+    }
+
+    pub const fn is_full(self) -> bool {
+        self.occupied >= self.max
+    }
 }
 
 /// Target category for the centralized deterministic combat effectiveness matrix.
@@ -164,7 +217,7 @@ pub struct StructureIncomeProjection {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProductionBreakdown {
     pub total: Resources,
-    pub castle_mana: u32,
+    pub passive_mana: u32,
     pub tiles: Vec<TileHarvestProjection>,
     pub structures: Vec<StructureIncomeProjection>,
 }
@@ -211,6 +264,8 @@ pub struct RecurringTradeProjection {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EconomyProjection {
     pub stockpile: Resources,
+    #[serde(default)]
+    pub mana_capacity: u32,
     pub production: ProductionBreakdown,
     pub recurring_trades: Vec<RecurringTradeProjection>,
     pub upkeep: UpkeepBreakdown,
@@ -218,6 +273,137 @@ pub struct EconomyProjection {
     pub projected_stockpile: Resources,
     pub projected_inactive_buildings: Vec<TileId>,
     pub projected_unit_deficits: Vec<(UnitId, Vec<UnitDeficit>)>,
+}
+
+/// A single production source contributing to one resource's per-turn output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceProductionSource {
+    TileHarvest {
+        tile: TileId,
+        amount: u32,
+        rich: bool,
+        ringed: bool,
+        bounty: bool,
+        blocked: bool,
+    },
+    PassiveMana {
+        amount: u32,
+        capacity: u32,
+        at_cap: bool,
+    },
+    HeldStructure {
+        tile: TileId,
+        kind: StructureKind,
+        amount: u32,
+        /// True for Mines whose output randomly rolls Iron or Stone (excluded from deterministic total).
+        random_pool: bool,
+    },
+}
+
+/// A single recurring consumption (upkeep) source for one resource.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceConsumptionSource {
+    SpecialBuilding {
+        tile: TileId,
+        kind: TileBuildingKind,
+        amount: u32,
+        supported: bool,
+        funded: bool,
+    },
+    Unit {
+        unit: UnitId,
+        kind: UnitKind,
+        amount: u32,
+        deficit: Option<UnitDeficit>,
+    },
+}
+
+/// One incoming or outgoing recurring trade flow for a single resource.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceTradeFlow {
+    pub id: RecurringTradeId,
+    pub partner: PlayerId,
+    pub amount: u32,
+    pub expected_to_settle: bool,
+    pub skip_reason: Option<RecurringSkipReason>,
+}
+
+/// Applicable consequence when reserves cannot cover a resource's recurring obligations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeficitConsequence {
+    /// Owned special buildings requiring this resource turn Inactive when unfunded.
+    BuildingInactive { kind: TileBuildingKind, count: u32, next_turn_count: u32 },
+    /// Owned units requiring this resource suffer a resource-specific penalty when unfunded.
+    UnitPenalty { deficit: UnitDeficit, damage: u32, count: u32, next_turn_count: u32 },
+    /// Outgoing recurring trade agreements skip when reserves cannot cover them.
+    RecurringTradeSkips { count: u32, next_turn_count: u32 },
+}
+
+/// Authoritative per-resource economic breakdown for a player's contextual HUD disclosure.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceEconomyBreakdown {
+    pub resource: Resource,
+    pub reserves: u32,
+    #[serde(default)]
+    pub capacity: Option<u32>,
+    pub total_production: u32,
+    pub production_sources: Vec<ResourceProductionSource>,
+    pub total_consumption: u32,
+    pub consumption_sources: Vec<ResourceConsumptionSource>,
+    pub total_incoming_trades: u32,
+    pub incoming_trades: Vec<ResourceTradeFlow>,
+    pub total_outgoing_trades: u32,
+    pub outgoing_trades: Vec<ResourceTradeFlow>,
+    pub net_income: i32,
+    pub projected_reserves: u32,
+    /// Projected turns until reserves are insufficient when operating at a deficit (`net_income < 0`).
+    /// `Some(1)` means reserves will already be insufficient on the next turn.
+    pub turns_until_insufficient: Option<u32>,
+    /// True if any obligation for this resource is already projected to go unfunded on the next turn.
+    pub immediate_deficit: bool,
+    pub deficit_consequences: Vec<DeficitConsequence>,
+}
+
+/// Authoritative recurring-economy impact preview for a candidate action.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionEconomyImpact {
+    pub one_time_cost: Resources,
+    pub production_delta: ResourceDelta,
+    pub upkeep_delta: ResourceDelta,
+    pub trade_delta: ResourceDelta,
+    pub net_before: ResourceDelta,
+    pub net_after: ResourceDelta,
+}
+
+impl ActionEconomyImpact {
+    /// True if this action changes projected production, upkeep, recurring trades, or net income.
+    pub fn affects_recurring(&self) -> bool {
+        self.production_delta != ResourceDelta::ZERO
+            || self.upkeep_delta != ResourceDelta::ZERO
+            || self.trade_delta != ResourceDelta::ZERO
+            || self.net_before != self.net_after
+    }
+
+    /// Resources whose recurring production, upkeep, trade flow, or net income changes.
+    pub fn affected_resources(&self) -> Vec<Resource> {
+        Resource::ALL
+            .into_iter()
+            .filter(|&r| {
+                self.production_delta.get(r) != 0
+                    || self.upkeep_delta.get(r) != 0
+                    || self.trade_delta.get(r) != 0
+                    || self.net_before.get(r) != self.net_after.get(r)
+            })
+            .collect()
+    }
+
+    /// True if any affected resource has negative projected net income after the action.
+    pub fn introduces_deficit(&self) -> bool {
+        self.affected_resources().into_iter().any(|r| self.net_after.get(r) < 0)
+    }
 }
 
 /// Territorial influence summary for a single tile.
@@ -257,6 +443,7 @@ pub enum BlockerReason {
     InsufficientMana { need: u32, have: u32 },
     NoLocalInfluence { required_tier: BuildingKind },
     BuildingInactive(InactiveReason),
+    BuildingCapacityFull { occupied: u32, max: u32 },
     AlreadyRecruitedThisTurn,
     NoValidTarget,
     TileOccupied,
@@ -278,4 +465,6 @@ pub struct ActionOption<A> {
     pub cost: Resources,
     pub available: bool,
     pub blocker: Option<BlockerReason>,
+    #[serde(default)]
+    pub economy_impact: ActionEconomyImpact,
 }

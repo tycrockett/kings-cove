@@ -4,12 +4,12 @@
 
 use crate::{
     balance,
-    contracts::{CombatPreview, CombatTargetClass, RecruitSource},
+    contracts::{BuildingCapacity, CombatPreview, CombatTargetClass, RecruitOrigin, RecruitSource},
     game::{
         Answer, Blockade, Event, Game, Item, ItemKind, RepairTarget, RuleError, Target, TileBuildingKind, Unit,
         UnitKind,
     },
-    types::{EdgeId, PlayerId, RobberId, TileId, UnitId, VertexId},
+    types::{EdgeId, PlayerId, Resources, RobberId, TileId, UnitId, VertexId},
 };
 
 struct ResolvedAttack {
@@ -59,6 +59,99 @@ impl Game {
         Ok(unit)
     }
 
+    /// Authoritative local recruitment capacity for `source`, or `None` if no
+    /// recruitment building stands there (empty, Outpost, Market, or Tower).
+    /// Applies active seasonal recruitment capacity modifiers (e.g. Spring +25%).
+    /// When temporary modifiers expire, existing living units are never removed;
+    /// `occupied` may exceed `max`, pausing new recruitment until below `max`.
+    pub fn building_capacity(&self, source: RecruitSource) -> Option<BuildingCapacity> {
+        let mods = self.seasonal_modifiers();
+        match source {
+            RecruitSource::Settlement(v) => {
+                let b = self.building(v)?;
+                let base_max = balance::settlement_recruit_capacity(b.kind);
+                if base_max == 0 {
+                    return None;
+                }
+                let max = mods.apply_recruitment_capacity(base_max);
+                let occupied = self
+                    .units
+                    .iter()
+                    .filter(|u| {
+                        u.owner == b.owner
+                            && u.kind == UnitKind::Villager
+                            && u.recruit_origin == Some(RecruitOrigin::Settlement(v))
+                    })
+                    .count() as u32;
+                Some(BuildingCapacity { unit_kind: UnitKind::Villager, occupied, max })
+            }
+            RecruitSource::TileBuilding(tile) => {
+                let tb = self.tile_building(tile)?;
+                let unit_kind = tb.kind.recruits()?;
+                let base_max = balance::tile_building_recruit_capacity(tb.kind);
+                if base_max == 0 {
+                    return None;
+                }
+                let max = mods.apply_recruitment_capacity(base_max);
+                let occupied = self
+                    .units
+                    .iter()
+                    .filter(|u| {
+                        u.owner == tb.owner
+                            && u.kind == unit_kind
+                            && u.recruit_origin == Some(RecruitOrigin::TileBuilding(tile))
+                    })
+                    .count() as u32;
+                Some(BuildingCapacity { unit_kind, occupied, max })
+            }
+        }
+    }
+
+    /// Transitions living units associated with a destroyed recruitment building
+    /// to [`RecruitOrigin::Orphaned`] so they stay alive and functional without
+    /// spilling into other standing buildings.
+    pub(super) fn orphan_units_of(&mut self, owner: PlayerId, source: RecruitSource) {
+        let origin = RecruitOrigin::from(source);
+        for u in &mut self.units {
+            if u.owner == owner && u.recruit_origin == Some(origin) {
+                u.recruit_origin = Some(RecruitOrigin::Orphaned);
+            }
+        }
+    }
+
+    /// Automatically adopts up to `remaining` living [`RecruitOrigin::Orphaned`]
+    /// units of `owner` and matching `UnitKind` (in deterministic ascending
+    /// `UnitId` order) when a recruitment building is constructed or upgraded.
+    /// Prevents demolition/destruction + reconstruction capacity exploits.
+    pub(super) fn adopt_orphaned_units(&mut self, owner: PlayerId, source: RecruitSource) {
+        let Some(cap) = self.building_capacity(source) else { return };
+        let mut slots = cap.remaining();
+        if slots == 0 {
+            return;
+        }
+        let target_origin = RecruitOrigin::from(source);
+        let mut orphan_ids: Vec<UnitId> = self
+            .units
+            .iter()
+            .filter(|u| {
+                u.owner == owner
+                    && u.kind == cap.unit_kind
+                    && u.recruit_origin == Some(RecruitOrigin::Orphaned)
+            })
+            .map(|u| u.id)
+            .collect();
+        orphan_ids.sort();
+        for uid in orphan_ids {
+            if slots == 0 {
+                break;
+            }
+            if let Some(u) = self.units.iter_mut().find(|u| u.id == uid) {
+                u.recruit_origin = Some(target_origin);
+                slots -= 1;
+            }
+        }
+    }
+
     pub fn can_recruit(
         &self,
         player: PlayerId,
@@ -77,6 +170,9 @@ impl Game {
                 if b.owner != player || !b.kind.is_settlement() || kind != UnitKind::Villager {
                     return Err(RuleError::InvalidTarget);
                 }
+                if self.building_capacity(source).is_some_and(BuildingCapacity::is_full) {
+                    return Err(RuleError::BuildingCapacityFull);
+                }
                 if b.recruited_this_turn {
                     return Err(RuleError::AlreadyRecruitedThisTurn);
                 }
@@ -91,6 +187,9 @@ impl Game {
                 }
                 if let Some(reason) = tb.inactive {
                     return Err(RuleError::BuildingInactive(reason));
+                }
+                if self.building_capacity(source).is_some_and(BuildingCapacity::is_full) {
+                    return Err(RuleError::BuildingCapacityFull);
                 }
                 if tb.recruited_this_turn {
                     return Err(RuleError::AlreadyRecruitedThisTurn);
@@ -146,7 +245,9 @@ impl Game {
             }
         }
         let id = UnitId(self.next_id());
-        self.units.push(Unit::new(id, player, kind, tile));
+        let mut unit = Unit::new(id, player, kind, tile);
+        unit.recruit_origin = Some(RecruitOrigin::from(source));
+        self.units.push(unit);
         self.log(Event::UnitRecruited { unit: id, owner: player, kind, source, tile });
         if self.ward_hits_unit(player, id, tile) {
             self.arrived(player, id, tile);
@@ -524,6 +625,20 @@ impl Game {
         }
     }
 
+    /// Modest resource bounty granted when defeating a bandit standing on `tile`.
+    pub fn robber_bounty(&self, tile: TileId) -> Resources {
+        let info = self.board.tile(tile);
+        if !info.barren && info.resource.is_tradeable() {
+            let mut r = Resources::ZERO;
+            *r.get_mut(info.resource) = balance::ROBBER_BOUNTY_AMOUNT;
+            r
+        } else {
+            let half = balance::ROBBER_BOUNTY_AMOUNT / 2;
+            let rest = balance::ROBBER_BOUNTY_AMOUNT - half;
+            Resources { wood: half, stone: 0, food: rest, iron: 0, mana: 0 }
+        }
+    }
+
     pub(super) fn damage_robber(&mut self, attacker: PlayerId, robber_id: RobberId, damage: u32) {
         let Some(i) = self.robbers.iter().position(|r| r.id == robber_id) else { return };
         let tile = self.robbers[i].tile;
@@ -532,8 +647,11 @@ impl Game {
         self.log(Event::RobberDamaged { robber: robber_id, tile, damage, hp_left });
         if hp_left == 0 {
             self.robbers.remove(i);
-            self.robbers_quiet_until = self.round + balance::ROBBER_RESPAWN_ROUNDS;
-            self.log(Event::RobberKilled { by: attacker, robber: robber_id, tile });
+            let cooldown = self.seasonal_modifiers().robber_respawn_rounds;
+            self.robbers_quiet_until = self.round + cooldown;
+            let bounty = self.robber_bounty(tile);
+            self.players[attacker.index()].resources.add(&bounty);
+            self.log(Event::RobberKilled { by: attacker, robber: robber_id, tile, bounty });
             self.award_xp(attacker, balance::XP_PER_ACTION);
         }
     }
@@ -550,6 +668,7 @@ impl Game {
         if b.hp == 0 {
             let victim = b.owner;
             self.buildings[v.index()] = None;
+            self.orphan_units_of(victim, RecruitSource::Settlement(v));
             self.log(Event::BuildingDestroyed { attacker, owner: victim, vertex: v, kind: b.kind });
             if attacker != victim {
                 self.award_xp(attacker, balance::XP_PER_ACTION);
@@ -672,6 +791,7 @@ impl Game {
         self.log(Event::TileBuildingDamaged { owner: tb.owner, tile, kind: tb.kind, damage, hp_left: tb.hp });
         if tb.hp == 0 {
             self.tile_buildings[tile.index()] = None;
+            self.orphan_units_of(tb.owner, RecruitSource::TileBuilding(tile));
             self.log(Event::TileBuildingDestroyed { attacker, owner: tb.owner, tile, kind: tb.kind });
             self.award_xp(attacker, balance::XP_PER_ACTION);
         } else {

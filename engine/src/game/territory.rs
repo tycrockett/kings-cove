@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use crate::{
     balance,
-    contracts::{InactiveReason, InfluenceSummary},
+    contracts::{InactiveReason, InfluenceSummary, RecruitSource},
     game::{Building, BuildingKind, Event, Game, RuleError, TileBuildingKind},
     types::{EdgeId, PlayerId, TileId, VertexId},
 };
@@ -72,7 +72,8 @@ impl Game {
         if !self.road_connects(player, e) {
             return Err(RuleError::NotConnected);
         }
-        self.require_funds(player, &balance::ROAD_COST)
+        let cost = self.road_cost();
+        self.require_funds(player, &cost)
     }
 
     pub fn can_build_outpost(&self, player: PlayerId, v: VertexId) -> Result<(), RuleError> {
@@ -86,7 +87,8 @@ impl Game {
         if !self.touches_own_road(player, v) || !self.is_connected_to_settlement(player, v) {
             return Err(RuleError::NotConnected);
         }
-        self.require_funds(player, &balance::OUTPOST_COST)
+        let cost = self.outpost_cost();
+        self.require_funds(player, &cost)
     }
 
     pub fn can_upgrade(&self, player: PlayerId, v: VertexId, to: BuildingKind) -> Result<(), RuleError> {
@@ -95,7 +97,7 @@ impl Game {
         if building.owner != player {
             return Err(RuleError::NotUpgradable);
         }
-        match building.kind.upgrade() {
+        match self.upgrade_cost(building.kind) {
             Some((next, cost)) if next == to => {
                 if self.settlement_nearby(v) {
                     return Err(RuleError::SettlementTooClose);
@@ -239,6 +241,9 @@ impl Game {
         for (tile, owner, kind, inactive) in changes {
             if let Some(tb) = self.tile_buildings[tile.index()].as_mut() {
                 tb.inactive = inactive;
+                if inactive == Some(InactiveReason::NoInfluence) {
+                    tb.unfunded_turns = 0;
+                }
             }
             self.log(Event::TileBuildingStatusChanged { tile, owner, kind, inactive });
         }
@@ -266,7 +271,8 @@ impl Game {
         if !self.local_unlock_tier(player, tile).is_some_and(|tier| tier_satisfies(tier, kind.required_tier())) {
             return Err(RuleError::LocalUnlockRequired);
         }
-        self.require_funds(player, &kind.cost())
+        let cost = self.tile_building_cost(kind);
+        self.require_funds(player, &cost)
     }
 
     pub fn tile_building_spots(&self, player: PlayerId, kind: TileBuildingKind) -> Vec<TileId> {
@@ -315,7 +321,8 @@ impl Game {
 
     pub(super) fn build_outpost(&mut self, player: PlayerId, v: VertexId) -> Result<(), RuleError> {
         self.can_build_outpost(player, v)?;
-        self.pay(player, &balance::OUTPOST_COST);
+        let cost = self.outpost_cost();
+        self.pay(player, &cost);
         self.buildings[v.index()] = Some(Building::new(player, BuildingKind::Outpost));
         // If the player recovered from Final Stand (now > 1 corner building), clamp any
         // formerly-fortified building back to its normal max HP (retaining `final_stand_granted`
@@ -350,7 +357,7 @@ impl Game {
     pub(super) fn upgrade(&mut self, player: PlayerId, v: VertexId, to: BuildingKind) -> Result<(), RuleError> {
         self.can_upgrade(player, v, to)?;
         let prev = self.building(v).expect("checked");
-        let (_, cost) = prev.kind.upgrade().expect("checked");
+        let (_, cost) = self.upgrade_cost(prev.kind).expect("checked");
         self.pay(player, &cost);
         let bonus = if prev.final_stand_granted && self.is_final_settlement(v) {
             balance::FINAL_SETTLEMENT_BONUS_HP
@@ -364,6 +371,7 @@ impl Game {
             recruited_this_turn: prev.recruited_this_turn,
             final_stand_granted: prev.final_stand_granted,
         });
+        self.adopt_orphaned_units(player, RecruitSource::Settlement(v));
         self.log(Event::Upgraded { player, vertex: v, to });
         self.reconcile_influence();
         self.check_victory(player);

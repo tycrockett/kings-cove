@@ -12,16 +12,18 @@ pub mod types;
 
 pub use board::{Board, Edge, Tile, Vertex};
 pub use contracts::{
-    ActionOption, BlockerReason, BuildingUpkeepEntry, CombatPreview, CombatTargetClass, EconomyProjection,
-    InactiveReason, InfluenceSummary, ProductionBreakdown, RecruitSource, RecurringSkipReason,
-    RecurringTradeProjection, ResourceDelta, StructureIncomeProjection, TileHarvestProjection, UnitDeficit,
-    UnitUpkeepEntry, UpkeepBreakdown, VictoryReason,
+    ActionEconomyImpact, ActionOption, BlockerReason, BuildingCapacity, BuildingUpkeepEntry, CombatPreview,
+    CombatTargetClass, DeficitConsequence, EconomyProjection, InactiveReason, InfluenceSummary, ProductionBreakdown,
+    RecruitOrigin, RecruitSource, RecurringSkipReason, RecurringTradeProjection, ResourceConsumptionSource,
+    ResourceDelta, ResourceEconomyBreakdown, ResourceProductionSource, ResourceTradeFlow, StructureIncomeProjection,
+    TileHarvestProjection, UnitDeficit, UnitUpkeepEntry, UpkeepBreakdown, VictoryReason,
 };
 pub use game::{
-    Action, Answer, Blockade, Building, BuildingKind, Enchantment, Event, GAME_SCHEMA_VERSION, Game, Item, ItemKind,
-    LoggedEvent, MageBranch, MageSpellTarget, Phase, Player, RecurringTrade, RecurringTradeProposal, RepairTarget,
-    Road, Robber, RuleError, SetupPlacing, Spell, Structure, StructureKind, Target, TileBuilding, TileBuildingKind,
-    TradeOffer, Unit, UnitKind, suggest_offer,
+    Action, ActiveSeasonalEvent, Answer, Blockade, Building, BuildingKind, Enchantment, Event, GAME_SCHEMA_VERSION,
+    Game, Item, ItemKind, LoggedEvent, MageBranch, MageSpellTarget, Phase, Player, RecurringTrade,
+    RecurringTradeProposal, RepairTarget, Road, Robber, RuleError, Season, SeasonState, SeasonalEvent,
+    SeasonalModifiers, SetupPlacing, Spell, StarvationWarning, Structure, StructureKind, Target, TileBuilding,
+    TileBuildingKind, TradeOffer, Unit, UnitKind, suggest_offer,
 };
 pub use queries::{
     EdgeContext, GlobalSpellOption, MageSpellOption, MageUpgradeContext, PlayerHudSummary, RecruitContext, TileContext,

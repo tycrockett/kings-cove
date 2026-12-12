@@ -7,9 +7,11 @@ mod economy;
 mod exploration;
 mod magic;
 mod military;
+mod seasons;
 mod territory;
 
 pub use commerce::suggest_offer;
+pub use seasons::{ActiveSeasonalEvent, Season, SeasonState, SeasonalEvent, SeasonalModifiers, StarvationWarning};
 
 use std::fmt;
 
@@ -18,7 +20,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     balance::{self, Settings},
     board::Board,
-    contracts::{CombatTargetClass, InactiveReason, RecruitSource, RecurringSkipReason, UnitDeficit, VictoryReason},
+    contracts::{
+        CombatTargetClass, InactiveReason, RecruitOrigin, RecruitSource, RecurringSkipReason, UnitDeficit,
+        VictoryReason,
+    },
     rng::Rng,
     types::{EdgeId, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TileId, UnitId, VertexId},
 };
@@ -194,11 +199,21 @@ pub struct TileBuilding {
     /// True once this building has recruited a unit this turn (reset on `begin_turn`).
     #[serde(default)]
     pub recruited_this_turn: bool,
+    /// Consecutive turns this building has been unfunded (reset to `0` when funded).
+    #[serde(default)]
+    pub unfunded_turns: u32,
 }
 
 impl TileBuilding {
     pub fn new(owner: PlayerId, kind: TileBuildingKind) -> TileBuilding {
-        TileBuilding { owner, kind, hp: kind.max_hp(), inactive: None, recruited_this_turn: false }
+        TileBuilding {
+            owner,
+            kind,
+            hp: kind.max_hp(),
+            inactive: None,
+            recruited_this_turn: false,
+            unfunded_turns: 0,
+        }
     }
 }
 
@@ -245,6 +260,11 @@ impl UnitKind {
 
     pub fn is_summon(self) -> bool {
         matches!(self, UnitKind::Wolf | UnitKind::Giant)
+    }
+
+    /// True for combat and arcane military units (distinct from civilian Villagers).
+    pub fn is_military(self) -> bool {
+        !matches!(self, UnitKind::Villager)
     }
 
     pub fn can_collect_items(self) -> bool {
@@ -558,6 +578,8 @@ pub struct Unit {
     #[serde(default)]
     pub summoner: Option<UnitId>,
     #[serde(default)]
+    pub recruit_origin: Option<RecruitOrigin>,
+    #[serde(default)]
     pub equipment_degraded: bool,
 }
 
@@ -580,6 +602,7 @@ impl Unit {
             mage_level: if kind == UnitKind::Mage { 1 } else { 0 },
             cast_this_turn: false,
             summoner: None,
+            recruit_origin: None,
             equipment_degraded: false,
         }
     }
@@ -766,6 +789,7 @@ pub enum Action {
     CounterTrade { give: Resources, want: Resources },
     ConfirmTrade { with: PlayerId },
     TradeWithBank { give: Resource, get: Resource },
+    TradeAtMarket { tile: TileId, get: Resource },
     ProposeRecurringTrade { to: PlayerId, give: Resources, want: Resources },
     AcceptRecurringTrade,
     DeclineRecurringTrade,
@@ -809,6 +833,7 @@ pub enum RuleError {
     InvalidTileBuildingSpot,
     LocalUnlockRequired,
     BuildingInactive(InactiveReason),
+    BuildingCapacityFull,
     AlreadyRecruitedThisTurn,
     NotDamaged,
     NotEnoughXp,
@@ -864,6 +889,7 @@ impl fmt::Display for RuleError {
             RuleError::BuildingInactive(InactiveReason::Unfunded) => {
                 "That building is inactive this turn due to unpaid upkeep"
             }
+            RuleError::BuildingCapacityFull => "That building is at unit capacity",
             RuleError::AlreadyRecruitedThisTurn => "That building already recruited a unit this turn",
             RuleError::NotDamaged => "That structure is already at full health",
             RuleError::NotEnoughXp => "Not enough experience points",
@@ -890,6 +916,7 @@ pub enum Event {
     ManaGenerated { player: PlayerId, castles: u32, amount: u32 },
     UpkeepPaid { player: PlayerId, resources: Resources },
     TileBuildingStatusChanged { tile: TileId, owner: PlayerId, kind: TileBuildingKind, inactive: Option<InactiveReason> },
+    TileBuildingDecayed { tile: TileId, owner: PlayerId, kind: TileBuildingKind, damage: u32, destroyed: bool },
     UnitUpkeepDeficit { unit: UnitId, owner: PlayerId, deficit: UnitDeficit, damage: u32 },
     ProductionBlocked { tile: TileId },
     SpellCast { player: PlayerId, spell: Spell, tiles: Vec<TileId> },
@@ -921,7 +948,13 @@ pub enum Event {
     UnitDamaged { player: PlayerId, unit: UnitId, tile: TileId, damage: u32, hp_left: u32 },
     UnitDied { player: PlayerId, unit: UnitId, tile: TileId, kind: UnitKind },
     RobberDamaged { robber: RobberId, tile: TileId, damage: u32, hp_left: u32 },
-    RobberKilled { by: PlayerId, robber: RobberId, tile: TileId },
+    RobberKilled {
+        by: PlayerId,
+        robber: RobberId,
+        tile: TileId,
+        #[serde(default)]
+        bounty: Resources,
+    },
     BuildingDamaged { owner: PlayerId, vertex: VertexId, kind: BuildingKind, damage: u32, hp_left: u32 },
     BuildingDestroyed { attacker: PlayerId, owner: PlayerId, vertex: VertexId, kind: BuildingKind },
     FinalStandActivated { vertex: VertexId, owner: PlayerId, bonus_hp: u32 },
@@ -971,6 +1004,10 @@ pub enum Event {
     RecurringTradeSkipped { id: RecurringTradeId, reason: RecurringSkipReason },
     RecurringTradeCancelled { id: RecurringTradeId, by: Option<PlayerId> },
     RoundEnded { round: u32 },
+    SeasonChanged { from: Season, to: Season, round: u32 },
+    SeasonApproaching { current: Season, next: Season },
+    SeasonalEventStarted { event: SeasonalEvent, season: Season, duration: u32 },
+    SeasonalEventEnded { event: SeasonalEvent },
     PlayerForfeited { player: PlayerId },
     PlayerEliminated { player: PlayerId, by: Option<PlayerId> },
     Won {
@@ -993,6 +1030,7 @@ impl Action {
             | Action::UpgradeMage { .. }
             | Action::Repair { .. }
             | Action::TradeWithBank { .. }
+            | Action::TradeAtMarket { .. }
             | Action::LayBlockade { .. }
             | Action::LiftBlockade { .. }
             | Action::MoveUnit { .. } => true,
@@ -1056,6 +1094,8 @@ pub struct Game {
     pub current: PlayerId,
     pub round: u32,
     #[serde(default)]
+    pub season: SeasonState,
+    #[serde(default)]
     pub robbers_quiet_until: u32,
     #[serde(default)]
     pub enchantments: Vec<Enchantment>,
@@ -1095,6 +1135,7 @@ impl Game {
             let id = RobberId(game.next_id());
             game.robbers.push(Robber { id, tile, hp: balance::ROBBER_HP, frozen_through_round: 0 });
         }
+        game.season = SeasonState::new(rng);
         game
     }
 
@@ -1129,6 +1170,7 @@ impl Game {
             phase: Phase::Setup { step: 0, placing: SetupPlacing::Building },
             current: PlayerId(0),
             round: 0,
+            season: SeasonState::default(),
             robbers_quiet_until: 0,
             enchantments: Vec::new(),
             items: Vec::new(),
@@ -1296,9 +1338,52 @@ impl Game {
         self.buildings.iter().flatten().filter(|b| b.owner == player && b.kind.is_settlement()).count() as u32
     }
 
+    /// Hard population cap on bandits alive simultaneously to prevent runaway spawning.
+    pub fn max_robber_cap(&self) -> u32 {
+        ((self.board.tiles.len() as u32) / balance::ROBBER_CAP_TILES_DIVISOR)
+            .clamp(balance::MIN_ROBBER_CAP, balance::MAX_ROBBERS_HARD_CAP)
+    }
+
     pub fn robber_capacity(&self) -> u32 {
-        self.total_settlements() / balance::SETTLEMENTS_PER_ROBBER
-            + self.board.tiles.len() as u32 / balance::TILES_PER_EXTRA_ROBBER
+        let base = self.total_settlements() / balance::SETTLEMENTS_PER_ROBBER
+            + self.board.tiles.len() as u32 / balance::TILES_PER_EXTRA_ROBBER;
+        (base + self.seasonal_modifiers().robber_cap_bonus).min(self.max_robber_cap())
+    }
+
+    /// Effective movement / action points per turn for a unit of `kind` under current seasonal modifiers.
+    pub fn unit_max_ap(&self, kind: UnitKind) -> u32 {
+        self.seasonal_modifiers().apply_unit_movement(kind.max_ap())
+    }
+
+    /// Effective per-turn upkeep for a unit of `kind` under current seasonal modifiers.
+    pub fn unit_upkeep_effective(&self, kind: UnitKind) -> Resources {
+        self.seasonal_modifiers().apply_unit_upkeep(balance::unit_upkeep(kind), kind.is_military())
+    }
+
+    /// Effective per-turn upkeep for a special tile building of `kind` under current seasonal modifiers.
+    pub fn tile_building_upkeep_effective(&self, kind: TileBuildingKind) -> Resources {
+        self.seasonal_modifiers().apply_building_upkeep(balance::tile_building_upkeep(kind))
+    }
+
+    /// Effective construction cost for a Road under current seasonal modifiers.
+    pub fn road_cost(&self) -> Resources {
+        self.seasonal_modifiers().apply_construction_cost(balance::ROAD_COST)
+    }
+
+    /// Effective construction cost for an Outpost under current seasonal modifiers.
+    pub fn outpost_cost(&self) -> Resources {
+        self.seasonal_modifiers().apply_construction_cost(balance::OUTPOST_COST)
+    }
+
+    /// Effective upgrade target & cost for a corner building under current seasonal modifiers.
+    pub fn upgrade_cost(&self, from: BuildingKind) -> Option<(BuildingKind, Resources)> {
+        let (to, base) = from.upgrade()?;
+        Some((to, self.seasonal_modifiers().apply_construction_cost(base)))
+    }
+
+    /// Effective construction cost for a special tile building under current seasonal modifiers.
+    pub fn tile_building_cost(&self, kind: TileBuildingKind) -> Resources {
+        self.seasonal_modifiers().apply_construction_cost(kind.cost())
     }
 
     pub fn winner(&self) -> Option<PlayerId> {
@@ -1370,7 +1455,8 @@ impl Game {
             Action::SetupRoad(e) => self.setup_road(player, e, rng),
             Action::BuildRoad(e) => {
                 self.can_build_road(player, e)?;
-                self.pay(player, &balance::ROAD_COST);
+                let cost = self.road_cost();
+                self.pay(player, &cost);
                 self.roads[e.index()] = Some(Road { owner: player, hp: balance::ROAD_HP });
                 self.log(Event::BuiltRoad { player, edge: e });
                 self.check_victory(player);
@@ -1381,8 +1467,10 @@ impl Game {
             Action::UpgradeCity(v) => self.upgrade(player, v, BuildingKind::City),
             Action::BuildTileBuilding { kind, tile } => {
                 self.can_build_tile_building(player, kind, tile)?;
-                self.pay(player, &kind.cost());
+                let cost = self.tile_building_cost(kind);
+                self.pay(player, &cost);
                 self.tile_buildings[tile.index()] = Some(TileBuilding::new(player, kind));
+                self.adopt_orphaned_units(player, RecruitSource::TileBuilding(tile));
                 self.log(Event::TileBuildingBuilt { player, tile, kind });
                 Ok(())
             }
@@ -1435,6 +1523,7 @@ impl Game {
             Action::CounterTrade { give, want } => self.counter_trade(player, give, want),
             Action::ConfirmTrade { with } => self.confirm_trade(player, with),
             Action::TradeWithBank { give, get } => self.trade_with_bank(player, give, get),
+            Action::TradeAtMarket { tile, get } => self.trade_at_market(player, tile, get),
             Action::ProposeRecurringTrade { to, give, want } => self.propose_recurring_trade(player, to, give, want),
             Action::AcceptRecurringTrade => self.accept_recurring_trade(player),
             Action::DeclineRecurringTrade => self.decline_recurring_trade(player),
@@ -1602,8 +1691,9 @@ impl Game {
         self.current = player;
         self.trade = None;
         self.pending_recurring_trade = None;
+        let mods = self.seasonal_modifiers();
         for unit in self.units.iter_mut().filter(|u| u.owner == player) {
-            unit.ap = unit.kind.max_ap();
+            unit.ap = mods.apply_unit_movement(unit.kind.max_ap());
             unit.cast_this_turn = false;
             unit.equipment_degraded = false;
         }
@@ -1628,6 +1718,7 @@ impl Game {
         self.expire_enchantments();
         self.tick_blockades();
         self.expire_and_replenish_items(rng);
+        self.advance_season(rng);
         self.log(Event::RoundEnded { round });
     }
 

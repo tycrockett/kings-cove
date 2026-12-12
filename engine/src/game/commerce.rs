@@ -7,7 +7,7 @@ use crate::{
     game::{
         Answer, Event, Game, Phase, RecurringTrade, RecurringTradeProposal, RuleError, TileBuildingKind, TradeOffer,
     },
-    types::{PlayerId, RecurringTradeId, Resource, Resources},
+    types::{PlayerId, RecurringTradeId, Resource, Resources, TileId},
 };
 
 /// A player-trade suggestion when `have` is short of `cost` (tradeable resources only).
@@ -41,29 +41,76 @@ impl Game {
         })
     }
 
-    /// Bank sell rate for `player` selling `give` (`2` with an active Market on
-    /// a tile producing `give`, otherwise `4`). Non-stacking across duplicate
-    /// Markets on the same resource. Rejects non-tradeable resources (Mana).
-    pub fn bank_rate(&self, player: PlayerId, give: Resource) -> Result<u32, RuleError> {
-        if !give.is_tradeable() {
-            return Err(RuleError::NonTradeableResource);
-        }
-        let has_matching_market = self.tile_buildings.iter().enumerate().any(|(i, slot)| {
-            slot.is_some_and(|tb| {
+    /// First active Market tile owned by `player` on a productive tile yielding `give`.
+    pub fn market_tile_for(&self, player: PlayerId, give: Resource) -> Option<TileId> {
+        self.tile_buildings.iter().enumerate().find_map(|(i, slot)| {
+            slot.filter(|tb| {
                 tb.owner == player
                     && tb.kind == TileBuildingKind::Market
                     && tb.inactive.is_none()
                     && self.board.tiles.get(i).is_some_and(|t| !t.barren && t.resource == give)
             })
-        });
-        if has_matching_market {
-            Ok(balance::MARKET_TRADE_RATE)
+            .map(|_| TileId(i as u16))
+        })
+    }
+
+    /// Seasonal bank exchange rate (`give` units for `1` unit of `get`).
+    /// Always `>= MIN_EXCHANGE_RATE (2)` to prevent profitable circular trading exploits.
+    pub fn bank_exchange_rate(&self, _player: PlayerId, give: Resource, get: Resource) -> Result<u32, RuleError> {
+        if !give.is_tradeable() || !get.is_tradeable() {
+            return Err(RuleError::NonTradeableResource);
+        }
+        if give == get {
+            return Err(RuleError::InvalidTrade);
+        }
+        Ok(self.seasonal_modifiers().bank_exchange_rate(give, get))
+    }
+
+    /// Seasonal active-Market exchange rate (`give` units for `1` unit of `get`).
+    /// Always `>= MIN_EXCHANGE_RATE (2)` to prevent profitable circular trading exploits.
+    pub fn market_exchange_rate(&self, _player: PlayerId, give: Resource, get: Resource) -> Result<u32, RuleError> {
+        if !give.is_tradeable() || !get.is_tradeable() {
+            return Err(RuleError::NonTradeableResource);
+        }
+        if give == get {
+            return Err(RuleError::InvalidTrade);
+        }
+        Ok(self.seasonal_modifiers().market_exchange_rate(give, get))
+    }
+
+    /// Best NPC exchange rate available to `player` when trading `give` for `1` of `get`:
+    /// uses an active Market on a `give` tile if owned, otherwise the seasonal Bank rate.
+    pub fn best_exchange_rate(&self, player: PlayerId, give: Resource, get: Resource) -> Result<u32, RuleError> {
+        if self.market_tile_for(player, give).is_some() {
+            self.market_exchange_rate(player, give, get)
         } else {
-            Ok(balance::BANK_TRADE_RATE)
+            self.bank_exchange_rate(player, give, get)
         }
     }
 
-    /// One bank trade step helping `player` afford `cost` from `have` (tradeable resources only).
+    /// Baseline bank sell rate for `give` (against a standard non-Food resource).
+    /// Rejects Mana. Use [`Self::bank_exchange_rate`] when both `give` and `get` are known.
+    pub fn bank_rate(&self, player: PlayerId, give: Resource) -> Result<u32, RuleError> {
+        if !give.is_tradeable() {
+            return Err(RuleError::NonTradeableResource);
+        }
+        let reference = if give == Resource::Wood { Resource::Stone } else { Resource::Wood };
+        self.bank_exchange_rate(player, give, reference)
+    }
+
+    /// Best baseline NPC sell rate available to `player` for `give`: active Market
+    /// rate if they own an active Market on a `give` tile, otherwise the seasonal Bank rate.
+    pub fn best_trade_rate(&self, player: PlayerId, give: Resource) -> Result<u32, RuleError> {
+        if !give.is_tradeable() {
+            return Err(RuleError::NonTradeableResource);
+        }
+        let reference = if give == Resource::Wood { Resource::Stone } else { Resource::Wood };
+        self.best_exchange_rate(player, give, reference)
+    }
+
+    /// One bank or market trade step helping `player` afford `cost` from `have`
+    /// (tradeable resources only, accounting for exact seasonal `(give, get)` rates
+    /// and preferring active Market tiles first).
     pub fn bank_step(&self, player: PlayerId, have: &Resources, cost: &Resources) -> Option<(Resource, Resource)> {
         let mut short = have.shortfall(cost);
         if short.mana > 0 {
@@ -72,29 +119,28 @@ impl Game {
         short.mana = 0;
         let mut spare = have.beyond(cost);
         spare.mana = 0;
-        let rate = |r: Resource| self.bank_rate(player, r).unwrap_or(balance::BANK_TRADE_RATE);
-        let trades = |r: Resource| spare.get(r) / rate(r);
+        if short.is_empty() {
+            return None;
+        }
+        let get = Resource::TRADEABLE.into_iter().filter(|&r| short.get(r) > 0).max_by_key(|&r| short.get(r))?;
+        let rate = |give: Resource| {
+            self.best_exchange_rate(player, give, get).unwrap_or(balance::MAX_BANK_EXCHANGE_RATE)
+        };
+        let trades = |give: Resource| if give == get { 0 } else { spare.get(give) / rate(give) };
         let tradable: u32 = Resource::TRADEABLE.iter().map(|&r| trades(r)).sum();
-        if short.is_empty() || tradable < short.total() {
+        if tradable == 0 {
             return None;
         }
         let give = Resource::TRADEABLE
             .into_iter()
             .filter(|&r| trades(r) > 0)
             .min_by_key(|&r| (rate(r), std::cmp::Reverse(spare.get(r))))?;
-        let get = Resource::TRADEABLE.into_iter().max_by_key(|&r| short.get(r))?;
         Some((give, get))
     }
 
     pub fn can_trade_with_bank(&self, player: PlayerId, give: Resource, get: Resource) -> Result<(), RuleError> {
         self.require_turn(player)?;
-        if !give.is_tradeable() || !get.is_tradeable() {
-            return Err(RuleError::NonTradeableResource);
-        }
-        if give == get {
-            return Err(RuleError::InvalidTrade);
-        }
-        let rate = self.bank_rate(player, give)?;
+        let rate = self.bank_exchange_rate(player, give, get)?;
         let mut cost = Resources::ZERO;
         *cost.get_mut(give) = rate;
         self.require_funds(player, &cost)
@@ -102,7 +148,41 @@ impl Game {
 
     pub(super) fn trade_with_bank(&mut self, player: PlayerId, give: Resource, get: Resource) -> Result<(), RuleError> {
         self.can_trade_with_bank(player, give, get)?;
-        let rate = self.bank_rate(player, give)?;
+        let rate = self.bank_exchange_rate(player, give, get)?;
+        let r = &mut self.players[player.index()].resources;
+        *r.get_mut(give) -= rate;
+        *r.get_mut(get) += 1;
+        self.log(Event::BankTraded { player, give, get, rate });
+        Ok(())
+    }
+
+    /// Validates a seasonal exchange directly at an active Market tile owned by `player`.
+    pub fn can_trade_at_market(&self, player: PlayerId, tile: TileId, get: Resource) -> Result<Resource, RuleError> {
+        self.require_turn(player)?;
+        if !get.is_tradeable() {
+            return Err(RuleError::NonTradeableResource);
+        }
+        if tile.index() >= self.board.tiles.len() {
+            return Err(RuleError::InvalidTarget);
+        }
+        let info = self.board.tile(tile);
+        let Some(tb) = self.tile_building(tile) else {
+            return Err(RuleError::InvalidTarget);
+        };
+        if tb.owner != player || tb.kind != TileBuildingKind::Market || tb.inactive.is_some() || info.barren {
+            return Err(RuleError::InvalidTarget);
+        }
+        let give = info.resource;
+        let rate = self.market_exchange_rate(player, give, get)?;
+        let mut cost = Resources::ZERO;
+        *cost.get_mut(give) = rate;
+        self.require_funds(player, &cost)?;
+        Ok(give)
+    }
+
+    pub(super) fn trade_at_market(&mut self, player: PlayerId, tile: TileId, get: Resource) -> Result<(), RuleError> {
+        let give = self.can_trade_at_market(player, tile, get)?;
+        let rate = self.market_exchange_rate(player, give, get)?;
         let r = &mut self.players[player.index()].resources;
         *r.get_mut(give) -= rate;
         *r.get_mut(get) += 1;

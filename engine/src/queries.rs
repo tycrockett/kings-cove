@@ -8,10 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     balance,
-    contracts::{ActionOption, BlockerReason, CombatPreview, EconomyProjection, InfluenceSummary},
+    contracts::{
+        ActionEconomyImpact, ActionOption, BlockerReason, BuildingCapacity, CombatPreview, EconomyProjection,
+        InfluenceSummary, RecruitSource,
+    },
     game::{
         Action, Building, BuildingKind, Enchantment, Game, Item, MageBranch, MageSpellTarget, Phase, RepairTarget, Road,
-        Robber, RuleError, Spell, StructureKind, TileBuilding, TileBuildingKind, Unit, UnitKind,
+        Robber, RuleError, SeasonalModifiers, Spell, StarvationWarning, StructureKind, TileBuilding, TileBuildingKind,
+        Unit, UnitKind,
     },
     types::{EdgeId, PlayerId, Resource, Resources, TileId, UnitId, VertexId},
 };
@@ -26,9 +30,11 @@ pub struct UpgradeContext {
     pub yield_after: u32,
     pub influence_before: usize,
     pub influence_after: usize,
-    pub mana_per_turn_after: u32,
+    pub mana_capacity_bonus: u32,
     pub available: bool,
     pub blocker: Option<BlockerReason>,
+    #[serde(default)]
+    pub economy_impact: ActionEconomyImpact,
 }
 
 /// Contextual recruitment option for a settlement or special building.
@@ -37,9 +43,12 @@ pub struct RecruitContext {
     pub kind: UnitKind,
     pub cost: Resources,
     pub upkeep: Resources,
+    pub capacity: BuildingCapacity,
     pub available: bool,
     pub blocker: Option<BlockerReason>,
     pub spawn_tiles: Vec<TileId>,
+    #[serde(default)]
+    pub economy_impact: ActionEconomyImpact,
 }
 
 /// Contextual global spell option.
@@ -61,6 +70,8 @@ pub struct MageSpellOption {
     pub available: bool,
     pub blocker: Option<BlockerReason>,
     pub targets: Vec<MageSpellTarget>,
+    #[serde(default)]
+    pub economy_impact: Option<ActionEconomyImpact>,
 }
 
 /// Contextual Mage specialization / level upgrade option.
@@ -91,14 +102,18 @@ pub struct TileContext {
     pub unit_id: Option<UnitId>,
     pub tile_building: Option<TileBuilding>,
     pub tile_building_upkeep: Option<Resources>,
+    pub tile_building_capacity: Option<BuildingCapacity>,
     pub influence: InfluenceSummary,
     /// Special buildings the viewer could consider constructing on this tile
     /// (locally unlocked buildings, or all buildings with explicit blockers if none unlocked).
     pub build_options: Vec<ActionOption<Action>>,
     /// Direct recruitment option if viewer owns an Armory/Arcanum/Siegeworks here.
     pub recruit_option: Option<RecruitContext>,
-    /// Market bank sell rate for this tile's resource if viewer owns a Market here.
+    /// Market baseline sell rate for this tile's resource if viewer owns a Market here.
     pub market_rate: Option<u32>,
+    /// Per-target-resource seasonal Market exchange rates `(get, rate)` when viewer owns an active Market here.
+    #[serde(default)]
+    pub market_rates: Vec<(Resource, u32)>,
 }
 
 /// Authoritative contextual query result for tapping/inspecting a corner vertex.
@@ -106,6 +121,7 @@ pub struct TileContext {
 pub struct VertexContext {
     pub vertex: VertexId,
     pub building: Option<Building>,
+    pub building_capacity: Option<BuildingCapacity>,
     pub max_hp: u32,
     pub is_final_settlement: bool,
     pub influence_tiles: Vec<TileId>,
@@ -135,6 +151,8 @@ pub struct UnitContext {
     pub repair_targets: Vec<RepairTarget>,
     pub can_lay_blockade: bool,
     pub can_lift_blockade: bool,
+    #[serde(default)]
+    pub blockade_impact: Option<ActionEconomyImpact>,
     pub mage_spells: Vec<MageSpellOption>,
     pub mage_upgrade: Option<MageUpgradeContext>,
     /// True while this unit still has at least one meaningful legal action this turn.
@@ -145,7 +163,7 @@ pub struct UnitContext {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerHudSummary {
     pub economy: EconomyProjection,
-    /// True once Mana is relevant (owns a Castle, holds Mana > 0, owns an Arcanum, or owns a Mage/summon).
+    /// True once Mana is relevant (during active play, or if holding Mana / Castle / Arcanum / arcane unit).
     pub show_mana: bool,
     /// Current bank sell rates for the 4 tradeable resources (`Wood`, `Stone`, `Food`, `Iron`).
     pub bank_rates: [(Resource, u32); 4],
@@ -155,6 +173,12 @@ pub struct PlayerHudSummary {
     pub has_meaningful_actions: bool,
     pub points: u32,
     pub victory_points: u32,
+    /// Active global seasonal modifiers (season + any active seasonal event).
+    #[serde(default)]
+    pub seasonal_modifiers: SeasonalModifiers,
+    /// Clear pre-attrition starvation warning when unit Food obligations are at risk.
+    #[serde(default)]
+    pub starvation_warning: Option<StarvationWarning>,
 }
 
 impl Game {
@@ -222,7 +246,8 @@ impl Game {
             .any(|tb| tb.owner == viewer && tb.kind == TileBuildingKind::Arcanum);
         let has_arcane_unit =
             self.units.iter().any(|u| u.owner == viewer && (u.kind == UnitKind::Mage || u.kind.is_summon()));
-        let show_mana = has_castle || has_mana || has_arcanum || has_arcane_unit;
+        let show_mana =
+            !matches!(self.phase, Phase::Setup { .. }) || has_castle || has_mana || has_arcanum || has_arcane_unit;
 
         let bank_rates = [
             (Resource::Wood, self.bank_rate(viewer, Resource::Wood).unwrap_or(balance::BANK_TRADE_RATE)),
@@ -239,6 +264,8 @@ impl Game {
             && self.active_players().len() > 1;
 
         let has_meaningful_actions = self.has_meaningful_actions(viewer);
+        let seasonal_modifiers = self.seasonal_modifiers();
+        let starvation_warning = self.starvation_warning_from(viewer, &economy);
 
         PlayerHudSummary {
             economy,
@@ -249,6 +276,8 @@ impl Game {
             has_meaningful_actions,
             points: self.points(viewer),
             victory_points: self.victory_points,
+            seasonal_modifiers,
+            starvation_warning,
         }
     }
 
@@ -256,12 +285,20 @@ impl Game {
     /// meaningful action available (unit order, build, upgrade, recruit, mage upgrade,
     /// global spell, or confirmable trade).
     pub fn has_meaningful_actions(&self, player: PlayerId) -> bool {
+        self.has_meaningful_actions_ignoring(player, &[])
+    }
+
+    /// Same as `has_meaningful_actions`, excluding units in `ignored_units` (e.g.
+    /// units the player chose to hold for this turn in the client HUD).
+    pub fn has_meaningful_actions_ignoring(&self, player: PlayerId, ignored_units: &[UnitId]) -> bool {
         if !matches!(self.phase, Phase::Playing) || self.current != player || self.is_inactive_player(player) {
             return false;
         }
-        // Any unit with remaining meaningful actions.
+        // Any non-ignored unit with remaining meaningful actions.
         if self.units.iter().any(|u| {
-            u.owner == player && self.unit_context(player, u.id).is_some_and(|ctx| ctx.has_remaining_actions)
+            u.owner == player
+                && !ignored_units.contains(&u.id)
+                && self.unit_context(player, u.id).is_some_and(|ctx| ctx.has_remaining_actions)
         }) {
             return true;
         }
@@ -358,26 +395,34 @@ impl Game {
         let info = self.board.tile(tile);
         let influence = self.influence_at(tile, viewer);
         let tb = self.tile_building(tile);
-        let tile_building_upkeep = tb.map(|b| balance::tile_building_upkeep(b.kind));
+        let tile_building_upkeep = tb.map(|b| self.tile_building_upkeep_effective(b.kind));
+        let tile_building_capacity = self.building_capacity(RecruitSource::TileBuilding(tile));
 
-        // Build options: show when tile has no special building and is non-barren/structure-free.
+        // Build options: show all special buildings on any empty tile inside viewer's
+        // territory, surfacing higher-tier buildings as dimmed with a local-influence blocker.
         let mut build_options = Vec::new();
         if tb.is_none() && !info.barren && self.structure_at(tile).is_none() && !influence.unlocked_for_viewer.is_empty()
         {
-            for &kind in &influence.unlocked_for_viewer {
-                let cost = kind.cost();
-                let res = self.can_build_tile_building(viewer, kind, tile);
-                let blocker = res.err().map(|e| match e {
-                    RuleError::LocalUnlockRequired => BlockerReason::NoLocalInfluence {
-                        required_tier: kind.required_tier(),
-                    },
-                    other => self.blocker_for(viewer, other, Some(&cost)),
-                });
+            for kind in TileBuildingKind::ALL {
+                let cost = self.tile_building_cost(kind);
+                let blocker = if !influence.unlocked_for_viewer.contains(&kind) {
+                    Some(BlockerReason::NoLocalInfluence { required_tier: kind.required_tier() })
+                } else {
+                    self.can_build_tile_building(viewer, kind, tile).err().map(|e| match e {
+                        RuleError::LocalUnlockRequired => BlockerReason::NoLocalInfluence {
+                            required_tier: kind.required_tier(),
+                        },
+                        other => self.blocker_for(viewer, other, Some(&cost)),
+                    })
+                };
+                let action = Action::BuildTileBuilding { kind, tile };
+                let economy_impact = self.action_economy_impact(viewer, &action);
                 build_options.push(ActionOption {
-                    action: Action::BuildTileBuilding { kind, tile },
+                    action,
                     cost,
                     available: blocker.is_none(),
                     blocker,
+                    economy_impact,
                 });
             }
         }
@@ -389,7 +434,8 @@ impl Game {
             }
             let unit_kind = b.kind.recruits()?;
             let cost = balance::unit_recruit_cost(unit_kind)?;
-            let source = crate::RecruitSource::TileBuilding(tile);
+            let source = RecruitSource::TileBuilding(tile);
+            let capacity = tile_building_capacity?;
             let spawn_tiles = self.recruit_tiles(viewer, unit_kind, source);
             let blocker = if !spawn_tiles.is_empty() {
                 None
@@ -397,6 +443,8 @@ impl Game {
                 Some(self.blocker_for(viewer, err, Some(&cost)))
             } else if let Some(reason) = b.inactive {
                 Some(BlockerReason::BuildingInactive(reason))
+            } else if capacity.is_full() {
+                Some(BlockerReason::BuildingCapacityFull { occupied: capacity.occupied, max: capacity.max })
             } else if b.recruited_this_turn {
                 Some(BlockerReason::AlreadyRecruitedThisTurn)
             } else if let Err(err) = self.require_funds(viewer, &cost) {
@@ -404,19 +452,39 @@ impl Game {
             } else {
                 Some(BlockerReason::NoValidTarget)
             };
+            let preview_tile = spawn_tiles.first().copied().unwrap_or(tile);
+            let economy_impact =
+                self.action_economy_impact(viewer, &Action::Recruit { kind: unit_kind, source, tile: preview_tile });
             Some(RecruitContext {
                 kind: unit_kind,
                 cost,
-                upkeep: balance::unit_upkeep(unit_kind),
+                upkeep: self.unit_upkeep_effective(unit_kind),
+                capacity,
                 available: blocker.is_none(),
                 blocker,
                 spawn_tiles,
+                economy_impact,
             })
         });
 
-        let market_rate = tb
-            .filter(|b| b.owner == viewer && b.kind == TileBuildingKind::Market && b.inactive.is_none() && !info.barren)
-            .and_then(|_| self.bank_rate(viewer, info.resource).ok());
+        let active_own_market = tb.is_some_and(|b| {
+            b.owner == viewer && b.kind == TileBuildingKind::Market && b.inactive.is_none() && !info.barren
+        });
+        let market_rates: Vec<(Resource, u32)> = if active_own_market {
+            Resource::TRADEABLE
+                .into_iter()
+                .filter(|&get| get != info.resource)
+                .filter_map(|get| self.market_exchange_rate(viewer, info.resource, get).ok().map(|rate| (get, rate)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let market_rate = active_own_market
+            .then(|| {
+                let reference = if info.resource == Resource::Wood { Resource::Stone } else { Resource::Wood };
+                self.market_exchange_rate(viewer, info.resource, reference).ok()
+            })
+            .flatten();
 
         TileContext {
             tile,
@@ -431,30 +499,30 @@ impl Game {
             unit_id: self.unit_at(tile).map(|u| u.id),
             tile_building: tb,
             tile_building_upkeep,
+            tile_building_capacity,
             influence,
             build_options,
             recruit_option,
             market_rate,
+            market_rates,
         }
     }
 
     /// Authoritative board-first context when selecting/inspecting a corner vertex.
     pub fn vertex_context(&self, viewer: PlayerId, vertex: VertexId) -> VertexContext {
         let b = self.building(vertex);
+        let building_capacity = self.building_capacity(RecruitSource::Settlement(vertex));
         let max_hp = self.building_max_hp(vertex);
         let is_final_settlement = self.is_final_settlement(vertex);
         let influence_tiles = self.settlement_influence(vertex);
 
         let build_outpost = if b.is_none() {
-            let cost = balance::OUTPOST_COST;
+            let cost = self.outpost_cost();
+            let action = Action::BuildOutpost(vertex);
             let res = self.can_build_outpost(viewer, vertex);
             let blocker = res.err().map(|e| self.blocker_for(viewer, e, Some(&cost)));
-            Some(ActionOption {
-                action: Action::BuildOutpost(vertex),
-                cost,
-                available: blocker.is_none(),
-                blocker,
-            })
+            let economy_impact = self.action_economy_impact(viewer, &action);
+            Some(ActionOption { action, cost, available: blocker.is_none(), blocker, economy_impact })
         } else {
             None
         };
@@ -463,7 +531,7 @@ impl Game {
             if b.owner != viewer {
                 return None;
             }
-            let (to, cost) = b.kind.upgrade()?;
+            let (to, cost) = self.upgrade_cost(b.kind)?;
             let action = match to {
                 BuildingKind::Town => Action::UpgradeTown(vertex),
                 BuildingKind::City => Action::UpgradeCity(vertex),
@@ -473,7 +541,8 @@ impl Game {
             let blocker = res.err().map(|e| self.blocker_for(viewer, e, Some(&cost)));
             let influence_before = self.settlement_influence_tiles(vertex, b.kind).len();
             let influence_after = self.settlement_influence_tiles(vertex, to).len();
-            let mana_per_turn_after = if to == BuildingKind::City { balance::CASTLE_MANA_INCOME } else { 0 };
+            let mana_capacity_bonus = if to == BuildingKind::City { balance::CASTLE_MANA_CAPACITY } else { 0 };
+            let economy_impact = self.action_economy_impact(viewer, &action);
             Some(UpgradeContext {
                 to,
                 action,
@@ -482,9 +551,10 @@ impl Game {
                 yield_after: to.yield_per_tile(),
                 influence_before,
                 influence_after,
-                mana_per_turn_after,
+                mana_capacity_bonus,
                 available: blocker.is_none(),
                 blocker,
+                economy_impact,
             })
         });
 
@@ -493,12 +563,15 @@ impl Game {
                 return None;
             }
             let cost = balance::VILLAGER_RECRUIT_COST;
-            let source = crate::RecruitSource::Settlement(vertex);
+            let source = RecruitSource::Settlement(vertex);
+            let capacity = building_capacity?;
             let spawn_tiles = self.recruit_tiles(viewer, UnitKind::Villager, source);
             let blocker = if !spawn_tiles.is_empty() {
                 None
             } else if let Err(err) = self.require_turn(viewer) {
                 Some(self.blocker_for(viewer, err, Some(&cost)))
+            } else if capacity.is_full() {
+                Some(BlockerReason::BuildingCapacityFull { occupied: capacity.occupied, max: capacity.max })
             } else if b.recruited_this_turn {
                 Some(BlockerReason::AlreadyRecruitedThisTurn)
             } else if let Err(err) = self.require_funds(viewer, &cost) {
@@ -506,19 +579,31 @@ impl Game {
             } else {
                 Some(BlockerReason::NoValidTarget)
             };
+            let preview_tile = spawn_tiles
+                .first()
+                .copied()
+                .or_else(|| self.board.vertex(vertex).tiles.first().copied())
+                .unwrap_or(TileId(0));
+            let economy_impact = self.action_economy_impact(
+                viewer,
+                &Action::Recruit { kind: UnitKind::Villager, source, tile: preview_tile },
+            );
             Some(RecruitContext {
                 kind: UnitKind::Villager,
                 cost,
-                upkeep: balance::unit_upkeep(UnitKind::Villager),
+                upkeep: self.unit_upkeep_effective(UnitKind::Villager),
+                capacity,
                 available: blocker.is_none(),
                 blocker,
                 spawn_tiles,
+                economy_impact,
             })
         });
 
         VertexContext {
             vertex,
             building: b,
+            building_capacity,
             max_hp,
             is_final_settlement,
             influence_tiles,
@@ -532,15 +617,12 @@ impl Game {
     pub fn edge_context(&self, viewer: PlayerId, edge: EdgeId) -> EdgeContext {
         let road = self.road(edge);
         let build_road = if road.is_none() {
-            let cost = balance::ROAD_COST;
+            let cost = self.road_cost();
+            let action = Action::BuildRoad(edge);
             let res = self.can_build_road(viewer, edge);
             let blocker = res.err().map(|e| self.blocker_for(viewer, e, Some(&cost)));
-            Some(ActionOption {
-                action: Action::BuildRoad(edge),
-                cost,
-                available: blocker.is_none(),
-                blocker,
-            })
+            let economy_impact = self.action_economy_impact(viewer, &action);
+            Some(ActionOption { action, cost, available: blocker.is_none(), blocker, economy_impact })
         } else {
             None
         };
@@ -564,6 +646,7 @@ impl Game {
         let repair_targets = if own { self.repair_targets(viewer, id) } else { Vec::new() };
         let can_lay_blockade = own && self.can_lay_blockade(viewer, id).is_ok();
         let can_lift_blockade = own && self.can_lift_blockade(viewer, id).is_ok();
+        let blockade_impact = can_lay_blockade.then(|| self.action_economy_impact(viewer, &Action::LayBlockade { unit: id }));
 
         let mage_spells = if own && unit.kind == UnitKind::Mage {
             unit.known_spells()
@@ -585,12 +668,21 @@ impl Game {
                     } else {
                         Some(BlockerReason::NoValidTarget)
                     };
+                    let economy_impact = matches!(spell, Spell::SummonWolf | Spell::SummonGiant).then(|| {
+                        let preview_target =
+                            targets.first().copied().unwrap_or(MageSpellTarget::Tile(unit.tile));
+                        self.action_economy_impact(
+                            viewer,
+                            &Action::CastMageSpell { unit: id, spell, target: preview_target },
+                        )
+                    });
                     MageSpellOption {
                         spell,
                         mana_cost,
                         available: blocker.is_none(),
                         blocker,
                         targets,
+                        economy_impact,
                     }
                 })
                 .collect()
@@ -645,14 +737,15 @@ impl Game {
 
         Some(UnitContext {
             max_hp: unit.kind.max_hp(),
-            max_ap: unit.kind.max_ap(),
-            upkeep: balance::unit_upkeep(unit.kind),
+            max_ap: self.unit_max_ap(unit.kind),
+            upkeep: self.unit_upkeep_effective(unit.kind),
             unit,
             move_targets,
             attack_previews,
             repair_targets,
             can_lay_blockade,
             can_lift_blockade,
+            blockade_impact,
             mage_spells,
             mage_upgrade,
             has_remaining_actions,

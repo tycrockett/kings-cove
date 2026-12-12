@@ -89,19 +89,21 @@ impl Game {
                 self.damage_unit(None, unit, balance::TRAP_DAMAGE);
             }
             ItemKind::Hoard => {
-                let near: Vec<TileId> = self
-                    .board
-                    .tile(tile)
-                    .neighbors
-                    .iter()
-                    .copied()
-                    .filter(|&t| self.robber_may_enter(t) && self.wards_over(t).next().is_none())
-                    .collect();
-                if let Some(at) = rng.pick(&near) {
-                    let robber = RobberId(self.next_id());
-                    self.robbers.push(Robber { id: robber, tile: at, hp: balance::ROBBER_HP, frozen_through_round: 0 });
-                    self.log(Event::RobberSpawned { robber, tile: at });
-                    self.robber_landed(at);
+                if (self.robbers.len() as u32) < self.max_robber_cap() {
+                    let near: Vec<TileId> = self
+                        .board
+                        .tile(tile)
+                        .neighbors
+                        .iter()
+                        .copied()
+                        .filter(|&t| self.robber_may_enter(t) && self.wards_over(t).next().is_none())
+                        .collect();
+                    if let Some(at) = rng.pick(&near) {
+                        let robber = RobberId(self.next_id());
+                        self.robbers.push(Robber { id: robber, tile: at, hp: balance::ROBBER_HP, frozen_through_round: 0 });
+                        self.log(Event::RobberSpawned { robber, tile: at });
+                        self.robber_landed(at);
+                    }
                 }
             }
             _ => {}
@@ -161,8 +163,17 @@ impl Game {
         self.check_victory(player);
     }
 
+    /// True if `tile` is a productive resource tile currently harvested by at least one player building.
+    pub fn is_harvested_resource_tile(&self, tile: TileId) -> bool {
+        let info = self.board.tile(tile);
+        !info.barren
+            && self.structure_at(tile).is_none()
+            && info.vertices.iter().any(|&v| self.building(v).is_some())
+    }
+
     pub(super) fn advance_bandits(&mut self, rng: &mut Rng) {
         let round = self.round;
+        let mods = self.seasonal_modifiers();
         let drawn = self.structure_draws();
         let ids: Vec<RobberId> = self.robbers.iter().map(|r| r.id).collect();
         for robber in ids {
@@ -171,7 +182,8 @@ impl Game {
                 continue;
             }
             let to = match drawn.iter().find(|&&(r, _)| r == robber) {
-                Some(&(_, structure)) => self.toward_structure(from, structure, rng),
+                Some(&(_, structure)) => self.toward_tile(from, structure, balance::STRUCTURE_BANDIT_STEPS, rng),
+                None if mods.bandits_winter_active => self.winter_bandit_step(from, rng),
                 None => {
                     let free: Vec<TileId> =
                         self.board.tile(from).neighbors.iter().copied().filter(|&t| self.robber_may_enter(t)).collect();
@@ -185,9 +197,12 @@ impl Game {
             }
         }
         let count = self.robbers.len() as u32;
-        let (num, den) = balance::ROBBER_SPAWN_CHANCE;
-        let spawn = round >= self.robbers_quiet_until
-            && (count < balance::MIN_ROBBERS || (count < self.robber_capacity() && rng.chance(num, den)));
+        let hard_cap = self.max_robber_cap();
+        let cap = self.robber_capacity().min(hard_cap);
+        let (num, den) = mods.robber_spawn_chance;
+        let spawn = count < hard_cap
+            && round >= self.robbers_quiet_until
+            && (count < balance::MIN_ROBBERS || (count < cap && rng.chance(num, den)));
         if spawn {
             let robbers: Vec<TileId> = self.robbers.iter().map(|r| r.tile).collect();
             let distances = self.tile_distances(&robbers);
@@ -195,7 +210,13 @@ impl Game {
                 .board
                 .tile_ids()
                 .filter(|&t| self.robber_may_enter(t) && self.wards_over(t).next().is_none())
-                .map(|t| (t, if robbers.is_empty() { 1 } else { distances[t.index()].pow(2) }))
+                .map(|t| {
+                    let mut w = if robbers.is_empty() { 1 } else { distances[t.index()].pow(2) };
+                    if mods.bandits_winter_active && self.is_harvested_resource_tile(t) {
+                        w = w.saturating_mul(2).max(2);
+                    }
+                    (t, w)
+                })
                 .collect();
             if let Some(tile) = pick_weighted(&spots, rng) {
                 let id = RobberId(self.next_id());
@@ -204,6 +225,44 @@ impl Game {
                 self.robber_landed(tile);
             }
         }
+    }
+
+    /// Winter bandit movement: aggressively converges on player-harvested resource tiles
+    /// (prioritizing Food tiles on ties) and stays to disrupt collection once on one.
+    fn winter_bandit_step(&self, from: TileId, rng: &mut Rng) -> Option<TileId> {
+        if self.is_harvested_resource_tile(from) {
+            // Remain disrupting this harvested tile most of the time, or raid an adjacent harvested tile.
+            let adj_harvested: Vec<TileId> = self
+                .board
+                .tile(from)
+                .neighbors
+                .iter()
+                .copied()
+                .filter(|&t| self.robber_may_enter(t) && self.is_harvested_resource_tile(t))
+                .collect();
+            if !adj_harvested.is_empty() && rng.chance(1, 3) {
+                return rng.pick(&adj_harvested);
+            }
+            return None;
+        }
+        let distances = self.tile_distances(&[from]);
+        let mut targets: Vec<(usize, u8, TileId)> = self
+            .board
+            .tile_ids()
+            .filter(|&t| t != from && self.robber_may_enter(t) && self.is_harvested_resource_tile(t))
+            .map(|t| {
+                let food_rank = if self.board.tile(t).resource == Resource::Food { 0 } else { 1 };
+                (distances[t.index()], food_rank, t)
+            })
+            .filter(|&(d, _, _)| d < usize::MAX)
+            .collect();
+        targets.sort();
+        if let Some(&(_, _, target)) = targets.first() {
+            return self.toward_tile(from, target, balance::WINTER_BANDIT_STEPS, rng);
+        }
+        let free: Vec<TileId> =
+            self.board.tile(from).neighbors.iter().copied().filter(|&t| self.robber_may_enter(t)).collect();
+        rng.pick(&free)
     }
 
     pub(super) fn expire_and_replenish_items(&mut self, rng: &mut Rng) {
@@ -320,10 +379,10 @@ impl Game {
         drawn
     }
 
-    fn toward_structure(&self, from: TileId, target: TileId, rng: &mut Rng) -> Option<TileId> {
+    fn toward_tile(&self, from: TileId, target: TileId, steps: u32, rng: &mut Rng) -> Option<TileId> {
         let distances = self.tile_distances(&[target]);
         let mut at = from;
-        for _ in 0..balance::STRUCTURE_BANDIT_STEPS {
+        for _ in 0..steps {
             if at == target {
                 break;
             }
@@ -339,7 +398,12 @@ impl Game {
             let nearer: Vec<TileId> = free.iter().copied().filter(|t| distances[t.index()] < here).collect();
             let aside: Vec<TileId> = free.iter().copied().filter(|t| distances[t.index()] == here).collect();
             match rng.pick(&nearer).or_else(|| (at == from).then(|| rng.pick(&aside)).flatten()) {
-                Some(next) => at = next,
+                Some(next) => {
+                    at = next;
+                    if self.wards_over(at).next().is_some() {
+                        break;
+                    }
+                }
                 None => break,
             }
         }
