@@ -233,20 +233,24 @@ fn yield_formula_stacks_rich_ring_and_bounty_with_no_legacy_ring_paid() {
     );
     assert_eq!(g.ring_owner(center), Some(P1));
 
-    // P1 gets +1 ring bonus per building; P0 does NOT get P1's ring bonus.
-    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::Outpost), 1 + 1); // 2
-    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::Town), 2 * 2 + 1); // 5
-    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::City), 3 * 2 + 1); // 7
-    assert_eq!(g.tile_yield_for(P0, center, BuildingKind::City), 3 * 2); // 6 (no ring bonus)
+    // P1 gets +RING_PRODUCTION_BONUS per building; P0 does NOT get P1's ring bonus.
+    let rb = balance::RING_PRODUCTION_BONUS;
+    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::Outpost), 1 + rb);
+    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::Town), 2 * 2 + rb);
+    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::City), 3 * 2 + rb);
+    assert_eq!(g.tile_yield_for(P0, center, BuildingKind::City), 3 * 2); // no ring bonus
 
     // 3) Add Bounty enchantment: `(rich_base + ring_bonus) * 2`.
     g.enchantments.push(Enchantment { tile: center, spell: Spell::Bounty, caster: P1, last_round: 5 });
-    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::Outpost), (1 + 1) * 2); // 4
-    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::Town), (4 + 1) * 2); // 10
-    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::City), (6 + 1) * 2); // 14
+    let outpost_y = (1 + rb) * balance::BOUNTY_MULTIPLIER;
+    let town_y = (4 + rb) * balance::BOUNTY_MULTIPLIER;
+    let city_y = (6 + rb) * balance::BOUNTY_MULTIPLIER;
+    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::Outpost), outpost_y);
+    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::Town), town_y);
+    assert_eq!(g.tile_yield_for(P1, center, BuildingKind::City), city_y);
 
-    // Expected total across 1 Castle (14) + 1 Town (10) + 4 Outposts (4 * 4 = 16) = 40 Iron.
-    let expected_iron = 14 + 10 + 4 * 4;
+    // Expected total across 1 Castle + 1 Town + 4 Outposts.
+    let expected_iron = city_y + town_y + 4 * outpost_y;
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs = events_since(&g, seq);

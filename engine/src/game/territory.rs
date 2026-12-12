@@ -317,8 +317,32 @@ impl Game {
         self.can_build_outpost(player, v)?;
         self.pay(player, &balance::OUTPOST_COST);
         self.buildings[v.index()] = Some(Building::new(player, BuildingKind::Outpost));
+        // If the player recovered from Final Stand (now > 1 corner building), clamp any
+        // formerly-fortified building back to its normal max HP (retaining `final_stand_granted`
+        // so the one-time bonus cannot be farmed).
+        if self.player_corner_buildings(player) > 1 {
+            for slot in &mut self.buildings {
+                if let Some(b) = slot.as_mut()
+                    && b.owner == player
+                    && b.hp > b.kind.max_hp()
+                {
+                    b.hp = b.kind.max_hp();
+                }
+            }
+        }
         self.log(Event::Built { player, vertex: v, kind: BuildingKind::Outpost });
         self.reconcile_influence();
+        // Bank any relics carried by friendly units already standing adjacent to the new Outpost.
+        let adj_tiles: Vec<TileId> = self.board.vertex(v).tiles.clone();
+        let carriers: Vec<crate::types::UnitId> = self
+            .units
+            .iter()
+            .filter(|u| u.owner == player && u.relics > 0 && adj_tiles.contains(&u.tile))
+            .map(|u| u.id)
+            .collect();
+        for uid in carriers {
+            self.try_bank_relics(uid);
+        }
         self.check_victory(player);
         Ok(())
     }
@@ -328,7 +352,11 @@ impl Game {
         let prev = self.building(v).expect("checked");
         let (_, cost) = prev.kind.upgrade().expect("checked");
         self.pay(player, &cost);
-        let bonus = if prev.final_stand_granted { balance::FINAL_SETTLEMENT_BONUS_HP } else { 0 };
+        let bonus = if prev.final_stand_granted && self.is_final_settlement(v) {
+            balance::FINAL_SETTLEMENT_BONUS_HP
+        } else {
+            0
+        };
         self.buildings[v.index()] = Some(Building {
             owner: player,
             kind: to,

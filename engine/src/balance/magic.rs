@@ -12,10 +12,10 @@ pub const CASTLE_MANA_INCOME: u32 = 2;
 /// Mana granted immediately when finding a Mana Crystal exploration item.
 pub const MANA_CRYSTAL_FIND: u32 = 3;
 
-/// Centralized mana expenditure for every Global and Mage spell (GAME_DESIGN.md §6.2).
+/// Centralized mana expenditure for every Global and Mage spell (GAME_DESIGN.md §6.2, tuned in Phase 5).
 pub const fn spell_mana_cost(spell: Spell) -> u32 {
     match spell {
-        Spell::Windfall => 4,
+        Spell::Windfall => 5,
         Spell::Luck => 3,
         Spell::Lure => 2,
         Spell::Frost => 2,

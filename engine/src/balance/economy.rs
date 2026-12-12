@@ -20,7 +20,7 @@ pub const TOWN_YIELD: u32 = 2;
 pub const CITY_YIELD: u32 = 3;
 
 /// Production bonus added per adjacent harvesting settlement on a ringed tile.
-pub const RING_PRODUCTION_BONUS: u32 = 1;
+pub const RING_PRODUCTION_BONUS: u32 = 2;
 /// Harvest multiplier of a Bounty enchantment.
 pub const BOUNTY_MULTIPLIER: u32 = 2;
 

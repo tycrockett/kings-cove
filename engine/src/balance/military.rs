@@ -7,11 +7,11 @@ use crate::{
     types::Resources,
 };
 
-// Direct recruitment costs (GAME_DESIGN.md §10.2).
+// Direct recruitment costs (GAME_DESIGN.md §10.2, tuned in Phase 5).
 pub const VILLAGER_RECRUIT_COST: Resources = res(0, 0, 3, 0);
-pub const KNIGHT_RECRUIT_COST: Resources = res(0, 0, 3, 3);
+pub const KNIGHT_RECRUIT_COST: Resources = res(0, 0, 3, 2);
 pub const MAGE_RECRUIT_COST: Resources = res_mana(0, 0, 3, 2, 2);
-pub const RAM_RECRUIT_COST: Resources = res(4, 0, 0, 3);
+pub const RAM_RECRUIT_COST: Resources = res(3, 0, 0, 2);
 
 /// Recruitment cost for directly recruited units (`None` for summoned creatures).
 pub const fn unit_recruit_cost(kind: UnitKind) -> Option<Resources> {

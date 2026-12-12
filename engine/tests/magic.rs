@@ -190,7 +190,10 @@ fn global_spells_spend_shared_mana_with_no_cooldown_or_per_turn_cap() {
     // 1) Cast Lure (2M): relocates robber, freezes through current round, steals item on landing.
     let seq = g.event_seq;
     g.apply(P0, Action::CastSpell { spell: Spell::Lure, tiles: vec![robber_start, robber_dest] }, &mut rng).unwrap();
-    assert_eq!(g.players[P0.index()].resources.mana, 7);
+    assert_eq!(
+        g.players[P0.index()].resources.mana,
+        balance::spell_mana_cost(Spell::Windfall) + balance::spell_mana_cost(Spell::Luck)
+    );
     assert_eq!(g.players[P0.index()].xp, 1);
     let r = g.robber(rid).unwrap();
     assert_eq!(r.tile, robber_dest);
@@ -209,7 +212,7 @@ fn global_spells_spend_shared_mana_with_no_cooldown_or_per_turn_cap() {
     let wood_before = g.players[P0.index()].resources.wood;
     let seq = g.event_seq;
     g.apply(P0, Action::CastSpell { spell: Spell::Luck, tiles: vec![center] }, &mut rng).unwrap();
-    assert_eq!(g.players[P0.index()].resources.mana, 4);
+    assert_eq!(g.players[P0.index()].resources.mana, balance::spell_mana_cost(Spell::Windfall));
     assert_eq!(g.players[P0.index()].resources.wood, wood_before + 10);
     assert_eq!(g.players[P0.index()].xp, 2);
     assert!(events_since(&g, seq).contains(&Event::Produced {

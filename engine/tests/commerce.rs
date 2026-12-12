@@ -92,7 +92,7 @@ fn establish_recurring(
 fn commerce_balance_constants_match_spec() {
     assert_eq!(balance::BANK_TRADE_RATE, 4);
     assert_eq!(balance::MARKET_TRADE_RATE, 2);
-    assert_eq!(balance::MARKET_COST, balance::res(3, 2, 1, 0));
+    assert_eq!(balance::MARKET_COST, balance::res(3, 3, 2, 0));
     assert_eq!(balance::tile_building_upkeep(TileBuildingKind::Market), Resources::ZERO);
 }
 

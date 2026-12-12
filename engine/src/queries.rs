@@ -415,7 +415,7 @@ impl Game {
         });
 
         let market_rate = tb
-            .filter(|b| b.owner == viewer && b.kind == TileBuildingKind::Market && !info.barren)
+            .filter(|b| b.owner == viewer && b.kind == TileBuildingKind::Market && b.inactive.is_none() && !info.barren)
             .and_then(|_| self.bank_rate(viewer, info.resource).ok());
 
         TileContext {

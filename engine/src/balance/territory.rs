@@ -9,20 +9,20 @@ pub const TOWN_HP: u32 = 5;
 pub const CITY_HP: u32 = 7;
 pub const TILE_BUILDING_HP: u32 = 4;
 
-// Corner settlement and road costs (GAME_DESIGN.md §10.1).
+// Corner settlement and road costs (GAME_DESIGN.md §10.1, tuned in Phase 5).
 pub const ROAD_COST: Resources = res(2, 2, 0, 0);
 /// Every new corner building starts as an outpost.
-pub const OUTPOST_COST: Resources = res(3, 3, 2, 0);
+pub const OUTPOST_COST: Resources = res(3, 2, 2, 0);
 /// Outpost → town.
-pub const TOWN_UPGRADE_COST: Resources = res(2, 4, 4, 2);
+pub const TOWN_UPGRADE_COST: Resources = res(2, 4, 3, 2);
 /// Town → castle.
-pub const CITY_UPGRADE_COST: Resources = res(2, 6, 5, 5);
+pub const CITY_UPGRADE_COST: Resources = res(3, 6, 5, 5);
 /// Alias for [`CITY_UPGRADE_COST`].
 pub const CASTLE_UPGRADE_COST: Resources = CITY_UPGRADE_COST;
 
-// Special tile buildings (GAME_DESIGN.md §10.1).
-pub const MARKET_COST: Resources = res(3, 2, 1, 0);
-pub const TOWER_COST: Resources = res(3, 4, 0, 1);
-pub const ARMORY_COST: Resources = res(2, 3, 0, 3);
-pub const ARCANUM_COST: Resources = res(3, 3, 2, 3);
-pub const SIEGEWORKS_COST: Resources = res(5, 3, 0, 3);
+// Special tile buildings (GAME_DESIGN.md §10.1, tuned in Phase 5).
+pub const MARKET_COST: Resources = res(3, 3, 2, 0);
+pub const TOWER_COST: Resources = res(2, 3, 0, 1);
+pub const ARMORY_COST: Resources = res(2, 3, 0, 2);
+pub const ARCANUM_COST: Resources = res(3, 3, 2, 2);
+pub const SIEGEWORKS_COST: Resources = res(4, 3, 0, 2);

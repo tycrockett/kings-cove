@@ -28,10 +28,15 @@ impl Game {
         self.player_corner_buildings(b.owner) == 1
     }
 
-    /// Effective max HP of the building at `v` (includes Final Stand bonus when granted).
+    /// Effective max HP of the building at `v` (includes Final Stand bonus while it remains the owner's last building).
     pub fn building_max_hp(&self, v: VertexId) -> u32 {
         let Some(b) = self.building(v) else { return 0 };
-        b.kind.max_hp() + if b.final_stand_granted { balance::FINAL_SETTLEMENT_BONUS_HP } else { 0 }
+        let bonus = if b.final_stand_granted && self.is_final_settlement(v) {
+            balance::FINAL_SETTLEMENT_BONUS_HP
+        } else {
+            0
+        };
+        b.kind.max_hp() + bonus
     }
 
     pub(super) fn ready_unit(&self, player: PlayerId, id: UnitId) -> Result<&Unit, RuleError> {
@@ -624,6 +629,9 @@ impl Game {
             if slot.is_some_and(|tb| tb.owner == victim) {
                 *slot = None;
             }
+        }
+        while let Some(i) = self.enchantments.iter().position(|e| e.caster == victim) {
+            self.lift(i);
         }
 
         if let Some(offer) = self.trade.as_ref() {

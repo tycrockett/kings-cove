@@ -314,7 +314,7 @@ impl Game {
                 if has_enemy { Ok(()) } else { Err(RuleError::SpellTarget) }
             }
             (Spell::Shatter, MageSpellTarget::Tile(t)) => {
-                if t.index() >= self.board.tiles.len() || !self.board.are_adjacent(unit.tile, t) {
+                if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
                     return Err(RuleError::NotAdjacent);
                 }
                 let has_enemy = self.unit_at(t).is_some_and(|u| u.owner != player)

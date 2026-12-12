@@ -285,7 +285,7 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 
 | Spell | Scope / Unlock | Mana Cost | Effect |
 |---|---|---:|---|
-| **Windfall** | Global | **4** | Every owned corner building immediately harvests all adjacent unblocked productive tiles (using current yield rules). |
+| **Windfall** | Global | **5** | Every owned corner building immediately harvests all adjacent unblocked productive tiles (using current yield rules). |
 | **Luck** | Global | **3** | Chosen adjacent productive unblocked tile immediately pays `2×` normal harvest to all of caster's settlements touching it. |
 | **Lure** | Global | **2** | Relocate any bandit to any unoccupied tile (frozen through current round). |
 | **Frost** | Mage Lv1 (Base) | **2** | Enchant own/adj productive tile: blocks harvest for 2 rounds. |
@@ -421,22 +421,22 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 |---|---:|---|
 | `STARTING_RESOURCES` | `2W, 2S, 2F, 1I, 0M` | Combined with Round 1 harvest (~8–10 res) guarantees immediate Turn 1 actions |
 | `ROAD_COST` | `2W, 2S` | Scaled for distributed harvest |
-| `OUTPOST_COST` | `3W, 3S, 2F` | New expansion node (1/tile) |
-| `TOWN_UPGRADE_COST` | `2W, 4S, 4F, 2I` | Doubles tile harvest + unlocks 3-tile influence |
-| `CASTLE_UPGRADE_COST` | `2W, 6S, 5F, 5I` | Triples tile harvest + 6-tile influence + 2 Mana/turn |
-| `MARKET_COST` | `3W, 2S, 1F` | Town-tier; 0 upkeep |
-| `ARMORY_COST` | `2W, 3S, 3I` | Town-tier; 1 Iron upkeep |
-| `TOWER_COST` | `3W, 4S, 1I` | Town-tier; 1 Stone upkeep, `TOWER_DAMAGE = 1` |
-| `ARCANUM_COST` | `3W, 3S, 2F, 3I` | Castle-tier; 1 Mana upkeep |
-| `SIEGEWORKS_COST` | `5W, 3S, 3I` | Castle-tier; 1 Wood upkeep |
+| `OUTPOST_COST` | `3W, 2S, 2F` | New expansion node (1/tile; tuned in Phase 5) |
+| `TOWN_UPGRADE_COST` | `2W, 4S, 3F, 2I` | Doubles tile harvest + unlocks 3-tile influence (tuned in Phase 5) |
+| `CASTLE_UPGRADE_COST` | `3W, 6S, 5F, 5I` | Triples tile harvest + 6-tile influence + 2 Mana/turn (tuned in Phase 5) |
+| `MARKET_COST` | `3W, 3S, 2F` | Town-tier; 0 upkeep (tuned in Phase 5 so Market is a meaningful fork vs Outpost) |
+| `ARMORY_COST` | `2W, 3S, 2I` | Town-tier; 1 Iron upkeep (tuned in Phase 5) |
+| `TOWER_COST` | `2W, 3S, 1I` | Town-tier; 1 Stone upkeep, `TOWER_DAMAGE = 1` (tuned in Phase 5) |
+| `ARCANUM_COST` | `3W, 3S, 2F, 2I` | Castle-tier; 1 Mana upkeep (tuned in Phase 5) |
+| `SIEGEWORKS_COST` | `4W, 3S, 2I` | Castle-tier; 1 Wood upkeep (tuned in Phase 5) |
 
 ### 10.2 Unit Recruitment Costs & Combat Stats
 | Unit | Recruit Cost | HP | AP | Upkeep | Unit/Bandit Dmg | Light Struct Dmg | Town/Castle Dmg |
 |---|---|---:|---:|---|---:|---:|---:|
 | **Villager** | `3F` | 2 | 1 | `1F` | 0 | 0 | 0 |
-| **Knight** | `3F, 3I` | 4 | 1 | `1F, 1I` | 2 | 2 | 1 |
+| **Knight** | `3F, 2I` | 4 | 1 | `1F, 1I` | 2 | 2 | 1 |
 | **Mage** | `3F, 2I, 2M` | 2 | 2 | `1F` | 0 *(spells)* | 0 *(spells)* | 0 *(spells)* |
-| **Battering Ram** | `4W, 3I` | 5 | 1 | `1W, 1I` | 1 | 3 | 3 |
+| **Battering Ram** | `3W, 2I` | 5 | 1 | `1W, 1I` | 1 | 3 | 3 |
 | **Wolf** | `2M` *(spell)* | 1 | 2 | `1M` | 1 | 1 | 0 |
 | **Giant** | `5M` *(spell)* | 6 | 1 | `2M` | 2 | 3 | 2 |
 
@@ -451,7 +451,7 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 | `FINAL_SETTLEMENT_BONUS_HP` | `+2` |
 | `FINAL_SETTLEMENT_DAMAGE_REDUCTION` | `1` (min `1` dmg) |
 | `RICH_TILE_MULTIPLIER` | `2` |
-| `RING_PRODUCTION_BONUS` | `+1` per adjacent harvesting settlement |
+| `RING_PRODUCTION_BONUS` | `+2` per adjacent harvesting settlement (tuned in Phase 5) |
 | `CASTLE_MANA_INCOME` | `2` per Castle per turn |
 | `MANA_CRYSTAL_FIND` | `3` Mana |
 | `BANK_TRADE_RATE` | `4` |

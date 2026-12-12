@@ -7,8 +7,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use kings_cove_engine::{
-    Action, Blockade, BuildingKind, Event, Game, Phase, PlayerId, RecruitSource, Resource, Resources, SetupPlacing,
-    TileBuildingKind, UnitId, UnitKind, VictoryReason, balance,
+    Action, Blockade, BuildingKind, Event, Game, Phase, PlayerId, RecruitSource, RepairTarget, Resource, Resources,
+    SetupPlacing, TileBuildingKind, UnitId, UnitKind, VictoryReason, balance,
 };
 use kings_cove_protocol::{Reaction, SentReaction};
 use nsh_core::{LayoutCurve, LayoutTransition, TouchPhase, element::TouchEvent, prelude::*};
@@ -1373,7 +1373,9 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
             let color = palette::player(seat);
             let mut cards: Vec<View> = Vec::new();
 
-            // Inline attack preview chips for adjacent enemy targets.
+            // Inline attack preview chips for adjacent enemy targets — the exact
+            // deterministic damage & resulting HP are already shown on the card, so
+            // tapping executes directly without a redundant confirmation click.
             for preview in &ctx.attack_previews {
                 let target = preview.target;
                 let t_label = rules::target_label(g, &mv.players, target);
@@ -1387,16 +1389,38 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                     !busy,
                     true,
                     vertical,
-                    move || app.mode.set(Mode::ConfirmAttack(unit_id, target)),
+                    move || {
+                        app.send(Action::Attack { unit: unit_id, target });
+                        let keep = app
+                            .view
+                            .with_untracked(|v| {
+                                let mv = v.as_ref()?;
+                                let g = mv.game.as_ref()?;
+                                g.unit_context(mv.seat, unit_id).map(|c| c.has_remaining_actions)
+                            })
+                            .unwrap_or(false);
+                        app.mode.set(if keep { Mode::Unit(unit_id) } else { Mode::Idle });
+                    },
                 ));
             }
 
-            // Repair quick actions for Villagers.
+            // Repair quick actions for Villagers (specifically naming each damaged target).
             for &target in &ctx.repair_targets {
+                let repair_label = match target {
+                    RepairTarget::Building(v) => g
+                        .building(v)
+                        .map(|b| format!("Repair {}", rules::building_title(b.kind)))
+                        .unwrap_or_else(|| "Repair Building".to_owned()),
+                    RepairTarget::Road(_) => "Repair Road".to_owned(),
+                    RepairTarget::TileBuilding(t) => g
+                        .tile_building(t)
+                        .map(|tb| format!("Repair {}", rules::tile_building_title(tb.kind)))
+                        .unwrap_or_else(|| "Repair Structure".to_owned()),
+                };
                 cards.push(action_card(
                     Glyph::Unit(UnitKind::Villager),
                     palette::GO,
-                    "Repair".to_owned(),
+                    repair_label,
                     view().child(bold(format!("+{} HP", balance::REPAIR_AMOUNT), 10.5, palette::GO)),
                     false,
                     !busy,

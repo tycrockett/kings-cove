@@ -32,7 +32,7 @@ pub const ITEM_WEIGHTS: [(ItemKind, u32); 8] = [
     (ItemKind::ManaCrystal, 2),
     (ItemKind::Scroll, 2),
     (ItemKind::Recruit, 2),
-    (ItemKind::Relic, 1),
+    (ItemKind::Relic, 2),
     (ItemKind::Trap, 2),
     (ItemKind::Hoard, 1),
 ];
