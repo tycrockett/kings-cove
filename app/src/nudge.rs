@@ -97,10 +97,6 @@ impl Rect {
         self.x + self.w
     }
 
-    pub fn bottom(self) -> f32 {
-        self.y + self.h
-    }
-
     fn close_to(self, other: Self) -> bool {
         (self.x - other.x).abs() < 0.5
             && (self.y - other.y).abs() < 0.5
@@ -117,10 +113,13 @@ pub fn shown(app: AppState) -> Option<Nudge> {
     if app.is_spectating()
         || app.dock_drag.get().is_some()
         || app.mode.get() != Mode::Idle
+        || app.inspect.get().is_some()
+        || app.build_open.get()
+        || app.units_open.get()
         || app.menu.get() != Menu::Closed
         || app.rules_open.get()
         || app.spellbook_open.get()
-        || app.economy_open.get()
+        || app.economy_resource.with(Option::is_some)
         || app.trade_open.get()
         || app.mage_upgrade.get().is_some()
         || app.history_open.get()
@@ -243,7 +242,7 @@ impl Nudge {
             Nudge::FreeSpell(spell) => format!("Free spell: {}", crate::rules::spell_title(spell)),
             Nudge::MagicReady => "Spells ready!".to_owned(),
             Nudge::MarketDeal(r) => {
-                let rate = g.bank_rate(seat, r).unwrap_or(balance::MARKET_TRADE_RATE);
+                let rate = g.best_trade_rate(seat, r).unwrap_or(balance::MARKET_TRADE_RATE);
                 format!("Market: {rate} {} → 1 of anything", r.name())
             }
             Nudge::BankTrade(r) => {
@@ -287,13 +286,12 @@ pub fn available(g: &Game, seat: PlayerId) -> Vec<Nudge> {
         Resource::TRADEABLE.iter().any(|&get| get != give && g.can_trade_with_bank(seat, give, get).is_ok())
     };
     if !summary.has_meaningful_actions {
-        // Prefer active Market 2:1 deal if available, else any standard bank trade.
-        let market_res = summary
-            .bank_rates
-            .iter()
-            .copied()
-            .find(|&(r, rate)| rate == balance::MARKET_TRADE_RATE && me.resources.get(r) >= rate && can_bank(r))
-            .map(|(r, _)| r);
+        // Prefer active Market 2:1 deal if available, else any standard 4:1 bank trade.
+        let market_res = Resource::TRADEABLE.into_iter().find(|&r| {
+            g.market_tile_for(seat, r).is_some_and(|tile| {
+                Resource::TRADEABLE.iter().any(|&get| get != r && g.can_trade_at_market(seat, tile, get).is_ok())
+            })
+        });
         if let Some(r) = market_res {
             out.push(Nudge::MarketDeal(r));
         } else if let Some(r) = summary
@@ -387,80 +385,31 @@ fn compute_layout(
             let bubble_x = (bubble_right - bw).max(SCREEN_MARGIN);
             let actual_right = bubble_x + bw;
             let narrow_map = sidebar_left < 380.0;
-            let edge_adjacent = matches!(anchor, Anchor::Trade | Anchor::EndTurn);
-
-            if edge_adjacent {
-                let ring_left = a.x - RING_GAP;
-                let target_y = a.cy();
-                let max_bottom = if anchor == Anchor::EndTurn && undo && narrow_map {
-                    (vh - hud.strip - safe_bottom_inset - 56.0).min(safe_bottom)
-                } else {
-                    safe_bottom
-                };
-                let bubble_y = (target_y - bh * 0.5).clamp(safe_top, (max_bottom - bh).max(safe_top));
-                let segs = side_edge_connector(actual_right, ring_left, target_y, bubble_y, bh, true);
-                TipLayout { bubble_x, bubble_y, segments: segs }
+            let ring_left = a.x - RING_GAP;
+            let target_y = a.cy();
+            let max_bottom = if anchor == Anchor::EndTurn && undo && narrow_map {
+                (vh - hud.strip - safe_bottom_inset - 56.0).min(safe_bottom)
             } else {
-                let ring_bottom = a.bottom() + RING_GAP;
-                let gutter_y = ring_bottom + 2.0;
-                let bubble_y = (gutter_y - bh * 0.5).clamp(safe_top, (safe_bottom - bh).max(safe_top));
-                let cx = a.cx();
-                let horiz_w = (cx + LINE_W * 0.5 - actual_right).max(0.0);
-                let seg0 = (horiz_w > 0.5).then_some(Rect {
-                    x: actual_right,
-                    y: gutter_y - LINE_W * 0.5,
-                    w: horiz_w,
-                    h: LINE_W,
-                });
-                let stub_h = (gutter_y + LINE_W * 0.5 - ring_bottom).max(0.0);
-                let seg1 = (stub_h > 0.5).then_some(Rect {
-                    x: cx - LINE_W * 0.5,
-                    y: ring_bottom,
-                    w: LINE_W,
-                    h: stub_h,
-                });
-                TipLayout { bubble_x, bubble_y, segments: [seg0, seg1] }
-            }
+                safe_bottom
+            };
+            let bubble_y = (target_y - bh * 0.5).clamp(safe_top, (max_bottom - bh).max(safe_top));
+            let segs = side_edge_connector(actual_right, ring_left, target_y, bubble_y, bh, true);
+            TipLayout { bubble_x, bubble_y, segments: segs }
         }
         DockSide::Left => {
             let sidebar_right = hud.side_w;
             let bubble_x = (sidebar_right + SIDE_GAP).min((vw - SCREEN_MARGIN - bw).max(SCREEN_MARGIN));
             let narrow_map = vw - sidebar_right < 380.0;
-            let edge_adjacent = matches!(anchor, Anchor::Spells | Anchor::EndTurn);
-
-            if edge_adjacent {
-                let ring_right = a.right() + RING_GAP;
-                let target_y = a.cy();
-                let max_bottom = if anchor == Anchor::EndTurn && recenter && narrow_map {
-                    (vh - hud.strip - safe_bottom_inset - 56.0).min(safe_bottom)
-                } else {
-                    safe_bottom
-                };
-                let bubble_y = (target_y - bh * 0.5).clamp(safe_top, (max_bottom - bh).max(safe_top));
-                let segs = side_edge_connector(ring_right, bubble_x, target_y, bubble_y, bh, false);
-                TipLayout { bubble_x, bubble_y, segments: segs }
+            let ring_right = a.right() + RING_GAP;
+            let target_y = a.cy();
+            let max_bottom = if anchor == Anchor::EndTurn && recenter && narrow_map {
+                (vh - hud.strip - safe_bottom_inset - 56.0).min(safe_bottom)
             } else {
-                let ring_bottom = a.bottom() + RING_GAP;
-                let gutter_y = ring_bottom + 2.0;
-                let bubble_y = (gutter_y - bh * 0.5).clamp(safe_top, (safe_bottom - bh).max(safe_top));
-                let cx = a.cx();
-                let horiz_x = cx - LINE_W * 0.5;
-                let horiz_w = (bubble_x - horiz_x).max(0.0);
-                let seg0 = (horiz_w > 0.5).then_some(Rect {
-                    x: horiz_x,
-                    y: gutter_y - LINE_W * 0.5,
-                    w: horiz_w,
-                    h: LINE_W,
-                });
-                let stub_h = (gutter_y + LINE_W * 0.5 - ring_bottom).max(0.0);
-                let seg1 = (stub_h > 0.5).then_some(Rect {
-                    x: cx - LINE_W * 0.5,
-                    y: ring_bottom,
-                    w: LINE_W,
-                    h: stub_h,
-                });
-                TipLayout { bubble_x, bubble_y, segments: [seg0, seg1] }
-            }
+                safe_bottom
+            };
+            let bubble_y = (target_y - bh * 0.5).clamp(safe_top, (max_bottom - bh).max(safe_top));
+            let segs = side_edge_connector(ring_right, bubble_x, target_y, bubble_y, bh, false);
+            TipLayout { bubble_x, bubble_y, segments: segs }
         }
     }
 }

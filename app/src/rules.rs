@@ -3,8 +3,9 @@
 //! comes from `kings_cove_engine::queries` — zero duplicated rules live here.
 
 use kings_cove_engine::{
-    BlockerReason, BuildingKind, CombatPreview, CombatTargetClass, Game, InactiveReason, ItemKind, MageBranch,
-    PlayerId, RecurringSkipReason, Resources, Spell, StructureKind, Target, TileBuildingKind, UnitDeficit, UnitKind,
+    BlockerReason, BuildingCapacity, BuildingKind, CombatPreview, CombatTargetClass, DeficitConsequence, Game,
+    InactiveReason, ItemKind, MageBranch, PlayerId, RecurringSkipReason, Resource, Resources, Season,
+    SeasonalModifiers, Spell, StarvationWarning, StructureKind, Target, TileBuildingKind, UnitDeficit, UnitKind,
     balance,
 };
 
@@ -37,6 +38,21 @@ pub fn unit_title(kind: UnitKind) -> &'static str {
         UnitKind::Wolf => "Wolf",
         UnitKind::Giant => "Giant",
     }
+}
+
+pub fn unit_plural(kind: UnitKind) -> &'static str {
+    match kind {
+        UnitKind::Villager => "Villagers",
+        UnitKind::Knight => "Knights",
+        UnitKind::Mage => "Mages",
+        UnitKind::BatteringRam => "Battering Rams",
+        UnitKind::Wolf => "Wolves",
+        UnitKind::Giant => "Giants",
+    }
+}
+
+pub fn capacity_label(cap: BuildingCapacity) -> String {
+    format!("{}/{} {}", cap.occupied, cap.max, unit_plural(cap.unit_kind))
 }
 
 pub fn spell_title(spell: Spell) -> &'static str {
@@ -144,10 +160,11 @@ pub fn blocker_text(blocker: &BlockerReason) -> String {
         }
         BlockerReason::InsufficientMana { need, have } => format!("Need {need} Mana (have {have})"),
         BlockerReason::NoLocalInfluence { required_tier } => {
-            format!("Needs {} influence", building_title(*required_tier))
+            format!("Needs {}", building_title(*required_tier))
         }
         BlockerReason::BuildingInactive(InactiveReason::NoInfluence) => "Inactive: lost influence".to_owned(),
         BlockerReason::BuildingInactive(InactiveReason::Unfunded) => "Inactive: unpaid upkeep".to_owned(),
+        BlockerReason::BuildingCapacityFull { .. } => "Capacity full".to_owned(),
         BlockerReason::AlreadyRecruitedThisTurn => "Already recruited this turn".to_owned(),
         BlockerReason::NoValidTarget => "No valid target".to_owned(),
         BlockerReason::TileOccupied => "Tile is occupied".to_owned(),
@@ -176,6 +193,52 @@ pub fn deficit_label(deficit: UnitDeficit) -> String {
         UnitDeficit::EquipmentDegraded => format!("Degraded (-{} dmg)", balance::DEGRADED_DAMAGE_PENALTY),
         UnitDeficit::Disrepair => format!("Disrepair (-{} HP)", balance::DISREPAIR_DAMAGE),
         UnitDeficit::ManaCollapse => "Mana collapse".to_owned(),
+    }
+}
+
+pub fn deficit_consequence_text(c: &DeficitConsequence) -> (String, bool) {
+    match *c {
+        DeficitConsequence::BuildingInactive { kind, count, next_turn_count } => {
+            let name = tile_building_title(kind);
+            if next_turn_count > 0 {
+                (
+                    format!("{name} turns Inactive next turn ({next_turn_count}/{count})"),
+                    true,
+                )
+            } else {
+                (
+                    format!("{name} turns Inactive if unfunded ({count})"),
+                    false,
+                )
+            }
+        }
+        DeficitConsequence::UnitPenalty { deficit, damage, count, next_turn_count } => {
+            let effect = match deficit {
+                UnitDeficit::Starving => format!("Starvation (-{damage} HP/turn)"),
+                UnitDeficit::EquipmentDegraded => {
+                    format!("Equipment degraded (-{} dmg, min {})", balance::DEGRADED_DAMAGE_PENALTY, balance::MIN_EFFECTIVE_DAMAGE)
+                }
+                UnitDeficit::Disrepair => format!("Disrepair (-{damage} HP/turn)"),
+                UnitDeficit::ManaCollapse => format!("Mana collapse (-{damage} HP/turn)"),
+            };
+            let noun = if count == 1 { "unit" } else { "units" };
+            if next_turn_count > 0 {
+                (format!("{effect} next turn ({next_turn_count}/{count} {noun})"), true)
+            } else {
+                (format!("{effect} ({count} {noun})"), false)
+            }
+        }
+        DeficitConsequence::RecurringTradeSkips { count, next_turn_count } => {
+            let noun = if count == 1 { "trade" } else { "trades" };
+            if next_turn_count > 0 {
+                (
+                    format!("Outgoing recurring {noun} skip next round ({next_turn_count}/{count})"),
+                    true,
+                )
+            } else {
+                (format!("Outgoing recurring {noun} skip if reserves are short ({count})"), false)
+            }
+        }
     }
 }
 
@@ -297,6 +360,134 @@ pub fn player_name(names: &[String], p: PlayerId) -> String {
     names.get(p.index()).cloned().unwrap_or_else(|| format!("Player {}", p.0 + 1))
 }
 
+/// Short one-line summary of a season's signature effects (used on banners & previews).
+pub fn season_brief(season: Season) -> String {
+    match season {
+        Season::Spring => format!(
+            "Food +{}% · Build {}% · Recruit cap +{}%",
+            balance::SPRING_FOOD_PRODUCTION_PCT,
+            balance::SPRING_CONSTRUCTION_COST_PCT,
+            balance::SPRING_RECRUITMENT_CAPACITY_PCT,
+        ),
+        Season::Summer => format!(
+            "Unit move +{} · Military Food upkeep {}%",
+            balance::SUMMER_UNIT_MOVEMENT_DELTA,
+            balance::SUMMER_MILITARY_FOOD_CONSUMPTION_PCT,
+        ),
+        Season::Autumn => format!(
+            "Food +{}% · Wood +{}% · Cheaper Food at market",
+            balance::AUTUMN_FOOD_PRODUCTION_PCT,
+            balance::AUTUMN_WOOD_PRODUCTION_PCT,
+        ),
+        Season::Winter => format!(
+            "Food {}% · Food upkeep +{}% · Move {} (min {}) · Active bandits",
+            balance::WINTER_FOOD_PRODUCTION_PCT,
+            balance::WINTER_FOOD_CONSUMPTION_PCT,
+            balance::WINTER_UNIT_MOVEMENT_DELTA,
+            balance::MIN_UNIT_MOVEMENT,
+        ),
+    }
+}
+
+/// Authoritative list of active seasonal modifier descriptions `(label, is_positive)`
+/// derived directly from `SeasonalModifiers`.
+pub fn season_modifier_lines(mods: &SeasonalModifiers) -> Vec<(String, bool)> {
+    let mut lines = Vec::new();
+    if mods.food_production_pct != 0 {
+        let sign = if mods.food_production_pct > 0 { "+" } else { "" };
+        lines.push((format!("Food production {sign}{}%", mods.food_production_pct), mods.food_production_pct > 0));
+    }
+    if mods.wood_production_pct != 0 {
+        let sign = if mods.wood_production_pct > 0 { "+" } else { "" };
+        lines.push((format!("Wood production {sign}{}%", mods.wood_production_pct), mods.wood_production_pct > 0));
+    }
+    if mods.construction_cost_pct != 0 {
+        let sign = if mods.construction_cost_pct > 0 { "+" } else { "" };
+        lines.push((
+            format!("Construction costs {sign}{}%", mods.construction_cost_pct),
+            mods.construction_cost_pct < 0,
+        ));
+    }
+    if mods.recruitment_capacity_pct != 0 {
+        let sign = if mods.recruitment_capacity_pct > 0 { "+" } else { "" };
+        lines.push((
+            format!("Recruitment capacity {sign}{}% (temporary)", mods.recruitment_capacity_pct),
+            mods.recruitment_capacity_pct > 0,
+        ));
+    }
+    if mods.unit_movement_delta != 0 {
+        if mods.unit_movement_delta > 0 {
+            lines.push((format!("Unit movement +{}", mods.unit_movement_delta), true));
+        } else {
+            lines.push((
+                format!("Unit movement {} (min {})", mods.unit_movement_delta, balance::MIN_UNIT_MOVEMENT),
+                false,
+            ));
+        }
+    }
+    if mods.military_food_consumption_pct != 0 && mods.military_food_consumption_pct == mods.civilian_food_consumption_pct {
+        let sign = if mods.military_food_consumption_pct > 0 { "+" } else { "" };
+        lines.push((
+            format!("Food consumption {sign}{}%", mods.military_food_consumption_pct),
+            mods.military_food_consumption_pct < 0,
+        ));
+    } else {
+        if mods.military_food_consumption_pct != 0 {
+            let sign = if mods.military_food_consumption_pct > 0 { "+" } else { "" };
+            lines.push((
+                format!("Military Food upkeep {sign}{}%", mods.military_food_consumption_pct),
+                mods.military_food_consumption_pct < 0,
+            ));
+        }
+        if mods.civilian_food_consumption_pct != 0 {
+            let sign = if mods.civilian_food_consumption_pct > 0 { "+" } else { "" };
+            lines.push((
+                format!("Civilian Food upkeep {sign}{}%", mods.civilian_food_consumption_pct),
+                mods.civilian_food_consumption_pct < 0,
+            ));
+        }
+    }
+    if mods.food_scarcity_shift != 0 {
+        let buy = mods.bank_exchange_rate(Resource::Wood, Resource::Food);
+        let sell = mods.bank_exchange_rate(Resource::Food, Resource::Wood);
+        if mods.food_scarcity_shift < 0 {
+            lines.push((format!("Food abundant at market (buy {buy}:1 · sell {sell}:1)"), true));
+        } else {
+            lines.push((format!("Food scarce at market (buy {buy}:1 · sell {sell}:1)"), false));
+        }
+    }
+    if mods.bandits_winter_active {
+        lines.push(("Winter bandits: high spawn rate & raiding resource tiles".to_owned(), false));
+    }
+    if lines.is_empty() {
+        lines.push(("Normal production & upkeep".to_owned(), true));
+    }
+    lines
+}
+
+/// Concise HUD copy for a pre-attrition starvation warning.
+pub fn starvation_warning_text(w: &StarvationWarning) -> (String, bool) {
+    match *w {
+        StarvationWarning::Immediate { starving_units, food_shortfall } => {
+            let noun = if starving_units == 1 { "unit" } else { "units" };
+            (format!("Starvation next turn: {starving_units} {noun} (-{food_shortfall} Food)"), true)
+        }
+        StarvationWarning::Approaching { turns_until_shortage, .. } => {
+            let t = if turns_until_shortage == 1 { "1 turn" } else { "turns" };
+            let txt = if turns_until_shortage == 1 {
+                format!("Food runs out in {t}!")
+            } else {
+                format!("Food runs out in {turns_until_shortage} {t}")
+            };
+            (txt, turns_until_shortage <= 1)
+        }
+        StarvationWarning::WinterRisk { at_risk_units, projected_winter_deficit } => {
+            let noun = if at_risk_units == 1 { "unit" } else { "units" };
+            (format!("Winter Food risk: {at_risk_units} {noun} ({projected_winter_deficit}/t)"), false)
+        }
+    }
+}
+
 pub struct Section {
     pub title: String,
     pub glyph: Option<Glyph>,
@@ -350,13 +541,15 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
                     balance::BOUNTY_MULTIPLIER,
                 ),
                 format!(
-                    "Recurring upkeep runs after harvesting. Settlements & roads have 0 upkeep. Unfunded special buildings turn Inactive; unfunded units suffer starvation (-{} HP), disrepair (-{} HP), Iron degradation (-{} dmg, min {}), or Mana collapse.",
+                    "Recurring upkeep runs after harvesting. Settlements & roads have 0 upkeep. Unfunded special buildings turn Inactive and lose -{} HP/turn after {} consecutive unfunded turns (collapsing at 0 HP); unfunded units suffer starvation (-{} HP), disrepair (-{} HP), Iron degradation (-{} dmg, min {}), or Mana collapse.",
+                    balance::BUILDING_DECAY_DAMAGE,
+                    balance::BUILDING_UNFUNDED_GRACE_TURNS,
                     balance::STARVATION_DAMAGE,
                     balance::DISREPAIR_DAMAGE,
                     balance::DEGRADED_DAMAGE_PENALTY,
                     balance::MIN_EFFECTIVE_DAMAGE,
                 ),
-                "Tap your resource bar anytime to open the Economy Breakdown and inspect exact production, trades, upkeep, and deficit alerts.".to_owned(),
+                "Tap any resource card anytime to inspect its production, recurring consumption, trades, net income, and deficit runway.".to_owned(),
             ],
         ),
         page(
@@ -366,8 +559,8 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
             vec![
                 format!("Road ({}): {} HP. Connects your expansion across tile edges.", balance::ROAD_COST, balance::ROAD_HP),
                 format!("Outpost ({}): {} HP, 0 VP, {} yield/tile, no local influence.", balance::OUTPOST_COST, balance::OUTPOST_HP, balance::OUTPOST_YIELD),
-                format!("Town ({}): {} HP, {} VP, {} yield/tile, 3-tile local influence (unlocks Market, Armory, Tower), recruits Villagers.", balance::TOWN_UPGRADE_COST, balance::TOWN_HP, balance::TOWN_POINTS, balance::TOWN_YIELD),
-                format!("Castle ({}): {} HP, {} VP, {} yield/tile, 6-tile local influence (adds Arcanum & Siegeworks), +{} Mana/turn.", balance::CITY_UPGRADE_COST, balance::CITY_HP, balance::CITY_POINTS, balance::CITY_YIELD, balance::CASTLE_MANA_INCOME),
+                format!("Town ({}): {} HP, {} VP, {} yield/tile, 3-tile local influence (unlocks Market, Armory, Tower), recruits up to {} Villagers.", balance::TOWN_UPGRADE_COST, balance::TOWN_HP, balance::TOWN_POINTS, balance::TOWN_YIELD, balance::TOWN_VILLAGER_CAPACITY),
+                format!("Castle ({}): {} HP, {} VP, {} yield/tile, 6-tile local influence (adds Arcanum & Siegeworks), +{} Mana cap, recruits up to {} Villagers.", balance::CITY_UPGRADE_COST, balance::CITY_HP, balance::CITY_POINTS, balance::CITY_YIELD, balance::CASTLE_MANA_CAPACITY, balance::CASTLE_VILLAGER_CAPACITY),
                 format!("Production Ring: 6 owned roads + 6 owned corner buildings around a tile add +{} yield per adjacent settlement.", balance::RING_PRODUCTION_BONUS),
                 "If a supporting Town/Castle falls and leaves a special building outside influence, it stays on the board as Inactive (0 upkeep) until influence is restored.".to_owned(),
             ],
@@ -382,11 +575,11 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
                     let upkeep = balance::tile_building_upkeep(k);
                     let up_s = if upkeep.is_empty() { "0 upkeep".to_owned() } else { format!("{upkeep}/turn upkeep") };
                     let role = match k {
-                        TileBuildingKind::Market => format!("{}:1 bank rate on its tile's resource & unlocks recurring trades", balance::MARKET_TRADE_RATE),
-                        TileBuildingKind::Armory => format!("Recruits Knights ({})", balance::KNIGHT_RECRUIT_COST),
+                        TileBuildingKind::Market => format!("Tap tile to sell its resource {}:1 & unlocks recurring trades", balance::MARKET_TRADE_RATE),
+                        TileBuildingKind::Armory => format!("Recruits up to {} Knights ({})", balance::ARMORY_KNIGHT_CAPACITY, balance::KNIGHT_RECRUIT_COST),
                         TileBuildingKind::Tower => format!("Auto-fires {} dmg at adjacent enemies & bandits on turn start", balance::TOWER_DAMAGE),
-                        TileBuildingKind::Arcanum => format!("Recruits Mages ({})", balance::MAGE_RECRUIT_COST),
-                        TileBuildingKind::Siegeworks => format!("Recruits Battering Rams ({})", balance::RAM_RECRUIT_COST),
+                        TileBuildingKind::Arcanum => format!("Recruits up to {} Mages ({})", balance::ARCANUM_MAGE_CAPACITY, balance::MAGE_RECRUIT_COST),
+                        TileBuildingKind::Siegeworks => format!("Recruits up to {} Battering Rams ({})", balance::SIEGEWORKS_RAM_CAPACITY, balance::RAM_RECRUIT_COST),
                     };
                     format!(
                         "• {} ({} tier, {}, {}): {}.",
@@ -404,7 +597,7 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
             Some(Glyph::Unit(UnitKind::Knight)),
             None,
             vec![
-                "Recruit units directly from your Towns/Castles (Villagers) and active Armory/Arcanum/Siegeworks (max 1/building/turn, spawns with 0 AP).".to_owned(),
+                "Recruit units directly from your Towns/Castles (Villagers) and active Armory/Arcanum/Siegeworks (max 1/building/turn, spawns with 0 AP). Each building has local unit capacity; units travel freely and free their slot on death.".to_owned(),
                 format!(
                     "• Villager ({}, {} HP, {} AP, {} upkeep): civilian explorer, banks Relics, holds structures, repairs (+{} HP).",
                     balance::VILLAGER_RECRUIT_COST,
@@ -453,7 +646,7 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
             Some(Glyph::Spellbook),
             None,
             vec![
-                format!("Each Castle generates +{} Mana at turn start. Mana Crystals grant +{} Mana. Mana cannot be traded.", balance::CASTLE_MANA_INCOME, balance::MANA_CRYSTAL_FIND),
+                format!("Every turn generates +{} Mana up to your Mana capacity (base {}, +{} per Castle). Mana Crystals grant +{} Mana and may exceed capacity. Mana cannot be traded.", balance::BASE_MANA_INCOME, balance::BASE_MANA_CAPACITY, balance::CASTLE_MANA_CAPACITY, balance::MANA_CRYSTAL_FIND),
                 "No spell cooldowns! Both Global spells and Mage spells draw from your shared Mana pool. Scrolls cast Global spells for 0 Mana.".to_owned(),
                 format!("Earn +{} XP from items, spells, kills, and razed buildings to upgrade Mages.", balance::XP_PER_ACTION),
             ],
@@ -487,9 +680,23 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
         Some(Glyph::Trade),
         None,
         vec![
-            format!("Standard bank exchange is {}:1 for Wood, Stone, Food, or Iron (Mana cannot be traded).", balance::BANK_TRADE_RATE),
-            format!("An active Market grants a {}:1 bank sell rate for its tile's resource (non-stacking) and unlocks Recurring Trade Agreements.", balance::MARKET_TRADE_RATE),
+            format!("Base Bank exchange is {}:1 for Wood, Stone, Food, or Iron (Mana cannot be traded), shifting with seasonal Food scarcity (cheaper in Autumn, pricier in Winter).", balance::BANK_TRADE_RATE),
+            format!("Tap an active Market on the map to trade its tile's resource (base {}:1, responsive to seasons); owning a Market also unlocks Recurring Trade Agreements.", balance::MARKET_TRADE_RATE),
             "Recurring Trades settle automatically at the end of each round (all-or-nothing) and can be cancelled by either party anytime.".to_owned(),
+        ],
+    ));
+
+    pages.push(page(
+        "Seasons, Events & Bandits",
+        Some(Glyph::Shrine),
+        None,
+        vec![
+            format!("Seasons cycle globally (Spring → Summer → Autumn → Winter), each lasting a hidden {}-{} full rounds with a warning as the next season approaches.", balance::SEASON_MIN_ROUNDS, balance::SEASON_MAX_ROUNDS),
+            format!("Spring (Growth): {}.", season_brief(Season::Spring)),
+            format!("Summer (Conquest): {}.", season_brief(Season::Summer)),
+            format!("Autumn (Harvest): {}.", season_brief(Season::Autumn)),
+            format!("Winter (Survival): {}.", season_brief(Season::Winter)),
+            format!("Defeating bandits yields +{} resources. Units only suffer starvation attrition when their Food upkeep cannot be met — never solely because it is Winter.", balance::ROBBER_BOUNTY_AMOUNT),
         ],
     ));
 

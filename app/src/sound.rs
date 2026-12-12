@@ -213,6 +213,7 @@ pub fn cue_for(event: &Event) -> Option<(Cue, f32, f32)> {
         | Event::BuildingDestroyed { .. }
         | Event::RoadDestroyed { .. }
         | Event::TileBuildingDestroyed { .. }
+        | Event::TileBuildingDecayed { .. }
         | Event::UnitUpkeepDeficit { .. }
         | Event::PlayerEliminated { .. } => (Cue::Omen, 0.65, 1.0),
         Event::SpellCast { .. }

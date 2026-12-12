@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use kings_cove_engine::{
-    Action, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, RecruitSource, Resource, Resources, Rng, Spell,
-    StructureKind, Target, TileId, UnitId, UnitKind, bot::Style,
+    Action, ActionEconomyImpact, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, RecruitSource, Resource,
+    Resources, Rng, Season, Spell, StructureKind, Target, TileId, UnitId, UnitKind, bot::Style,
 };
 use kings_cove_protocol::{
     AccountView, ActionRequest, AddBotRequest, AdminGrantRequest, AuthSessionView, AuthStartRequest, AuthVerifyRequest,
@@ -51,6 +51,8 @@ const SHIMMER_MS: u64 = 33;
 const REACTION_SHOW_MS: u64 = 2600;
 /// How long a roll's "+x" badges stay on the player's resource cards.
 pub const ROLL_GAIN_SHOW_MS: u64 = 5000;
+/// Duration of the smooth visual crossfade when the global season changes (ms).
+pub const SEASON_TRANSITION_MS: f64 = 1800.0;
 const SERVER_KEY: &str = "server";
 const SESSION_KEY: &str = "session";
 const AUTH_TOKEN_KEY: &str = "auth-token";
@@ -226,6 +228,15 @@ pub enum Mode {
     ConfirmAttack(UnitId, Target),
     /// Inline 2-tap confirmation for stepping into an enemy ward.
     ConfirmWardMove(UnitId, TileId),
+}
+
+/// Active tab inside the trade composer drawer.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum TradeTab {
+    #[default]
+    Players,
+    Bank,
+    Recurring,
 }
 
 /// Something the player tapped to look at.
@@ -421,9 +432,19 @@ pub struct AppState {
     /// the player's resource cards after the harvest bubbles finish.
     pub roll_gains: Signal<RollGains>,
     roll_gains_gen: Stored<RollGainsGen>,
-    /// On-demand Economy Breakdown popover toggled from the resource bar.
-    pub economy_open: Signal<bool>,
+    /// Selected resource card whose lightweight contextual breakdown popover is open.
+    pub economy_resource: Signal<Option<Resource>>,
+    /// Hovered action card's recurring economy impact, previewed live on the resource bar.
+    pub economy_preview: Signal<Option<ActionEconomyImpact>>,
+    /// Whether the tray is showing the Build picker sub-view (`Road`, `Outpost`).
+    pub build_open: Signal<bool>,
+    /// Whether the tray is showing the Units picker sub-view.
+    pub units_open: Signal<bool>,
+    /// Units the local player chose to hold (skip in ready-unit counts) for this turn only.
+    pub held_units: Signal<Vec<UnitId>>,
     pub trade_open: Signal<bool>,
+    pub trade_tab: Signal<TradeTab>,
+    pub trade_bank_pick: Signal<Option<Resource>>,
     /// The offer being put together, kept while the composer is closed so a
     /// declined offer can be sweetened and sent again.
     pub trade_give: Signal<Resources>,
@@ -437,6 +458,12 @@ pub struct AppState {
     /// it: what they give and what they get.
     pub counter: Signal<Option<(Resources, Resources)>>,
     pub history_open: Signal<bool>,
+    /// Compact seasonal info popover opened by tapping the HUD season indicator.
+    pub season_open: Signal<bool>,
+    /// Turn briefing modal dismissed for `(round, seat)`.
+    pub briefing_dismissed: Signal<Option<(u32, PlayerId)>>,
+    /// Active visual season transition `(from, to, start_ms)` for smooth terrain crossfading.
+    pub season_transition: Signal<Option<(Season, Season, f64)>>,
     /// Everyone's chips, dropped below the active player's.
     pub players_open: Signal<bool>,
     /// The row of reactions to pick from.
@@ -556,8 +583,14 @@ impl AppState {
             gains_at: stored(0.0),
             roll_gains: signal(RollGains::default()),
             roll_gains_gen: stored(RollGainsGen::default()),
-            economy_open: signal(false),
+            economy_resource: signal(None),
+            economy_preview: signal(None),
+            build_open: signal(false),
+            units_open: signal(false),
+            held_units: signal(Vec::new()),
             trade_open: signal(false),
+            trade_tab: signal(TradeTab::Players),
+            trade_bank_pick: signal(None),
             trade_give: signal(Resources::ZERO),
             trade_want: signal(Resources::ZERO),
             trade_to: signal(None),
@@ -566,6 +599,9 @@ impl AppState {
             recurring_to: signal(None),
             counter: signal(None),
             history_open: signal(false),
+            season_open: signal(false),
+            briefing_dismissed: signal(None),
+            season_transition: signal(None),
             players_open: signal(false),
             reactions_open: signal(false),
             reactions_shown: signal(Vec::new()),
@@ -744,6 +780,21 @@ impl AppState {
     }
 
     pub fn show_error(&self, message: String) {
+        self.toast_message(message);
+    }
+
+    pub fn dismiss_briefing(&self) {
+        let key = self.view.with_untracked(|v| {
+            let mv = v.as_ref()?;
+            let g = mv.game.as_ref()?;
+            Some((g.round, mv.seat))
+        });
+        if let Some(k) = key {
+            self.briefing_dismissed.set(Some(k));
+        }
+    }
+
+    pub fn toast_message(&self, message: String) {
         self.toast.set(Some(message.clone()));
         let toast = self.toast;
         self.root.run(|| {
@@ -753,6 +804,22 @@ impl AppState {
                 }
             })
         });
+    }
+
+    /// Smoothly interpolated visual theme for `current` season at timestamp `now`.
+    pub fn current_season_theme(&self, current: Season, now: f64) -> palette::SeasonTheme {
+        if let Some((from, to, start)) = self.season_transition.get_untracked()
+            && to == current
+            && now < start + SEASON_TRANSITION_MS
+        {
+            let t = crate::art::ease_in_out(((now - start) / SEASON_TRANSITION_MS).clamp(0.0, 1.0) as f32);
+            return palette::SeasonTheme::lerp(
+                palette::SeasonTheme::for_season(from),
+                palette::SeasonTheme::for_season(to),
+                t,
+            );
+        }
+        palette::SeasonTheme::for_season(current)
     }
 
     fn base(&self) -> String {
@@ -1391,7 +1458,15 @@ impl AppState {
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.focus.set(None);
-        self.economy_open.set(false);
+        self.economy_resource.set(None);
+        self.economy_preview.set(None);
+        self.dismiss_briefing();
+        self.season_open.set(false);
+        self.briefing_dismissed.set(None);
+        self.season_transition.set(None);
+        self.build_open.set(false);
+        self.units_open.set(false);
+        self.clear_held_units();
         self.trade_open.set(false);
         self.counter.set(None);
         self.history_open.set(false);
@@ -1495,8 +1570,18 @@ impl AppState {
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.focus.set(None);
-        self.economy_open.set(false);
+        self.economy_resource.set(None);
+        self.economy_preview.set(None);
+        self.dismiss_briefing();
+        self.season_open.set(false);
+        self.briefing_dismissed.set(None);
+        self.season_transition.set(None);
+        self.build_open.set(false);
+        self.units_open.set(false);
+        self.clear_held_units();
         self.trade_open.set(false);
+        self.trade_tab.set(TradeTab::Players);
+        self.trade_bank_pick.set(None);
         self.trade_give.set(Resources::ZERO);
         self.trade_want.set(Resources::ZERO);
         self.trade_to.set(None);
@@ -1597,14 +1682,55 @@ impl AppState {
     /// Sends an action; deterministic actions apply optimistically at once so
     /// the board and HUD respond on the same frame while the server validates
     /// them in order. Ending the turn takes the board back to the whole island.
+    pub fn is_unit_held(&self, id: UnitId) -> bool {
+        self.held_units.with(|held| held.contains(&id))
+    }
+
+    pub fn hold_unit(&self, id: UnitId) {
+        self.held_units.update(|held| {
+            if !held.contains(&id) {
+                held.push(id);
+            }
+        });
+    }
+
+    pub fn unhold_unit(&self, id: UnitId) {
+        self.held_units.update(|held| {
+            held.retain(|&u| u != id);
+        });
+    }
+
+    pub fn clear_held_units(&self) {
+        if self.held_units.with_untracked(|held| !held.is_empty()) {
+            self.held_units.set(Vec::new());
+        }
+    }
+
     pub fn send(&self, action: Action) {
         if self.session.get_untracked().is_none() || self.is_spectating() {
             return;
         }
-        if action == Action::EndTurn {
-            self.look_at(None);
-            self.inspect.set(None);
-            self.economy_open.set(false);
+        self.economy_preview.set(None);
+        self.dismiss_briefing();
+        match action {
+            Action::EndTurn => {
+                self.look_at(None);
+                self.inspect.set(None);
+                self.build_open.set(false);
+                self.units_open.set(false);
+                self.clear_held_units();
+                self.economy_resource.set(None);
+            }
+            Action::MoveUnit { unit, .. }
+            | Action::Attack { unit, .. }
+            | Action::Repair { unit, .. }
+            | Action::LayBlockade { unit }
+            | Action::LiftBlockade { unit }
+            | Action::CastMageSpell { unit, .. }
+            | Action::UpgradeMage { unit, .. } => {
+                self.unhold_unit(unit);
+            }
+            _ => {}
         }
         let predicted = self.predict(&action);
         if !predicted {
@@ -1625,6 +1751,9 @@ impl AppState {
         }
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
+        self.build_open.set(false);
+        self.units_open.set(false);
+        self.clear_held_units();
         self.trade_open.set(false);
         self.busy.set(true);
         self.pending_actions.with(|q| q.push(Queued::Undo));
@@ -1665,7 +1794,8 @@ impl AppState {
             && action.undoable(&fresh)
             && matches!(after.phase, Phase::Playing)
             && after.current == seat;
-        let enchanted = after.spells_on_board();
+        let enchanted =
+            after.spells_on_board() || (after.is_active(seat) && !after.tile_building_zone(seat).is_empty());
         mv.game = Some(after);
         self.view.set(Some(mv));
         if enchanted {
@@ -2019,7 +2149,12 @@ impl AppState {
                 self.mode.set(Mode::Idle);
                 self.inspect.set(None);
                 self.focus.set(None);
-                self.economy_open.set(false);
+                self.economy_resource.set(None);
+                self.economy_preview.set(None);
+        self.dismiss_briefing();
+                self.build_open.set(false);
+                self.units_open.set(false);
+                self.clear_held_units();
                 self.trade_open.set(false);
                 self.spellbook_open.set(false);
                 self.mage_upgrade.set(None);
@@ -2050,11 +2185,22 @@ impl AppState {
             self.last_seq.replace(Some(latest));
             if spectating || !game.is_active(view.seat) {
                 self.mode.set(Mode::Idle);
+                self.clear_held_units();
             } else {
+                if previous.as_ref().is_some_and(|p| p.round != game.round || p.current != game.current) {
+                    self.clear_held_units();
+                } else if self.held_units.with_untracked(|h| !h.is_empty()) {
+                    self.held_units.update(|held| {
+                        held.retain(|&id| game.unit(id).is_some_and(|u| u.owner == view.seat));
+                    });
+                }
                 self.reconcile_unit_mode(game, view.seat);
             }
         }
-        let enchanted = view.game.as_ref().is_some_and(Game::spells_on_board);
+        let enchanted = view.game.as_ref().is_some_and(|g| {
+            g.spells_on_board()
+                || (!self.is_spectating() && g.is_active(view.seat) && !g.tile_building_zone(view.seat).is_empty())
+        });
         self.show_reactions(&view.reactions);
         self.view.set(Some(view));
         // Spells on the board shimmer for as long as they last.
@@ -2112,6 +2258,7 @@ impl AppState {
             && events.iter().any(|e| matches!(e, Event::TradeDeclined { .. }))
             && !events.iter().any(|e| matches!(e, Event::TradeCancelled { .. }))
         {
+            self.trade_tab.set(TradeTab::Players);
             self.trade_open.set(true);
         }
     }
@@ -2265,10 +2412,13 @@ impl AppState {
                             .buildings
                             .iter()
                             .enumerate()
-                            .find_map(|(i, b)| {
-                                b.filter(|b| b.owner == player && b.kind == BuildingKind::City)
-                                    .map(|_| board::vertex_pos(after, kings_cove_engine::VertexId(i as u16)))
+                            .filter_map(|(i, b)| b.filter(|b| b.owner == player).map(|b| (i, b.kind)))
+                            .max_by_key(|(_, k)| match k {
+                                BuildingKind::City => 3,
+                                BuildingKind::Town => 2,
+                                BuildingKind::Outpost => 1,
                             })
+                            .map(|(i, _)| board::vertex_pos(after, kings_cove_engine::VertexId(i as u16)))
                             .unwrap_or((0.0, 0.0));
                         anims.push(Anim {
                             start: harvest + 180.0,
@@ -2299,6 +2449,36 @@ impl AppState {
                         dur: 1400.0,
                         kind: AnimKind::Float { at: board::tile_pos(after, tile), color: col, label: text },
                     });
+                }
+                Event::TileBuildingDecayed { tile, kind, damage, destroyed, .. } => {
+                    let at = board::tile_pos(after, tile);
+                    if destroyed {
+                        anims.push(Anim {
+                            start: harvest + 280.0,
+                            dur: 550.0,
+                            kind: AnimKind::Pop { at, color: palette::DANGER },
+                        });
+                        anims.push(Anim {
+                            start: harvest + 300.0,
+                            dur: 1500.0,
+                            kind: AnimKind::Float {
+                                at,
+                                color: palette::DANGER,
+                                label: format!("{} collapsed!", crate::rules::tile_building_title(kind)),
+                            },
+                        });
+                    } else {
+                        anims.push(Anim {
+                            start: harvest + 280.0,
+                            dur: 1400.0,
+                            kind: AnimKind::Float {
+                                at,
+                                color: palette::DANGER,
+                                label: format!("-{damage} HP · Decay"),
+                            },
+                        });
+                    }
+                    cues.push((harvest + 280.0, (Cue::Omen, 0.55, 1.0)));
                 }
                 Event::UnitUpkeepDeficit { unit, deficit, damage, .. } => {
                     if let Some(u) = after.unit(unit).or_else(|| before.and_then(|b| b.unit(unit))) {
@@ -2344,6 +2524,39 @@ impl AppState {
                     if let Some(cue) = sound::cue_for(event) {
                         cues.push((cursor, cue));
                     }
+                }
+                Event::SeasonChanged { from, to, .. } => {
+                    self.season_transition.set(Some((from, to, now)));
+                    cues.push((cursor, (Cue::Horn, 0.35, 1.05)));
+                }
+                Event::SeasonApproaching { .. } => {}
+                Event::SeasonalEventStarted { event, .. } => {
+                    cues.push((
+                        cursor,
+                        if event.is_positive() { (Cue::Fanfare, 0.4, 1.1) } else { (Cue::Omen, 0.45, 0.95) },
+                    ));
+                }
+                Event::SeasonalEventEnded { .. } => {}
+                Event::RobberKilled { by, tile, bounty, .. } => {
+                    let shown = board::anims_for(after, event, cursor);
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((shown.first().map_or(cursor, |a| a.start), cue));
+                    }
+                    if !bounty.is_empty() {
+                        anims.push(Anim {
+                            start: cursor + 140.0,
+                            dur: 1400.0,
+                            kind: AnimKind::Float {
+                                at: board::piece_pos(after, tile),
+                                color: palette::player(by),
+                                label: format!("+{bounty}"),
+                            },
+                        });
+                    }
+                    if !own && let Some(lead) = shown.first() {
+                        cursor += lead.dur.min(MOVE_STEP_MS);
+                    }
+                    anims.extend(shown);
                 }
                 Event::Won { .. } => {
                     effects.push(Fx { start: cursor, dur: fx::CONFETTI_MS, kind: FxKind::Confetti });
@@ -2856,12 +3069,21 @@ impl AppState {
             || self.mana_until.get() > now;
         if pending {
             self.run_clock();
-        } else if self
-            .view
-            .with_untracked(|v| v.as_ref().and_then(|v| v.game.as_ref()).is_some_and(Game::spells_on_board))
-        {
+        } else if self.has_ambient_anim() {
             self.shimmer();
         }
+    }
+
+    fn has_ambient_anim(&self) -> bool {
+        let spectating = self.is_spectating();
+        self.view.with_untracked(|v| {
+            let v = v.as_ref()?;
+            let g = v.game.as_ref()?;
+            Some(
+                g.spells_on_board()
+                    || (!spectating && g.is_active(v.seat) && !g.tile_building_zone(v.seat).is_empty()),
+            )
+        }).unwrap_or(false)
     }
 
     fn tick(&self, period: u64) {
@@ -2875,9 +3097,19 @@ impl AppState {
         if mana_until <= now && self.mana_refilling.get_untracked() {
             self.mana_refilling.set(false);
         }
+        let season_trans = self.season_transition.get_untracked();
+        let season_fading = match season_trans {
+            Some((_, _, start)) if start + SEASON_TRANSITION_MS > now => true,
+            Some(_) => {
+                self.season_transition.set(None);
+                false
+            }
+            None => false,
+        };
         let busy = self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
             || self.fx.with_untracked(|f| f.iter().any(|x| x.end() > now))
-            || mana_until > now;
+            || mana_until > now
+            || season_fading;
         self.clock.set(now);
         self.follow_settled(now);
         if busy {
@@ -2889,8 +3121,7 @@ impl AppState {
         if self.fx.with_untracked(|f| !f.is_empty()) {
             self.fx.set(Vec::new());
         }
-        let ambient =
-            self.view.with_untracked(|v| v.as_ref().and_then(|v| v.game.as_ref()).is_some_and(Game::spells_on_board));
+        let ambient = self.has_ambient_anim();
         // Spells alone shimmer at a few frames a second.
         if !ambient {
             self.stop_clock();

@@ -1,14 +1,14 @@
-//! Modal sheets and overlays: global spellbook, on-demand economy breakdown,
-//! mage upgrade picker, rulebook, winner card, game menu, and ended-match notice.
+//! Modal sheets and overlays: global spellbook, mage upgrade picker,
+//! rulebook, winner card, game menu, and ended-match notice.
 
 use kings_cove_engine::{
-    Action, BuildingKind, Phase, PlayerId, Resource, Spell, VictoryReason, balance,
+    Action, BuildingKind, Phase, PlayerId, Spell, VictoryReason, balance,
 };
 use nsh_core::prelude::*;
 
 use crate::{
     art::{self, Glyph},
-    hud::{MENU_WIDTH, bold, cost_row, glyph_icon, label, panel, pill, resource_icon, sound_settings, star_icon},
+    hud::{MENU_WIDTH, bold, cost_row, glyph_icon, label, panel, pill, sound_settings, star_icon},
     palette::{self, hex, hexa},
     rules,
     sound::{self, Cue},
@@ -109,20 +109,24 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
     let close = move || app.spellbook_open.set(false);
     when(app.spellbook_open, move || {
         let status = dynamic(move || {
-            let (mana, castle_mana) = app.view.with(|v| {
+            let (mana, cap, rate) = app.view.with(|v| {
                 let v = v.as_ref()?;
                 let g = v.game.as_ref()?;
                 let summary = g.hud_summary(v.seat);
-                Some((summary.economy.stockpile.mana, summary.economy.production.castle_mana))
+                Some((
+                    summary.economy.stockpile.mana,
+                    summary.economy.mana_capacity,
+                    summary.economy.production.passive_mana,
+                ))
             })?;
-            let rate = if castle_mana > 0 {
-                format!(" (+{castle_mana}/turn from Castles)")
+            let rate_str = if rate > 0 {
+                format!(" (+{rate}/turn)")
             } else {
-                " · Build a Castle for +2 Mana/turn".to_owned()
+                format!(" (full · Castle +{} cap)", kings_cove_engine::balance::CASTLE_MANA_CAPACITY)
             };
             Some(
                 view()
-                    .child(bold(format!("Mana pool: {mana}{rate}"), 12.5, palette::MANA))
+                    .child(bold(format!("Mana pool: {mana}/{cap}{rate_str}"), 12.5, palette::MANA))
                     .child(label("No cooldowns — Global & Mage spells share Mana; Scrolls cast free.", 11.5, palette::MUTED)),
             )
         });
@@ -228,275 +232,6 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                             .child(pill("Close", palette::INK, 0xffffff, true, close)),
                     )
                     .child(scroll().flex_1().min_h(px(0.0)).child(rows)),
-            )
-    })
-}
-
-/// On-demand Economy Breakdown drawer fed directly by `hud_summary.economy`
-/// (`EconomyProjection`). Shows production, recurring trades, upkeep, net income,
-/// and exact deficit / inactive building warnings.
-pub fn economy_breakdown(app: AppState) -> impl IntoElement {
-    let close = move || app.economy_open.set(false);
-    when(app.economy_open, move || {
-        let body = dynamic(move || {
-            app.view.with(|v| {
-                let mv = v.as_ref()?;
-                let g = mv.game.as_ref()?;
-                let seat = mv.seat;
-                let summary = g.hud_summary(seat);
-                let eco = &summary.economy;
-                let resources: Vec<Resource> = if summary.show_mana {
-                    Resource::ALL.to_vec()
-                } else {
-                    Resource::TRADEABLE.to_vec()
-                };
-
-                // 1. Warnings banner for projected deficits or inactive buildings.
-                let has_warnings =
-                    !eco.projected_inactive_buildings.is_empty() || !eco.projected_unit_deficits.is_empty();
-                let warnings_banner = has_warnings.then(|| {
-                    let mut lines = Vec::new();
-                    if !eco.projected_inactive_buildings.is_empty() {
-                        lines.push(format!(
-                            "{} special building(s) will turn Inactive next turn (unfunded upkeep).",
-                            eco.projected_inactive_buildings.len()
-                        ));
-                    }
-                    if !eco.projected_unit_deficits.is_empty() {
-                        lines.push(format!(
-                            "{} unit(s) face upkeep deficits next turn (starvation / degradation / collapse).",
-                            eco.projected_unit_deficits.len()
-                        ));
-                    }
-                    view()
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .gap(px(3.0))
-                        .rounded(px(12.0))
-                        .bg(hexa(palette::DANGER, 0.12))
-                        .border_1()
-                        .border_color(hexa(palette::DANGER, 0.45))
-                        .child(bold("Upkeep Warnings", 13.0, palette::DANGER))
-                        .child(lines.into_iter().map(|l| label(l, 12.0, palette::INK)).collect::<Vec<_>>())
-                });
-
-                // 2. Per-resource ledger (Stockpile, Prod, Upkeep, Net, Projected).
-                let ledger_rows: Vec<View> = resources
-                    .iter()
-                    .copied()
-                    .map(|r| {
-                        let stock = eco.stockpile.get(r);
-                        let prod = eco.production.total.get(r);
-                        let up = eco.upkeep.total.get(r);
-                        let net = eco.net_income.get(r);
-                        let next_stock = eco.projected_stockpile.get(r);
-                        let (net_str, net_col) = if net > 0 {
-                            (format!("+{net}"), palette::GO)
-                        } else if net < 0 {
-                            (net.to_string(), palette::DANGER)
-                        } else {
-                            ("0".to_owned(), palette::MUTED)
-                        };
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(10.0))
-                            .bg(hex(0xfffdf6))
-                            .border_1()
-                            .border_color(hex(palette::PAPER_DIM))
-                            .child(resource_icon(r, 20.0))
-                            .child(bold(r.name(), 13.0, palette::INK).min_w(px(52.0)))
-                            .child(label(format!("Have {stock}"), 12.0, palette::MUTED).flex_1())
-                            .child(label(format!("+{prod} / -{up}"), 12.0, palette::MUTED).min_w(px(56.0)))
-                            .child(bold(net_str, 13.5, net_col).min_w(px(30.0)).text_center())
-                            .child(label(format!("→ {next_stock}"), 12.0, palette::INK).min_w(px(38.0)))
-                    })
-                    .collect();
-
-                // 3. Production breakdown.
-                let mut prod_rows: Vec<View> = Vec::new();
-                for t in &eco.production.tiles {
-                    let mut tags = Vec::new();
-                    if t.rich {
-                        tags.push("2× Rich");
-                    }
-                    if t.ringed {
-                        tags.push("Ring");
-                    }
-                    if t.bounty {
-                        tags.push("Bounty");
-                    }
-                    if t.blocked {
-                        tags.push("Blocked");
-                    }
-                    let tag_str = if tags.is_empty() { String::new() } else { format!(" · {}", tags.join(" · ")) };
-                    prod_rows.push(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(resource_icon(t.resource, 16.0))
-                            .child(bold(
-                                if t.blocked { "0".to_owned() } else { format!("+{}", t.amount) },
-                                12.5,
-                                if t.blocked { palette::DANGER } else { palette::GO },
-                            ))
-                            .child(label(format!("{}{tag_str}", t.resource.name()), 12.0, palette::INK)),
-                    );
-                }
-                if eco.production.castle_mana > 0 {
-                    prod_rows.push(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(resource_icon(Resource::Mana, 16.0))
-                            .child(bold(format!("+{}", eco.production.castle_mana), 12.5, palette::MANA))
-                            .child(label("Castle Mana generation", 12.0, palette::INK)),
-                    );
-                }
-                for st in &eco.production.structures {
-                    let what = st.resource.map_or("Iron/Stone", Resource::name);
-                    prod_rows.push(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(bold(format!("+{}", st.amount), 12.5, palette::GO))
-                            .child(label(format!("{what} ({})", rules::structure_title(st.kind)), 12.0, palette::INK)),
-                    );
-                }
-                if prod_rows.is_empty() {
-                    prod_rows.push(view().child(label("No tile production yet.", 12.0, palette::MUTED)));
-                }
-
-                // 4. Recurring trades breakdown.
-                let trade_rows: Vec<View> = eco
-                    .recurring_trades
-                    .iter()
-                    .map(|rt| {
-                        let partner = rules::player_name(&mv.players, rt.partner);
-                        let status = if rt.expected_to_settle {
-                            bold("Expected to settle", 11.5, palette::GO)
-                        } else {
-                            let why = rt.skip_reason.map_or("Skips", rules::recurring_skip_label);
-                            bold(format!("Expected skip ({why})"), 11.5, palette::WARM)
-                        };
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(bold(partner, 12.0, palette::INK))
-                            .child(label(format!("Give {} → Get {}", rt.give, rt.receive), 12.0, palette::MUTED))
-                            .child(status)
-                    })
-                    .collect();
-
-                // 5. Upkeep breakdown (buildings + units).
-                let mut upkeep_rows: Vec<View> = Vec::new();
-                for b in &eco.upkeep.buildings {
-                    let status = if !b.supported {
-                        bold("No influence (0 upkeep)", 11.5, palette::MUTED)
-                    } else if b.funded {
-                        bold("Funded", 11.5, palette::GO)
-                    } else {
-                        bold("Unfunded → Inactive", 11.5, palette::DANGER)
-                    };
-                    upkeep_rows.push(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(bold(rules::tile_building_title(b.kind), 12.0, palette::INK))
-                                    .child((!b.cost.is_empty()).then(|| cost_row(&b.cost, None, 14.0, 11.5))),
-                            )
-                            .child(status),
-                    );
-                }
-                for u in &eco.upkeep.units {
-                    let kind_label = g.unit(u.unit).map_or("Unit", |unit| rules::unit_title(unit.kind));
-                    let status = if u.deficits.is_empty() {
-                        bold("Funded", 11.5, palette::GO)
-                    } else {
-                        let defs: Vec<String> = u.deficits.iter().copied().map(rules::deficit_label).collect();
-                        bold(defs.join(" · "), 11.5, palette::DANGER)
-                    };
-                    upkeep_rows.push(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(bold(kind_label, 12.0, palette::INK))
-                                    .child(cost_row(&u.cost, None, 14.0, 11.5)),
-                            )
-                            .child(status),
-                    );
-                }
-                if upkeep_rows.is_empty() {
-                    upkeep_rows.push(view().child(label("No upkeep obligations (settlements & roads are free).", 12.0, palette::MUTED)));
-                }
-
-                Some(
-                    view()
-                        .px(px(16.0))
-                        .pb(px(16.0))
-                        .gap(px(12.0))
-                        .child(warnings_banner)
-                        .child(view().gap(px(5.0)).child(bold("Next Turn Net Income", 13.0, palette::MUTED)).child(ledger_rows))
-                        .child(view().gap(px(4.0)).child(bold("Production", 13.0, palette::MUTED)).child(prod_rows))
-                        .child((!trade_rows.is_empty()).then(|| {
-                            view().gap(px(4.0)).child(bold("Recurring Trades", 13.0, palette::MUTED)).child(trade_rows)
-                        }))
-                        .child(view().gap(px(4.0)).child(bold("Upkeep", 13.0, palette::MUTED)).child(upkeep_rows)),
-                )
-            })
-        });
-        view()
-            .absolute()
-            .inset_0()
-            .bg(hexa(0x000000, 0.55))
-            .pt_safe_area_plus(px(16.0))
-            .pb_safe_area_plus(px(16.0))
-            .px(px(12.0))
-            .items_center()
-            .on_press(close)
-            .child(
-                panel()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .w_full()
-                    .max_w(px(RULEBOOK_WIDTH))
-                    .border_2()
-                    .border_color(hex(palette::GOLD))
-                    .on_press(|| {})
-                    .bind_motion(&motion().entering(MotionPreset::FadeInUp))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .px(px(16.0))
-                            .pt(px(14.0))
-                            .pb(px(10.0))
-                            .child(bold("Economy Breakdown", 20.0, palette::INK).flex_1())
-                            .child(pill("Close", palette::INK, 0xffffff, true, close)),
-                    )
-                    .child(scroll().flex_1().min_h(px(0.0)).child(body)),
             )
     })
 }

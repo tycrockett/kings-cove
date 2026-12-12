@@ -5,7 +5,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use kings_cove_engine::{BuildingKind, Resource, Spell, TileBuildingKind, UnitKind};
+use kings_cove_engine::{BuildingKind, Resource, Season, Spell, TileBuildingKind, UnitKind};
 use nsh_core::{
     canvas::{CanvasGradient, CanvasTextAlign, CanvasTextBaseline, LineCap},
     prelude::*,
@@ -585,6 +585,183 @@ pub fn building(p: Painter, (x, y): (f32, f32), kind: BuildingKind, color: u32, 
                 0.4 * u,
                 0.55 * u,
             )
+        }
+    }
+}
+
+/// Winter snow cap overlay drawn cleanly on rooftops/battlements of corner buildings
+/// without obscuring the owner's colour. `snow` runs `0.0..=1.0`.
+pub fn building_snow(mut p: Painter, (x, y): (f32, f32), kind: BuildingKind, u: f32, line: f32, snow: f32) -> Painter {
+    if snow <= 0.02 {
+        return p;
+    }
+    let at = |dx: f32, dy: f32| (x + dx * u, y + dy * u);
+    let cap = hexa(0xf4f9fc, 0.94 * snow);
+    let trim = hexa(0x9fb8c9, 0.75 * snow);
+    p = p.stroke_color(trim).line_width((line * 0.7).max(0.6));
+    match kind {
+        BuildingKind::Outpost => {
+            poly(p, &[at(0.0, -1.38), at(0.88, 0.15), at(0.28, -0.05), at(0.0, 0.1), at(-0.28, -0.05), at(-0.88, 0.15)])
+                .fill_color(cap)
+                .fill()
+                .stroke()
+        }
+        BuildingKind::Town => {
+            poly(
+                p,
+                &[
+                    at(-1.46, -0.06),
+                    at(0.0, -1.58),
+                    at(1.46, -0.06),
+                    at(1.05, -0.22),
+                    at(0.55, -0.58),
+                    at(0.0, -0.82),
+                    at(-0.55, -0.58),
+                    at(-1.05, -0.22),
+                ],
+            )
+            .fill_color(cap)
+            .fill()
+            .stroke()
+        }
+        BuildingKind::City => {
+            // Snow caps across left/right tower merlons and central curtain wall top.
+            for (x0, x1, yt) in [
+                (-2.02, -1.58, -2.22),
+                (-1.22, -0.78, -2.22),
+                (0.78, 1.22, -2.22),
+                (1.58, 2.02, -2.22),
+                (-0.82, 0.82, -0.62),
+            ] {
+                p = rrect(p, at((x0 + x1) * 0.5, yt + 0.14), (x1 - x0) * u, 0.32 * u, 0.12 * u)
+                    .fill_color(cap)
+                    .fill()
+                    .stroke();
+            }
+            p
+        }
+    }
+}
+
+/// Winter snow cap overlay for specialist tile buildings (Market, Armory, Tower, Arcanum, Siegeworks).
+pub fn tile_building_snow(
+    mut p: Painter,
+    (x, y): (f32, f32),
+    kind: TileBuildingKind,
+    u: f32,
+    line: f32,
+    snow: f32,
+) -> Painter {
+    if snow <= 0.02 {
+        return p;
+    }
+    let at = |dx: f32, dy: f32| (x + dx * u, y + dy * u);
+    let cap = hexa(0xf4f9fc, 0.92 * snow);
+    let trim = hexa(0x9fb8c9, 0.72 * snow);
+    p = p.stroke_color(trim).line_width((line * 0.65).max(0.6));
+    match kind {
+        TileBuildingKind::Market => {
+            poly(p, &[at(-1.05, -0.62), at(1.05, -0.62), at(0.96, -0.98), at(-0.96, -0.98)])
+                .fill_color(cap)
+                .fill()
+                .stroke()
+        }
+        TileBuildingKind::Armory => {
+            poly(p, &[at(-0.92, -0.68), at(0.92, -0.68), at(0.76, -1.02), at(-0.76, -1.02)])
+                .fill_color(cap)
+                .fill()
+                .stroke()
+        }
+        TileBuildingKind::Arcanum => {
+            poly(p, &[at(-0.62, -0.84), at(0.0, -1.48), at(0.62, -0.84), at(0.2, -0.96), at(-0.2, -0.96)])
+                .fill_color(cap)
+                .fill()
+                .stroke()
+        }
+        TileBuildingKind::Siegeworks => {
+            poly(p, &[at(-0.92, -0.52), at(0.0, -1.12), at(0.92, -0.52), at(0.4, -0.68), at(-0.4, -0.68)])
+                .fill_color(cap)
+                .fill()
+                .stroke()
+        }
+        TileBuildingKind::Tower => {
+            for dx in [-0.52, 0.0, 0.52] {
+                p = rrect(p, at(dx, -1.08), 0.42 * u, 0.2 * u, 0.08 * u).fill_color(cap).fill().stroke();
+            }
+            p
+        }
+    }
+}
+
+/// Crisp seasonal emblem drawn inside HUD pills and popovers.
+pub fn season_icon(mut p: Painter, season: Season, (cx, cy): (f32, f32), r: f32) -> Painter {
+    match season {
+        Season::Spring => {
+            // Fresh blossom with 5 soft petals & golden center.
+            for i in 0..5 {
+                let a = i as f32 * TAU / 5.0 - PI / 2.0;
+                p = circle(p, (cx + a.cos() * r * 0.48, cy + a.sin() * r * 0.48), r * 0.36)
+                    .fill_color(hex(0xffb7d5))
+                    .fill()
+                    .stroke_color(hex(0xd16d9a))
+                    .line_width((r * 0.1).max(0.8))
+                    .stroke();
+            }
+            circle(p, (cx, cy), r * 0.28).fill_color(hex(palette::GOLD)).fill()
+        }
+        Season::Summer => {
+            // Radiant golden sun with 8 rays.
+            p = p.stroke_color(hex(0xe89b1a)).line_width((r * 0.18).max(1.2));
+            for i in 0..8 {
+                let a = i as f32 * TAU / 8.0;
+                p = p
+                    .begin_path()
+                    .move_to(cx + a.cos() * r * 0.55, cy + a.sin() * r * 0.55)
+                    .line_to(cx + a.cos() * r * 0.92, cy + a.sin() * r * 0.92)
+                    .stroke();
+            }
+            circle(p, (cx, cy), r * 0.46)
+                .fill_color(hex(0xffd24c))
+                .fill()
+                .stroke_color(hex(0xb86d0b))
+                .line_width((r * 0.1).max(0.8))
+                .stroke()
+        }
+        Season::Autumn => {
+            // Warm orange-red autumn leaf with central vein.
+            let leaf = [
+                (cx, cy - r * 0.88),
+                (cx + r * 0.65, cy - r * 0.15),
+                (cx + r * 0.48, cy + r * 0.52),
+                (cx, cy + r * 0.72),
+                (cx - r * 0.48, cy + r * 0.52),
+                (cx - r * 0.65, cy - r * 0.15),
+            ];
+            p = poly(p, &leaf)
+                .fill_style(vgrad(cy - r, cy + r, 0xf28b29, 0xb8351c))
+                .fill()
+                .stroke_color(hex(0x6e2010))
+                .line_width((r * 0.1).max(0.8))
+                .stroke();
+            p.stroke_color(hex(0x6e2010))
+                .line_width((r * 0.12).max(0.9))
+                .begin_path()
+                .move_to(cx, cy - r * 0.55)
+                .line_to(cx, cy + r * 0.92)
+                .stroke()
+        }
+        Season::Winter => {
+            // Crisp 6-spoke snowflake.
+            p = p.stroke_color(hex(0x5ea6d6)).line_width((r * 0.18).max(1.2));
+            for i in 0..3 {
+                let a = i as f32 * PI / 3.0;
+                p = p
+                    .begin_path()
+                    .move_to(cx - a.cos() * r * 0.86, cy - a.sin() * r * 0.86)
+                    .line_to(cx + a.cos() * r * 0.86, cy + a.sin() * r * 0.86)
+                    .stroke();
+            }
+            circle(p, (cx, cy), r * 0.24).fill_color(hex(0xe8f6ff)).fill()
         }
     }
 }
@@ -1639,22 +1816,22 @@ pub fn hp_pips(mut p: Painter, (cx, cy): (f32, f32), hp: u32, max_hp: u32, r: f3
     p
 }
 
-/// Rich ("hot") tile indicator badge: centered crimson medallion with "2×".
+/// Rich ("2×") tile indicator badge: emerald/jade medallion with "2×".
 pub fn rich_badge(p: Painter, (x, y): (f32, f32), r: f32, line: f32) -> Painter {
     let p = circle(p, (x, y + r * 0.08), r * 1.04)
-        .fill_color(hexa(0x3a0707, 0.32))
+        .fill_color(hexa(0x042f2e, 0.32))
         .fill();
     let p = circle(p, (x, y), r)
-        .fill_style(vgrad(y - r, y + r, 0xe84a3c, 0xa31919))
+        .fill_style(vgrad(y - r, y + r, 0x34d399, 0x0d7a56))
         .fill()
-        .stroke_color(hex(0x5e0c0c))
+        .stroke_color(hex(0x064e3b))
         .line_width(line)
         .stroke();
     let p = circle(p, (x, y), r * 0.84)
-        .stroke_color(hexa(0xffd2c4, 0.35))
+        .stroke_color(hexa(0xd1fae5, 0.45))
         .line_width((line * 0.65).max(0.8))
         .stroke();
-    text_at(p, "2×", (x, y + r * 0.04), r * 1.08, 0xfff6f0, 900, 1.0)
+    text_at(p, "2×", (x, y + r * 0.04), r * 1.08, 0xf4fffb, 900, 1.0)
 }
 
 /// What a tray button shows.
@@ -1667,6 +1844,7 @@ pub enum Glyph {
     Spell(Spell),
     Spellbook,
     Trade,
+    Hold,
     Chest,
     Shrine,
 }
@@ -1703,6 +1881,26 @@ pub fn glyph(p: Painter, glyph: Glyph, color: u32, w: f32, h: f32) -> Painter {
             };
             let p = arrow(p, h * 0.33, 1.0, 0x2f6db5);
             arrow(p, h * 0.68, -1.0, palette::GO)
+        }
+        Glyph::Hold => {
+            let r = h * 0.4;
+            let bar_x = r * 0.34;
+            let bar_y = r * 0.44;
+            let p = circle(p, c, r)
+                .fill_color(hexa(color, 0.14))
+                .fill()
+                .stroke_color(hex(color))
+                .line_width((h * 0.08).max(1.4))
+                .stroke();
+            p.stroke_color(hex(color))
+                .line_width((h * 0.12).max(2.0))
+                .line_cap(LineCap::Round)
+                .begin_path()
+                .move_to(c.0 - bar_x, c.1 - bar_y)
+                .line_to(c.0 - bar_x, c.1 + bar_y)
+                .move_to(c.0 + bar_x, c.1 - bar_y)
+                .line_to(c.0 + bar_x, c.1 + bar_y)
+                .stroke()
         }
     }
 }
