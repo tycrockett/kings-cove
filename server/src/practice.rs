@@ -3,16 +3,16 @@
 //! middle of a game so every kind of piece is on the board from the first turn.
 
 use kings_cove_engine::{
-    Action, Building, BuildingKind, Game, Phase, PlayerId, Rng, RuleError, TileBuilding, TileBuildingKind, TileId,
-    Unit, UnitId, UnitKind, VertexId, balance,
+    Action, Building, BuildingKind, Game, Phase, PlayerId, RecruitOrigin, Rng, RuleError, TileBuilding,
+    TileBuildingKind, TileId, Unit, UnitId, UnitKind, VertexId, balance,
     balance::{Amount, Settings},
 };
 
 /// The rival's name.
 pub const RIVAL: &str = "Rival";
 
-const PLAYER_STOCK: u32 = 12;
-const PLAYER_MANA: u32 = 8;
+const PLAYER_STOCK: u32 = 4;
+const PLAYER_MANA: u32 = 4;
 
 /// Settings used for practice matches (shared by [`game`] and `Store::practice`).
 pub fn settings() -> Settings {
@@ -53,6 +53,7 @@ pub fn game(name: &str, rng: &mut Rng) -> Game {
     g.players[rival.index()].resources = balance::res(PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK);
 
     // Place a Market and Armory within the Castle's influence zone when spots exist.
+    let mut armory_tile = None;
     if let Some(v) = castle_v {
         let spots: Vec<TileId> = g
             .board
@@ -65,21 +66,27 @@ pub fn game(name: &str, rng: &mut Rng) -> Game {
         }
         if let Some(&t) = spots.get(1) {
             g.tile_buildings[t.index()] = Some(TileBuilding::new(me, TileBuildingKind::Armory));
+            armory_tile = Some(t);
         }
     }
 
     let tiles = home_tiles(&g, me);
-    deploy(&mut g, me, UnitKind::Knight, &tiles, rng);
+    deploy(&mut g, me, UnitKind::Knight, armory_tile.map(RecruitOrigin::TileBuilding), &tiles, rng);
     let tiles = home_tiles(&g, me);
-    deploy(&mut g, me, UnitKind::Mage, &tiles, rng);
+    deploy(&mut g, me, UnitKind::Mage, None, &tiles, rng);
     let tiles = home_tiles(&g, me);
-    deploy(&mut g, me, UnitKind::Villager, &tiles, rng);
+    deploy(&mut g, me, UnitKind::Villager, castle_v.map(RecruitOrigin::Settlement), &tiles, rng);
 
+    let rival_town = g
+        .buildings
+        .iter()
+        .position(|b| b.is_some_and(|b| b.owner == rival && b.kind.is_settlement()))
+        .map(|i| VertexId(i as u16));
     let facing = g.units.first().map(|u| free_tiles(&g, &g.board.tile(u.tile).neighbors)).unwrap_or_default();
     let tiles = if !facing.is_empty() { facing } else { home_tiles(&g, rival) };
-    deploy(&mut g, rival, UnitKind::Knight, &tiles, rng);
+    deploy(&mut g, rival, UnitKind::Knight, None, &tiles, rng);
     let tiles = home_tiles(&g, rival);
-    deploy(&mut g, rival, UnitKind::Villager, &tiles, rng);
+    deploy(&mut g, rival, UnitKind::Villager, rival_town.map(RecruitOrigin::Settlement), &tiles, rng);
     g
 }
 
@@ -110,13 +117,21 @@ fn home_tiles(g: &Game, owner: PlayerId) -> Vec<TileId> {
     if near.is_empty() { free_tiles(g, &g.board.tile_ids().collect::<Vec<_>>()) } else { near }
 }
 
-fn deploy(g: &mut Game, owner: PlayerId, kind: UnitKind, tiles: &[TileId], rng: &mut Rng) {
+fn deploy(
+    g: &mut Game,
+    owner: PlayerId,
+    kind: UnitKind,
+    recruit_origin: Option<RecruitOrigin>,
+    tiles: &[TileId],
+    rng: &mut Rng,
+) {
     let Some(tile) = rng.pick(tiles) else { return };
     let id = UnitId(g.next_piece_id);
     g.next_piece_id += 1;
     let mut unit = Unit::new(id, owner, kind, tile);
+    unit.recruit_origin = recruit_origin;
     if g.current == owner {
-        unit.ap = kind.max_ap();
+        unit.ap = g.unit_max_ap(kind);
     }
     g.units.push(unit);
 }

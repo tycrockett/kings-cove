@@ -138,9 +138,9 @@ impl Match {
             version: self.version,
             seat,
             players: self.seats.iter().map(|s| s.name.clone()).collect(),
-            // What an item is stays secret until a knight finds it.
+            // Unrevealed items and exact season duration stay secret on the server.
             game: self.game.clone().map(|mut g| {
-                g.hide_items();
+                g.redact_for_client();
                 g
             }),
             ended: self.ended,
@@ -1234,7 +1234,7 @@ mod tests {
                 &me.code,
                 &me.token,
                 Action::TradeWithBank {
-                    give: kings_cove_engine::Resource::Wood,
+                    give: kings_cove_engine::Resource::Food,
                     get: kings_cove_engine::Resource::Iron,
                 },
             )
@@ -1453,5 +1453,74 @@ mod tests {
         treq.host_name = Some("Cap".to_owned());
         let tview = store.configure(&treq).unwrap();
         assert_eq!(tview.players[0], "Cap");
+    }
+
+    #[test]
+    fn multiplayer_clients_stay_synchronized_on_seasons_and_events_with_hidden_duration() {
+        let mut store = Store::new(2026);
+        let p0 = store.create("Alice").unwrap();
+        let p1 = store.join(&p0.code, "Bob").unwrap();
+        let p2 = store.join(&p0.code, "Cara").unwrap();
+        store.start(&p0.code, &p0.token).unwrap();
+
+        let tokens = [&p0.token, &p1.token, &p2.token];
+        // Complete setup phase via authoritative server actions.
+        loop {
+            let v0 = store.view(&p0.code, &p0.token).unwrap();
+            let g = v0.game.as_ref().unwrap();
+            match g.phase {
+                Phase::Setup { placing, .. } => {
+                    let cur = g.current;
+                    let tok = tokens[cur.index()];
+                    let act = match placing {
+                        kings_cove_engine::SetupPlacing::Building => Action::SetupBuilding(g.setup_vertices(cur)[0]),
+                        kings_cove_engine::SetupPlacing::Road { .. } => Action::SetupRoad(g.setup_edges(cur)[0]),
+                    };
+                    store.act(&p0.code, tok, act).unwrap();
+                }
+                Phase::Playing => break,
+                Phase::Finished { .. } => panic!("unexpected finish during setup"),
+            }
+        }
+
+        // Server owns exact authoritative duration (4..=8), while every client MatchView redacts it to None.
+        let server_dur = store.matches.get(&p0.code).unwrap().game.as_ref().unwrap().season.duration;
+        assert!(server_dur.is_some_and(|d| (balance::SEASON_MIN_ROUNDS..=balance::SEASON_MAX_ROUNDS).contains(&d)));
+
+        let mut saw_transition = false;
+        let mut saw_approaching = false;
+        for _ in 0..14 {
+            for seat in 0..3 {
+                let v0 = store.view(&p0.code, &p0.token).unwrap();
+                let v1 = store.view(&p0.code, &p1.token).unwrap();
+                let v2 = store.view(&p0.code, &p2.token).unwrap();
+                let g0 = v0.game.as_ref().unwrap();
+                let g1 = v1.game.as_ref().unwrap();
+                let g2 = v2.game.as_ref().unwrap();
+
+                assert_eq!(g0.season.duration, None, "seat 0 must not receive hidden duration");
+                assert_eq!(g1.season.duration, None, "seat 1 must not receive hidden duration");
+                assert_eq!(g2.season.duration, None, "seat 2 must not receive hidden duration");
+                assert_eq!(g0.season, g1.season, "seat 0 & 1 seasonal state must stay synchronized");
+                assert_eq!(g1.season, g2.season, "seat 1 & 2 seasonal state must stay synchronized");
+                assert_eq!(g0.seasonal_modifiers(), g1.seasonal_modifiers());
+                assert_eq!(g1.seasonal_modifiers(), g2.seasonal_modifiers());
+
+                if g0.season.approaching {
+                    saw_approaching = true;
+                }
+                if g0.season.current != kings_cove_engine::Season::Spring {
+                    saw_transition = true;
+                }
+                if g0.winner().is_some() {
+                    break;
+                }
+                let cur = g0.current;
+                assert_eq!(cur.index(), seat);
+                store.act(&p0.code, tokens[cur.index()], Action::EndTurn).unwrap();
+            }
+        }
+        assert!(saw_approaching, "clients should see synchronized approaching warning");
+        assert!(saw_transition, "clients should synchronize across seasonal transitions");
     }
 }

@@ -558,7 +558,7 @@ impl Tournament {
                     })
                     .collect();
                 let pod_game = pod.game.clone().map(|mut g| {
-                    g.hide_items();
+                    g.redact_for_client();
                     g
                 });
                 let pod_settings = pod.settings.unwrap_or_default();
