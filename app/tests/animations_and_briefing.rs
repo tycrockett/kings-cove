@@ -1,12 +1,13 @@
-//! Integration tests for the turn-start briefing overlay, ringed tile
-//! completion animation, item pickup & relic banking animations, tower shots,
-//! spell flair, combat, and mana refill overlay.
+//! Integration tests for lightweight contextual feedback (no mandatory turn
+//! briefing modal), on-demand Economy Breakdown, conditional Mana disclosure,
+//! production ring completion, item pickup & relic banking, spell flair,
+//! combat, construction, and Market 2:1 trade animations.
 
 use std::time::{Duration, SystemTime};
 
 use kings_cove_engine::{
-    Action, Building, BuildingKind, Game, Item, ItemKind, MageSpellTarget, Market, Phase, PlayerId, Resource,
-    Resources, Rng, Road, Spell, Target, TileBuilding, TileBuildingKind, Unit, UnitId, UnitKind,
+    Action, Building, BuildingKind, Game, Item, ItemKind, MageSpellTarget, Phase, PlayerId, Resource, Resources, Rng,
+    Road, Spell, Target, TileBuilding, TileBuildingKind, Unit, UnitId, UnitKind,
     balance::{self, Settings},
 };
 use kings_cove_protocol::{MatchView, Session};
@@ -44,21 +45,28 @@ fn has_text_containing(app: &Headless, needle: &str) -> bool {
     app.screen().texts().iter().any(|t| t.contains(needle))
 }
 
+fn building(owner: PlayerId, kind: BuildingKind) -> Building {
+    Building { owner, kind, hp: kind.max_hp(), final_stand_granted: false, recruited_this_turn: false }
+}
+
 fn base_playing_game() -> Game {
     let mut rng = Rng::new(11);
     let mut game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
     game.phase = Phase::Playing;
     game.round = 5;
     game.current = PlayerId(0);
-    game.market = Some(Market { hot: Resource::Food, warm: Resource::Stone });
-    game.players[0].mana_ready_round = 5;
-    game.players[0].resources = Resources { wood: 3, stone: 4, food: 3, iron: 4 };
+    game.players[0].resources = Resources { wood: 9, stone: 4, food: 3, iron: 4, mana: 0 };
     game
 }
 
 #[test]
-fn turn_briefing_shows_mana_and_market_and_dismisses_via_button() {
-    let before = base_playing_game();
+fn no_mandatory_turn_briefing_and_economy_breakdown_opens_on_demand() {
+    let mut game = base_playing_game();
+    // Place an active Castle so Mana is disclosed and net income > 0.
+    let tile = game.board.tiles.iter().find(|t| !t.barren && game.robber_at(t.id).is_none()).unwrap().clone();
+    game.buildings[tile.vertices[0].index()] = Some(building(PlayerId(0), BuildingKind::City));
+    game.players[0].resources.mana = 4;
+
     let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
     let session_json = serde_json::to_string(&session).unwrap();
 
@@ -68,42 +76,50 @@ fn turn_briefing_shows_mana_and_market_and_dismisses_via_button() {
     cfg.storage = Some(MemoryStorage::new([("session".to_owned(), session_json)]));
     cfg.network = Some(std::sync::Arc::new(StubNetwork::new([(
         "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
-        json_ok(&match_view(1, PlayerId(0), before)),
+        json_ok(&match_view(1, PlayerId(0), game)),
     )])));
 
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
     app.wait_for("End turn").unwrap();
-    app.wait_for("Round 5 · Turn Briefing").unwrap();
-    assert!(has_text_containing(&app, "Mana refilled"), "expected mana refill headline");
-    assert!(has_text_containing(&app, "2:1 Food"), "expected 2:1 Food market highlight");
-
-    app.press("Dismiss").unwrap();
     app.settle();
-    assert!(!has_text_containing(&app, "Round 5 · Turn Briefing"), "briefing should hide after Dismiss");
+
+    // No blocking turn-briefing modal appears on turn start.
+    assert!(!has_text_containing(&app, "Turn Briefing"), "blocking turn briefing modal must be removed");
+    assert!(!has_text_containing(&app, "Economy Breakdown"), "economy sheet stays closed until requested");
+
+    // Tapping a resource counter in the compact HUD opens the on-demand Economy Breakdown.
+    app.press("9").unwrap();
+    app.wait_for("Economy Breakdown").unwrap();
+    assert!(has_text_containing(&app, "Mana"), "Mana row should appear when Castle/Mana is active");
+    assert!(has_text_containing(&app, "Next Turn Net Income"), "net income breakdown should be shown");
+
+    app.press("Close").unwrap();
+    app.settle();
+    assert!(!has_text_containing(&app, "Economy Breakdown"), "economy sheet should hide after Close");
     assert!(has_text_containing(&app, "End turn"), "End turn button should remain visible");
 }
 
 #[test]
-fn ring_completion_relic_banking_hoard_ambush_and_mana_refill_render_cleanly() {
+fn ring_completion_relic_banking_hoard_ambush_and_mana_generation_render_cleanly() {
     let mut game = base_playing_game();
     game.next_piece_id = 500;
     let ring_tile = game
         .board
         .tiles
         .iter()
-        .find(|t| game.structure_at(t.id).is_none() && game.robber_at(t.id).is_none())
+        .find(|t| !t.barren && game.structure_at(t.id).is_none() && game.robber_at(t.id).is_none())
         .expect("a clear tile")
         .clone();
-    for &e in &ring_tile.edges {
+    // Place 5 of 6 roads so building the final road completes the production ring.
+    for &e in &ring_tile.edges[..5] {
         game.roads[e.index()] = Some(Road { owner: PlayerId(0), hp: balance::ROAD_HP });
     }
     for (i, &v) in ring_tile.vertices.iter().enumerate() {
         let kind = if i == 0 { BuildingKind::Town } else { BuildingKind::Outpost };
-        game.buildings[v.index()] = Some(Building { owner: PlayerId(0), kind, hp: kind.max_hp() });
+        game.buildings[v.index()] = Some(building(PlayerId(0), kind));
     }
-    game.players[0].resources = Resources { wood: 10, stone: 10, food: 10, iron: 10 };
-    game.players[0].mana_ready_round = 8;
+    game.players[0].resources = Resources { wood: 10, stone: 10, food: 10, iron: 10, mana: 0 };
 
     let knight_tile = ring_tile.id;
     let mut neighbors = ring_tile.neighbors.iter().copied().filter(|&n| game.robber_at(n).is_none());
@@ -111,7 +127,7 @@ fn ring_completion_relic_banking_hoard_ambush_and_mana_refill_render_cleanly() {
     let relic_tile = neighbors.next().expect("neighbor for relic");
     let u1 = UnitId(100);
     let u2 = UnitId(101);
-    let mut k1 = Unit::new(u1, PlayerId(0), UnitKind::Knight, knight_tile, 5);
+    let mut k1 = Unit::new(u1, PlayerId(0), UnitKind::Knight, knight_tile);
     k1.ap = 1;
     let u2_start = game
         .board
@@ -121,7 +137,7 @@ fn ring_completion_relic_banking_hoard_ambush_and_mana_refill_render_cleanly() {
         .copied()
         .find(|&t| t != knight_tile && t != hoard_tile && game.robber_at(t).is_none())
         .expect("start tile for u2");
-    let mut k2 = Unit::new(u2, PlayerId(0), UnitKind::Villager, u2_start, 5);
+    let mut k2 = Unit::new(u2, PlayerId(0), UnitKind::Villager, u2_start);
     k2.ap = 1;
     game.units.push(k1);
     game.units.push(k2);
@@ -133,6 +149,7 @@ fn ring_completion_relic_banking_hoard_ambush_and_mana_refill_render_cleanly() {
     let before = game.clone();
     let mut after_ring = before.clone();
     let mut rng = Rng::new(42);
+    after_ring.apply(PlayerId(0), Action::BuildRoad(ring_tile.edges[5]), &mut rng).unwrap();
     after_ring.apply(PlayerId(0), Action::UpgradeCity(ring_tile.vertices[0]), &mut rng).unwrap();
 
     let mut after_hoard = after_ring.clone();
@@ -182,34 +199,43 @@ fn ring_completion_relic_banking_hoard_ambush_and_mana_refill_render_cleanly() {
 }
 
 #[test]
-fn spell_flair_combat_blockade_construction_and_bank_trade_render_cleanly() {
+fn spell_flair_combat_blockade_construction_and_market_trade_render_cleanly() {
     let mut game = base_playing_game();
     game.next_piece_id = 500;
-    game.players[0].resources = Resources { wood: 12, stone: 12, food: 12, iron: 12 };
+    game.players[0].resources = Resources { wood: 12, stone: 12, food: 12, iron: 12, mana: 10 };
     game.players[0].scrolls.extend([Spell::Windfall, Spell::Lure]);
     let tile_a = game.board.tiles.iter().find(|t| !t.barren && game.robber_at(t.id).is_none()).unwrap().id;
     let neighbor = game.board.tile(tile_a).neighbors[0];
     let tile_b = game.board.tile(tile_a).neighbors[1];
     let v0 = game.board.tile(tile_a).vertices[0];
     let e0 = game.board.tile(tile_a).edges[0];
-    game.buildings[v0.index()] =
-        Some(Building { owner: PlayerId(0), kind: BuildingKind::City, hp: BuildingKind::City.max_hp() });
+    game.buildings[v0.index()] = Some(building(PlayerId(0), BuildingKind::City));
     game.roads[e0.index()] = Some(Road { owner: PlayerId(0), hp: balance::ROAD_HP });
     let next_edge = game.board.tile(tile_a).edges[1];
     let k1 = UnitId(201);
     let k2 = UnitId(202);
     let m1 = UnitId(203);
-    let mut u1 = Unit::new(k1, PlayerId(0), UnitKind::Knight, tile_a, 5);
+    let mut u1 = Unit::new(k1, PlayerId(0), UnitKind::Knight, tile_a);
     u1.ap = 1;
-    let u2 = Unit::new(k2, PlayerId(1), UnitKind::Knight, neighbor, 5);
-    let mut mage = Unit::new(m1, PlayerId(0), UnitKind::Mage, tile_b, 5);
+    let u2 = Unit::new(k2, PlayerId(1), UnitKind::Knight, neighbor);
+    let mut mage = Unit::new(m1, PlayerId(0), UnitKind::Mage, tile_b);
     mage.ap = 2;
     game.units.extend([u1, u2, mage]);
     game.tile_buildings[tile_b.index()] = Some(TileBuilding {
         owner: PlayerId(0),
         kind: TileBuildingKind::Arcanum,
         hp: balance::TILE_BUILDING_HP,
-        garrisoned: false,
+        inactive: None,
+        recruited_this_turn: false,
+    });
+    // Active Market on tile_a (Wood/Food/etc.) for 2:1 exchange.
+    let market_res = game.board.tile(tile_a).resource;
+    game.tile_buildings[tile_a.index()] = Some(TileBuilding {
+        owner: PlayerId(0),
+        kind: TileBuildingKind::Market,
+        hp: balance::TILE_BUILDING_HP,
+        inactive: None,
+        recruited_this_turn: false,
     });
 
     let before = game.clone();
@@ -230,7 +256,8 @@ fn spell_flair_combat_blockade_construction_and_bank_trade_render_cleanly() {
         .unwrap();
     after.apply(PlayerId(0), Action::BuildRoad(next_edge), &mut rng).unwrap();
     after.apply(PlayerId(0), Action::Attack { unit: k1, target: Target::Unit(k2) }, &mut rng).unwrap();
-    after.apply(PlayerId(0), Action::TradeWithBank { give: Resource::Food, get: Resource::Wood }, &mut rng).unwrap();
+    let get_res = if market_res == Resource::Wood { Resource::Stone } else { Resource::Wood };
+    after.apply(PlayerId(0), Action::TradeWithBank { give: market_res, get: get_res }, &mut rng).unwrap();
 
     let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
     let session_json = serde_json::to_string(&session).unwrap();

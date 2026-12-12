@@ -1,185 +1,30 @@
-//! What every piece, spell and rule does, in words. Numbers come from the
-//! engine's `balance` and outcomes from its own rules, so the text cannot
-//! drift from the game.
+//! Pure UI copy, labels, and rulebook text. Every number comes directly from
+//! `kings_cove_engine::balance`, and every legality/combat/economy calculation
+//! comes from `kings_cove_engine::queries` — zero duplicated rules live here.
 
 use kings_cove_engine::{
-    BuildingKind, Game, ItemKind, MageBranch, PlayerId, Resources, Spell, StructureKind, Target, TileBuildingKind,
-    TileId, UnitId, UnitKind, balance,
+    BlockerReason, BuildingKind, CombatPreview, CombatTargetClass, Game, InactiveReason, ItemKind, MageBranch,
+    PlayerId, RecurringSkipReason, Resources, Spell, StructureKind, Target, TileBuildingKind, UnitDeficit, UnitKind,
+    balance,
 };
 
 use crate::art::Glyph;
 
-/// Something the build tray offers.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Item {
-    Road,
-    Outpost,
-    Town,
-    City,
-    Villager,
-    Armory,
-    Arcanum,
-    Siegeworks,
-    Tower,
+pub fn building_title(kind: BuildingKind) -> &'static str {
+    match kind {
+        BuildingKind::Outpost => "Outpost",
+        BuildingKind::Town => "Town",
+        BuildingKind::City => "Castle",
+    }
 }
 
-impl Item {
-    pub const BASIC: [Item; 4] = [Item::Road, Item::Outpost, Item::Town, Item::City];
-    pub const SPECIAL: [Item; 4] = [Item::Armory, Item::Arcanum, Item::Siegeworks, Item::Tower];
-
-    pub const ALL: [Item; 9] = [
-        Item::Road,
-        Item::Outpost,
-        Item::Town,
-        Item::City,
-        Item::Villager,
-        Item::Armory,
-        Item::Arcanum,
-        Item::Siegeworks,
-        Item::Tower,
-    ];
-
-    pub fn tile_building_kind(self) -> Option<TileBuildingKind> {
-        match self {
-            Item::Armory => Some(TileBuildingKind::Armory),
-            Item::Arcanum => Some(TileBuildingKind::Arcanum),
-            Item::Siegeworks => Some(TileBuildingKind::Siegeworks),
-            Item::Tower => Some(TileBuildingKind::Tower),
-            _ => None,
-        }
-    }
-
-    pub fn cost(self) -> Resources {
-        match self {
-            Item::Road => balance::ROAD_COST,
-            Item::Outpost => balance::OUTPOST_COST,
-            Item::Town => balance::TOWN_UPGRADE_COST,
-            Item::City => balance::CITY_UPGRADE_COST,
-            Item::Villager => balance::VILLAGER_CARD_COST,
-            Item::Armory => balance::ARMORY_COST,
-            Item::Arcanum => balance::ARCANUM_COST,
-            Item::Siegeworks => balance::SIEGEWORKS_COST,
-            Item::Tower => balance::TOWER_COST,
-        }
-    }
-
-    pub fn glyph(self) -> Glyph {
-        match self {
-            Item::Road => Glyph::Road,
-            Item::Outpost => Glyph::Building(BuildingKind::Outpost),
-            Item::Town => Glyph::Building(BuildingKind::Town),
-            Item::City => Glyph::Building(BuildingKind::City),
-            Item::Villager => Glyph::Unit(UnitKind::Villager),
-            Item::Armory => Glyph::TileBuilding(TileBuildingKind::Armory),
-            Item::Arcanum => Glyph::TileBuilding(TileBuildingKind::Arcanum),
-            Item::Siegeworks => Glyph::TileBuilding(TileBuildingKind::Siegeworks),
-            Item::Tower => Glyph::TileBuilding(TileBuildingKind::Tower),
-        }
-    }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Item::Road => "Road",
-            Item::Outpost => "Outpost",
-            Item::Town => "Town",
-            Item::City => "Castle",
-            Item::Villager => "Villager",
-            Item::Armory => "Armory",
-            Item::Arcanum => "Arcanum",
-            Item::Siegeworks => "Siegeworks",
-            Item::Tower => "Tower",
-        }
-    }
-
-    pub fn verb(self) -> &'static str {
-        match self {
-            Item::Road => "Build a road",
-            Item::Outpost => "Build an outpost",
-            Item::Town => "Upgrade to a town",
-            Item::City => "Upgrade to a castle",
-            Item::Villager => "Buy a villager token",
-            Item::Armory => "Build an armory",
-            Item::Arcanum => "Build an arcanum",
-            Item::Siegeworks => "Build siegeworks",
-            Item::Tower => "Build a tower",
-        }
-    }
-
-    pub fn no_place(self) -> &'static str {
-        match self {
-            Item::Road => "No free side touches your roads or buildings",
-            Item::Outpost => "No free corner on your roads",
-            Item::Town => "No outpost of yours has room: towns need no town or castle next door",
-            Item::City => "You have no town to upgrade",
-            Item::Villager => "You cannot buy one now",
-            Item::Armory | Item::Arcanum | Item::Siegeworks | Item::Tower => {
-                "Requires a castle, and a free tile beside your castle or ringed tile"
-            }
-        }
-    }
-
-    pub fn summary(self) -> &'static str {
-        match self {
-            Item::Road => "Stretches your reach across the island.",
-            Item::Outpost => "A new settlement at the end of your roads.",
-            Item::Town => "An outpost grown into a town.",
-            Item::City => "A stone castle that unlocks specialist buildings and free global spells.",
-            Item::Villager => "Scouts items, repairs buildings, works structures and trains into specialists.",
-            Item::Armory => "Trains villagers standing on it into Knights.",
-            Item::Arcanum => "Trains villagers standing on it into Mages.",
-            Item::Siegeworks => "Trains villagers standing on it into Battering Rams.",
-            Item::Tower => "A villager bunkers inside permanently, firing on adjacent enemies each turn.",
-        }
-    }
-
-    pub fn rules(self) -> Vec<String> {
-        match self {
-            Item::Road => vec![
-                format!("Sits on a tile side ({} HP). Must connect to your roads or buildings.", balance::ROAD_HP),
-                "Supply lines: if enemies cut a road off from all of your buildings, orphaned segments collapse immediately.".to_owned(),
-                "Close a ring of 6 roads and 6 buildings (including a castle) around a tile to expand buildable territory and score +1 VP.".to_owned(),
-            ],
-            Item::Outpost => vec![
-                format!("Goes on any free corner your roads reach ({} HP, 0 VP).", balance::OUTPOST_HP),
-                format!("From round 2 onward, harvests {} from one random adjacent tile each turn (no 2× hot-tile bonus).", balance::OUTPOST_YIELD),
-                "Upgrade to a town to score, unlock 2× hot-tile yields, deploy villagers, and resist knight raids.".to_owned(),
-            ],
-            Item::Town => vec![
-                format!("Upgrades an outpost in place ({} HP, {} VP).", balance::TOWN_HP, balance::TOWN_POINTS),
-                format!("From round 2 onward, harvests {} from one random adjacent tile each turn (doubled on hot 2× tiles).", balance::TOWN_YIELD),
-                "Villagers deploy onto free tiles touching your towns or castles.".to_owned(),
-            ],
-            Item::City => vec![
-                format!("Upgrades a town in place ({} HP, {} VP).", balance::CITY_HP, balance::CITY_POINTS),
-                format!("Harvests {} from one random adjacent tile each turn (doubled on hot 2× tiles).", balance::CITY_YIELD),
-                "Unlocks Armory, Arcanum, Siegeworks and Tower on its 3 adjacent tiles, and makes global spells free.".to_owned(),
-            ],
-            Item::Villager => vec![
-                format!("{} HP, 1 AP. Deploys onto a free tile next to your town or castle.", balance::VILLAGER_HP),
-                "Cannot attack. Collects items, holds shrines/mines/mills, and spends its turn to repair an adjacent friendly building or road (+1 HP).".to_owned(),
-                "Walk onto your Armory, Arcanum, Siegeworks or Tower to train into a Knight, Mage, Battering Ram or permanent Defense Tower.".to_owned(),
-            ],
-            Item::Armory => vec![
-                format!("Built on a free tile next to your castle or ringed tile ({} HP). Tile stays productive and passable.", balance::TILE_BUILDING_HP),
-                format!("A villager standing here converts into a Knight ({} HP, 1 AP) for {}.", balance::KNIGHT_HP, balance::KNIGHT_CONVERT_COST),
-                format!("Knights deal {} dmg to units/bandits and {} dmg to roads, outposts and tile buildings, and can blockade.", balance::KNIGHT_UNIT_DAMAGE, balance::KNIGHT_BUILDING_DAMAGE),
-            ],
-            Item::Arcanum => vec![
-                format!("Built on a free tile next to your castle or ringed tile ({} HP). Tile stays productive and passable.", balance::TILE_BUILDING_HP),
-                format!("A villager standing here converts into a Mage ({} HP, {} AP) for {}.", balance::MAGE_HP, balance::MAGE_AP, balance::MAGE_CONVERT_COST),
-                format!("Mages cast free spells on a {}-round personal cooldown (max 1/turn) and spend player XP to unlock Warden, Battlemage or Summoner trees.", balance::MAGE_SPELL_COOLDOWN),
-            ],
-            Item::Siegeworks => vec![
-                format!("Built on a free tile next to your castle or ringed tile ({} HP). Tile stays productive and passable.", balance::TILE_BUILDING_HP),
-                format!("A villager standing here converts into a Battering Ram ({} HP, 1 AP) for {}.", balance::RAM_HP, balance::RAM_CONVERT_COST),
-                format!("Rams deal {} dmg to outposts, towns, castles, roads and tile buildings, and raid a rival's last settlement to steal {} chosen resources.", balance::RAM_BUILDING_DAMAGE, balance::RAM_RAID_STEAL),
-            ],
-            Item::Tower => vec![
-                format!("Built on a free tile next to your castle or ringed tile ({} HP). Tile stays productive.", balance::TILE_BUILDING_HP),
-                "Move a villager onto the tower and bunker in for free (permanent).".to_owned(),
-                format!("At the start of each of your turns, a garrisoned Defense Tower automatically deals {} dmg to every adjacent enemy unit and bandit.", balance::TOWER_DAMAGE),
-            ],
-        }
+pub fn tile_building_title(kind: TileBuildingKind) -> &'static str {
+    match kind {
+        TileBuildingKind::Market => "Market",
+        TileBuildingKind::Armory => "Armory",
+        TileBuildingKind::Tower => "Defense Tower",
+        TileBuildingKind::Arcanum => "Arcanum",
+        TileBuildingKind::Siegeworks => "Siegeworks",
     }
 }
 
@@ -188,7 +33,7 @@ pub fn unit_title(kind: UnitKind) -> &'static str {
         UnitKind::Villager => "Villager",
         UnitKind::Knight => "Knight",
         UnitKind::Mage => "Mage",
-        UnitKind::BatteringRam => "Battering ram",
+        UnitKind::BatteringRam => "Battering Ram",
         UnitKind::Wolf => "Wolf",
         UnitKind::Giant => "Giant",
     }
@@ -210,57 +55,37 @@ pub fn spell_title(spell: Spell) -> &'static str {
     }
 }
 
-pub fn spell_summary(spell: Spell) -> &'static str {
+pub fn spell_summary(spell: Spell) -> String {
     match spell {
-        Spell::Windfall => "Every building harvests all of its adjacent tiles right now.",
-        Spell::Luck => "Double harvest right now from one tile touching your buildings.",
-        Spell::Lure => "Draws a bandit wherever you want it.",
-        Spell::Frost => "Freezes a tile solid.",
-        Spell::Bounty => "Blesses a tile with double harvests.",
-        Spell::Mend => "Restores 1 HP to a friendly unit, building or road.",
-        Spell::Ward => "A 7-tile circle that damages enemy units and bandits.",
-        Spell::Bolt => "Hurls arcane lightning at an adjacent enemy or bandit.",
-        Spell::Shatter => "Blasts an adjacent enemy, bandit, building or road.",
-        Spell::SummonWolf => "Conjures a swift 2-AP Wolf (max 1 summon per mage).",
-        Spell::SummonGiant => "Conjures a massive 5-HP siege Giant (max 1 summon per mage).",
+        Spell::Windfall => "Every corner building immediately harvests all adjacent unblocked tiles.".to_owned(),
+        Spell::Luck => format!("Immediately harvest {}× from one unblocked tile touching your buildings.", balance::LUCK_MULTIPLIER),
+        Spell::Lure => "Relocate any bandit to any free tile (frozen through this round).".to_owned(),
+        Spell::Frost => format!("Blocks a tile's harvest for {} rounds.", balance::FROST_ROUNDS),
+        Spell::Bounty => format!("Multiplies a tile's harvest by {}× for {} rounds.", balance::BOUNTY_MULTIPLIER, balance::BOUNTY_ROUNDS),
+        Spell::Mend => format!("Restores {} HP to a friendly unit, building, road, or special building.", balance::MEND_HEAL),
+        Spell::Ward => format!("Creates a 7-tile ward dealing {} dmg to enemy units & bandits for {} rounds.", balance::WARD_DAMAGE, balance::WARD_ROUNDS),
+        Spell::Bolt => format!("Deals {} dmg to an adjacent enemy unit or bandit.", balance::BOLT_DAMAGE),
+        Spell::Shatter => format!("Deals {} dmg to an adjacent enemy unit, bandit, building, road, or special building.", balance::SHATTER_DAMAGE),
+        Spell::SummonWolf => format!("Summons a Wolf ({} HP, {} AP, {} upkeep).", balance::WOLF_HP, balance::WOLF_AP, balance::unit_upkeep(UnitKind::Wolf)),
+        Spell::SummonGiant => format!("Summons a Giant ({} HP, {} AP, {} upkeep).", balance::GIANT_HP, balance::GIANT_AP, balance::unit_upkeep(UnitKind::Giant)),
     }
 }
 
 pub fn spell_rules(spell: Spell) -> Vec<String> {
-    let mut lines = vec![match spell {
-        Spell::Windfall => "Global spell. Immediately collects from every non-blocked adjacent tile of all your buildings.".to_owned(),
-        Spell::Luck => "Global spell. Pick one non-blocked tile touching your buildings to immediately harvest double from it.".to_owned(),
-        Spell::Lure => "Global spell. Pick a bandit, then any free tile: it moves there and stays put through this round.".to_owned(),
-        Spell::Frost => format!("Mage spell (range 0–1). Stops target tile from producing for {} rounds.", balance::FROST_ROUNDS),
-        Spell::Bounty => format!("Mage spell (range 0–1). Doubles target tile's yield for {} rounds.", balance::BOUNTY_ROUNDS),
-        Spell::Mend => format!("Mage spell (Warden Lv 2). Restores {} HP to a friendly unit, building, road or tile building in range.", balance::MEND_HEAL),
-        Spell::Ward => format!("Mage spell (Warden Lv 3). Deals {} dmg to enemy units and bandits on target tile and its 6 neighbours for {} rounds.", balance::WARD_DAMAGE, balance::WARD_ROUNDS),
-        Spell::Bolt => format!("Mage spell (Battlemage Lv 2). Deals {} dmg to an adjacent enemy unit or bandit.", balance::BOLT_DAMAGE),
-        Spell::Shatter => format!("Mage spell (Battlemage Lv 3). Deals {} dmg to an adjacent enemy unit, bandit, building, road or tile building.", balance::SHATTER_DAMAGE),
-        Spell::SummonWolf => format!("Mage spell (Summoner Lv 2). Summons a Wolf ({} HP, {} AP, {} dmg vs units/bandits) on an adjacent free tile. Replaces any prior summon from this mage; cannot collect items.", balance::WOLF_HP, balance::WOLF_AP, balance::WOLF_UNIT_DAMAGE),
-        Spell::SummonGiant => format!("Mage spell (Summoner Lv 3). Summons a Giant ({} HP, {} AP, {} dmg vs units and buildings) on an adjacent free tile. Replaces any prior summon from this mage; cannot collect items.", balance::GIANT_HP, balance::GIANT_AP, balance::GIANT_DAMAGE),
-    }];
+    let cost = balance::spell_mana_cost(spell);
+    let scope = if spell.is_global() {
+        format!("Global spell · {cost} Mana (or free with a matching Scroll).")
+    } else {
+        format!("Mage spell · {cost} Mana + 1 AP (max 1 spell per Mage per turn).")
+    };
+    let mut lines = vec![scope, spell_summary(spell)];
     if spell.duration_rounds().is_some() {
-        lines.push("A spell cast on a tile that already holds one replaces it.".to_owned());
+        lines.push("Casting a tile enchantment on a tile that already holds one replaces it.".to_owned());
+    }
+    if matches!(spell, Spell::SummonWolf | Spell::SummonGiant) {
+        lines.push("Max 1 active summon per Mage. Summons cannot collect items and dissipate if their Mage falls.".to_owned());
     }
     lines
-}
-
-pub fn mana_rule() -> String {
-    format!(
-        "Global spells share one mana pool ({}-round recharge, free once you own a castle). Mages cast free on their own {}-round cooldown.",
-        balance::MANA_RECHARGE_ROUNDS,
-        balance::MAGE_SPELL_COOLDOWN
-    )
-}
-
-pub fn casting_rules() -> Vec<String> {
-    vec![
-        "Cast global spells (Windfall, Luck, Lure) from the spellbook on your turn — free once you own a castle.".to_owned(),
-        mana_rule(),
-        "Earn player-wide XP (+1 each) from collecting items, casting spells, killing enemies/bandits, or destroying buildings. Spend XP on any Mage to unlock Warden, Battlemage or Summoner spells.".to_owned(),
-        "A mana crystal refills global mana AND resets every mage's cooldown. A spell scroll casts a global spell free.".to_owned(),
-    ]
 }
 
 pub fn spell_hint(spell: Spell, picked_first: bool) -> String {
@@ -269,19 +94,130 @@ pub fn spell_hint(spell: Spell, picked_first: bool) -> String {
         (Spell::Lure, false) => "Tap the bandit to lure".to_owned(),
         (Spell::Lure, true) => "Tap a free tile to lure it to".to_owned(),
         (Spell::Windfall, _) => String::new(),
-        (Spell::Frost | Spell::Bounty | Spell::Ward, _) => format!("Tap your tile or an adjacent tile for {}", spell.name()),
-        (Spell::Mend, _) => "Tap a damaged friendly unit, building or road in range".to_owned(),
+        (Spell::Frost | Spell::Bounty | Spell::Ward, _) => {
+            format!("Tap your tile or an adjacent tile for {}", spell.name())
+        }
+        (Spell::Mend, _) => "Tap a damaged friendly unit, building, or road in range".to_owned(),
         (Spell::Bolt, _) => "Tap an adjacent enemy unit or bandit".to_owned(),
-        (Spell::Shatter, _) => "Tap an adjacent enemy unit, bandit, building or road".to_owned(),
+        (Spell::Shatter, _) => "Tap an adjacent enemy unit, bandit, building, or road".to_owned(),
         (Spell::SummonWolf | Spell::SummonGiant, _) => "Tap an adjacent free tile to summon".to_owned(),
     }
 }
 
-pub fn branch_summary(branch: MageBranch) -> &'static str {
+pub fn branch_summary(branch: MageBranch) -> String {
     match branch {
-        MageBranch::Warden => "Lv 2: Mend (+1 HP) → Lv 3: Ward (7-tile zone, 2 dmg)",
-        MageBranch::Battlemage => "Lv 2: Bolt (1 dmg) → Lv 3: Shatter (2 dmg vs units/buildings)",
-        MageBranch::Summoner => "Lv 2: Summon Wolf (1 HP, 2 AP) → Lv 3: Summon Giant (5 HP, 2 dmg)",
+        MageBranch::Warden => format!(
+            "Lv 2: Mend (+{} HP, {}M) → Lv 3: Ward ({} dmg 7-tile zone, {}M)",
+            balance::MEND_HEAL,
+            balance::spell_mana_cost(Spell::Mend),
+            balance::WARD_DAMAGE,
+            balance::spell_mana_cost(Spell::Ward),
+        ),
+        MageBranch::Battlemage => format!(
+            "Lv 2: Bolt ({} dmg, {}M) → Lv 3: Shatter ({} dmg vs all, {}M)",
+            balance::BOLT_DAMAGE,
+            balance::spell_mana_cost(Spell::Bolt),
+            balance::SHATTER_DAMAGE,
+            balance::spell_mana_cost(Spell::Shatter),
+        ),
+        MageBranch::Summoner => format!(
+            "Lv 2: Wolf ({} HP, {} AP, {}M) → Lv 3: Giant ({} HP, {}M)",
+            balance::WOLF_HP,
+            balance::WOLF_AP,
+            balance::spell_mana_cost(Spell::SummonWolf),
+            balance::GIANT_HP,
+            balance::spell_mana_cost(Spell::SummonGiant),
+        ),
+    }
+}
+
+pub fn blocker_text(blocker: &BlockerReason) -> String {
+    match blocker {
+        BlockerReason::NotYourTurn => "Wait for your turn".to_owned(),
+        BlockerReason::SetupInProgress => "Finish setup first".to_owned(),
+        BlockerReason::InsufficientResources { shortfall } => {
+            if shortfall.is_empty() {
+                "Not enough resources".to_owned()
+            } else {
+                format!("Need {shortfall}")
+            }
+        }
+        BlockerReason::InsufficientMana { need, have } => format!("Need {need} Mana (have {have})"),
+        BlockerReason::NoLocalInfluence { required_tier } => {
+            format!("Needs {} influence", building_title(*required_tier))
+        }
+        BlockerReason::BuildingInactive(InactiveReason::NoInfluence) => "Inactive: lost influence".to_owned(),
+        BlockerReason::BuildingInactive(InactiveReason::Unfunded) => "Inactive: unpaid upkeep".to_owned(),
+        BlockerReason::AlreadyRecruitedThisTurn => "Already recruited this turn".to_owned(),
+        BlockerReason::NoValidTarget => "No valid target".to_owned(),
+        BlockerReason::TileOccupied => "Tile is occupied".to_owned(),
+        BlockerReason::SettlementTooClose => "Too close to another town/castle".to_owned(),
+        BlockerReason::NotConnected => "Connect to your roads".to_owned(),
+        BlockerReason::UnitExhausted => "0 AP remaining".to_owned(),
+        BlockerReason::AlreadyCastThisTurn => "Already cast this turn".to_owned(),
+        BlockerReason::NotEnoughXp { need, have } => format!("Need {need} XP (have {have})"),
+        BlockerReason::MageMaxLevel => "Max level reached".to_owned(),
+        BlockerReason::RequiresActiveMarket => "Build an active Market".to_owned(),
+        BlockerReason::ClearUnitFirst => "Defeat enemy unit first".to_owned(),
+        BlockerReason::Rule(e) => e.to_string(),
+    }
+}
+
+pub fn inactive_label(reason: InactiveReason) -> &'static str {
+    match reason {
+        InactiveReason::NoInfluence => "No influence",
+        InactiveReason::Unfunded => "Unfunded",
+    }
+}
+
+pub fn deficit_label(deficit: UnitDeficit) -> String {
+    match deficit {
+        UnitDeficit::Starving => format!("Starving (-{} HP)", balance::STARVATION_DAMAGE),
+        UnitDeficit::EquipmentDegraded => format!("Degraded (-{} dmg)", balance::DEGRADED_DAMAGE_PENALTY),
+        UnitDeficit::Disrepair => format!("Disrepair (-{} HP)", balance::DISREPAIR_DAMAGE),
+        UnitDeficit::ManaCollapse => "Mana collapse".to_owned(),
+    }
+}
+
+pub fn recurring_skip_label(reason: RecurringSkipReason) -> &'static str {
+    match reason {
+        RecurringSkipReason::PartyInactive => "Party inactive",
+        RecurringSkipReason::NoActiveMarket => "No active Market",
+        RecurringSkipReason::InsufficientResources => "Short resources",
+    }
+}
+
+/// Concise label for a combat target, using authoritative engine state.
+pub fn target_label(g: &Game, names: &[String], target: Target) -> String {
+    match target {
+        Target::Robber(_) => "Bandit".to_owned(),
+        Target::Unit(u) => g
+            .unit(u)
+            .map(|u| format!("{}'s {}", player_name(names, u.owner), unit_title(u.kind)))
+            .unwrap_or_else(|| "Enemy unit".to_owned()),
+        Target::Building(v) => g
+            .building(v)
+            .map(|b| format!("{}'s {}", player_name(names, b.owner), building_title(b.kind)))
+            .unwrap_or_else(|| "Building".to_owned()),
+        Target::Road(e) => g
+            .road(e)
+            .map(|r| format!("{}'s Road", player_name(names, r.owner)))
+            .unwrap_or_else(|| "Road".to_owned()),
+        Target::TileBuilding(t) => g
+            .tile_building(t)
+            .map(|tb| format!("{}'s {}", player_name(names, tb.owner), tile_building_title(tb.kind)))
+            .unwrap_or_else(|| "Building".to_owned()),
+    }
+}
+
+/// Short inline preview summary directly from `CombatPreview`.
+pub fn combat_preview_badge(preview: &CombatPreview) -> String {
+    if preview.eliminates_player.is_some() {
+        format!("-{} · Eliminates!", preview.damage)
+    } else if preview.destroys_target {
+        format!("-{} · Destroys", preview.damage)
+    } else {
+        format!("-{} · {}→{} HP", preview.damage, preview.target_hp_before, preview.target_hp_after)
     }
 }
 
@@ -300,29 +236,65 @@ pub fn item_title(kind: ItemKind) -> &'static str {
 
 pub fn item_rule(kind: ItemKind) -> String {
     match kind {
-        ItemKind::IronOre => format!("{}.", balance::IRON_ORE_FIND),
-        ItemKind::Supplies => format!("{} of one resource, whichever turns up.", balance::SUPPLIES_FIND),
-        ItemKind::ManaCrystal => "Refills your global mana and resets all of your mages' cooldowns at once.".to_owned(),
-        ItemKind::Scroll => "One free cast of a random global spell (leaves your mana full).".to_owned(),
-        ItemKind::Recruit => "A villager token.".to_owned(),
+        ItemKind::IronOre => format!("Grants {}.", balance::IRON_ORE_FIND),
+        ItemKind::Supplies => format!("Grants {} of one tradeable resource.", balance::SUPPLIES_FIND),
+        ItemKind::ManaCrystal => format!("Immediately grants +{} Mana.", balance::MANA_CRYSTAL_FIND),
+        ItemKind::Scroll => "Grants one free (0 Mana) cast of a random global spell.".to_owned(),
+        ItemKind::Recruit => {
+            format!("Spawns a free Villager (0 AP) nearby (or refunds {} if no free tile).", balance::VILLAGER_RECRUIT_COST)
+        }
         ItemKind::Relic => format!(
-            "Carried by the unit. Deliver it next to any of your outposts, towns or castles to bank +{} permanent VP! Drops if the carrier falls.",
+            "Carried by the unit. Deliver next to any of your buildings for +{} permanent VP. Drops if the carrier falls.",
             balance::RELIC_POINTS
         ),
-        ItemKind::Trap => format!("Deals {} damage to the unit (fells villagers and mages; wounds knights and rams).", balance::TRAP_DAMAGE),
-        ItemKind::Hoard => format!("{}, but a bandit appears next to it.", balance::HOARD_FIND),
+        ItemKind::Trap => format!("Deals {} damage to the discovering unit.", balance::TRAP_DAMAGE),
+        ItemKind::Hoard => format!("Grants {}, and spawns a bandit on an adjacent tile.", balance::HOARD_FIND),
     }
 }
 
 pub fn item_found(kind: ItemKind, count: u32, gained: &Resources, scroll: Option<Spell>) -> String {
     match kind {
-        ItemKind::IronOre | ItemKind::Supplies | ItemKind::Hoard => format!("{}: {gained}", item_title(kind)),
-        ItemKind::ManaCrystal => "Mana crystal: mana & mages refilled".to_owned(),
-        ItemKind::Scroll => format!("Scroll: a free {}", scroll.map_or("spell", Spell::name)),
-        ItemKind::Recruit => "Recruit: a villager token".to_owned(),
+        ItemKind::IronOre | ItemKind::Supplies | ItemKind::Hoard => format!("{}: +{gained}", item_title(kind)),
+        ItemKind::ManaCrystal => format!("Mana crystal: +{} Mana", balance::MANA_CRYSTAL_FIND),
+        ItemKind::Scroll => format!("Scroll: free {}", scroll.map_or("spell", Spell::name)),
+        ItemKind::Recruit => {
+            if gained.is_empty() {
+                "Recruit: a free Villager joined".to_owned()
+            } else {
+                format!("Recruit: +{gained}")
+            }
+        }
         ItemKind::Relic => format!("Relic picked up! Bring home for +{} VP", count * balance::RELIC_POINTS),
         ItemKind::Trap => format!("A trap! Took {} damage", balance::TRAP_DAMAGE),
     }
+}
+
+pub fn structure_title(kind: StructureKind) -> &'static str {
+    match kind {
+        StructureKind::Shrine => "Shrine",
+        StructureKind::Mine => "Mine",
+        StructureKind::LumberMill => "Lumber mill",
+    }
+}
+
+pub fn structure_gain(kind: StructureKind) -> String {
+    match kind {
+        StructureKind::Shrine => format!("+{} VP", balance::SHRINE_POINTS),
+        StructureKind::Mine => format!("+{} iron or stone/turn", balance::MINE_YIELD),
+        StructureKind::LumberMill => format!("+{} wood/turn", balance::MILL_YIELD),
+    }
+}
+
+pub fn structure_rule(kind: StructureKind) -> String {
+    match kind {
+        StructureKind::Shrine => format!("Worth {} VP while your unit stands on it.", balance::SHRINE_POINTS),
+        StructureKind::Mine => format!("Pays the holder {} iron or stone at turn start.", balance::MINE_YIELD),
+        StructureKind::LumberMill => format!("Pays the holder {} wood at turn start.", balance::MILL_YIELD),
+    }
+}
+
+pub fn player_name(names: &[String], p: PlayerId) -> String {
+    names.get(p.index()).cloned().unwrap_or_else(|| format!("Player {}", p.0 + 1))
 }
 
 pub struct Section {
@@ -341,194 +313,185 @@ pub fn goals_text() -> String {
 }
 
 pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
-    let page = |title: &str, glyph, lines: Vec<String>| Section { title: title.to_owned(), glyph, cost: None, lines };
+    let page = |title: &str, glyph, cost, lines: Vec<String>| Section { title: title.to_owned(), glyph, cost, lines };
     let start = balance::STARTING_RESOURCES;
     let mut pages = vec![
         page(
-            "Goal",
+            "Goal & Victory",
             Some(Glyph::Building(BuildingKind::City)),
+            None,
             vec![
                 match goal {
-                    Some(goal) => format!("The first player to {goal} victory points wins."),
-                    None => format!("The first player to the match's goal ({}) wins.", goals_text()),
+                    Some(goal) => format!("Win by reaching {goal} Victory Points, or by being the Last Survivor standing."),
+                    None => format!("Win by reaching the match's VP goal ({}), or by being the Last Survivor standing.", goals_text()),
                 },
                 format!(
-                    "Towns: {} VP · Castles: {} VP · Held Shrines: {} VP · Held Rings: {} VP · Delivered Relics: {} VP · Razed Enemy Castles: +{} permanent Conquest VP.",
+                    "Towns: {} VP · Castles: {} VP · Held Shrines: {} VP · Delivered Relics: {} VP.",
                     balance::TOWN_POINTS,
                     balance::CITY_POINTS,
                     balance::SHRINE_POINTS,
-                    balance::RING_POINTS,
                     balance::RELIC_POINTS,
-                    balance::CONQUEST_POINTS
                 ),
             ],
         ),
         page(
-            "Setting up & Turns",
+            "Turns, Harvesting & Upkeep",
+            None,
             None,
             vec![
-                format!("Snake-order setup: each player places a town + road, then an outpost + road, starting with {start} and {} villager token.", balance::STARTING_VILLAGERS),
-                "No dice rolls! Round 1 skips harvesting. From round 2 onward, at the start of your turn each of your buildings harvests 1 random adjacent tile (doubled on Rich tiles and under Bounty).".to_owned(),
-                "Garrisoned Defense Towers also auto-fire at the start of your turn, dealing 1 dmg to adjacent enemies and bandits.".to_owned(),
+                format!("Setup: place a Town + Road, then an Outpost + Road. Everyone starts with {start}."),
+                format!(
+                    "Deterministic harvesting starts on Round 1: every settlement harvests all adjacent unblocked tiles (Outpost {}, Town {}, Castle {}; {}× on Rich tiles for Towns/Castles; +{} per settlement on Production Rings; {}× under Bounty).",
+                    balance::OUTPOST_YIELD,
+                    balance::TOWN_YIELD,
+                    balance::CITY_YIELD,
+                    balance::RICH_TILE_MULTIPLIER,
+                    balance::RING_PRODUCTION_BONUS,
+                    balance::BOUNTY_MULTIPLIER,
+                ),
+                format!(
+                    "Recurring upkeep runs after harvesting. Settlements & roads have 0 upkeep. Unfunded special buildings turn Inactive; unfunded units suffer starvation (-{} HP), disrepair (-{} HP), Iron degradation (-{} dmg, min {}), or Mana collapse.",
+                    balance::STARVATION_DAMAGE,
+                    balance::DISREPAIR_DAMAGE,
+                    balance::DEGRADED_DAMAGE_PENALTY,
+                    balance::MIN_EFFECTIVE_DAMAGE,
+                ),
+                "Tap your resource bar anytime to open the Economy Breakdown and inspect exact production, trades, upkeep, and deficit alerts.".to_owned(),
+            ],
+        ),
+        page(
+            "Settlements & Local Influence",
+            Some(Glyph::Building(BuildingKind::Town)),
+            None,
+            vec![
+                format!("Road ({}): {} HP. Connects your expansion across tile edges.", balance::ROAD_COST, balance::ROAD_HP),
+                format!("Outpost ({}): {} HP, 0 VP, {} yield/tile, no local influence.", balance::OUTPOST_COST, balance::OUTPOST_HP, balance::OUTPOST_YIELD),
+                format!("Town ({}): {} HP, {} VP, {} yield/tile, 3-tile local influence (unlocks Market, Armory, Tower), recruits Villagers.", balance::TOWN_UPGRADE_COST, balance::TOWN_HP, balance::TOWN_POINTS, balance::TOWN_YIELD),
+                format!("Castle ({}): {} HP, {} VP, {} yield/tile, 6-tile local influence (adds Arcanum & Siegeworks), +{} Mana/turn.", balance::CITY_UPGRADE_COST, balance::CITY_HP, balance::CITY_POINTS, balance::CITY_YIELD, balance::CASTLE_MANA_INCOME),
+                format!("Production Ring: 6 owned roads + 6 owned corner buildings around a tile add +{} yield per adjacent settlement.", balance::RING_PRODUCTION_BONUS),
+                "If a supporting Town/Castle falls and leaves a special building outside influence, it stays on the board as Inactive (0 upkeep) until influence is restored.".to_owned(),
+            ],
+        ),
+        page(
+            "Special Buildings",
+            Some(Glyph::TileBuilding(TileBuildingKind::Market)),
+            None,
+            TileBuildingKind::ALL
+                .into_iter()
+                .map(|k| {
+                    let upkeep = balance::tile_building_upkeep(k);
+                    let up_s = if upkeep.is_empty() { "0 upkeep".to_owned() } else { format!("{upkeep}/turn upkeep") };
+                    let role = match k {
+                        TileBuildingKind::Market => format!("{}:1 bank rate on its tile's resource & unlocks recurring trades", balance::MARKET_TRADE_RATE),
+                        TileBuildingKind::Armory => format!("Recruits Knights ({})", balance::KNIGHT_RECRUIT_COST),
+                        TileBuildingKind::Tower => format!("Auto-fires {} dmg at adjacent enemies & bandits on turn start", balance::TOWER_DAMAGE),
+                        TileBuildingKind::Arcanum => format!("Recruits Mages ({})", balance::MAGE_RECRUIT_COST),
+                        TileBuildingKind::Siegeworks => format!("Recruits Battering Rams ({})", balance::RAM_RECRUIT_COST),
+                    };
+                    format!(
+                        "• {} ({} tier, {}, {}): {}.",
+                        tile_building_title(k),
+                        building_title(k.required_tier()),
+                        k.cost(),
+                        up_s,
+                        role,
+                    )
+                })
+                .collect(),
+        ),
+        page(
+            "Units, Combat & Final Stand",
+            Some(Glyph::Unit(UnitKind::Knight)),
+            None,
+            vec![
+                "Recruit units directly from your Towns/Castles (Villagers) and active Armory/Arcanum/Siegeworks (max 1/building/turn, spawns with 0 AP).".to_owned(),
+                format!(
+                    "• Villager ({}, {} HP, {} AP, {} upkeep): civilian explorer, banks Relics, holds structures, repairs (+{} HP).",
+                    balance::VILLAGER_RECRUIT_COST,
+                    balance::VILLAGER_HP,
+                    balance::VILLAGER_AP,
+                    balance::unit_upkeep(UnitKind::Villager),
+                    balance::REPAIR_AMOUNT,
+                ),
+                format!(
+                    "• Knight ({}, {} HP, {} AP, {} upkeep): {} dmg vs units/light structures, {} vs settlements; can blockade.",
+                    balance::KNIGHT_RECRUIT_COST,
+                    balance::KNIGHT_HP,
+                    balance::KNIGHT_AP,
+                    balance::unit_upkeep(UnitKind::Knight),
+                    balance::combat_damage(UnitKind::Knight, CombatTargetClass::UnitOrRobber),
+                    balance::combat_damage(UnitKind::Knight, CombatTargetClass::Settlement),
+                ),
+                format!(
+                    "• Battering Ram ({}, {} HP, {} AP, {} upkeep): {} dmg vs units, {} vs structures & settlements.",
+                    balance::RAM_RECRUIT_COST,
+                    balance::RAM_HP,
+                    balance::RAM_AP,
+                    balance::unit_upkeep(UnitKind::BatteringRam),
+                    balance::combat_damage(UnitKind::BatteringRam, CombatTargetClass::UnitOrRobber),
+                    balance::combat_damage(UnitKind::BatteringRam, CombatTargetClass::Settlement),
+                ),
+                format!(
+                    "• Mage ({}, {} HP, {} AP, {} upkeep): casts Mana spells and spends player XP ({} / {} XP) to unlock Warden, Battlemage, or Summoner trees.",
+                    balance::MAGE_RECRUIT_COST,
+                    balance::MAGE_HP,
+                    balance::MAGE_AP,
+                    balance::unit_upkeep(UnitKind::Mage),
+                    balance::MAGE_LV2_XP,
+                    balance::MAGE_LV3_XP,
+                ),
+                format!(
+                    "Final Stand: a player's last remaining corner building gains +{} bonus HP and -{} incoming damage (min {}), but remains destructible. Losing it eliminates the player.",
+                    balance::FINAL_SETTLEMENT_BONUS_HP,
+                    balance::FINAL_SETTLEMENT_DAMAGE_REDUCTION,
+                    balance::MIN_EFFECTIVE_DAMAGE,
+                ),
+            ],
+        ),
+        page(
+            "Magic & Shared Mana",
+            Some(Glyph::Spellbook),
+            None,
+            vec![
+                format!("Each Castle generates +{} Mana at turn start. Mana Crystals grant +{} Mana. Mana cannot be traded.", balance::CASTLE_MANA_INCOME, balance::MANA_CRYSTAL_FIND),
+                "No spell cooldowns! Both Global spells and Mage spells draw from your shared Mana pool. Scrolls cast Global spells for 0 Mana.".to_owned(),
+                format!("Earn +{} XP from items, spells, kills, and razed buildings to upgrade Mages.", balance::XP_PER_ACTION),
             ],
         ),
     ];
-    pages.extend(Item::ALL.into_iter().map(|item| Section {
-        title: item.title().to_owned(),
-        glyph: Some(item.glyph()),
-        cost: Some(item.cost()),
-        lines: std::iter::once(item.summary().to_owned()).chain(item.rules()).collect(),
-    }));
-    pages.push(page(
-        "Combat, HP & Siege",
-        Some(Glyph::Unit(UnitKind::Knight)),
-        vec![
-            "No retaliation: attackers deal damage cleanly without taking counter-damage.".to_owned(),
-            format!("Knights ({} HP): {} dmg vs units/bandits, {} dmg vs roads/outposts/tile buildings, can blockade.", balance::KNIGHT_HP, balance::KNIGHT_UNIT_DAMAGE, balance::KNIGHT_BUILDING_DAMAGE),
-            format!("Battering Rams ({} HP): {} dmg vs outposts, towns, castles, roads & tile buildings. Cannot attack units.", balance::RAM_HP, balance::RAM_BUILDING_DAMAGE),
-            format!("Last Settlement Protection: a rival's final town or castle cannot be destroyed; a Ram raids it instead to steal {} chosen resources.", balance::RAM_RAID_STEAL),
-            "Supply lines: destroying a road or building causes any road segments disconnected from all of that owner's buildings to collapse immediately.".to_owned(),
-        ],
-    ));
-    pages.push(page("Spells & XP", Some(Glyph::Spellbook), casting_rules()));
+
     pages.extend(Spell::ALL.into_iter().map(|spell| Section {
         title: format!("Spell: {}", spell_title(spell)),
         glyph: Some(Glyph::Spell(spell)),
-        cost: if spell.is_global() { Some(spell.cost()) } else { None },
-        lines: std::iter::once(spell_summary(spell).to_owned()).chain(spell_rules(spell)).collect(),
+        cost: Some(spell.cost()),
+        lines: spell_rules(spell),
     }));
-    let mut items = vec![
-        format!("Hidden items appear across the island ({} per player) and vanish after {} rounds. Any non-summoned unit can collect them (+1 XP).", balance::ITEMS_PER_PLAYER, balance::ITEM_ROUNDS),
-    ];
+
+    let mut items = vec![format!(
+        "Hidden items appear across the island ({} per player) and vanish after {} rounds. Any non-summon unit can collect them (+{} XP).",
+        balance::ITEMS_PER_PLAYER,
+        balance::ITEM_ROUNDS,
+        balance::XP_PER_ACTION,
+    )];
     items.extend(ItemKind::ALL.into_iter().map(|kind| format!("• {}: {}", item_title(kind), item_rule(kind))));
-    pages.push(page("Items & Relics", Some(Glyph::Chest), items));
+    pages.push(page("Items & Relics", Some(Glyph::Chest), None, items));
+
+    let mut structs = vec![
+        "Barren structure tiles serve whichever player has a unit standing on them, and draw wandering bandits while empty.".to_owned(),
+    ];
+    structs.extend(StructureKind::ALL.into_iter().map(|kind| format!("• {}: {}", structure_title(kind), structure_rule(kind))));
+    pages.push(page("Shrines, Mines & Mills", Some(Glyph::Shrine), None, structs));
+
     pages.push(page(
-        "Shrines, mines and mills",
-        Some(Glyph::Shrine),
-        {
-            let mut lines = vec![
-                "Barren structure tiles serve whichever player has a unit standing on them, and draw nearby wandering bandits while empty.".to_owned(),
-            ];
-            lines.extend(StructureKind::ALL.into_iter().map(|kind| format!("• {}: {}", structure_title(kind), structure_rule(kind))));
-            lines
-        },
-    ));
-    pages.push(page(
-        "Trading",
+        "Commerce & Recurring Trades",
         Some(Glyph::Trade),
+        None,
         vec![
-            format!("The bank trades {} for 1 (with two changing market rates of {} for 1 and {} for 1 each round), or offer trades directly to other players.", balance::BANK_TRADE_RATE, balance::MARKET_HOT_RATE, balance::MARKET_WARM_RATE),
+            format!("Standard bank exchange is {}:1 for Wood, Stone, Food, or Iron (Mana cannot be traded).", balance::BANK_TRADE_RATE),
+            format!("An active Market grants a {}:1 bank sell rate for its tile's resource (non-stacking) and unlocks Recurring Trade Agreements.", balance::MARKET_TRADE_RATE),
+            "Recurring Trades settle automatically at the end of each round (all-or-nothing) and can be cancelled by either party anytime.".to_owned(),
         ],
     ));
+
     pages
-}
-
-pub fn structure_title(kind: StructureKind) -> &'static str {
-    match kind {
-        StructureKind::Shrine => "Shrine",
-        StructureKind::Mine => "Mine",
-        StructureKind::LumberMill => "Lumber mill",
-    }
-}
-
-pub fn player_name(names: &[String], p: PlayerId) -> String {
-    names.get(p.index()).cloned().unwrap_or_else(|| format!("Player {}", p.0 + 1))
-}
-
-pub fn ward_outcome(g: &Game, names: &[String], player: PlayerId, tile: TileId) -> Option<(String, String, PlayerId)> {
-    let caster = g.wards_over(tile).find(|e| e.caster != player)?.caster;
-    let name = player_name(names, caster);
-    Some((
-        "Into a ward".to_owned(),
-        format!("{name}'s ward strikes for {} damage the moment your unit enters.", balance::WARD_DAMAGE),
-        caster,
-    ))
-}
-
-pub fn structure_gain(kind: StructureKind) -> String {
-    match kind {
-        StructureKind::Shrine => format!("+{} VP", balance::SHRINE_POINTS),
-        StructureKind::Mine => format!("{} iron or stone each turn", balance::MINE_YIELD),
-        StructureKind::LumberMill => format!("{} wood each turn", balance::MILL_YIELD),
-    }
-}
-
-pub fn structure_rule(kind: StructureKind) -> String {
-    match kind {
-        StructureKind::Shrine => format!("worth {} VP to the player whose unit stands on it.", balance::SHRINE_POINTS),
-        StructureKind::Mine => format!("pays the holder {} iron or stone at the start of their turn.", balance::MINE_YIELD),
-        StructureKind::LumberMill => format!("pays the holder {} wood at the start of their turn.", balance::MILL_YIELD),
-    }
-}
-
-pub fn attack_outcome(g: &Game, names: &[String], unit: UnitId, target: Target) -> Option<(String, String)> {
-    let attacker = g.unit(unit)?;
-    let aname = unit_title(attacker.kind);
-    let outcome = match target {
-        Target::Robber(r) => {
-            let rob = g.robber(r)?;
-            let dmg = attacker.kind.unit_damage();
-            let left = rob.hp.saturating_sub(dmg);
-            let text = if left == 0 {
-                format!("Your {aname} deals {dmg} damage and defeats the bandit (+1 XP). No retaliation.")
-            } else {
-                format!("Your {aname} deals {dmg} damage (bandit left at {left}/{} HP). No retaliation.", balance::ROBBER_HP)
-            };
-            (format!("{aname} vs Bandit"), text)
-        }
-        Target::Unit(u) => {
-            let def = g.unit(u)?;
-            let dname = player_name(names, def.owner);
-            let dmg = attacker.kind.unit_damage();
-            let left = def.hp.saturating_sub(dmg);
-            let text = if left == 0 {
-                format!("Your {aname} deals {dmg} damage and defeats {dname}'s {} (+1 XP). No retaliation.", def.kind.name())
-            } else {
-                format!("Your {aname} deals {dmg} damage ({dname}'s {} left at {left}/{} HP). No retaliation.", def.kind.name(), def.kind.max_hp())
-            };
-            (format!("{aname} vs {}", unit_title(def.kind)), text)
-        }
-        Target::Building(v) => {
-            let b = g.building(v)?;
-            let dname = player_name(names, b.owner);
-            let dmg = attacker.kind.building_damage(b.kind);
-            let left = b.hp.saturating_sub(dmg);
-            let text = if left == 0 {
-                let extra = if b.kind == BuildingKind::City {
-                    format!(" You gain +{} permanent Conquest VP!", balance::CONQUEST_POINTS)
-                } else {
-                    String::new()
-                };
-                format!("Your {aname} deals {dmg} damage and destroys {dname}'s {} (+1 XP).{extra}", b.kind.name())
-            } else {
-                format!("Your {aname} deals {dmg} damage ({dname}'s {} left at {left}/{} HP).", b.kind.name(), b.kind.max_hp())
-            };
-            (format!("Attack {}", b.kind.name()), text)
-        }
-        Target::Road(e) => {
-            let r = g.road(e)?;
-            let dname = player_name(names, r.owner);
-            let dmg = attacker.kind.road_damage();
-            let left = r.hp.saturating_sub(dmg);
-            let text = if left == 0 {
-                format!("Your {aname} destroys {dname}'s road (+1 XP). Any disconnected roads collapse.")
-            } else {
-                format!("Your {aname} deals {dmg} damage ({dname}'s road left at {left}/{} HP).", balance::ROAD_HP)
-            };
-            ("Attack road".to_owned(), text)
-        }
-        Target::TileBuilding(t) => {
-            let tb = g.tile_building(t)?;
-            let dname = player_name(names, tb.owner);
-            let dmg = attacker.kind.tile_building_damage();
-            let left = tb.hp.saturating_sub(dmg);
-            let text = if left == 0 {
-                format!("Your {aname} destroys {dname}'s {} (+1 XP).", tb.kind.name())
-            } else {
-                format!("Your {aname} deals {dmg} damage ({dname}'s {} left at {left}/{} HP).", tb.kind.name(), tb.kind.max_hp())
-            };
-            (format!("Attack {}", tb.kind.name()), text)
-        }
-    };
-    Some(outcome)
 }

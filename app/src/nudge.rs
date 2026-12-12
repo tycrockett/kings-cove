@@ -1,15 +1,14 @@
 //! Tips: a small bubble near the dock that points at what the player can
-//! do right now (deploy a knight, cast a spell, trade, or end the turn).
-//! The rules for when one is on offer live here; when one shows and hides
-//! is decided in `AppState`.
+//! do right now (cast a spell, trade at a Market or bank, or end the turn
+//! once no meaningful actions remain). All eligibility comes strictly from
+//! `kings_cove_engine::queries`.
 
 use kings_cove_engine::{Game, Phase, PlayerId, Resource, Spell, balance};
 use nsh_core::prelude::*;
 
 use crate::{
-    hud::{bold, item_blocker, spell_blocker, undo_shown},
+    hud::{bold, undo_shown},
     palette::{self, hex, hexa},
-    rules::Item,
     state::{AppState, DockSide, Hud, Menu, Mode},
 };
 
@@ -25,19 +24,15 @@ const SIDE_GAP: f32 = 12.0;
 /// Something worth pointing out. Listed in priority order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Nudge {
-    /// A knight token is held and a tile can take it.
-    DeployKnight,
-    /// The mana has refilled and a spell can be cast.
-    MagicReady,
-    /// A scroll casts this spell free.
+    /// A scroll casts this global spell for 0 Mana.
     FreeSpell(Spell),
-    /// The first castle was built: spells cost nothing now.
-    FreeCastSpells,
-    /// The round's hot resource sells at the market's best rate.
+    /// The player has enough Mana to cast a global spell.
+    MagicReady,
+    /// Player owns an active 2:1 Market on `r` and can exchange it.
     MarketDeal(Resource),
-    /// Enough of one resource to trade with the bank, and nothing to build.
+    /// Enough of one resource to trade with the bank, and no other meaningful actions.
     BankTrade(Resource),
-    /// Nothing is left to do this turn.
+    /// Authoritative engine query confirms no meaningful actions remain this turn.
     NothingLeft,
 }
 
@@ -45,18 +40,16 @@ pub enum Nudge {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Anchor {
-    /// The trade button.
+    /// The Trade / Commerce button.
     Trade = 0,
-    /// The knight chip.
-    Knight = 1,
-    /// The Spells chip.
-    Spells = 2,
+    /// The Spells button.
+    Spells = 1,
     /// The End turn button.
-    EndTurn = 3,
+    EndTurn = 2,
 }
 
 impl Anchor {
-    pub const ALL: [Anchor; 4] = [Anchor::Trade, Anchor::Knight, Anchor::Spells, Anchor::EndTurn];
+    pub const ALL: [Anchor; 3] = [Anchor::Trade, Anchor::Spells, Anchor::EndTurn];
 }
 
 /// A handle on each element a tip can point at, used to measure its exact
@@ -64,20 +57,18 @@ impl Anchor {
 #[derive(Copy, Clone)]
 pub struct Anchors {
     trade: ElementRef,
-    knight: ElementRef,
     spells: ElementRef,
     end_turn: ElementRef,
 }
 
 impl Anchors {
     pub fn new() -> Self {
-        Anchors { trade: element_ref(), knight: element_ref(), spells: element_ref(), end_turn: element_ref() }
+        Anchors { trade: element_ref(), spells: element_ref(), end_turn: element_ref() }
     }
 
     pub fn get(&self, anchor: Anchor) -> ElementRef {
         match anchor {
             Anchor::Trade => self.trade,
-            Anchor::Knight => self.knight,
             Anchor::Spells => self.spells,
             Anchor::EndTurn => self.end_turn,
         }
@@ -118,21 +109,20 @@ impl Rect {
     }
 }
 
-/// The tip currently allowed to show on screen: hidden while dice roll,
-/// while dragging the dock, while spectating, while in an active board
-/// targeting mode, or while any modal/sheet/popup covers the play area.
+/// The tip currently allowed to show on screen: hidden while dragging the dock,
+/// while spectating, while in an active board targeting mode, or while any
+/// modal/sheet/popup covers the play area.
 pub fn shown(app: AppState) -> Option<Nudge> {
     let nudge = app.nudge.get()?;
-    if app.dice_hidden.get()
-        || app.is_spectating()
+    if app.is_spectating()
         || app.dock_drag.get().is_some()
         || app.mode.get() != Mode::Idle
         || app.menu.get() != Menu::Closed
         || app.rules_open.get()
         || app.spellbook_open.get()
-        || app.item_card.get().is_some()
+        || app.economy_open.get()
         || app.trade_open.get()
-        || app.confirm_attack.get().is_some()
+        || app.mage_upgrade.get().is_some()
         || app.history_open.get()
         || app.players_open.get()
         || app.reactions_open.get()
@@ -142,7 +132,13 @@ pub fn shown(app: AppState) -> Option<Nudge> {
     let active = app.view.with(|v| {
         let mv = v.as_ref()?;
         let g = mv.game.as_ref()?;
-        Some(!mv.ended && matches!(g.phase, Phase::Playing) && g.is_active(mv.seat) && g.trade.is_none())
+        Some(
+            !mv.ended
+                && matches!(g.phase, Phase::Playing)
+                && g.is_active(mv.seat)
+                && g.trade.is_none()
+                && g.pending_recurring_trade.is_none(),
+        )
     })?;
     active.then_some(nudge)
 }
@@ -150,8 +146,6 @@ pub fn shown(app: AppState) -> Option<Nudge> {
 /// A gold ring around `anchor` while the tip shows it: put it inside the
 /// anchor, so it moves with it.
 pub fn ring(app: AppState, anchor: Anchor) -> impl IntoElement {
-    // Always there and only faded in, so it keeps its place as the anchor's
-    // first child: under the anchor's icons and badges.
     let active = move || shown(app).map(Nudge::anchor) == Some(anchor);
     view()
         .absolute()
@@ -170,21 +164,18 @@ pub fn ring(app: AppState, anchor: Anchor) -> impl IntoElement {
 /// from the layout engine via `ElementRef::measure()`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spots {
-    rects: [Option<Rect>; 4],
+    rects: [Option<Rect>; 3],
 }
 
 impl Spots {
-    /// Screen-space rectangle of `anchor`, if currently mounted and measured.
     pub fn rect(&self, anchor: Anchor) -> Option<Rect> {
         self.rects[anchor as usize]
     }
 
-    /// Screen-space center `(x, y)` of `anchor`.
     pub fn screen_center(&self, anchor: Anchor) -> Option<(f32, f32)> {
         self.rect(anchor).map(|r| (r.cx(), r.cy()))
     }
 
-    /// Updates `anchor`'s rect, returning `true` only if it meaningfully changed.
     fn set(&mut self, anchor: Anchor, next: Option<Rect>) -> bool {
         let slot = &mut self.rects[anchor as usize];
         let same = match (*slot, next) {
@@ -228,7 +219,6 @@ pub fn measure_all(app: AppState) {
     }
 }
 
-/// Edits the spots, notifying readers only when something moved.
 fn change(app: AppState, edit: impl FnOnce(&mut Spots) -> bool) {
     let updated = app.spots.with_untracked(|cur| {
         let mut next = cur.clone();
@@ -240,109 +230,102 @@ fn change(app: AppState, edit: impl FnOnce(&mut Spots) -> bool) {
 }
 
 impl Nudge {
-    /// What the tip points at.
     pub fn anchor(self) -> Anchor {
         match self {
-            Nudge::DeployKnight => Anchor::Knight,
-            Nudge::MagicReady | Nudge::FreeSpell(_) | Nudge::FreeCastSpells => Anchor::Spells,
+            Nudge::FreeSpell(_) | Nudge::MagicReady => Anchor::Spells,
             Nudge::MarketDeal(_) | Nudge::BankTrade(_) => Anchor::Trade,
             Nudge::NothingLeft => Anchor::EndTurn,
         }
     }
 
-    /// What the tip says.
-    pub fn text(self, g: &Game) -> String {
+    pub fn text(self, g: &Game, seat: PlayerId) -> String {
         match self {
-            Nudge::DeployKnight => "Deploy Villager".to_owned(),
-            Nudge::MagicReady => "Magic is ready!".to_owned(),
-            Nudge::FreeSpell(spell) => {
-                let name = spell.name();
-                let mut chars = name.chars();
-                let head = chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
-                format!("Free spell: {head}{}", chars.as_str())
+            Nudge::FreeSpell(spell) => format!("Free spell: {}", crate::rules::spell_title(spell)),
+            Nudge::MagicReady => "Spells ready!".to_owned(),
+            Nudge::MarketDeal(r) => {
+                let rate = g.bank_rate(seat, r).unwrap_or(balance::MARKET_TRADE_RATE);
+                format!("Market: {rate} {} → 1 of anything", r.name())
             }
-            Nudge::FreeCastSpells => "Spells are free now!".to_owned(),
-            Nudge::MarketDeal(r) => format!("Market: {} {} → 1 of anything", g.bank_rate(r), r.name()),
-            Nudge::BankTrade(r) => format!("Trade {} {} with the bank", g.bank_rate(r), r.name()),
+            Nudge::BankTrade(r) => {
+                let rate = g.bank_rate(seat, r).unwrap_or(balance::BANK_TRADE_RATE);
+                format!("Trade {rate} {} with the bank", r.name())
+            }
             Nudge::NothingLeft => "Nothing left: end your turn".to_owned(),
         }
     }
 
-    /// Tips about something that just happened wait their turn when another
-    /// tip is showing; the rest only show when nothing else is.
     pub fn queues(self) -> bool {
-        matches!(self, Nudge::DeployKnight | Nudge::MagicReady | Nudge::FreeSpell(_) | Nudge::FreeCastSpells)
+        matches!(self, Nudge::FreeSpell(_) | Nudge::MagicReady)
     }
 }
 
-/// Every tip on offer to `seat` now, highest priority first. Only on their
-/// own turn, after the roll.
+/// Every tip on offer to `seat` now, highest priority first, sourced strictly
+/// from authoritative engine queries (`hud_summary` & `global_spell_options`).
 pub fn available(g: &Game, seat: PlayerId) -> Vec<Nudge> {
     let mut out = Vec::new();
     if !g.is_active(seat) || !matches!(g.phase, Phase::Playing) {
         return out;
     }
-    let me = &g.players[seat.index()];
-    let knight = g.has_deploy_spot(seat);
-    let castable: Vec<Spell> = Spell::GLOBAL.into_iter().filter(|&s| spell_blocker(g, seat, s).is_none()).collect();
-    if knight {
-        out.push(Nudge::DeployKnight);
+    let summary = g.hud_summary(seat);
+    let spell_opts = g.global_spell_options(seat);
+    let mut has_mana_spell = false;
+    for opt in &spell_opts {
+        if opt.available {
+            if opt.has_scroll {
+                out.push(Nudge::FreeSpell(opt.spell));
+            } else {
+                has_mana_spell = true;
+            }
+        }
     }
-    if me.mana_ready_round <= g.round && !castable.is_empty() {
+    if has_mana_spell {
         out.push(Nudge::MagicReady);
     }
-    for &spell in &castable {
-        if me.scrolls.contains(&spell) {
-            out.push(Nudge::FreeSpell(spell));
-        }
-    }
-    if g.has_city(seat) && !castable.is_empty() {
-        out.push(Nudge::FreeCastSpells);
-    }
-    let can_bank =
-        |give: Resource| Resource::ALL.iter().any(|&get| get != give && g.can_trade_with_bank(seat, give, get).is_ok());
-    let nothing_to_build = Item::ALL.into_iter().all(|item| item_blocker(g, seat, item).is_some());
-    let hot = g.market.map(|m| m.hot);
-    if nothing_to_build {
-        if let Some(r) = hot.filter(|&r| me.resources.get(r) >= g.bank_rate(r) && can_bank(r)) {
+
+    let me = &g.players[seat.index()];
+    let can_bank = |give: Resource| {
+        Resource::TRADEABLE.iter().any(|&get| get != give && g.can_trade_with_bank(seat, give, get).is_ok())
+    };
+    if !summary.has_meaningful_actions {
+        // Prefer active Market 2:1 deal if available, else any standard bank trade.
+        let market_res = summary
+            .bank_rates
+            .iter()
+            .copied()
+            .find(|&(r, rate)| rate == balance::MARKET_TRADE_RATE && me.resources.get(r) >= rate && can_bank(r))
+            .map(|(r, _)| r);
+        if let Some(r) = market_res {
             out.push(Nudge::MarketDeal(r));
-        }
-        let plenty = Resource::ALL
-            .into_iter()
-            .filter(|&r| Some(r) != hot && me.resources.get(r) >= balance::BANK_TRADE_RATE && can_bank(r))
-            .max_by_key(|&r| me.resources.get(r));
-        if let Some(r) = plenty {
+        } else if let Some(r) = summary
+            .bank_rates
+            .iter()
+            .copied()
+            .filter(|&(r, rate)| me.resources.get(r) >= rate && can_bank(r))
+            .max_by_key(|&(r, _)| me.resources.get(r))
+            .map(|(r, _)| r)
+        {
             out.push(Nudge::BankTrade(r));
-        }
-        if !knight && castable.is_empty() && !Resource::ALL.into_iter().any(can_bank) {
+        } else {
             out.push(Nudge::NothingLeft);
         }
     }
     out
 }
 
-/// The tips to show now that the game went from `before` to `after`,
-/// highest priority first: those that just became available and were not
-/// shown this turn (`seen`). A few are held back to the moment they
-/// matter: magic on the player's first turn with the mana refilled, a free
-/// spell when its scroll arrives, free casting when the first castle is built.
-/// A new knight token (bought or found) brings Deploy Knight back, even when
-/// tokens were already held or it already showed this turn.
+/// The tips to show now that the game went from `before` to `after`.
 pub fn fresh(before: &Game, after: &Game, seat: PlayerId, on_offer: &[Nudge], seen: &[Nudge]) -> Vec<Nudge> {
     let was = available(before, seat);
     let (b, a) = (&before.players[seat.index()], &after.players[seat.index()]);
-    let new_token = a.cards.villagers > b.cards.villagers;
     on_offer
         .iter()
         .copied()
-        .filter(|n| (*n == Nudge::DeployKnight && new_token) || (!was.contains(n) && !seen.contains(n)))
+        .filter(|n| !was.contains(n) && !seen.contains(n))
         .filter(|n| match n {
-            // Rounds count one turn each, so this is the first turn it is ready.
-            Nudge::MagicReady => a.mana_ready_round > 0 && after.round == a.mana_ready_round,
             Nudge::FreeSpell(s) => {
                 a.scrolls.iter().filter(|x| *x == s).count() > b.scrolls.iter().filter(|x| *x == s).count()
+                    || before.current != seat
             }
-            Nudge::FreeCastSpells => !before.has_city(seat),
+            Nudge::MagicReady => a.resources.mana > b.resources.mana || before.current != seat,
             _ => true,
         })
         .collect()
@@ -353,11 +336,9 @@ pub fn fresh(before: &Game, after: &Game, seat: PlayerId, on_offer: &[Nudge], se
 struct TipLayout {
     bubble_x: f32,
     bubble_y: f32,
-    /// Up to 2 axis-aligned gold line segments connecting bubble to anchor ring.
     segments: [Option<Rect>; 2],
 }
 
-/// Maximum bubble width for the current dock side and viewport width.
 fn max_bubble_width(side: DockSide, hud: Hud, vw: f32) -> f32 {
     match side {
         DockSide::Bottom => (vw - 2.0 * SCREEN_MARGIN).clamp(120.0, 320.0),
@@ -365,9 +346,6 @@ fn max_bubble_width(side: DockSide, hud: Hud, vw: f32) -> f32 {
     }
 }
 
-/// Places the tooltip bubble and connector line cleanly in screen coordinates
-/// so the bubble never covers the dock/sidebar or clips off-screen, and the
-/// gold connector always meets the anchor's ring dead-on.
 #[allow(clippy::too_many_arguments)]
 fn compute_layout(
     side: DockSide,
@@ -423,9 +401,6 @@ fn compute_layout(
                 let segs = side_edge_connector(actual_right, ring_left, target_y, bubble_y, bh, true);
                 TipLayout { bubble_x, bubble_y, segments: segs }
             } else {
-                // Knight / Spells sit further right inside the sidebar: run the
-                // horizontal line cleanly through the empty gutter between the
-                // inventory row and the build tray, then turn up into the ring.
                 let ring_bottom = a.bottom() + RING_GAP;
                 let gutter_y = ring_bottom + 2.0;
                 let bubble_y = (gutter_y - bh * 0.5).clamp(safe_top, (safe_bottom - bh).max(safe_top));
@@ -465,9 +440,6 @@ fn compute_layout(
                 let segs = side_edge_connector(ring_right, bubble_x, target_y, bubble_y, bh, false);
                 TipLayout { bubble_x, bubble_y, segments: segs }
             } else {
-                // Trade / Knight sit further left inside the sidebar: run the
-                // horizontal line cleanly through the empty gutter below the
-                // inventory row, then turn up into the anchor's ring.
                 let ring_bottom = a.bottom() + RING_GAP;
                 let gutter_y = ring_bottom + 2.0;
                 let bubble_y = (gutter_y - bh * 0.5).clamp(safe_top, (safe_bottom - bh).max(safe_top));
@@ -493,10 +465,6 @@ fn compute_layout(
     }
 }
 
-/// Connects a bubble beside a sidebar (`x_left` to `x_right`) to an
-/// edge-adjacent anchor's ring at `target_y`. Draws a straight horizontal
-/// line when `target_y` lies inside the bubble's side edge, or a clean elbow
-/// when vertical clamping shifted the bubble away from `target_y`.
 fn side_edge_connector(
     x_left: f32,
     x_right: f32,
@@ -515,9 +483,6 @@ fn side_edge_connector(
         });
         [seg0, None]
     } else {
-        // Bubble was clamped vertically above/below `target_y`: drop a short
-        // vertical elbow just outside the bubble, then run horizontally into
-        // the anchor's ring.
         let elbow_x = if bubble_on_left { (x_left - 12.0).max(SCREEN_MARGIN) } else { x_right + 12.0 };
         let (vert_top, vert_bot) = if target_y > bubble_y + bh {
             (bubble_y + bh, target_y + LINE_W * 0.5)
@@ -552,14 +517,7 @@ fn line_segment(r: Rect) -> View {
         .pointer_events(PointerEvents::None)
 }
 
-/// The tip layer: a dark bubble positioned cleanly in screen space with a
-/// gold connector line to its anchor's ring. Rendered in the HUD layer stack
-/// (below modal sheets, above the dock) so it never floats over sheets or
-/// jumps when buttons rebuild. Stays until the next press anywhere, which
-/// still performs whatever was pressed.
 pub fn layer(app: AppState) -> impl IntoElement {
-    // Re-measure all anchors whenever the viewport, dock edge, HUD sizes, or
-    // active nudge changes (without tracking `app.spots`, avoiding loops).
     effect(move || {
         let _ = window();
         let _ = app.dock_side.get();
@@ -568,9 +526,7 @@ pub fn layer(app: AppState) -> impl IntoElement {
         untracked(move || measure_all(app));
     });
 
-    // The tip last drawn visibly: it pops in once, not again on resize/reflow.
     let drawn = stored(None::<Nudge>);
-    // Measured bubble size `(nudge, text, side, max_bw_px, width, height)` from `on_layout`.
     let bubble_size = signal(None::<(Nudge, String, DockSide, i32, f32, f32)>);
 
     dynamic(move || {
@@ -578,7 +534,10 @@ pub fn layer(app: AppState) -> impl IntoElement {
             drawn.replace(None);
             return None;
         };
-        let text = app.view.with(|v| v.as_ref()?.game.as_ref().map(|g| nudge.text(g)))?;
+        let text = app.view.with(|v| {
+            let mv = v.as_ref()?;
+            mv.game.as_ref().map(|g| nudge.text(g, mv.seat))
+        })?;
         let anchor = nudge.anchor();
         let side = app.dock_side.get();
         let hud = app.hud.get();
@@ -586,7 +545,6 @@ pub fn layer(app: AppState) -> impl IntoElement {
             return None;
         }
         let Some(a) = app.spots.get().rect(anchor) else {
-            // Anchor hasn't reported its screen-space rect yet: ask for it now.
             measure(app, anchor);
             return None;
         };
@@ -640,8 +598,6 @@ pub fn layer(app: AppState) -> impl IntoElement {
         };
 
         let Some((bw, bh)) = measured else {
-            // First pass: measure the bubble's natural wrapped size invisibly at
-            // (0, 0) so Taffy never squeezes it against the right edge.
             return Some(
                 view()
                     .absolute()
@@ -679,8 +635,6 @@ pub fn layer(app: AppState) -> impl IntoElement {
                 .child(layout.segments[0].map(line_segment))
                 .child(layout.segments[1].map(line_segment))
                 .child(bubble)
-                // An empty overlay hears every press, on the bubble too,
-                // without taking it from what was pressed.
                 .child(overlay().size(px(0.0)).on_press_outside(move |_: &Point<Points>| app.hide_nudge())),
         )
     })

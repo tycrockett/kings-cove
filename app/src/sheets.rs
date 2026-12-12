@@ -1,20 +1,18 @@
-//! Modal sheets and full-screen overlays: spellbook, item card, attack/ward
-//! confirmation, rulebook, winner card, game menu, and ended-match notice.
+//! Modal sheets and overlays: global spellbook, on-demand economy breakdown,
+//! mage upgrade picker, rulebook, winner card, game menu, and ended-match notice.
 
-use kings_cove_engine::{Action, BuildingKind, MageBranch, PlayerId, Resource, Resources, Spell, Target, UnitKind, balance};
+use kings_cove_engine::{
+    Action, BuildingKind, Phase, PlayerId, Resource, Spell, VictoryReason, balance,
+};
 use nsh_core::prelude::*;
 
 use crate::{
     art::{self, Glyph},
-    hud::{
-        MENU_WIDTH, Use, bold, cost_row, glyph_icon, item_blocker, item_use, label, mana_state, panel, pill,
-        sound_settings, spell_blocker, star_icon,
-    },
+    hud::{MENU_WIDTH, bold, cost_row, glyph_icon, label, panel, pill, resource_icon, sound_settings, star_icon},
     palette::{self, hex, hexa},
     rules,
     sound::{self, Cue},
     state::{AppState, DockSide, HandoffState, Menu, Mode},
-    trade,
 };
 
 /// The widest the rulebook grows.
@@ -105,25 +103,28 @@ fn sheet_card(
     })
 }
 
-/// The spellbook: every spell with its price and what it does; pick one to
-/// read it in full and cast it.
+/// Global spellbook powered strictly by `Game::global_spell_options`.
 pub fn spellbook(app: AppState) -> impl IntoElement {
     let chosen = signal(Spell::Windfall);
     let close = move || app.spellbook_open.set(false);
-    // Made once per opening, so it rises into view only then; the mana line
-    // and the spells update in place, so picking one does not flash.
     when(app.spellbook_open, move || {
         let status = dynamic(move || {
-            let (mana, castle) = app.view.with(|v| {
+            let (mana, castle_mana) = app.view.with(|v| {
                 let v = v.as_ref()?;
                 let g = v.game.as_ref()?;
-                Some((mana_state(g, v.seat), g.has_city(v.seat)))
+                let summary = g.hud_summary(v.seat);
+                Some((summary.economy.stockpile.mana, summary.economy.production.castle_mana))
             })?;
-            Some(view().child(label(format!("Mana: {mana}"), 12.0, palette::MUTED)).child(label(
-                if castle { "Free: you have a castle" } else { "Free once you have a castle" },
-                12.0,
-                palette::MUTED,
-            )))
+            let rate = if castle_mana > 0 {
+                format!(" (+{castle_mana}/turn from Castles)")
+            } else {
+                " · Build a Castle for +2 Mana/turn".to_owned()
+            };
+            Some(
+                view()
+                    .child(bold(format!("Mana pool: {mana}{rate}"), 12.5, palette::MANA))
+                    .child(label("No cooldowns — Global & Mage spells share Mana; Scrolls cast free.", 11.5, palette::MUTED)),
+            )
         });
         let rows = dynamic(move || {
             let picked = chosen.get();
@@ -133,12 +134,12 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                 let g = view_.game.as_ref()?;
                 let seat = view_.seat;
                 let have = g.players[seat.index()].resources;
-                let castle = g.has_city(seat);
-                let rows: Vec<View> = Spell::GLOBAL
+                let opts = g.global_spell_options(seat);
+                let rows: Vec<View> = opts
                     .into_iter()
-                    .map(|spell| {
+                    .map(|opt| {
+                        let spell = opt.spell;
                         let open = spell == picked;
-                        let free = g.players[seat.index()].scrolls.iter().filter(|&&s| s == spell).count();
                         let head = view()
                             .flex_row()
                             .items_center()
@@ -150,18 +151,12 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                                     .gap(px(1.0))
                                     .child(bold(rules::spell_title(spell), 15.0, palette::INK))
                                     .child(label(rules::spell_summary(spell), 12.0, palette::MUTED))
-                                    .child((free > 0).then(|| {
-                                        bold(
-                                            format!("{free} free scroll{}", if free == 1 { "" } else { "s" }),
-                                            12.0,
-                                            palette::GO,
-                                        )
-                                    })),
+                                    .child(opt.has_scroll.then(|| bold("Free Scroll available!", 12.0, palette::GO))),
                             )
-                            .child(if castle || free > 0 {
+                            .child(if opt.has_scroll {
                                 view().child(bold("Free", 13.0, palette::GO))
                             } else {
-                                cost_row(&spell.cost(), Some(&have), 16.0, 12.0)
+                                cost_row(&balance::mana(opt.mana_cost), Some(&have), 18.0, 13.0)
                             });
                         let row = view()
                             .px(px(10.0))
@@ -176,20 +171,17 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                         if !open {
                             return row;
                         }
-                        let blocker = spell_blocker(g, seat, spell);
-                        let lines: Vec<Text> = rules::spell_rules(spell)
-                            .into_iter()
-                            .chain([rules::mana_rule()])
-                            .map(|l| label(l, 13.0, palette::INK))
-                            .collect();
+                        let lines: Vec<Text> =
+                            rules::spell_rules(spell).into_iter().map(|l| label(l, 13.0, palette::INK)).collect();
+                        let blocker_msg = opt.blocker.as_ref().map(rules::blocker_text);
                         let cast = pill(
                             format!("Cast {}", spell.name()),
                             palette::GO,
                             0xffffff,
-                            blocker.is_none() && !busy,
+                            opt.available && !busy,
                             move || {
                                 app.spellbook_open.set(false);
-                                if spell.targets() == 0 {
+                                if opt.target_count == 0 {
                                     app.send(Action::CastSpell { spell, tiles: Vec::new() });
                                 } else {
                                     app.mode.set(Mode::Cast(spell, None));
@@ -197,13 +189,7 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                             },
                         );
                         row.child(view().gap(px(5.0)).child(lines))
-                            .child(blocker.map(|why| bold(why, 13.0, palette::DANGER).self_center()))
-                            // A scroll casts it free: nothing to trade for.
-                            .child(
-                                (free == 0)
-                                    .then(|| trade::trade_for(app, g, seat, g.spell_price(seat, spell), close))
-                                    .flatten(),
-                            )
+                            .child(blocker_msg.map(|why| bold(why, 13.0, palette::DANGER).self_center()))
                             .child(cast)
                     })
                     .collect();
@@ -246,241 +232,301 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
     })
 }
 
-/// An item's card: what it is, what it costs, what it does, and the button
-/// that buys it (or why it cannot be bought now).
-pub fn item_card(app: AppState) -> impl IntoElement {
-    let open = computed(move || app.item_card.with(Option::is_some));
-    let close = move || app.item_card.set(None);
-    sheet(open, close, move || {
-        let item = app.item_card.get()?;
-        let busy = app.busy.get();
-        app.view.with(|v| {
-            let view_ = v.as_ref()?;
-            let g = view_.game.as_ref()?;
-            let seat = view_.seat;
-            let have = g.players[seat.index()].resources;
-            let blocker = item_blocker(g, seat, item);
-            let lines: Vec<Text> = item.rules().into_iter().map(|l| label(l, 14.0, palette::INK)).collect();
-            let buy = pill(item.verb(), palette::GO, 0xffffff, blocker.is_none() && !busy, move || {
-                app.item_card.set(None);
-                match item_use(item) {
-                    Use::Place(mode) => app.mode.set(mode),
-                    Use::BuyVillager => app.send(Action::BuyVillager),
-                }
-            });
-            Some(
-                view()
-                    .gap(px(12.0))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(glyph_icon(item.glyph(), palette::player(seat), 72.0, 52.0))
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .gap(px(2.0))
-                                    .child(bold(item.title(), 22.0, palette::INK))
-                                    .child(label(item.summary(), 13.0, palette::MUTED)),
-                            ),
-                    )
-                    .child(
+/// On-demand Economy Breakdown drawer fed directly by `hud_summary.economy`
+/// (`EconomyProjection`). Shows production, recurring trades, upkeep, net income,
+/// and exact deficit / inactive building warnings.
+pub fn economy_breakdown(app: AppState) -> impl IntoElement {
+    let close = move || app.economy_open.set(false);
+    when(app.economy_open, move || {
+        let body = dynamic(move || {
+            app.view.with(|v| {
+                let mv = v.as_ref()?;
+                let g = mv.game.as_ref()?;
+                let seat = mv.seat;
+                let summary = g.hud_summary(seat);
+                let eco = &summary.economy;
+                let resources: Vec<Resource> = if summary.show_mana {
+                    Resource::ALL.to_vec()
+                } else {
+                    Resource::TRADEABLE.to_vec()
+                };
+
+                // 1. Warnings banner for projected deficits or inactive buildings.
+                let has_warnings =
+                    !eco.projected_inactive_buildings.is_empty() || !eco.projected_unit_deficits.is_empty();
+                let warnings_banner = has_warnings.then(|| {
+                    let mut lines = Vec::new();
+                    if !eco.projected_inactive_buildings.is_empty() {
+                        lines.push(format!(
+                            "{} special building(s) will turn Inactive next turn (unfunded upkeep).",
+                            eco.projected_inactive_buildings.len()
+                        ));
+                    }
+                    if !eco.projected_unit_deficits.is_empty() {
+                        lines.push(format!(
+                            "{} unit(s) face upkeep deficits next turn (starvation / degradation / collapse).",
+                            eco.projected_unit_deficits.len()
+                        ));
+                    }
+                    view()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .gap(px(3.0))
+                        .rounded(px(12.0))
+                        .bg(hexa(palette::DANGER, 0.12))
+                        .border_1()
+                        .border_color(hexa(palette::DANGER, 0.45))
+                        .child(bold("Upkeep Warnings", 13.0, palette::DANGER))
+                        .child(lines.into_iter().map(|l| label(l, 12.0, palette::INK)).collect::<Vec<_>>())
+                });
+
+                // 2. Per-resource ledger (Stockpile, Prod, Upkeep, Net, Projected).
+                let ledger_rows: Vec<View> = resources
+                    .iter()
+                    .copied()
+                    .map(|r| {
+                        let stock = eco.stockpile.get(r);
+                        let prod = eco.production.total.get(r);
+                        let up = eco.upkeep.total.get(r);
+                        let net = eco.net_income.get(r);
+                        let next_stock = eco.projected_stockpile.get(r);
+                        let (net_str, net_col) = if net > 0 {
+                            (format!("+{net}"), palette::GO)
+                        } else if net < 0 {
+                            (net.to_string(), palette::DANGER)
+                        } else {
+                            ("0".to_owned(), palette::MUTED)
+                        };
                         view()
                             .flex_row()
                             .items_center()
                             .gap(px(8.0))
-                            .child(bold("Cost", 13.0, palette::MUTED))
-                            .child(cost_row(&item.cost(), Some(&have), 22.0, 15.0)),
-                    )
-                    .child(view().gap(px(6.0)).child(lines))
-                    .child(blocker.map(|why| bold(why, 13.0, palette::DANGER).self_center()))
-                    .child(trade::trade_for(app, g, seat, item.cost(), close))
-                    .child(buy)
-                    .child(pill("Close", 0x8a8070, 0xffffff, true, close)),
-            )
-        })
-    })
-}
-
-/// An attack the player tapped, or a knight sent into a rival's ward: what
-/// it will do, before it is done.
-pub fn attack_confirm(app: AppState) -> impl IntoElement {
-    let open = computed(move || app.confirm_attack.with(Option::is_some));
-    let cancel = move || app.confirm_attack.set(None);
-    sheet(open, cancel, move || {
-        let action = app.confirm_attack.get()?;
-        let busy = app.busy.get();
-        let (title, outcome, mover_glyph, mover, victim, victim_color, verb) = app.view.with(|v| {
-            let view_ = v.as_ref()?;
-            let g = view_.game.as_ref()?;
-            match action {
-                Action::Attack { unit, target } => {
-                    let (title, outcome) = rules::attack_outcome(g, &view_.players, unit, target)?;
-                    let attacker = g.unit(unit)?;
-                    let (victim, color) = match target {
-                        Target::Robber(_) => (Glyph::Robber, 0x2b2b2e),
-                        Target::Unit(u) => {
-                            let d = g.unit(u)?;
-                            (Glyph::Unit(d.kind), palette::player(d.owner))
-                        }
-                        Target::Building(vtx) => {
-                            let b = g.building(vtx)?;
-                            (Glyph::Building(b.kind), palette::player(b.owner))
-                        }
-                        Target::Road(e) => {
-                            let r = g.road(e)?;
-                            (Glyph::Road, palette::player(r.owner))
-                        }
-                        Target::TileBuilding(t) => {
-                            let tb = g.tile_building(t)?;
-                            (Glyph::TileBuilding(tb.kind), palette::player(tb.owner))
-                        }
-                    };
-                    Some((title, outcome, Glyph::Unit(attacker.kind), attacker.owner, victim, color, "Attack"))
-                }
-                Action::MoveUnit { unit, to: tile } => {
-                    let u = g.unit(unit)?;
-                    let (title, outcome, caster) = rules::ward_outcome(g, &view_.players, view_.seat, tile)?;
-                    Some((title, outcome, Glyph::Unit(u.kind), view_.seat, Glyph::Spell(Spell::Ward), palette::player(caster), "Move anyway"))
-                }
-                Action::Deploy { tile } => {
-                    let (title, outcome, caster) = rules::ward_outcome(g, &view_.players, view_.seat, tile)?;
-                    Some((title, outcome, Glyph::Unit(UnitKind::Villager), view_.seat, Glyph::Spell(Spell::Ward), palette::player(caster), "Deploy anyway"))
-                }
-                _ => None,
-            }
-        })?;
-        Some(
-            view()
-                .gap(px(12.0))
-                .items_center()
-                .child(bold(title, 22.0, palette::INK))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(glyph_icon(mover_glyph, palette::player(mover), 64.0, 52.0))
-                        .child(bold("vs", 18.0, palette::DANGER))
-                        .child(glyph_icon(victim, victim_color, 64.0, 52.0)),
-                )
-                .child(label(outcome, 15.0, palette::INK).text_center())
-                .child(
-                    pill(verb, palette::DANGER, 0xffffff, !busy, move || {
-                        app.confirm_attack.set(None);
-                        app.mode.set(Mode::Idle);
-                        app.send(action.clone());
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(10.0))
+                            .bg(hex(0xfffdf6))
+                            .border_1()
+                            .border_color(hex(palette::PAPER_DIM))
+                            .child(resource_icon(r, 20.0))
+                            .child(bold(r.name(), 13.0, palette::INK).min_w(px(52.0)))
+                            .child(label(format!("Have {stock}"), 12.0, palette::MUTED).flex_1())
+                            .child(label(format!("+{prod} / -{up}"), 12.0, palette::MUTED).min_w(px(56.0)))
+                            .child(bold(net_str, 13.5, net_col).min_w(px(30.0)).text_center())
+                            .child(label(format!("→ {next_stock}"), 12.0, palette::INK).min_w(px(38.0)))
                     })
-                    .self_stretch(),
-                )
-                .child(pill("Cancel", 0x8a8070, 0xffffff, true, cancel).self_stretch()),
-        )
-    })
-}
+                    .collect();
 
-/// Battering ram raiding a rival's last settlement: pick up to 2 resources
-/// from what they hold.
-pub fn raid_picker(app: AppState) -> impl IntoElement {
-    let picked = signal(Resources::ZERO);
-    let open = computed(move || app.raid_picker.with(Option::is_some));
-    let cancel = move || {
-        picked.set(Resources::ZERO);
-        app.raid_picker.set(None);
-    };
-    sheet(open, cancel, move || {
-        let (unit, vertex) = app.raid_picker.get()?;
-        let busy = app.busy.get();
-        let (victim_name, avail) = app.view.with(|v| {
-            let view_ = v.as_ref()?;
-            let g = view_.game.as_ref()?;
-            let b = g.building(vertex)?;
-            Some((rules::player_name(&view_.players, b.owner), g.players[b.owner.index()].resources))
-        })?;
-        let need = avail.total().min(balance::RAM_RAID_STEAL);
-        let cur = picked.get();
-        // Clamp selection if victim's hand changed.
-        let ready = cur.total() == need && avail.covers(&cur) && !busy;
-        let buttons: Vec<View> = Resource::ALL
-            .into_iter()
-            .map(|r| {
-                let held = avail.get(r);
-                let chosen_n = cur.get(r);
-                let can_add = chosen_n < held && cur.total() < need;
-                view()
-                    .flex_1()
-                    .items_center()
-                    .gap(px(4.0))
-                    .py(px(8.0))
-                    .rounded(px(10.0))
-                    .bg(hex(if chosen_n > 0 { 0xfff4d6 } else { 0xfffdf6 }))
-                    .border_2()
-                    .border_color(hex(if chosen_n > 0 { palette::GOLD } else { palette::PAPER_DIM }))
-                    .opacity(if held == 0 { 0.35 } else { 1.0 })
-                    .on_press(move || {
-                        if can_add {
-                            picked.update(|p| *p.get_mut(r) += 1);
-                        } else if chosen_n > 0 {
-                            picked.update(|p| *p.get_mut(r) -= 1);
-                        }
-                    })
-                    .child(canvas(move || art::resource_icon(Painter::new(), r, (14.0, 14.0), 26.0, 1.4)).size(px(28.0)))
-                    .child(bold(format!("{chosen_n}/{held}"), 13.0, palette::INK))
-            })
-            .collect();
-        Some(
-            view()
-                .gap(px(12.0))
-                .items_center()
-                .child(bold(format!("Raid {victim_name}"), 20.0, palette::INK))
-                .child(
-                    label(
-                        if need == 0 {
-                            format!("{victim_name} has no resources to steal.")
+                // 3. Production breakdown.
+                let mut prod_rows: Vec<View> = Vec::new();
+                for t in &eco.production.tiles {
+                    let mut tags = Vec::new();
+                    if t.rich {
+                        tags.push("2× Rich");
+                    }
+                    if t.ringed {
+                        tags.push("Ring");
+                    }
+                    if t.bounty {
+                        tags.push("Bounty");
+                    }
+                    if t.blocked {
+                        tags.push("Blocked");
+                    }
+                    let tag_str = if tags.is_empty() { String::new() } else { format!(" · {}", tags.join(" · ")) };
+                    prod_rows.push(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(resource_icon(t.resource, 16.0))
+                            .child(bold(
+                                if t.blocked { "0".to_owned() } else { format!("+{}", t.amount) },
+                                12.5,
+                                if t.blocked { palette::DANGER } else { palette::GO },
+                            ))
+                            .child(label(format!("{}{tag_str}", t.resource.name()), 12.0, palette::INK)),
+                    );
+                }
+                if eco.production.castle_mana > 0 {
+                    prod_rows.push(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(resource_icon(Resource::Mana, 16.0))
+                            .child(bold(format!("+{}", eco.production.castle_mana), 12.5, palette::MANA))
+                            .child(label("Castle Mana generation", 12.0, palette::INK)),
+                    );
+                }
+                for st in &eco.production.structures {
+                    let what = st.resource.map_or("Iron/Stone", Resource::name);
+                    prod_rows.push(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(bold(format!("+{}", st.amount), 12.5, palette::GO))
+                            .child(label(format!("{what} ({})", rules::structure_title(st.kind)), 12.0, palette::INK)),
+                    );
+                }
+                if prod_rows.is_empty() {
+                    prod_rows.push(view().child(label("No tile production yet.", 12.0, palette::MUTED)));
+                }
+
+                // 4. Recurring trades breakdown.
+                let trade_rows: Vec<View> = eco
+                    .recurring_trades
+                    .iter()
+                    .map(|rt| {
+                        let partner = rules::player_name(&mv.players, rt.partner);
+                        let status = if rt.expected_to_settle {
+                            bold("Expected to settle", 11.5, palette::GO)
                         } else {
-                            format!("Pick {need} resource{} to steal ({victim_name}'s last settlement cannot be razed).", if need == 1 { "" } else { "s" })
-                        },
-                        13.5,
-                        palette::MUTED,
-                    )
-                    .text_center(),
-                )
-                .child(view().flex_row().self_stretch().gap(px(6.0)).child(buttons))
-                .child(
-                    pill("Raid!", palette::DANGER, 0xffffff, ready, move || {
-                        let steal = picked.get_untracked();
-                        picked.set(Resources::ZERO);
-                        app.raid_picker.set(None);
-                        app.mode.set(Mode::Idle);
-                        app.send(Action::RaidSettlement { unit, vertex, steal });
+                            let why = rt.skip_reason.map_or("Skips", rules::recurring_skip_label);
+                            bold(format!("Expected skip ({why})"), 11.5, palette::WARM)
+                        };
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(bold(partner, 12.0, palette::INK))
+                            .child(label(format!("Give {} → Get {}", rt.give, rt.receive), 12.0, palette::MUTED))
+                            .child(status)
                     })
-                    .self_stretch(),
+                    .collect();
+
+                // 5. Upkeep breakdown (buildings + units).
+                let mut upkeep_rows: Vec<View> = Vec::new();
+                for b in &eco.upkeep.buildings {
+                    let status = if !b.supported {
+                        bold("No influence (0 upkeep)", 11.5, palette::MUTED)
+                    } else if b.funded {
+                        bold("Funded", 11.5, palette::GO)
+                    } else {
+                        bold("Unfunded → Inactive", 11.5, palette::DANGER)
+                    };
+                    upkeep_rows.push(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(bold(rules::tile_building_title(b.kind), 12.0, palette::INK))
+                                    .child((!b.cost.is_empty()).then(|| cost_row(&b.cost, None, 14.0, 11.5))),
+                            )
+                            .child(status),
+                    );
+                }
+                for u in &eco.upkeep.units {
+                    let kind_label = g.unit(u.unit).map_or("Unit", |unit| rules::unit_title(unit.kind));
+                    let status = if u.deficits.is_empty() {
+                        bold("Funded", 11.5, palette::GO)
+                    } else {
+                        let defs: Vec<String> = u.deficits.iter().copied().map(rules::deficit_label).collect();
+                        bold(defs.join(" · "), 11.5, palette::DANGER)
+                    };
+                    upkeep_rows.push(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(bold(kind_label, 12.0, palette::INK))
+                                    .child(cost_row(&u.cost, None, 14.0, 11.5)),
+                            )
+                            .child(status),
+                    );
+                }
+                if upkeep_rows.is_empty() {
+                    upkeep_rows.push(view().child(label("No upkeep obligations (settlements & roads are free).", 12.0, palette::MUTED)));
+                }
+
+                Some(
+                    view()
+                        .px(px(16.0))
+                        .pb(px(16.0))
+                        .gap(px(12.0))
+                        .child(warnings_banner)
+                        .child(view().gap(px(5.0)).child(bold("Next Turn Net Income", 13.0, palette::MUTED)).child(ledger_rows))
+                        .child(view().gap(px(4.0)).child(bold("Production", 13.0, palette::MUTED)).child(prod_rows))
+                        .child((!trade_rows.is_empty()).then(|| {
+                            view().gap(px(4.0)).child(bold("Recurring Trades", 13.0, palette::MUTED)).child(trade_rows)
+                        }))
+                        .child(view().gap(px(4.0)).child(bold("Upkeep", 13.0, palette::MUTED)).child(upkeep_rows)),
                 )
-                .child(pill("Cancel", 0x8a8070, 0xffffff, true, cancel).self_stretch()),
-        )
+            })
+        });
+        view()
+            .absolute()
+            .inset_0()
+            .bg(hexa(0x000000, 0.55))
+            .pt_safe_area_plus(px(16.0))
+            .pb_safe_area_plus(px(16.0))
+            .px(px(12.0))
+            .items_center()
+            .on_press(close)
+            .child(
+                panel()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .max_w(px(RULEBOOK_WIDTH))
+                    .border_2()
+                    .border_color(hex(palette::GOLD))
+                    .on_press(|| {})
+                    .bind_motion(&motion().entering(MotionPreset::FadeInUp))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .px(px(16.0))
+                            .pt(px(14.0))
+                            .pb(px(10.0))
+                            .child(bold("Economy Breakdown", 20.0, palette::INK).flex_1())
+                            .child(pill("Close", palette::INK, 0xffffff, true, close)),
+                    )
+                    .child(scroll().flex_1().min_h(px(0.0)).child(body)),
+            )
     })
 }
 
 /// Spend player-wide XP to upgrade a specific mage along Warden, Battlemage
-/// or Summoner branches.
+/// or Summoner branches, powered strictly by `Game::unit_context`.
 pub fn mage_upgrade(app: AppState) -> impl IntoElement {
     let open = computed(move || app.mage_upgrade.with(Option::is_some));
     let close = move || app.mage_upgrade.set(None);
     sheet(open, close, move || {
         let unit = app.mage_upgrade.get()?;
         let busy = app.busy.get();
-        let (xp, level, branch, seat) = app.view.with(|v| {
+        let (seat, up) = app.view.with(|v| {
             let view_ = v.as_ref()?;
             let g = view_.game.as_ref()?;
-            let u = g.unit(unit)?;
-            Some((g.players[view_.seat.index()].xp, u.mage_level, u.mage_branch, view_.seat))
+            let ctx = g.unit_context(view_.seat, unit)?;
+            Some((view_.seat, ctx.mage_upgrade?))
         })?;
-        let body = if level == 1 {
-            let cost = balance::MAGE_LV2_XP;
-            let cards: Vec<View> = MageBranch::ALL
-                .into_iter()
+        let blocker_view = up
+            .blocker
+            .as_ref()
+            .map(|b| bold(rules::blocker_text(b), 12.5, palette::DANGER).self_center());
+        let body = if up.current_level == 1 {
+            let cost = up.xp_cost.unwrap_or(balance::MAGE_LV2_XP);
+            let cards: Vec<View> = up
+                .branches
+                .iter()
+                .copied()
                 .map(|b| {
-                    let can = xp >= cost && !busy;
+                    let can = up.available && !busy;
                     view()
                         .px(px(12.0))
                         .py(px(10.0))
@@ -496,7 +542,11 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
                                 .gap(px(8.0))
                                 .child(glyph_icon(Glyph::Spell(b.lv2_spell()), palette::player(seat), 32.0, 32.0))
                                 .child(bold(b.name(), 16.0, palette::INK).flex_1())
-                                .child(bold(format!("{cost} XP"), 13.0, if xp >= cost { palette::GO } else { palette::DANGER })),
+                                .child(bold(
+                                    format!("{cost} XP"),
+                                    13.0,
+                                    if up.player_xp >= cost { palette::GO } else { palette::DANGER },
+                                )),
                         )
                         .child(label(rules::branch_summary(b), 12.5, palette::MUTED))
                         .child(pill(format!("Choose {}", b.name()), palette::GO, 0xffffff, can, move || {
@@ -506,11 +556,11 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
                 })
                 .collect();
             view().gap(px(8.0)).child(cards)
-        } else if level == 2 {
-            let b = branch?;
-            let cost = balance::MAGE_LV3_XP;
+        } else if up.current_level == 2 {
+            let b = up.current_branch?;
+            let cost = up.xp_cost.unwrap_or(balance::MAGE_LV3_XP);
             let spell = b.lv3_spell();
-            let can = xp >= cost && !busy;
+            let can = up.available && !busy;
             view()
                 .gap(px(10.0))
                 .child(
@@ -540,9 +590,10 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
                     view()
                         .flex_row()
                         .items_center()
-                        .child(bold(format!("Upgrade Mage (Lv {level})"), 20.0, palette::INK).flex_1())
-                        .child(bold(format!("{xp} XP"), 15.0, palette::GOLD)),
+                        .child(bold(format!("Upgrade Mage (Lv {})", up.current_level), 20.0, palette::INK).flex_1())
+                        .child(bold(format!("{} XP", up.player_xp), 15.0, palette::GOLD)),
                 )
+                .child(blocker_view)
                 .child(body)
                 .child(pill("Close", 0x8a8070, 0xffffff, true, close)),
         )
@@ -630,11 +681,17 @@ pub fn winner(app: AppState) -> impl IntoElement {
             app.view.with(|v| {
                 let view_ = v.as_ref()?;
                 let g = view_.game.as_ref()?;
-                let w = g.winner()?;
+                let Phase::Finished { winner: w, reason } = g.phase else {
+                    return None;
+                };
                 let me = w == view_.seat;
                 let color = palette::player(w);
                 let tournament = view_.tournament.as_ref();
                 let is_champion = tournament.and_then(|t| t.champion).is_some();
+                let reason_text = match reason {
+                    VictoryReason::VictoryPoints => format!("Victory by points ({} VP)", g.points(w)),
+                    VictoryReason::LastSurvivor => "Victory by Conquest — Last Survivor!".to_owned(),
+                };
                 let scores: Vec<View> = g
                     .players
                     .iter()
@@ -669,6 +726,7 @@ pub fn winner(app: AppState) -> impl IntoElement {
                     .gap(px(12.0))
                     .child(glyph_icon(Glyph::Building(BuildingKind::City), color, 80.0, 60.0))
                     .child(bold(headline, 28.0, palette::INK).text_center())
+                    .child(bold(reason_text, 14.0, palette::MUTED).text_center())
                     .child(view().flex_row().flex_wrap().justify_center().gap(px(10.0)).child(scores));
                 if tournament.is_some() {
                     col = col.child(
@@ -736,7 +794,7 @@ pub fn menu(app: AppState) -> impl IntoElement {
                 let can_forfeit = !spectating
                     && v.game
                         .as_ref()
-                        .is_some_and(|g| g.winner().is_none() && !g.is_forfeited(v.seat));
+                        .is_some_and(|g| g.winner().is_none() && !g.is_inactive_player(v.seat));
                 Some((v.code.clone(), host, is_t, v.game.is_some(), can_forfeit))
             })?;
             let busy = app.busy.get();

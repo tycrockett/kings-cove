@@ -1,5 +1,5 @@
 //! Drawings shared by the board, the HUD and the effects layer: resource
-//! icons, pieces, dice and text, plus the easing curves the animations use.
+//! icons, pieces and text, plus the easing curves the animations use.
 //! Every function draws around a center in the painter's current units;
 //! `line` is the stroke width in those units.
 
@@ -230,6 +230,21 @@ pub fn resource_icon(p: Painter, r: Resource, (x, y): (f32, f32), s: f32, line: 
             p = bar(p, -0.36, 0.42);
             p = bar(p, 0.36, 0.42);
             bar(p, 0.0, -0.16)
+        }
+        Resource::Mana => {
+            // Arcane teardrop gem inside the resource badge.
+            let drop = [
+                at(0.0, -0.88),
+                at(0.56, 0.14),
+                at(0.46, 0.62),
+                at(0.0, 0.84),
+                at(-0.46, 0.62),
+                at(-0.56, 0.14),
+            ];
+            let p = poly(p, &drop).fill_color(ink).fill();
+            poly(p, &[at(0.0, -0.88), at(0.56, 0.14), at(0.46, 0.62), at(0.0, 0.84)])
+                .fill_color(hexa(0x8fd8ff, 0.55))
+                .fill()
         }
     }
 }
@@ -1314,28 +1329,19 @@ pub fn road(p: Painter, a: (f32, f32), b: (f32, f32), color: u32, w: f32) -> Pai
     seg(p).stroke_color(hexa(0xffffff, 0.28)).line_width(w * 0.18).stroke()
 }
 
-/// One die, `s` across, turned by `rot` radians.
-pub fn die(p: Painter, (x, y): (f32, f32), s: f32, value: u8, rot: f32, line: f32) -> Painter {
-    let pips: &[(f32, f32)] = match value {
-        1 => &[(0.0, 0.0)],
-        2 => &[(-0.22, -0.22), (0.22, 0.22)],
-        3 => &[(-0.25, -0.25), (0.0, 0.0), (0.25, 0.25)],
-        4 => &[(-0.22, -0.22), (0.22, -0.22), (-0.22, 0.22), (0.22, 0.22)],
-        5 => &[(-0.25, -0.25), (0.25, -0.25), (0.0, 0.0), (-0.25, 0.25), (0.25, 0.25)],
-        _ => &[(-0.22, -0.28), (0.22, -0.28), (-0.22, 0.0), (0.22, 0.0), (-0.22, 0.28), (0.22, 0.28)],
-    };
-    let mut p = p.save().translate(x, y).rotate(rot);
-    p = rrect(p, (0.0, 0.0), s, s, s * 0.2)
-        .fill_style(vgrad(-s / 2.0, s / 2.0, 0xffffff, 0xe6dccb))
+/// Draws a small Final Stand defensive shield badge centered at `(x, y)`.
+pub fn final_stand_shield(p: Painter, (x, y): (f32, f32), r: f32, line: f32) -> Painter {
+    let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r);
+    let pts = [at(0.0, -1.0), at(0.85, -0.65), at(0.75, 0.25), at(0.0, 1.0), at(-0.75, 0.25), at(-0.85, -0.65)];
+    let p = poly(p, &pts)
+        .fill_style(vgrad(y - r, y + r, palette::GOLD, 0xc88a1e))
         .fill()
-        .stroke_color(hex(0x6e6553))
+        .stroke_color(hex(0x5a3a08))
         .line_width(line)
         .stroke();
-    let pip = if value == 1 { palette::HOT } else { palette::INK };
-    for &(px_, py_) in pips {
-        p = circle(p, (px_ * s, py_ * s), s * if value == 1 { 0.13 } else { 0.085 }).fill_color(hex(pip)).fill();
-    }
-    p.restore()
+    poly(p, &[at(0.0, -0.62), at(0.42, -0.4), at(0.36, 0.14), at(0.0, 0.58), at(-0.36, 0.14), at(-0.42, -0.4)])
+        .fill_color(hexa(0xffffff, 0.45))
+        .fill()
 }
 
 /// Draws any v2 unit piece centered at `(x, y)` with radius `r`.
@@ -1487,14 +1493,46 @@ pub fn tile_building(
     (x, y): (f32, f32),
     kind: TileBuildingKind,
     color: u32,
-    garrisoned: bool,
+    active: bool,
     u: f32,
     line: f32,
 ) -> Painter {
     let at = |dx: f32, dy: f32| (x + dx * u, y + dy * u);
     let ink = hex(palette::INK);
     let p = ground_shadow(p, at(0.0, 1.05), u * 1.35).stroke_color(ink).line_width(line);
+    let accent = if active { color } else { palette::shade(color, 0.65) };
     match kind {
+        TileBuildingKind::Market => {
+            // Timber trading stall + striped awning + golden coin emblem.
+            let p = rrect(p, at(0.0, 0.35), 1.95 * u, 1.05 * u, 0.1 * u)
+                .fill_style(vgrad(y - 0.2 * u, y + 0.9 * u, 0xc98f55, 0x7d4e24))
+                .fill()
+                .stroke();
+            // Striped awning canopy.
+            let p = poly(p, &[at(-1.2, -0.2), at(1.2, -0.2), at(0.95, -0.95), at(-0.95, -0.95)])
+                .fill_color(hex(accent))
+                .fill()
+                .stroke();
+            let mut p = p;
+            for dx in [-0.65, 0.0, 0.65] {
+                p = poly(
+                    p,
+                    &[
+                        at(dx - 0.18, -0.2),
+                        at(dx + 0.18, -0.2),
+                        at(dx * 0.8 + 0.14, -0.95),
+                        at(dx * 0.8 - 0.14, -0.95),
+                    ],
+                )
+                .fill_color(hexa(0xfffaf0, if active { 0.92 } else { 0.5 }))
+                .fill();
+            }
+            // Golden coin crest on stall front.
+            circle(p, at(0.0, 0.38), 0.36 * u)
+                .fill_color(hex(if active { palette::GOLD } else { 0x9b927d }))
+                .fill()
+                .stroke()
+        }
         TileBuildingKind::Armory => {
             // Stone forge + anvil crest.
             let p = rrect(p, at(0.0, 0.25), 1.9 * u, 1.2 * u, 0.12 * u)
@@ -1502,7 +1540,7 @@ pub fn tile_building(
                 .fill()
                 .stroke();
             let p = poly(p, &[at(-1.1, -0.35), at(1.1, -0.35), at(0.75, -1.0), at(-0.75, -1.0)])
-                .fill_color(hex(color))
+                .fill_color(hex(accent))
                 .fill()
                 .stroke();
             // Crossed blade emblem.
@@ -1524,10 +1562,13 @@ pub fn tile_building(
                 .fill()
                 .stroke();
             let p = poly(p, &[at(-0.85, -0.6), at(0.0, -1.45), at(0.85, -0.6)])
-                .fill_color(hex(color))
+                .fill_color(hex(accent))
                 .fill()
                 .stroke();
-            star(p, at(0.0, 0.18), 0.45 * u).fill_color(hex(0xffe066)).fill().stroke()
+            star(p, at(0.0, 0.18), 0.45 * u)
+                .fill_color(hex(if active { 0xffe066 } else { 0x9c9684 }))
+                .fill()
+                .stroke()
         }
         TileBuildingKind::Siegeworks => {
             // Heavy timber workshop + gear/wheel.
@@ -1536,37 +1577,29 @@ pub fn tile_building(
                 .fill()
                 .stroke();
             let p = poly(p, &[at(-1.15, -0.35), at(0.0, -1.1), at(1.15, -0.35)])
-                .fill_color(hex(color))
+                .fill_color(hex(accent))
                 .fill()
                 .stroke();
             let p = circle(p, at(0.0, 0.32), 0.42 * u).fill_color(hex(0xd9dde2)).fill().stroke();
             circle(p, at(0.0, 0.32), 0.15 * u).fill_color(hex(0x3b2614)).fill()
         }
         TileBuildingKind::Tower => {
-            // Stone watchtower; glows with gold battlements & archer crest when garrisoned.
-            let p = rrect(p, at(0.0, 0.1), 1.35 * u, 1.75 * u, 0.08 * u)
+            // Stone watchtower; glows with gold beacon when active.
+            let mut p = rrect(p, at(0.0, 0.1), 1.35 * u, 1.75 * u, 0.08 * u)
                 .fill_style(vgrad(y - 0.8 * u, y + 0.95 * u, 0xc7c2b6, 0x7d786c))
                 .fill()
                 .stroke();
-            // Battlements.
-            for dx in [-0.55, 0.0, 0.55] {
-                let p_color = if garrisoned { palette::GOLD } else { color };
-                let _ = p_color;
-                let _ = dx;
-            }
-            let mut p = p;
-            let top_col = if garrisoned { color } else { palette::shade(color, 0.72) };
             for dx in [-0.52, 0.0, 0.52] {
                 p = rrect(p, at(dx, -0.92), 0.38 * u, 0.38 * u, 0.04 * u)
-                    .fill_color(hex(top_col))
+                    .fill_color(hex(accent))
                     .fill()
                     .stroke();
             }
             // Arrow slit.
             p = rrect(p, at(0.0, 0.05), 0.22 * u, 0.62 * u, 0.04 * u)
-                .fill_color(hex(if garrisoned { 0xffd447 } else { 0x2a251e }))
+                .fill_color(hex(if active { 0xffd447 } else { 0x2a251e }))
                 .fill();
-            if garrisoned {
+            if active {
                 // Active defense beacon glow!
                 p = circle(p, at(0.0, -1.3), 0.26 * u)
                     .fill_color(hex(palette::GOLD))
@@ -1634,7 +1667,6 @@ pub enum Glyph {
     Spell(Spell),
     Spellbook,
     Trade,
-    Robber,
     Chest,
     Shrine,
 }
@@ -1650,10 +1682,9 @@ pub fn glyph(p: Painter, glyph: Glyph, color: u32, w: f32, h: f32) -> Painter {
             building(p, (c.0, y), kind, color, u, 1.2)
         }
         Glyph::Unit(kind) => unit_piece(p, (c.0, h * 0.52), kind, color, h * 0.34, 1.2),
-        Glyph::TileBuilding(kind) => tile_building(p, (c.0, h * 0.56), kind, color, kind == TileBuildingKind::Tower, h * 0.28, 1.1),
+        Glyph::TileBuilding(kind) => tile_building(p, (c.0, h * 0.56), kind, color, true, h * 0.28, 1.1),
         Glyph::Spell(spell) => spell_emblem(p, spell, c, h * 0.44, 1.2),
         Glyph::Spellbook => spellbook(p, w, h),
-        Glyph::Robber => bandit(p, (c.0, h * 0.5), h * 0.36, 1.2),
         Glyph::Chest => chest(p, (c.0, h * 0.55), h * 0.4, 1.2),
         Glyph::Shrine => shrine(p, (c.0, h * 0.58), h * 0.27, palette::GOLD, 1.2),
         Glyph::Trade => {

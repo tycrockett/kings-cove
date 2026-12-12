@@ -1,14 +1,14 @@
 //! The celebration layer over everything: the ribbon that announces a turn,
-//! the dice tumbling in big before they fly to their corner, confetti. It
-//! draws in screen points and never takes a touch.
+//! item reveals, mana bursts, bank coins, and confetti. Draws in screen points
+//! and never takes a touch.
 
 use std::f32::consts::{PI, TAU};
 
-use kings_cove_engine::{ItemKind, Resource, Resources, Spell, balance};
+use kings_cove_engine::{ItemKind, Resource, Resources, Spell, UnitKind, balance};
 use nsh_core::prelude::*;
 
 use crate::{
-    art::{self, ease_in, ease_in_out, ease_out, ease_out_back, ease_out_bounce, hash01, lerp, phase, text_at},
+    art::{self, ease_in, ease_in_out, ease_out, ease_out_back, hash01, lerp, phase, text_at},
     nudge::Anchor,
     palette::{self, hex, hexa},
     rules,
@@ -19,13 +19,9 @@ use crate::{
 pub enum FxKind {
     /// A ribbon sweeping across the screen: whose turn it is.
     Banner { title: String, subtitle: String, color: u32, mine: bool },
-    /// The dice tumbling in big, settling with their sum, then flying to
-    /// their corner of the HUD.
-    #[allow(dead_code)]
-    Dice { dice: (u8, u8), caption: String, note: Option<String> },
     /// Confetti bursting from the middle of the screen.
     Confetti,
-    /// Large animated item graphic centered in the map viewport when a knight
+    /// Large animated item graphic centered in the map viewport when a unit
     /// picks up an item.
     ItemReveal {
         kind: ItemKind,
@@ -38,7 +34,7 @@ pub enum FxKind {
     },
     /// Large mana drop filling up in the center of the map, then flying into
     /// the HUD Spells chip icon.
-    ManaRefill,
+    ManaRefill { amount: u32 },
     /// Snappy golden coin & resource glint popping over the Trade button on a bank trade.
     BankCoin { resource: Resource },
     /// Celebratory medallion when a unit delivers carried relic(s) to a friendly building.
@@ -75,18 +71,6 @@ pub const BANK_COIN_MS: f64 = 560.0;
 /// Celebratory relic delivery banner.
 pub const RELIC_BANKED_MS: f64 = 1850.0;
 
-const TUMBLE_END: f32 = 850.0;
-/// How far through the tumble the dice start showing the roll.
-const SETTLE: f32 = 0.55;
-const FLY_START: f32 = 1400.0;
-const FLY_END: f32 = 1850.0;
-const BIG_DIE: f32 = 88.0;
-
-/// The size of a die in the HUD's corner.
-pub const SLOT_DIE: f32 = 30.0;
-/// The width of the HUD's dice corner: two dice and the sum.
-pub const SLOT_WIDTH: f32 = 92.0;
-
 /// Screen geometry for screen-wide FX overlays.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct FxLayout {
@@ -111,13 +95,6 @@ impl FxLayout {
     }
 }
 
-/// Centers of the two dice in the HUD's corner of a `w` wide screen whose
-/// safe area starts `top` down and whose right edge is inset by `right_inset`.
-fn dice_slot(w: f32, top: f32, right_inset: f32) -> [(f32, f32); 2] {
-    let (left, y) = (w - right_inset - 8.0 - SLOT_WIDTH, top + 8.0 + SLOT_DIE / 2.0);
-    [(left + SLOT_DIE / 2.0, y), (left + SLOT_DIE * 1.5 + 4.0, y)]
-}
-
 pub fn draw(list: &[Fx], now: f64, layout: FxLayout) -> Painter {
     let mut p = Painter::new();
     for fx in list.iter().filter(|f| now >= f.start && now < f.end()) {
@@ -126,14 +103,11 @@ pub fn draw(list: &[Fx], now: f64, layout: FxLayout) -> Painter {
             FxKind::Banner { title, subtitle, color, mine } => {
                 banner(p, ms, fx.dur as f32, layout.size, title, subtitle, *color, *mine)
             }
-            FxKind::Dice { dice, caption, note } => {
-                dice_roll(p, ms, layout.size, layout.top, layout.right_inset, *dice, caption, note.as_deref())
-            }
             FxKind::Confetti => confetti(p, ms, (layout.size.0 / 2.0, layout.size.1 * 0.4), 110, 7),
             FxKind::ItemReveal { kind, gained, scroll, count, player_name, player_color, mine } => {
                 item_reveal(p, ms, fx.dur as f32, layout, *kind, gained, *scroll, *count, player_name, *player_color, *mine)
             }
-            FxKind::ManaRefill => mana_refill(p, ms, fx.dur as f32, layout),
+            FxKind::ManaRefill { amount } => mana_refill(p, ms, fx.dur as f32, layout, *amount),
             FxKind::BankCoin { resource } => bank_coin(p, ms, fx.dur as f32, layout, *resource),
             FxKind::RelicBanked { count, player_name, player_color, mine } => {
                 relic_banked(p, ms, fx.dur as f32, layout, *count, player_name, *player_color, *mine)
@@ -203,76 +177,6 @@ fn banner(
     p = text_at(p, subtitle, (0.0, bh * 0.27), 16.0, ink, 700, 1.0);
     p = p.restore().restore();
     if mine { confetti(p, ms - 260.0, (w / 2.0, cy), 70, 3) } else { p }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn dice_roll(
-    mut p: Painter,
-    ms: f32,
-    (w, h): (f32, f32),
-    top: f32,
-    right_inset: f32,
-    dice: (u8, u8),
-    caption: &str,
-    note: Option<&str>,
-) -> Painter {
-    let (cx, cy) = (w / 2.0, h * 0.42);
-    let rest = [(cx - 52.0, cy), (cx + 52.0, cy)];
-    let starts = [(-BIG_DIE, h * 0.8), (w + BIG_DIE, h * 0.72)];
-    let slot = dice_slot(w, top, right_inset);
-    let tumble = phase(ms, 0.0, TUMBLE_END);
-    let fly = ease_in_out(phase(ms, FLY_START, FLY_END));
-    let shown = phase(ms, 0.0, 180.0) * (1.0 - phase(ms, FLY_START - 100.0, FLY_START + 250.0));
-    p = p.fill_color(hexa(0x000000, 0.3 * shown)).fill_rect(0.0, 0.0, w, h);
-    p = p.global_alpha(shown);
-    p = art::shadow(p, 0.6, 6.0, 2.0);
-    p = text_at(p, caption, (cx, cy - BIG_DIE * 0.95), 22.0, 0xffffff, 800, 1.0);
-    p = art::no_shadow(p).global_alpha(1.0);
-    for (i, value) in [dice.0, dice.1].into_iter().enumerate() {
-        let dir = if i == 0 { 1.0 } else { -1.0 };
-        let landed = (
-            starts[i].0 + (rest[i].0 - starts[i].0) * ease_out(tumble),
-            starts[i].1 + (rest[i].1 - starts[i].1) * ease_out_bounce(tumble),
-        );
-        let (x, y) = lerp(landed, slot[i], fly);
-        let at = (x, y - (PI * fly).sin() * 70.0);
-        let s = BIG_DIE + (SLOT_DIE - BIG_DIE) * fly;
-        let rot = dir * ((1.0 - ease_out(tumble)) * TAU * 1.6 + (PI * fly).sin() * 0.8);
-        // Faces flicker while the die spins fast, then it shows the roll for
-        // the last bounces, so it lands already reading the result.
-        let face = if tumble < SETTLE {
-            let frame = (ms / 70.0) as u32;
-            1 + (hash01(frame * 2 + i as u32 + dice.0 as u32 * 31) * 5.99) as u8
-        } else {
-            value
-        };
-        p = art::shadow(p, 0.45, 12.0 * (1.0 - fly) + 2.0, 6.0 * (1.0 - fly) + 1.0);
-        p = art::die(p, at, s, face, rot, 2.0 - fly);
-        p = art::no_shadow(p);
-    }
-    let sum = dice.0 + dice.1;
-    let pop = ease_out_back(phase(ms, TUMBLE_END - 30.0, TUMBLE_END + 260.0));
-    let fade = 1.0 - phase(ms, FLY_START - 50.0, FLY_START + 200.0);
-    if pop > 0.0 && fade > 0.0 {
-        let at = (cx, cy + BIG_DIE * 0.98);
-        let fill = if sum == 7 { palette::DANGER } else { palette::GOLD };
-        p = p.global_alpha(fade).save().translate(at.0, at.1).scale(pop, pop);
-        p = art::shadow(p, 0.5, 14.0, 4.0);
-        p = art::circle(p, (0.0, 0.0), 38.0)
-            .fill_style(art::vgrad(-38.0, 38.0, palette::lighten(fill, 0.3), palette::shade(fill, 0.85)))
-            .fill();
-        p = art::no_shadow(p);
-        p = art::circle(p, (0.0, 0.0), 38.0).stroke_color(hex(0xffffff)).line_width(3.5).stroke();
-        p = text_at(p, &sum.to_string(), (0.0, 1.0), 40.0, palette::ink_on(fill), 900, 1.0);
-        p = p.restore();
-        if let Some(note) = note {
-            p = art::shadow(p, 0.6, 6.0, 2.0);
-            p = text_at(p, note, (at.0, at.1 + 62.0), 20.0, 0xffffff, 800, 1.0);
-            p = art::no_shadow(p);
-        }
-        p = p.global_alpha(1.0);
-    }
-    p
 }
 
 /// `count` paper pieces thrown up from `origin` and falling, `ms` in.
@@ -432,7 +336,7 @@ fn item_reveal(
         ItemKind::Recruit => {
             let rise = ease_out_back(phase(ms, 120.0, 480.0)).max(0.01);
             p = p.save().translate(0.0, 12.0 * (1.0 - rise) + bob * 0.6).scale(rise, rise);
-            p = art::knight(p, (0.0, 2.0), player_color, 44.0, 2.6);
+            p = art::unit_piece(p, (0.0, 2.0), UnitKind::Villager, player_color, 44.0, 2.6);
             p = p.restore();
         }
         ItemKind::Relic => {
@@ -459,7 +363,7 @@ fn item_reveal(
         ItemKind::Hoard => {
             p = art::chest(p, (0.0, 16.0), 34.0, 2.2);
             let fan = ease_out_back(phase(ms, 200.0, 620.0)).max(0.01);
-            for (i, r) in Resource::ALL.into_iter().enumerate() {
+            for (i, r) in Resource::TRADEABLE.into_iter().enumerate() {
                 let ang = -PI * 0.82 + i as f32 * (PI * 0.64 / 3.0);
                 let dist = 54.0 * fan;
                 let rx = ang.cos() * dist;
@@ -487,11 +391,20 @@ fn item_reveal(
     let title = format!("{}!", rules::item_title(kind));
     let detail = match kind {
         ItemKind::IronOre | ItemKind::Supplies | ItemKind::Hoard => format!("+{gained}"),
-        ItemKind::ManaCrystal => "Mana refilled!".to_owned(),
+        ItemKind::ManaCrystal => format!("+{} Mana!", balance::MANA_CRYSTAL_FIND),
         ItemKind::Scroll => format!("Free {} spell!", scroll.map_or("spell", rules::spell_title)),
-        ItemKind::Recruit => "+1 Knight token".to_owned(),
-        ItemKind::Relic => format!("+{} Victory Point{}", count * balance::RELIC_POINTS, if count * balance::RELIC_POINTS == 1 { "" } else { "s" }),
-        ItemKind::Trap => "The knight fell!".to_owned(),
+        ItemKind::Recruit => {
+            if gained.is_empty() {
+                "+1 Villager joined!".to_owned()
+            } else {
+                format!("+{gained} (no free tile)")
+            }
+        }
+        ItemKind::Relic => format!(
+            "Deliver home for +{} VP",
+            count * balance::RELIC_POINTS
+        ),
+        ItemKind::Trap => format!("-{} HP!", balance::TRAP_DAMAGE),
     };
     let subtitle = if mine { detail } else { format!("{player_name} · {detail}") };
     let text_pop = ease_out_back(phase(ms, 100.0, 420.0)).max(0.01);
@@ -517,7 +430,7 @@ fn item_reveal(
 
 /// Large mana drop filling up in the center of the map screen, then flying
 /// into the HUD Spells chip icon.
-fn mana_refill(mut p: Painter, ms: f32, dur: f32, layout: FxLayout) -> Painter {
+fn mana_refill(mut p: Painter, ms: f32, dur: f32, layout: FxLayout, amount: u32) -> Painter {
     let (w, h) = layout.size;
     let (cx, cy) = layout.map_center();
     let target = layout.spells_pos.unwrap_or((w - layout.right_inset - 34.0, h - 56.0));
@@ -610,7 +523,7 @@ fn mana_refill(mut p: Painter, ms: f32, dur: f32, layout: FxLayout) -> Painter {
     // Caption while filling in center screen.
     if scrim_alpha > 0.01 {
         let cap_pop = ease_out_back(phase(ms, 120.0, 420.0)).max(0.01);
-        let label = if fill_k >= 0.95 { "Mana Restored!" } else { "Refilling Mana…" };
+        let label = format!("+{amount} Mana!");
         p = p.save().global_alpha(scrim_alpha).translate(cx, cy + 72.0).scale(cap_pop, cap_pop);
         p = art::shadow(p, 0.6, 8.0, 2.0);
         p = art::rrect(p, (0.0, 0.0), 196.0, 36.0, 18.0)
@@ -620,7 +533,7 @@ fn mana_refill(mut p: Painter, ms: f32, dur: f32, layout: FxLayout) -> Painter {
             .line_width(2.0)
             .stroke();
         p = art::no_shadow(p);
-        p = text_at(p, label, (0.0, 1.0), 17.5, 0xffffff, 800, 1.0);
+        p = text_at(p, &label, (0.0, 1.0), 17.5, 0xffffff, 800, 1.0);
         p = p.restore().global_alpha(1.0);
     }
 

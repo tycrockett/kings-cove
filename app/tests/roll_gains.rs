@@ -37,19 +37,23 @@ fn match_view(version: u64, seat: PlayerId, game: Game) -> MatchView {
     }
 }
 
-fn has_exact_text(app: &Headless, needle: &str) -> bool {
-    app.screen().texts().contains(&needle)
+/// Finds a floating harvest gain badge pill with exact text `needle` that sits
+/// above its parent resource chip (distinct from the inline net-income label).
+fn floating_badge<'a>(nodes: &'a [LayoutNode], needle: &str) -> Option<(&'a LayoutNode, &'a LayoutNode)> {
+    for n in nodes {
+        if n.text.as_ref().is_some_and(|t| t.text.text.as_str() == needle) {
+            let Some(badge_box) = nodes.iter().find(|p| p.id == n.parent) else { continue };
+            let Some(chip) = nodes.iter().find(|p| p.id == badge_box.parent) else { continue };
+            if badge_box.bounds.origin.y.0 < chip.bounds.origin.y.0 {
+                return Some((badge_box, chip));
+            }
+        }
+    }
+    None
 }
 
-fn by_text<'a>(nodes: &'a [LayoutNode], needle: &str) -> &'a LayoutNode {
-    nodes
-        .iter()
-        .find(|n| n.text.as_ref().is_some_and(|t| t.text.text.as_str() == needle))
-        .unwrap_or_else(|| panic!("missing text node {needle:?}"))
-}
-
-fn parent_of<'a>(nodes: &'a [LayoutNode], node: &LayoutNode) -> &'a LayoutNode {
-    nodes.iter().find(|n| n.id == node.parent).unwrap_or_else(|| panic!("missing parent of {}", node.id))
+fn has_floating_badge(app: &Headless, needle: &str) -> bool {
+    floating_badge(&app.screen().layout_nodes(), needle).is_some()
 }
 
 /// Builds a transition where Bob ends round 1 and Alice starts round 2,
@@ -65,8 +69,13 @@ fn make_turn_harvest_scenario() -> (Game, Game, Resource, u32) {
     game.robbers.clear();
     let tile = game.board.tiles[0].clone();
     let vertex = tile.vertices[0];
-    game.buildings[vertex.index()] =
-        Some(Building { owner: PlayerId(0), kind: BuildingKind::City, hp: BuildingKind::City.max_hp() });
+    game.buildings[vertex.index()] = Some(Building {
+        owner: PlayerId(0),
+        kind: BuildingKind::City,
+        hp: BuildingKind::City.max_hp(),
+        final_stand_granted: false,
+        recruited_this_turn: false,
+    });
     game.phase = Phase::Playing;
     game.round = 1;
     game.current = PlayerId(1);
@@ -130,20 +139,22 @@ fn turn_harvest_gain_badge_appears_at_top_right_in_bottom_and_side_docks() {
         let mut app = Headless::start(cfg).unwrap();
         app.first_render().unwrap();
         app.wait_for("Bob").unwrap();
-        assert!(!has_exact_text(&app, &badge_text), "badge should not show before turn harvest");
+        assert!(!has_floating_badge(&app, &badge_text), "floating gain badge should not show before turn harvest");
 
         app.fast_forward(Duration::from_secs(1)).unwrap();
-        advance_until(&mut app, Duration::from_millis(50), Duration::from_secs(5), |a| has_exact_text(a, &badge_text));
+        advance_until(&mut app, Duration::from_millis(50), Duration::from_secs(5), |a| {
+            has_floating_badge(a, &badge_text)
+        });
 
         let nodes = app.screen().layout_nodes();
-        let badge_txt = by_text(&nodes, &badge_text);
-        let badge_box = parent_of(&nodes, badge_txt);
-        let chip = parent_of(&nodes, badge_box);
+        let (badge_box, chip) = floating_badge(&nodes, &badge_text).expect("floating harvest gain badge");
         assert!(badge_box.bounds.origin.y.0 < chip.bounds.origin.y.0);
         let badge_right = badge_box.bounds.origin.x.0 + badge_box.bounds.size.width.0;
         let chip_right = chip.bounds.origin.x.0 + chip.bounds.size.width.0;
         assert!((badge_right - chip_right).abs() <= 5.0);
 
-        advance_until(&mut app, Duration::from_millis(50), Duration::from_secs(7), |a| !has_exact_text(a, &badge_text));
+        advance_until(&mut app, Duration::from_millis(50), Duration::from_secs(7), |a| {
+            !has_floating_badge(a, &badge_text)
+        });
     }
 }

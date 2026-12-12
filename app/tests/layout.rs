@@ -67,6 +67,7 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
     let session_json = serde_json::to_string(&session).unwrap();
     let mut rng = Rng::new(42);
     let mut game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
+    game.players[0].resources = Resources { wood: 3, stone: 2, food: 1, iron: 0, mana: 0 };
     game.players[0].scrolls.extend([Spell::Frost, Spell::Luck]);
     let view = MatchView {
         code: "ABCD".into(),
@@ -111,35 +112,31 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
     assert_centered(dock_panel, WIDE.width.0, 440.0, "bottom dock panel");
     assert!(move_btn.bounds.size.width.0 < 360.0, "primary button should not stretch full screen");
 
-    // Item card sheet: centered 440pt, non-zero height, shrink-wraps on tall screen.
-    app.press("Basic").unwrap();
-    app.wait_for("Road").unwrap();
-    app.press("Road").unwrap();
-    app.wait_for("Close").unwrap();
+    // On-demand Economy Breakdown sheet: centered at 640pt (matching rulebook/spellbook), clamps on short screen.
+    app.press("3").unwrap();
+    app.wait_for("Economy Breakdown").unwrap();
     let nodes = app.screen().layout_nodes();
     let close_btn = parent_of(&nodes, by_text(&nodes, "Close"));
-    let card_inner = parent_of(&nodes, close_btn);
-    let pad_wrap = parent_of(&nodes, card_inner);
-    let scroll_wrap = parent_of(&nodes, pad_wrap);
-    let sheet_panel = parent_of(&nodes, scroll_wrap);
-    assert_centered(sheet_panel, WIDE.width.0, 440.0, "item card sheet");
+    let header = parent_of(&nodes, close_btn);
+    let sheet_panel = parent_of(&nodes, header);
+    assert_centered(sheet_panel, WIDE.width.0, 640.0, "economy breakdown sheet");
     let tall_h = sheet_panel.bounds.size.height.0;
-    assert!(tall_h > 250.0 && tall_h < 600.0, "sheet should shrink-wrap content height, got {tall_h}");
+    assert!(tall_h > 250.0 && tall_h <= WIDE.height.0, "economy sheet should fit tall viewport, got {tall_h}");
 
     // Short landscape viewport: sheet clamps within the viewport height.
     app.set_viewport(SHORT).unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
     let close_btn = parent_of(&nodes, by_text(&nodes, "Close"));
-    let sheet_panel = parent_of(&nodes, parent_of(&nodes, parent_of(&nodes, parent_of(&nodes, close_btn))));
+    let sheet_panel = parent_of(&nodes, parent_of(&nodes, close_btn));
     let short_h = sheet_panel.bounds.size.height.0;
-    assert!(short_h > 100.0 && short_h <= SHORT.height.0 - 30.0, "sheet should fit short viewport, got {short_h}");
+    assert!(short_h > 100.0 && short_h <= SHORT.height.0 - 20.0, "sheet should fit short viewport, got {short_h}");
 
-    // Dismiss item card and open History.
+    // Dismiss Economy Breakdown and open History.
     app.set_viewport(WIDE).unwrap();
     app.settle();
     app.press("Close").unwrap();
-    app.wait_for_gone("Build a road", std::time::Duration::from_secs(2)).unwrap();
+    app.wait_for_gone("Economy Breakdown", std::time::Duration::from_secs(2)).unwrap();
 
     // History opens centered at 440pt - 16pt margins.
     app.press("Tap a glowing spot for your starting town").unwrap();
@@ -357,7 +354,7 @@ fn turn_queue_sits_in_a_row_to_the_right_of_active_player_and_undo_sits_right_of
     );
     assert!(
         d_card.bounds.origin.x.0 + d_card.bounds.size.width.0 <= PHONE.width.0 - 100.0,
-        "phone turn queue should not collide with dice corner"
+        "phone turn queue should not collide with round pill corner"
     );
 }
 
@@ -366,7 +363,18 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
     let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
     let session_json = serde_json::to_string(&session).unwrap();
     let mut rng = Rng::new(42);
-    let game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
+    let mut game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
+    game.phase = Phase::Playing;
+    game.current = PlayerId(0);
+    // Add 3 ready units so the vertical quick-action bar has 5 items (Road, Outpost + 3 units):
+    // fits on tall WIDE (800pt), overflows on SHORT (420pt).
+    let open_tiles: Vec<_> =
+        game.board.tiles.iter().filter(|t| !t.barren && game.robber_at(t.id).is_none()).map(|t| t.id).take(3).collect();
+    for (idx, &tile) in open_tiles.iter().enumerate() {
+        let mut u = Unit::new(UnitId(idx as u32 + 1), PlayerId(0), UnitKind::Knight, tile);
+        u.ap = UnitKind::Knight.max_ap();
+        game.units.push(u);
+    }
     let view = MatchView {
         code: "ABCD".into(),
         version: 1,
@@ -392,16 +400,14 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
     )])));
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
-    app.wait_for("Basic").unwrap();
-    app.press("Basic").unwrap();
     app.wait_for("Road").unwrap();
     app.settle();
 
-    // Tall desktop viewport: all build items fit, so the tray is not scrollable.
+    // Tall desktop viewport: all quick-bar items fit, so the tray is not scrollable.
     let err = app.scroll("Road", px(60.0)).expect_err("tray should not scroll when all items fit");
     assert!(err.contains("scrollable"), "expected scrollable=false error, got: {err}");
 
-    // Short viewport: build items overflow between inventory and footer, so the tray
+    // Short viewport: items overflow between inventory and footer, so the tray
     // shrinks to keep the footer on-screen and becomes scrollable.
     app.set_viewport(SHORT).unwrap();
     app.settle();
@@ -430,14 +436,14 @@ fn trade_proposal_is_prominent_with_large_resource_icons() {
     game.phase = Phase::Playing;
     game.round = 3;
     game.current = PlayerId(1);
-    game.players[0].resources = Resources { wood: 2, stone: 2, food: 2, iron: 2 };
-    game.players[1].resources = Resources { wood: 3, stone: 2, food: 2, iron: 2 };
+    game.players[0].resources = Resources { wood: 2, stone: 2, food: 2, iron: 2, mana: 0 };
+    game.players[1].resources = Resources { wood: 3, stone: 2, food: 2, iron: 2, mana: 0 };
     game.apply(
         PlayerId(1),
         Action::ProposeTrade {
             to: None,
-            give: Resources { wood: 2, stone: 0, food: 0, iron: 0 },
-            want: Resources { wood: 0, stone: 1, food: 1, iron: 0 },
+            give: Resources { wood: 2, stone: 0, food: 0, iron: 0, mana: 0 },
+            want: Resources { wood: 0, stone: 1, food: 1, iron: 0, mana: 0 },
         },
         &mut rng,
     )
@@ -469,7 +475,7 @@ fn trade_proposal_is_prominent_with_large_resource_icons() {
     app.wait_for("Bob offers a trade").unwrap();
     app.settle();
 
-    // Desktop: prominent centered card at 640pt wide with large (68pt) resource icons.
+    // Desktop: prominent centered card at 640pt wide with large (80pt) resource icons.
     let nodes = app.screen().layout_nodes();
     let header = parent_of(&nodes, by_text(&nodes, "Bob offers a trade"));
     let card_inner = parent_of(&nodes, header);
@@ -530,18 +536,19 @@ fn trade_proposal_is_prominent_with_large_resource_icons() {
 }
 
 #[test]
-fn tray_buttons_drill_down_inline_with_back_and_quick_select_units() {
+fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
     let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
     let session_json = serde_json::to_string(&session).unwrap();
     let mut rng = Rng::new(42);
     let mut game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
     game.phase = Phase::Playing;
     game.current = PlayerId(0);
-    // Give Alice a ready Mage on tile 0 (no castle yet, so Special is locked).
+    // Give Alice a ready Mage on tile 0 and Mana to cast spells.
     let tile = game.board.tiles[0].id;
-    let mut mage = Unit::new(UnitId(1), PlayerId(0), UnitKind::Mage, tile, game.round);
+    let mut mage = Unit::new(UnitId(1), PlayerId(0), UnitKind::Mage, tile);
     mage.ap = UnitKind::Mage.max_ap();
     game.units.push(mage);
+    game.players[0].resources.mana = 3;
     let view = MatchView {
         code: "ABCD".into(),
         version: 1,
@@ -566,68 +573,20 @@ fn tray_buttons_drill_down_inline_with_back_and_quick_select_units() {
     )])));
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
-    app.wait_for("Basic").unwrap();
+    app.wait_for("Mage").unwrap();
     app.settle();
 
-    // Top level shows the 3 category buttons only — no Road/Armory/Villager/Back yet.
+    // Legacy Basic/Special/Units menus are gone; board-first idle bar shows Road, Outpost, and ready unit chips.
     let nodes = app.screen().layout_nodes();
-    by_text(&nodes, "Basic");
-    by_text(&nodes, "Special");
-    by_text(&nodes, "Units");
-    by_text(&nodes, "1 ready");
-    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Road")));
-    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Back")));
-
-    // Tap Basic -> replaced inline by Back + Road/Outpost/Town/Castle.
-    app.press("Basic").unwrap();
-    app.settle();
-    let nodes = app.screen().layout_nodes();
-    by_text(&nodes, "Back");
     by_text(&nodes, "Road");
     by_text(&nodes, "Outpost");
-    by_text(&nodes, "Town");
-    by_text(&nodes, "Castle");
-    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Special")));
-
-    // Tap Back -> returns to the 3 category buttons.
-    app.press("Back").unwrap();
-    app.settle();
-    let nodes = app.screen().layout_nodes();
-    by_text(&nodes, "Basic");
-    by_text(&nodes, "Special");
-    by_text(&nodes, "Units");
-
-    // Tap Special -> shows Castle-lock banner, Back, and all 4 Special building cards.
-    app.press("Special").unwrap();
-    app.settle();
-    let nodes = app.screen().layout_nodes();
-    by_text(&nodes, "Back");
-    by_text(&nodes, "Build a Castle to unlock");
-    by_text(&nodes, "Armory");
-    by_text(&nodes, "Arcanum");
-    by_text(&nodes, "Siegeworks");
-    by_text(&nodes, "Tower");
-
-    // Tapping a locked Special card opens its info sheet explaining the Castle requirement.
-    app.press("Armory").unwrap();
-    app.settle();
-    let nodes = app.screen().layout_nodes();
-    by_text(&nodes, "Build a castle first to unlock");
-    app.press("Close").unwrap();
-    app.settle();
-
-    // Tap Back -> then Units -> shows Back, Villager buy card, and ready Mage chip.
-    app.press("Back").unwrap();
-    app.settle();
-    app.press("Units").unwrap();
-    app.settle();
-    let nodes = app.screen().layout_nodes();
-    by_text(&nodes, "Back");
-    by_text(&nodes, "Villager");
     by_text(&nodes, "Mage");
     by_text(&nodes, "Lv 1 · 2 AP");
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Basic")));
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Special")));
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Units")));
 
-    // Tapping the Mage chip selects it and replaces the tray inline with its actions.
+    // Tapping the Mage chip selects it inline and shows contextual Mage actions (no cooldowns, Mana costs).
     app.press("Mage").unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
@@ -635,18 +594,14 @@ fn tray_buttons_drill_down_inline_with_back_and_quick_select_units() {
     by_text(&nodes, "Frost");
     by_text(&nodes, "Bounty");
     by_text(&nodes, "Upgrade");
-    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Villager")));
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Road")));
 
-    // Deselecting via Back hides unit actions and restores the normal tray.
+    // Deselecting via Back restores the compact idle bar directly in one tap.
     app.press("Back").unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
-    by_text(&nodes, "Villager");
+    by_text(&nodes, "Road");
+    by_text(&nodes, "Outpost");
+    by_text(&nodes, "Mage");
     assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Frost")));
-    app.press("Back").unwrap();
-    app.settle();
-    let nodes = app.screen().layout_nodes();
-    by_text(&nodes, "Basic");
-    by_text(&nodes, "Special");
-    by_text(&nodes, "Units");
 }

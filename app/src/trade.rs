@@ -1,8 +1,9 @@
-//! Trading UI: the bank market, player-to-player offer composer, incoming
-//! offer answer/counter view, and the inline "Short" helper on build/spell cards.
+//! Trading & Commerce UI: Market 2:1 / Bank 4:1 exchanges, immediate
+//! player-to-player offers, recurring trade agreements, and the inline "Short"
+//! trade helper. All rates and unlock gates come strictly from engine queries.
 
 use kings_cove_engine::{
-    Action, Answer, Event, Game, Phase, PlayerId, Resource, Resources, balance, bot::Style, suggest_offer,
+    Action, Answer, Event, Phase, PlayerId, Resource, Resources, balance, bot::Style,
 };
 use nsh_core::prelude::*;
 
@@ -14,19 +15,23 @@ use crate::{
     state::{AppState, DockSide},
 };
 
-/// What either side of a trade may hold at most: nine of each.
-const SIDE_MAX: Resources = Resources { wood: 9, stone: 9, food: 9, iron: 9 };
+/// What either side of a trade may hold at most: nine of each tradeable resource.
+const SIDE_MAX: Resources = Resources { wood: 9, stone: 9, food: 9, iron: 9, mana: 0 };
 /// Maximum width of the prominent trade proposal card on wide screens.
 const TRADE_OFFER_WIDTH: f32 = 640.0;
-/// The player's resources, tracked by whoever reads them.
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum TradeTab {
+    Immediate,
+    Recurring,
+}
+
 fn my_resources(app: AppState) -> Resources {
     app.view.with(|v| {
         v.as_ref().and_then(|v| v.game.as_ref().map(|g| g.players[v.seat.index()].resources)).unwrap_or_default()
     })
 }
 
-/// A short line a bot says about an answer it gave: its own words by style,
-/// one of three picked by `seed` so it stays the same while it is shown.
 fn banter(style: Style, countered: bool, seed: u64) -> &'static str {
     let lines: [&str; 3] = match (style, countered) {
         (Style::Friendly, true) => {
@@ -57,9 +62,7 @@ fn step_button(t: &'static str, enabled: bool, on: impl Fn() + 'static) -> View 
     if enabled { v.active(|s| s.opacity(0.6)).on_press(on) } else { v }
 }
 
-/// One side of an offer as four big cells: tap a resource to add one, the
-/// minus beneath it takes one back. Adding to one side clears it from the
-/// `other`; `cap` is the most each resource may reach.
+/// One side of an offer as four tradeable resource cells (never Mana).
 fn trade_cells(
     title: &'static str,
     side: Signal<Resources>,
@@ -69,7 +72,7 @@ fn trade_cells(
 ) -> View {
     let icon = if large { 44.0 } else { 28.0 };
     let count_font = if large { 18.0 } else { 16.0 };
-    let cells: Vec<View> = Resource::ALL
+    let cells: Vec<View> = Resource::TRADEABLE
         .iter()
         .map(|&r| {
             view().flex_1().items_center().child(dynamic(move || {
@@ -109,8 +112,6 @@ fn trade_cells(
         .child(view().flex_row().gap(px(6.0)).child(cells))
 }
 
-/// Large resource icon size for the main trade proposal exchange, adapted to
-/// viewport width and how many distinct resources sit on the wider side.
 fn offer_icon_size(max_types: usize) -> f32 {
     if window().width.0 >= 560.0 {
         if max_types <= 2 { 84.0 } else { 68.0 }
@@ -121,10 +122,9 @@ fn offer_icon_size(max_types: usize) -> f32 {
     }
 }
 
-/// One side of a submitted trade proposal with large resource icons and counts.
 fn trade_side(title: &'static str, res: &Resources, have: Option<&Resources>, highlight: bool, icon: f32) -> View {
     let count_font = if icon >= 72.0 { 24.0 } else { 20.0 };
-    let items: Vec<View> = Resource::ALL
+    let items: Vec<View> = Resource::TRADEABLE
         .iter()
         .filter(|&&r| res.get(r) > 0)
         .map(|&r| {
@@ -152,7 +152,7 @@ fn trade_side(title: &'static str, res: &Resources, have: Option<&Resources>, hi
         .child(view().flex_row().flex_wrap().items_center().justify_center().gap(px(8.0)).child(items))
 }
 
-/// Two-sided visual exchange showing the resources being traded at large scale.
+#[allow(clippy::too_many_arguments)]
 fn trade_exchange(
     left_title: &'static str,
     left_res: &Resources,
@@ -163,7 +163,7 @@ fn trade_exchange(
     right_have: Option<&Resources>,
     right_highlight: bool,
 ) -> View {
-    let count_types = |r: &Resources| Resource::ALL.iter().filter(|&&res| r.get(res) > 0).count();
+    let count_types = |r: &Resources| Resource::TRADEABLE.iter().filter(|&&res| r.get(res) > 0).count();
     let icon = offer_icon_size(count_types(left_res).max(count_types(right_res)));
     let (gw, gh) = if window().width.0 >= 560.0 { (46.0, 34.0) } else { (36.0, 26.0) };
     view()
@@ -175,8 +175,62 @@ fn trade_exchange(
         .child(trade_side(right_title, right_res, right_have, right_highlight, icon))
 }
 
-/// What a recipient has to say about an offer: its terms from their side,
-/// where they stand, and the ways to answer. Updates in place.
+fn offer_overlay(app: AppState, card: View) -> View {
+    let top_inset = move || {
+        let top = app.hud.get().top;
+        px((if top > 0.0 { top } else { 72.0 }) + 10.0)
+    };
+    let bottom_inset = move || {
+        let hud = app.hud.get();
+        px(match app.dock_side.get() {
+            DockSide::Bottom => (if hud.dock > 0.0 { hud.dock + hud.strip } else { 218.0 }) + 12.0,
+            DockSide::Left | DockSide::Right => (if hud.strip > 0.0 { hud.strip } else { 58.0 }) + 14.0,
+        })
+    };
+    let left_inset = move || {
+        let hud = app.hud.get();
+        px(if app.dock_side.get() == DockSide::Left {
+            if hud.side_w > 0.0 { hud.side_w + 10.0 } else { 244.0 }
+        } else {
+            12.0
+        })
+    };
+    let right_inset = move || {
+        let hud = app.hud.get();
+        px(if app.dock_side.get() == DockSide::Right {
+            if hud.side_w > 0.0 { hud.side_w + 10.0 } else { 244.0 }
+        } else {
+            12.0
+        })
+    };
+    view()
+        .absolute()
+        .top(top_inset)
+        .bottom(bottom_inset)
+        .left(left_inset)
+        .right(right_inset)
+        .items_center()
+        .justify_center()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(card)
+}
+
+fn offer_card(preset: MotionPreset) -> View {
+    view()
+        .w_full()
+        .max_w(px(TRADE_OFFER_WIDTH))
+        .max_h(relative(1.0))
+        .min_h(px(0.0))
+        .bg_linear(deg(180.0))
+        .gradient_from(hex(0xfcf7eb))
+        .gradient_to(hex(0xf0e6ce))
+        .rounded(px(18.0))
+        .border_2()
+        .border_color(hex(palette::GOLD))
+        .shadow_lg()
+        .bind_motion(&motion().entering(preset))
+}
+
 fn answer_view(app: AppState, give: Resources, want: Resources) -> View {
     view().child(dynamic(move || {
         let (mine, have, from) = app.view.with(|v| {
@@ -188,13 +242,11 @@ fn answer_view(app: AppState, give: Resources, want: Resources) -> View {
         let busy = app.busy.get();
         let accepted = matches!(mine, Some(Answer::Accept));
         let status = match &mine {
-            Some(Answer::Accept) => {
-                Some(view().items_center().child(bold(
-                    format!("You accepted · waiting for {from} to pick"),
-                    14.0,
-                    palette::GO,
-                )))
-            }
+            Some(Answer::Accept) => Some(view().items_center().child(bold(
+                format!("You accepted · waiting for {from} to pick"),
+                14.0,
+                palette::GO,
+            ))),
             Some(Answer::Counter { give: cg, want: cw }) => Some(
                 view()
                     .flex_row()
@@ -235,8 +287,6 @@ fn answer_view(app: AppState, give: Resources, want: Resources) -> View {
     }))
 }
 
-/// A counter to an offer, put together in the same cells as an offer: they
-/// start at the offer's terms, flipped to the recipient's side.
 fn counter_editor(app: AppState, give: Resources, want: Resources) -> View {
     let (start_get, start_give) = app.counter.get_untracked().unwrap_or((give, want));
     let my_get = signal(start_get);
@@ -267,12 +317,8 @@ fn counter_editor(app: AppState, give: Resources, want: Resources) -> View {
         )
 }
 
-/// The open offer: answer it, or watch it as its maker. Only a new offer
-/// makes the panel again (one to the player bounces in); what changes while
-/// it stands, the answers and what the player can pay, updates in place.
+/// Prominent open immediate trade offer or pending recurring trade proposal.
 pub fn trade_offer(app: AppState) -> impl IntoElement {
-    // Someone else's offer shows once the board has played out what came
-    // before it (a bot rolls, then offers, in one go).
     let shown = computed(move || {
         if app.is_spectating() {
             return None;
@@ -281,77 +327,98 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
         app.view.with(|v| {
             let v = v.as_ref()?;
             let g = v.game.as_ref()?;
-            let o = g.trade.as_ref()?;
-            let for_me = o.recipients(g.players.len()).any(|p| p == v.seat)
-                && !matches!(o.answer(v.seat), Some(Answer::Decline));
-            (o.from == v.seat || (for_me && settled)).then_some((o.from == v.seat, o.from, o.give, o.want))
+            if let Some(o) = g.trade.as_ref() {
+                let for_me = g.trade_recipients(o).contains(&v.seat)
+                    && !matches!(o.answer(v.seat), Some(Answer::Decline));
+                if o.from == v.seat || (for_me && settled) {
+                    return Some((false, o.from == v.seat, o.from, o.to, o.give, o.want));
+                }
+            }
+            if let Some(p) = g.pending_recurring_trade.as_ref() {
+                if p.from == v.seat || (p.to == v.seat && settled) {
+                    return Some((true, p.from == v.seat, p.from, Some(p.to), p.give, p.want));
+                }
+            }
+            None
         })
     });
     let editing = computed(move || app.counter.with(Option::is_some));
-    let overlay = move |card: View| {
-        let top_inset = move || {
-            let top = app.hud.get().top;
-            px((if top > 0.0 { top } else { 72.0 }) + 10.0)
-        };
-        let bottom_inset = move || {
-            let hud = app.hud.get();
-            px(match app.dock_side.get() {
-                DockSide::Bottom => (if hud.dock > 0.0 { hud.dock + hud.strip } else { 218.0 }) + 12.0,
-                DockSide::Left | DockSide::Right => (if hud.strip > 0.0 { hud.strip } else { 58.0 }) + 14.0,
-            })
-        };
-        let left_inset = move || {
-            let hud = app.hud.get();
-            px(if app.dock_side.get() == DockSide::Left {
-                if hud.side_w > 0.0 { hud.side_w + 10.0 } else { 244.0 }
-            } else {
-                12.0
-            })
-        };
-        let right_inset = move || {
-            let hud = app.hud.get();
-            px(if app.dock_side.get() == DockSide::Right {
-                if hud.side_w > 0.0 { hud.side_w + 10.0 } else { 244.0 }
-            } else {
-                12.0
-            })
-        };
-        view()
-            .absolute()
-            .top(top_inset)
-            .bottom(bottom_inset)
-            .left(left_inset)
-            .right(right_inset)
-            .items_center()
-            .justify_center()
-            .pointer_events(PointerEvents::BoxNone)
-            .child(card)
-    };
-    let offer_card = |preset: MotionPreset| {
-        view()
-            .w_full()
-            .max_w(px(TRADE_OFFER_WIDTH))
-            .max_h(relative(1.0))
-            .min_h(px(0.0))
-            .bg_linear(deg(180.0))
-            .gradient_from(hex(0xfcf7eb))
-            .gradient_to(hex(0xf0e6ce))
-            .rounded(px(18.0))
-            .border_2()
-            .border_color(hex(palette::GOLD))
-            .shadow_lg()
-            .bind_motion(&motion().entering(preset))
-    };
     dynamic(move || {
-        let (mine, from, give, want) = shown.get()?;
+        let (is_recurring, mine, from, to, give, want) = shown.get()?;
+        if is_recurring {
+            if mine {
+                let to_name = untracked(move || {
+                    app.view.with(|v| v.as_ref().map(|v| rules::player_name(&v.players, to.unwrap_or(PlayerId(0)))))
+                })
+                .unwrap_or_default();
+                return Some(offer_overlay(
+                    app,
+                    offer_card(MotionPreset::PopIn).child(
+                        scroll().flex_shrink(1.0).min_h(px(0.0)).child(
+                            view()
+                                .px(px(18.0))
+                                .py(px(18.0))
+                                .gap(px(14.0))
+                                .child(bold("Recurring trade proposed (every round)", 18.0, palette::INK))
+                                .child(trade_exchange("You give / rd", &give, None, false, "You get / rd", &want, None, true))
+                                .child(label(format!("Waiting for {to_name} to respond…"), 13.5, palette::MUTED).self_center()),
+                        ),
+                    ),
+                ));
+            }
+            let from_name = untracked(move || app.view.with(|v| v.as_ref().map(|v| rules::player_name(&v.players, from))))
+                .unwrap_or_default();
+            let busy = app.busy.get();
+            let header = view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .size(px(14.0))
+                        .rounded(px(7.0))
+                        .bg(hex(palette::player(from)))
+                        .border_1()
+                        .border_color(hex(palette::INK)),
+                )
+                .child(bold(format!("{from_name} proposes a recurring trade"), 18.0, palette::INK));
+            return Some(offer_overlay(
+                app,
+                offer_card(MotionPreset::BounceIn).child(
+                    scroll().flex_shrink(1.0).min_h(px(0.0)).child(
+                        view()
+                            .px(px(18.0))
+                            .py(px(18.0))
+                            .gap(px(14.0))
+                            .child(header)
+                            .child(label("Settles automatically at the end of every round (all-or-nothing).", 13.0, palette::MUTED))
+                            .child(trade_exchange("You get / rd", &give, None, true, "You give / rd", &want, None, false))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .justify_center()
+                                    .gap(px(10.0))
+                                    .child(pill("Accept recurring", palette::GO, 0xffffff, !busy, move || {
+                                        app.send(Action::AcceptRecurringTrade)
+                                    }))
+                                    .child(pill("Decline", 0x8a8070, 0xffffff, !busy, move || {
+                                        app.send(Action::DeclineRecurringTrade)
+                                    })),
+                            ),
+                    ),
+                ),
+            ));
+        }
+
         if mine {
             let body = dynamic(move || {
                 let (o, have, rows) = app.view.with(|v| {
                     let v = v.as_ref()?;
                     let g = v.game.as_ref()?;
                     let o = g.trade.as_ref()?.clone();
-                    let rows: Vec<_> = o
-                        .recipients(g.players.len())
+                    let rows: Vec<_> = g
+                        .trade_recipients(&o)
+                        .into_iter()
                         .map(|p| {
                             let seed = g
                                 .events
@@ -463,7 +530,8 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
                         ),
                 )
             });
-            return Some(overlay(
+            return Some(offer_overlay(
+                app,
                 offer_card(MotionPreset::PopIn).child(
                     scroll().flex_shrink(1.0).min_h(px(0.0)).child(view().px(px(18.0)).py(px(18.0)).child(body)),
                 ),
@@ -487,7 +555,8 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
                     .border_color(hex(palette::INK)),
             )
             .child(bold(format!("{from_name} offers a trade"), 19.0, palette::INK));
-        Some(overlay(
+        Some(offer_overlay(
+            app,
             offer_card(MotionPreset::BounceIn).child(
                 scroll().flex_shrink(1.0).min_h(px(0.0)).child(
                     view().px(px(18.0)).py(px(18.0)).gap(px(14.0)).child(header).child(answer),
@@ -497,69 +566,59 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
     })
 }
 
-/// Trading: the bank's rates this round, or an offer to the other players.
-/// Only opening and closing rebuild the panel; each part tracks what it
-/// shows, so counts and choices update without a flash. The draft lives in
-/// the app state, so it survives closing the panel.
+/// Commerce & Trading drawer: Market 2:1 / Bank 4:1 exchanges, immediate player
+/// trades, and Recurring Trade Agreements (propose & cancel).
 pub fn trade_composer(app: AppState) -> impl IntoElement {
     let (give, want, to) = (app.trade_give, app.trade_want, app.trade_to);
+    let (rec_give, rec_want, rec_to) = (app.recurring_give, app.recurring_want, app.recurring_to);
     let bank_pick = signal(None::<Resource>);
+    let tab = signal(TradeTab::Immediate);
     let open = computed(move || {
         app.trade_open.get()
             && app.view.with(|v| {
-                v.as_ref()
-                    .and_then(|v| v.game.as_ref().map(|g| (g, v.seat)))
-                    .is_some_and(|(g, seat)| g.is_active(seat) && matches!(g.phase, Phase::Playing) && g.trade.is_none())
+                v.as_ref().and_then(|v| v.game.as_ref().map(|g| (g, v.seat))).is_some_and(|(g, seat)| {
+                    if !matches!(g.phase, Phase::Playing) || g.is_inactive_player(seat) {
+                        return false;
+                    }
+                    let has_rec = g.recurring_trades.iter().any(|r| r.party_a == seat || r.party_b == seat);
+                    (g.is_active(seat) && g.trade.is_none()) || has_rec
+                })
             })
     });
     let mine = move || my_resources(app);
-    let market = move || {
-        dynamic(move || {
-            let market = app.view.with(|v| {
-                let g = v.as_ref()?.game.as_ref()?;
-                Some(g.market.as_ref().map(|m| (m.hot, m.warm)))
-            })?;
-            let strip =
-                view().flex_row().flex_wrap().items_center().gap(px(5.0)).child(bold("Market:", 12.0, palette::MUTED));
-            Some(match market {
-                Some((hot, warm)) => strip
-                    .child(resource_icon(hot, 18.0))
-                    .child(bold(format!("{} for 1", balance::MARKET_HOT_RATE), 12.0, palette::INK))
-                    .child(label("·", 12.0, palette::MUTED))
-                    .child(resource_icon(warm, 18.0))
-                    .child(bold(format!("{} for 1", balance::MARKET_WARM_RATE), 12.0, palette::INK))
-                    .child(label("·", 12.0, palette::MUTED))
-                    .child(label(format!("others {} for 1", balance::BANK_TRADE_RATE), 12.0, palette::INK)),
-                None => strip.child(label(format!("all {} for 1", balance::BANK_TRADE_RATE), 12.0, palette::INK)),
-            })
-        })
-    };
+
     let bank = move || {
         dynamic(move || {
-            let (have, rates, market) = app.view.with(|v| {
+            let (my_turn, have, rates) = app.view.with(|v| {
                 let v = v.as_ref()?;
                 let g = v.game.as_ref()?;
-                let rates: [(Resource, u32); 4] = Resource::ALL.map(|r| (r, g.bank_rate(r)));
-                Some((g.players[v.seat.index()].resources, rates, g.market.as_ref().map(|m| (m.hot, m.warm))))
+                let summary = g.hud_summary(v.seat);
+                Some((
+                    g.is_active(v.seat) && g.trade.is_none(),
+                    g.players[v.seat.index()].resources,
+                    summary.bank_rates,
+                ))
             })?;
+            if !my_turn {
+                return None;
+            }
             let pick = bank_pick.get().filter(|&p| rates.iter().any(|&(r, rate)| r == p && have.get(r) >= rate));
             let tiles: Vec<View> = rates
                 .iter()
                 .map(|&(r, rate)| {
                     let affordable = have.get(r) >= rate;
                     let selected = pick == Some(r);
-                    let special = market.is_some_and(|(hot, warm)| r == hot || r == warm);
+                    let is_market = rate == balance::MARKET_TRADE_RATE;
                     let tile = view()
                         .flex_1()
-                        .flex_row()
                         .items_center()
                         .justify_center()
-                        .gap(px(3.0))
+                        .gap(px(2.0))
                         .py(px(6.0))
                         .rounded(px(10.0))
                         .bg(hex(if selected {
                             palette::GOLD
-                        } else if special {
+                        } else if is_market {
                             0xfff4d6
                         } else {
                             0xfffdf6
@@ -567,14 +626,21 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                         .border_2()
                         .border_color(hex(if selected {
                             0xb8860b
-                        } else if special {
+                        } else if is_market {
                             palette::GOLD
                         } else {
                             palette::PAPER_DIM
                         }))
                         .opacity(if affordable { 1.0 } else { 0.35 })
-                        .child(resource_icon(r, 24.0))
-                        .child(bold(format!("×{rate}"), 13.0, palette::INK));
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(3.0))
+                                .child(resource_icon(r, 22.0))
+                                .child(bold(format!("{rate}:1"), 12.5, palette::INK)),
+                        )
+                        .child(is_market.then(|| bold("Market", 9.5, 0x8a5a10)));
                     if affordable {
                         tile.active(|s| s.opacity(0.7).scale(0.96)).on_press(move || bank_pick.set(Some(r)))
                     } else {
@@ -583,7 +649,7 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                 })
                 .collect();
             let gets = pick.map(|p| {
-                let gets: Vec<View> = Resource::ALL
+                let gets: Vec<View> = Resource::TRADEABLE
                     .iter()
                     .filter(|&&r| r != p)
                     .map(|&r| {
@@ -615,18 +681,55 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
             Some(
                 view()
                     .gap(px(6.0))
-                    .child(bold("Bank: tap what to sell", 12.0, palette::MUTED))
+                    .child(bold("Bank & Market rates (tap to sell)", 12.0, palette::MUTED))
                     .child(view().flex_row().gap(px(4.0)).child(tiles))
                     .child(gets),
             )
         })
     };
-    let targets = move || {
+
+    let tab_bar = move || {
         dynamic(move || {
-            let players = app.view.with(|v| v.as_ref().map(|v| (v.players.clone(), v.seat)));
-            let (names, seat) = players?;
+            let cur = tab.get();
+            let rec_count = app.view.with(|v| {
+                let v = v.as_ref()?;
+                let g = v.game.as_ref()?;
+                Some(g.recurring_trades.iter().filter(|r| r.party_a == v.seat || r.party_b == v.seat).count())
+            })?;
+            let rec_label = if rec_count > 0 { format!("Recurring ({rec_count})") } else { "Recurring".to_owned() };
+            let btn = |t: TradeTab, title: String| {
+                let active = cur == t;
+                view()
+                    .flex_1()
+                    .py(px(6.0))
+                    .rounded(px(10.0))
+                    .items_center()
+                    .justify_center()
+                    .bg(hex(if active { palette::INK } else { palette::PAPER_DIM }))
+                    .on_press(move || tab.set(t))
+                    .child(bold(title, 12.0, if active { 0xffffff } else { palette::INK }))
+            };
+            Some(
+                view()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(btn(TradeTab::Immediate, "Immediate".to_owned()))
+                    .child(btn(TradeTab::Recurring, rec_label)),
+            )
+        })
+    };
+
+    let immediate_section = move || {
+        let targets = dynamic(move || {
+            let (names, seat, active_opps) = app.view.with(|v| {
+                let v = v.as_ref()?;
+                let g = v.game.as_ref()?;
+                let opps: Vec<PlayerId> = g.active_players().into_iter().filter(|&p| p != v.seat).collect();
+                Some((v.players.clone(), v.seat, opps))
+            })?;
+            let _ = seat;
             let chips: Vec<View> = std::iter::once(None)
-                .chain((0..names.len() as u8).map(PlayerId).filter(|&p| p != seat).map(Some))
+                .chain(active_opps.into_iter().map(Some))
                 .map(|target| {
                     let title = target.map_or("Anyone".to_owned(), |p| rules::player_name(&names, p));
                     let selected = to.get() == target;
@@ -640,19 +743,22 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                 })
                 .collect();
             Some(view().flex_row().flex_wrap().gap(px(5.0)).child(chips))
-        })
-    };
-    let actions = move || {
-        dynamic(move || {
-            let (g, w) = (give.get(), want.get());
-            let ready = !g.is_empty() && !w.is_empty() && mine().covers(&g) && !app.busy.get();
-            let dirty = !g.is_empty() || !w.is_empty();
+        });
+        let actions = dynamic(move || {
+            let (g_res, w_res) = (give.get(), want.get());
+            let my_turn = app.view.with(|v| {
+                let v = v.as_ref()?;
+                let g = v.game.as_ref()?;
+                Some(g.is_active(v.seat) && g.trade.is_none())
+            })?;
+            let ready = my_turn && !g_res.is_empty() && !w_res.is_empty() && mine().covers(&g_res) && !app.busy.get();
+            let dirty = !g_res.is_empty() || !w_res.is_empty();
             Some(
                 view()
                     .flex_row()
                     .gap(px(8.0))
                     .child(pill("Offer", palette::GO, 0xffffff, ready, move || {
-                        app.send(Action::ProposeTrade { to: to.get_untracked(), give: g, want: w });
+                        app.send(Action::ProposeTrade { to: to.get_untracked(), give: g_res, want: w_res });
                         app.trade_open.set(false);
                     }))
                     .child(dirty.then(|| {
@@ -663,8 +769,157 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                     }))
                     .child(pill("Close", 0x8a8070, 0xffffff, true, move || app.trade_open.set(false))),
             )
+        });
+        view()
+            .gap(px(8.0))
+            .child(bold("Offer to players (one-time)", 12.0, palette::MUTED))
+            .child(trade_cells("You give", give, want, mine, false))
+            .child(trade_cells("You get", want, give, move || SIDE_MAX, false))
+            .child(targets)
+            .child(actions)
+    };
+
+    let recurring_section = move || {
+        dynamic(move || {
+            let (names, seat, summary, active_opps, pending) = app.view.with(|v| {
+                let v = v.as_ref()?;
+                let g = v.game.as_ref()?;
+                let summary = g.hud_summary(v.seat);
+                let opps: Vec<PlayerId> = g.active_players().into_iter().filter(|&p| p != v.seat).collect();
+                Some((v.players.clone(), v.seat, summary, opps, g.pending_recurring_trade.is_some()))
+            })?;
+            let busy = app.busy.get();
+            let _ = seat;
+
+            // Active recurring agreements involving this player.
+            let active_list = if summary.economy.recurring_trades.is_empty() {
+                view().child(label("No active recurring trade agreements.", 12.0, palette::MUTED))
+            } else {
+                let rows: Vec<View> = summary
+                    .economy
+                    .recurring_trades
+                    .iter()
+                    .map(|rt| {
+                        let id = rt.id;
+                        let partner = rules::player_name(&names, rt.partner);
+                        let status = if rt.expected_to_settle {
+                            bold("Settles next round", 11.0, palette::GO)
+                        } else {
+                            let why = rt.skip_reason.map_or("Skips", rules::recurring_skip_label);
+                            bold(format!("Skips: {why}"), 11.0, palette::WARM)
+                        };
+                        view()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .gap(px(4.0))
+                            .rounded(px(10.0))
+                            .bg(hex(0xfffdf6))
+                            .border_1()
+                            .border_color(hex(palette::PAPER_DIM))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .child(bold(format!("With {partner} (per round)"), 12.5, palette::INK))
+                                    .child(status),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(label("Give", 11.5, palette::MUTED))
+                                            .child(cost_row(&rt.give, None, 16.0, 12.0))
+                                            .child(label("→ Get", 11.5, palette::MUTED))
+                                            .child(cost_row(&rt.receive, None, 16.0, 12.0)),
+                                    )
+                                    .child(pill("Cancel", palette::DANGER, 0xffffff, !busy, move || {
+                                        app.send(Action::CancelRecurringTrade { id })
+                                    })),
+                            )
+                    })
+                    .collect();
+                view().gap(px(6.0)).child(rows)
+            };
+
+            let propose_ui = if !summary.has_active_market {
+                view()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(hexa(palette::GOLD, 0.18))
+                    .border_1()
+                    .border_color(hexa(0xb8860b, 0.35))
+                    .child(bold("Build an active Market to propose recurring trades", 12.0, 0x7a5600))
+            } else if pending {
+                view().child(label("A recurring trade proposal is already pending.", 12.0, palette::MUTED))
+            } else {
+                let picked_to = rec_to.get().filter(|p| active_opps.contains(p)).or_else(|| active_opps.first().copied());
+                let target_chips: Vec<View> = active_opps
+                    .iter()
+                    .copied()
+                    .map(|p| {
+                        let sel = picked_to == Some(p);
+                        view()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(12.0))
+                            .bg(hex(if sel { palette::INK } else { palette::PAPER_DIM }))
+                            .on_press(move || rec_to.set(Some(p)))
+                            .child(bold(rules::player_name(&names, p), 12.0, if sel { 0xffffff } else { palette::INK }))
+                    })
+                    .collect();
+                let (rg, rw) = (rec_give.get(), rec_want.get());
+                let can_send = summary.can_propose_recurring_trade
+                    && picked_to.is_some()
+                    && !rg.is_empty()
+                    && !rw.is_empty()
+                    && !busy;
+                view()
+                    .gap(px(8.0))
+                    .child(bold("Propose recurring trade (every round)", 12.0, palette::MUTED))
+                    .child(trade_cells("You give / round", rec_give, rec_want, move || SIDE_MAX, false))
+                    .child(trade_cells("You get / round", rec_want, rec_give, move || SIDE_MAX, false))
+                    .child(view().flex_row().flex_wrap().gap(px(5.0)).child(target_chips))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(8.0))
+                            .child(pill("Propose recurring", palette::GO, 0xffffff, can_send, move || {
+                                if let Some(target) = picked_to {
+                                    app.send(Action::ProposeRecurringTrade { to: target, give: rg, want: rw });
+                                    rec_give.set(Resources::ZERO);
+                                    rec_want.set(Resources::ZERO);
+                                    app.trade_open.set(false);
+                                }
+                            }))
+                            .child(pill("Close", 0x8a8070, 0xffffff, true, move || app.trade_open.set(false))),
+                    )
+            };
+
+            Some(
+                view()
+                    .gap(px(8.0))
+                    .child(bold("Active recurring agreements", 12.0, palette::MUTED))
+                    .child(active_list)
+                    .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.1)))
+                    .child(propose_ui)
+                    .child((!summary.has_active_market || pending).then(|| {
+                        pill("Close", 0x8a8070, 0xffffff, true, move || app.trade_open.set(false))
+                    })),
+            )
         })
     };
+
     dynamic(move || {
         if !open.get() {
             return None;
@@ -674,6 +929,12 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
             let bottom_inset = if app.dock_side.get().is_side() { hud.strip + 14.0 } else { hud.strip + hud.dock };
             px((window().height.0 - hud.top - bottom_inset - 24.0).max(160.0))
         };
+        let body = dynamic(move || {
+            Some(match tab.get() {
+                TradeTab::Immediate => immediate_section(),
+                TradeTab::Recurring => view().child(recurring_section()),
+            })
+        });
         Some(
             panel().max_h(max_h).min_h(px(0.0)).bind_motion(&motion().entering(MotionPreset::FadeInUp)).child(
                 scroll().flex_shrink(1.0).min_h(px(0.0)).child(
@@ -681,64 +942,12 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                         .px(px(12.0))
                         .py(px(10.0))
                         .gap(px(8.0))
-                        .child(market())
                         .child(bank())
                         .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
-                        .child(bold("Offer to players", 12.0, palette::MUTED))
-                        .child(trade_cells("You give", give, want, mine, false))
-                        .child(trade_cells("You get", want, give, move || SIDE_MAX, false))
-                        .child(targets())
-                        .child(actions()),
+                        .child(tab_bar())
+                        .child(body),
                 ),
             ),
         )
     })
-}
-
-/// "Short: …" with ways to cover `cost` from the table or the bank, when
-/// it is the player's turn to trade and they cannot pay it. `leave` closes
-/// the card it sits in when the table is asked.
-pub fn trade_for(app: AppState, g: &Game, seat: PlayerId, cost: Resources, leave: impl Fn() + 'static) -> Option<View> {
-    let have = g.players[seat.index()].resources;
-    let can_trade = g.is_active(seat) && matches!(g.phase, Phase::Playing) && g.trade.is_none();
-    if !can_trade || have.covers(&cost) {
-        return None;
-    }
-    let bank = g.bank_step(&have, &cost).map(|(give, get)| (give, get, g.bank_rate(give)));
-    let busy = app.busy.get();
-    Some(
-        view()
-            .gap(px(6.0))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(bold("Short", 13.0, palette::MUTED))
-                    .child(cost_row(&have.shortfall(&cost), None, 22.0, 15.0)),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(pill("Ask the table", palette::GOLD, palette::INK, !busy, move || {
-                        let (give, want) = suggest_offer(&have, &cost);
-                        app.trade_give.set(give);
-                        app.trade_want.set(want);
-                        app.trade_to.set(None);
-                        leave();
-                        app.trade_open.set(true);
-                    }))
-                    .child(bank.map(|(give, get, rate)| {
-                        pill(
-                            format!("Bank {rate} {} → 1 {}", give.name(), get.name()),
-                            palette::INK,
-                            0xffffff,
-                            !busy,
-                            move || app.send(Action::TradeWithBank { give, get }),
-                        )
-                    })),
-            ),
-    )
 }

@@ -296,20 +296,6 @@ fn hammer(pitch: f32, noise: &mut Noise) -> Vec<f32> {
     wood(pitch, 0.85, 1.6, noise)
 }
 
-/// A die landing on a wooden table, `hard` (0 to 1) as it lands: the die's
-/// click (a small cube's modes, dead at once, a different face or edge each
-/// time, and the crack of the hit) over a short knock of the tabletop that
-/// only the harder landings wake.
-fn die(hard: f32, noise: &mut Noise) -> Vec<f32> {
-    const CUBE: [(f32, f32, f32); 3] = [(1.0, 1.0, 320.0), (1.47, 0.6, 380.0), (2.09, 0.3, 440.0)];
-    let modes = tune(&CUBE, 460.0, 0.15, 1.0, noise);
-    let mut out = ring(&strike(0.5, 0.6, noise), &modes, secs(0.04));
-    normalize(&mut out, 1.0);
-    add(&mut out, &crack(2.0, noise), 0, 0.25);
-    add(&mut out, &wood(150.0, 0.6, 3.0, noise), 0, 0.2 + 0.5 * hard);
-    out
-}
-
 /// A plucked string at `freq` (Karplus–Strong), dying away over `dur`
 /// seconds; `bright` (0 to 1) is how hard it is plucked.
 fn pluck(freq: f32, dur: f32, bright: f32, noise: &mut Noise) -> Vec<f32> {
@@ -430,27 +416,6 @@ pub fn cue(cue: Cue) -> Vec<f32> {
     let mut out = Vec::new();
     match cue {
         Cue::Tap => finish(wood(170.0, 0.45, 1.2, n), 0.0, 0.0),
-        Cue::Dice => {
-            // Two dice thrown on a table: each bounces, the gaps and the
-            // blows shrinking, then tumbles edge over edge in quick light
-            // ticks and settles. The second lands a moment after the first.
-            for first in [true, false] {
-                let (mut t, mut gap, mut hard) = if first { (0.0, 0.12, 1.0) } else { (0.035, 0.10, 0.85) };
-                while gap > 0.03 {
-                    add(&mut out, &die(hard, n), secs(t), hard);
-                    t += gap * (1.0 + 0.15 * n.next());
-                    gap *= 0.7;
-                    hard *= 0.8;
-                }
-                let rolls = if first { 6 } else { 8 };
-                for k in 0..rolls {
-                    t += 0.04 + 0.012 * n.next();
-                    let soft = hard * 0.7 * (1.0 - k as f32 / rolls as f32);
-                    add(&mut out, &die(soft, n), secs(t), soft.max(0.06));
-                }
-            }
-            finish(out, 0.03, 0.08)
-        }
         Cue::Harvest => finish(pop(note(5)), 0.05, 0.05),
         Cue::Horn => finish(horn(&[(0.0, 0.3, D2 * 1.5), (0.3, 1.1, D2 * 2.0)], n), 0.6, 1.0),
         Cue::TurnOther => finish(skin(52.0, 3.0, 8.0, n), 0.5, 0.8),

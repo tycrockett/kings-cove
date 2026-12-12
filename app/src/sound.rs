@@ -17,8 +17,7 @@ const MUSIC_VOLUME: f32 = 0.06;
 pub enum Cue {
     /// A button pressed.
     Tap,
-    Dice,
-    /// A tile a roll hits, as it shows what it yields.
+    /// A tile producing resources.
     Harvest,
     /// The player's own turn starting.
     Horn,
@@ -30,17 +29,16 @@ pub enum Cue {
     Omen,
     Magic,
     Item,
-    /// A knight deployed or marching.
+    /// A unit recruited or marching.
     March,
     /// The match won.
     Fanfare,
 }
 
 impl Cue {
-    const COUNT: usize = 12;
+    const COUNT: usize = 11;
     const ALL: [Cue; Self::COUNT] = [
         Cue::Tap,
-        Cue::Dice,
         Cue::Harvest,
         Cue::Horn,
         Cue::TurnOther,
@@ -207,22 +205,29 @@ pub fn cue_for(event: &Event) -> Option<(Cue, f32, f32)> {
         Event::BuiltRoad { .. } => (Cue::Build, 0.3, 1.1),
         Event::Built { .. } | Event::Upgraded { .. } | Event::TileBuildingBuilt { .. } => (Cue::Build, 0.4, 1.0),
         Event::Repaired { .. } | Event::UnitHealed { .. } => (Cue::Build, 0.35, 1.3),
-        Event::BlockadeLaid { .. } | Event::TowerGarrisoned { .. } => (Cue::Build, 0.35, 0.8),
-        Event::Deployed { .. } | Event::UnitMoved { .. } | Event::UnitConverted { .. } => (Cue::March, 0.5, 1.0),
+        Event::BlockadeLaid { .. } => (Cue::Build, 0.35, 0.8),
+        Event::UnitRecruited { .. } | Event::UnitMoved { .. } => (Cue::March, 0.5, 1.0),
+        Event::FinalStandActivated { .. } => (Cue::Horn, 0.45, 1.15),
         Event::UnitAttacked { .. }
         | Event::TowerFired { .. }
         | Event::BuildingDestroyed { .. }
         | Event::RoadDestroyed { .. }
         | Event::TileBuildingDestroyed { .. }
-        | Event::SettlementRaided { .. } => (Cue::Omen, 0.65, 1.0),
-        Event::SpellCast { .. } | Event::MageSpellCast { .. } | Event::Summoned { .. } | Event::MageUpgraded { .. } => {
-            (Cue::Magic, 0.6, 1.0)
-        }
+        | Event::UnitUpkeepDeficit { .. }
+        | Event::PlayerEliminated { .. } => (Cue::Omen, 0.65, 1.0),
+        Event::SpellCast { .. }
+        | Event::MageSpellCast { .. }
+        | Event::Summoned { .. }
+        | Event::MageUpgraded { .. }
+        | Event::ManaGenerated { .. } => (Cue::Magic, 0.55, 1.0),
         Event::ItemFound { kind: ItemKind::Trap, .. } => (Cue::Omen, 0.7, 1.0),
         Event::RelicBanked { .. } => (Cue::Fanfare, 0.55, 1.25),
         Event::ItemFound { .. } | Event::StructureTaken { .. } => (Cue::Item, 0.6, 1.0),
         Event::RobberRelocated { .. } | Event::RobberSpawned { .. } => (Cue::Omen, 0.6, 1.0),
-        Event::Traded { .. } | Event::BankTraded { .. } | Event::CardBought { .. } => (Cue::Coins, 0.6, 1.0),
+        Event::Traded { .. }
+        | Event::BankTraded { .. }
+        | Event::RecurringTradeEstablished { .. }
+        | Event::RecurringTradeSettled { .. } => (Cue::Coins, 0.6, 1.0),
         _ => return None,
     })
 }

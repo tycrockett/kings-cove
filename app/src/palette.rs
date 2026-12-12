@@ -11,6 +11,9 @@ pub const MUTED: u32 = 0x6b6658;
 pub const GOLD: u32 = 0xf2c14e;
 pub const DANGER: u32 = 0xd8453b;
 pub const GO: u32 = 0x3f8f5a;
+pub const REPAIR: u32 = 0x2a9d8f;
+pub const RECRUIT: u32 = 0x3b82f6;
+pub const MANA: u32 = 0x3c7fd6;
 pub const WARM: u32 = 0xa85214;
 pub const HOT: u32 = 0xb0302a;
 
@@ -35,6 +38,7 @@ pub fn resource(r: Resource) -> u32 {
         Resource::Stone => 0x9b978c,
         Resource::Food => 0xd9b75a,
         Resource::Iron => 0xa5674b,
+        Resource::Mana => MANA,
     }
 }
 

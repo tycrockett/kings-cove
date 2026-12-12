@@ -663,12 +663,12 @@ fn modals_clamp_and_scroll_when_content_exceeds_viewport() {
 
     // 3. Rulebook (How to Play) must scroll too.
     app.press("How to Play").unwrap();
-    app.wait_for("Goal").unwrap();
+    app.wait_for("Goal & Victory").unwrap();
     app.settle();
-    let goal_before = by_text(&app.screen().layout_nodes(), "Goal").bounds.origin.y.0;
-    app.scroll("Goal", px(160.0)).expect("Rulebook modal should scroll");
+    let goal_before = by_text(&app.screen().layout_nodes(), "Goal & Victory").bounds.origin.y.0;
+    app.scroll("Goal & Victory", px(160.0)).expect("Rulebook modal should scroll");
     app.settle();
-    let goal_after = by_text(&app.screen().layout_nodes(), "Goal").bounds.origin.y.0;
+    let goal_after = by_text(&app.screen().layout_nodes(), "Goal & Victory").bounds.origin.y.0;
     assert!(
         goal_after < goal_before - 20.0,
         "Rulebook content should move up on scroll: before={goal_before}, after={goal_after}"

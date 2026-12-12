@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use kings_cove_engine::{
-    Action, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, Resource, Resources, Rng, Spell,
-    StructureKind, TileBuildingKind, TileId, UnitId, VertexId, bot::Style,
+    Action, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, RecruitSource, Resource, Resources, Rng, Spell,
+    StructureKind, Target, TileId, UnitId, UnitKind, bot::Style,
 };
 use kings_cove_protocol::{
     AccountView, ActionRequest, AddBotRequest, AdminGrantRequest, AuthSessionView, AuthStartRequest, AuthVerifyRequest,
@@ -22,7 +22,6 @@ use crate::{
     fx::{self, Fx, FxKind},
     nudge::{self, Anchors, Nudge, Spots},
     palette,
-    rules::Item,
     sound::{self, Cue},
 };
 use nsh_core::platform::Lifecycle;
@@ -211,17 +210,22 @@ pub fn resume_in_link(url: &str) -> Option<String> {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
     Idle,
+    /// Highlighting all legal road edges for 1-tap road construction.
     Road,
+    /// Highlighting all legal outpost corners for 1-tap outpost construction.
     Outpost,
-    UpgradeTown,
-    UpgradeCity,
-    TileBuilding(TileBuildingKind),
-    Deploy,
+    /// Choosing a spawn tile for direct unit recruitment.
+    Recruit(UnitKind, RecruitSource),
     /// Aiming a global spell: for two-tile spells (`Lure`), the first tile once picked.
     Cast(Spell, Option<kings_cove_engine::TileId>),
     /// Aiming one of a mage's spells.
     MageSpell(UnitId, Spell),
+    /// Selected unit on the board.
     Unit(UnitId),
+    /// Inline 2-tap attack confirmation with live `CombatPreview`.
+    ConfirmAttack(UnitId, Target),
+    /// Inline 2-tap confirmation for stepping into an enemy ward.
+    ConfirmWardMove(UnitId, TileId),
 }
 
 /// Something the player tapped to look at.
@@ -296,22 +300,6 @@ enum Queued {
     Undo,
 }
 
-/// Whether `action` is purely deterministic on the client (uses no server RNG
-/// and does not reveal a hidden item) so it can be applied optimistically.
-fn can_predict(g: &Game, action: &Action) -> bool {
-    match action {
-        Action::EndTurn | Action::Forfeit => false,
-        Action::MoveUnit { unit, to } => {
-            g.item_at(*to).is_none() || g.unit(*unit).is_some_and(|u| !u.kind.can_collect_items())
-        }
-        Action::SetupRoad(_) => match g.phase {
-            Phase::Setup { step, .. } => step + 1 < g.players.len() * 2,
-            _ => false,
-        },
-        _ => true,
-    }
-}
-
 /// The game menu, and which choice it is asking the player to confirm.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Menu {
@@ -321,27 +309,6 @@ pub enum Menu {
     ConfirmForfeit,
     ConfirmLeave,
     ConfirmEnd,
-}
-
-/// Which category is drilled open in the in-game build tray (`None` shows the
-/// top-level category buttons).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum TrayCategory {
-    Basic,
-    Special,
-    Units,
-}
-
-impl TrayCategory {
-    pub const ALL: [TrayCategory; 3] = [TrayCategory::Basic, TrayCategory::Special, TrayCategory::Units];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            TrayCategory::Basic => "Basic",
-            TrayCategory::Special => "Special",
-            TrayCategory::Units => "Units",
-        }
-    }
 }
 
 /// State of an in-game device handoff request.
@@ -395,7 +362,7 @@ pub enum SignInPurpose {
     RedeemGift,
 }
 
-/// Resources the player received from the latest dice roll, shown as "+x"
+/// Resources the player received from turn-start harvesting, shown as "+x"
 /// badges on their resource cards for [`ROLL_GAIN_SHOW_MS`] after the board's
 /// gain bubbles finish. `seq` advances on every display so identical
 /// back-to-back gains still pop in afresh.
@@ -426,8 +393,6 @@ pub struct AppState {
     pub hud: Signal<Hud>,
     /// Which edge of the screen the in-game dock is anchored to.
     pub dock_side: Signal<DockSide>,
-    /// Which category is drilled open in the build tray (`None` = top-level buttons).
-    pub tray_menu: Signal<Option<TrayCategory>>,
     /// Target edge highlighted while the player drags the dock to re-anchor it.
     pub dock_drag: Signal<Option<DockSide>>,
     /// The tile the board is zoomed in on; `None` shows the whole island.
@@ -436,40 +401,38 @@ pub struct AppState {
     pub busy: Signal<bool>,
     pub connected: Signal<bool>,
     pub anims: Signal<Vec<Anim>>,
-    /// Screen-wide effects: turn banners, the dice roll, confetti.
+    /// Screen-wide effects: turn banners, item reveals, mana bursts, confetti.
     pub fx: Signal<Vec<Fx>>,
     /// Milliseconds, ticking while animations run.
     pub clock: Signal<f64>,
-    /// Nothing on the board is still playing out: moves, dice, finds and
+    /// Nothing on the board is still playing out: moves, finds and
     /// fights shown, turn banners aside.
     pub settled: Signal<bool>,
-    /// The HUD's dice hide while the rolled ones fly to them.
-    pub dice_hidden: Signal<bool>,
-    dice_until: Stored<f64>,
     /// The HUD's Spells chip stays hollow while the big mana drop fills and
     /// flies into it.
     pub mana_refilling: Signal<bool>,
     mana_until: Stored<f64>,
-    /// Turn briefing dismissed for `(round, seat)`.
-    pub briefing_dismissed: Signal<Option<(u32, PlayerId)>>,
-    /// Holds the turn briefing until the turn banner / mana refill finish.
-    pub briefing_hidden: Signal<bool>,
-    briefing_until: Stored<f64>,
     /// When the last queued effect's beat ends (ms): later ones follow it.
     fx_cursor: Stored<f64>,
     /// When the badges of resources the player just collected rise, so the
     /// inventory can bounce as they do (ms).
     pub gains_at: Stored<f64>,
-    /// Resources received from the latest dice roll, shown as "+x" badges on
-    /// the player's resource cards after the roll's bubbles finish.
+    /// Resources received from the latest turn harvest, shown as "+x" badges on
+    /// the player's resource cards after the harvest bubbles finish.
     pub roll_gains: Signal<RollGains>,
     roll_gains_gen: Stored<RollGainsGen>,
+    /// On-demand Economy Breakdown popover toggled from the resource bar.
+    pub economy_open: Signal<bool>,
     pub trade_open: Signal<bool>,
     /// The offer being put together, kept while the composer is closed so a
     /// declined offer can be sweetened and sent again.
     pub trade_give: Signal<Resources>,
     pub trade_want: Signal<Resources>,
     pub trade_to: Signal<Option<PlayerId>>,
+    /// Draft for a recurring trade agreement proposal.
+    pub recurring_give: Signal<Resources>,
+    pub recurring_want: Signal<Resources>,
+    pub recurring_to: Signal<Option<PlayerId>>,
     /// A counter being put together to the open offer, as the maker would see
     /// it: what they give and what they get.
     pub counter: Signal<Option<(Resources, Resources)>>,
@@ -485,14 +448,8 @@ pub struct AppState {
     pub menu: Signal<Menu>,
     /// Single-use switch code state shown in the "Switch device" menu card.
     pub handoff: Signal<HandoffState>,
-    /// The build tray item whose card is open.
-    pub item_card: Signal<Option<Item>>,
     pub rules_open: Signal<bool>,
     pub spellbook_open: Signal<bool>,
-    /// An attack the player tapped, waiting for them to confirm its outcome.
-    pub confirm_attack: Signal<Option<Action>>,
-    /// Ram raiding a rival's last settlement: `(ram_unit, target_vertex)`.
-    pub raid_picker: Signal<Option<(UnitId, VertexId)>>,
     /// Open mage upgrade modal for this mage unit.
     pub mage_upgrade: Signal<Option<UnitId>>,
     /// The room or switch code was just copied: the card says so for a moment.
@@ -585,7 +542,6 @@ impl AppState {
             dock_side: signal(
                 Storage::get_item(DOCK_SIDE_KEY).as_deref().map(DockSide::from_key).unwrap_or(DockSide::Bottom),
             ),
-            tray_menu: signal(None),
             dock_drag: signal(None),
             focus: signal(None),
             busy: signal(false),
@@ -594,21 +550,20 @@ impl AppState {
             fx: signal(Vec::new()),
             clock: signal(now_ms()),
             settled: signal(true),
-            dice_hidden: signal(false),
-            dice_until: stored(0.0),
             mana_refilling: signal(false),
             mana_until: stored(0.0),
-            briefing_dismissed: signal(None),
-            briefing_hidden: signal(false),
-            briefing_until: stored(0.0),
             fx_cursor: stored(0.0),
             gains_at: stored(0.0),
             roll_gains: signal(RollGains::default()),
             roll_gains_gen: stored(RollGainsGen::default()),
+            economy_open: signal(false),
             trade_open: signal(false),
             trade_give: signal(Resources::ZERO),
             trade_want: signal(Resources::ZERO),
             trade_to: signal(None),
+            recurring_give: signal(Resources::ZERO),
+            recurring_want: signal(Resources::ZERO),
+            recurring_to: signal(None),
             counter: signal(None),
             history_open: signal(false),
             players_open: signal(false),
@@ -617,11 +572,8 @@ impl AppState {
             last_reaction: stored(None),
             menu: signal(Menu::Closed),
             handoff: signal(HandoffState::Idle),
-            item_card: signal(None),
             rules_open: signal(false),
             spellbook_open: signal(false),
-            confirm_attack: signal(None),
-            raid_picker: signal(None),
             mage_upgrade: signal(None),
             code_copied: signal(false),
             link_copied: signal(false),
@@ -747,7 +699,7 @@ impl AppState {
             if v.tournament.as_ref().is_some_and(|t| t.spectating) {
                 return true;
             }
-            v.game.as_ref().is_some_and(|g| g.is_forfeited(v.seat))
+            v.game.as_ref().is_some_and(|g| g.is_inactive_player(v.seat))
         })
     }
 
@@ -1439,14 +1391,16 @@ impl AppState {
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.focus.set(None);
+        self.economy_open.set(false);
         self.trade_open.set(false);
+        self.counter.set(None);
         self.history_open.set(false);
         self.players_open.set(false);
         self.reactions_open.set(false);
-        self.item_card.set(None);
-        self.tray_menu.set(None);
+        self.rules_open.set(false);
         self.spellbook_open.set(false);
-        self.confirm_attack.set(None);
+        self.mage_upgrade.set(None);
+        self.nudge.set(None);
         self.watch_pod.set(pod_id);
         if self.session.with_untracked(Option::is_some) {
             self.poll();
@@ -1541,10 +1495,14 @@ impl AppState {
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.focus.set(None);
+        self.economy_open.set(false);
         self.trade_open.set(false);
         self.trade_give.set(Resources::ZERO);
         self.trade_want.set(Resources::ZERO);
         self.trade_to.set(None);
+        self.recurring_give.set(Resources::ZERO);
+        self.recurring_want.set(Resources::ZERO);
+        self.recurring_to.set(None);
         self.counter.set(None);
         self.history_open.set(false);
         self.players_open.set(false);
@@ -1554,9 +1512,9 @@ impl AppState {
         self.menu.set(Menu::Closed);
         self.home_modal.set(HomeModal::Closed);
         self.handoff.set(HandoffState::Idle);
-        self.item_card.set(None);
-        self.tray_menu.set(None);
-        self.confirm_attack.set(None);
+        self.rules_open.set(false);
+        self.spellbook_open.set(false);
+        self.mage_upgrade.set(None);
         self.nudge.set(None);
         self.spots.set(Spots::default());
         self.seen_nudges.replace(Vec::new());
@@ -1564,13 +1522,8 @@ impl AppState {
         self.anims.set(Vec::new());
         self.fx.set(Vec::new());
         self.fx_cursor.replace(0.0);
-        self.dice_hidden.set(false);
-        self.dice_until.replace(0.0);
         self.mana_refilling.set(false);
         self.mana_until.replace(0.0);
-        self.briefing_dismissed.set(None);
-        self.briefing_hidden.set(false);
-        self.briefing_until.replace(0.0);
         self.roll_gains_gen.with(|g| {
             g.cancel += 1;
             g.shown += 1;
@@ -1650,11 +1603,8 @@ impl AppState {
         }
         if action == Action::EndTurn {
             self.look_at(None);
-        }
-        if let Some((round, seat)) =
-            self.view.with_untracked(|v| v.as_ref().and_then(|mv| mv.game.as_ref().map(|g| (g.round, mv.seat))))
-        {
-            self.briefing_dismissed.set(Some((round, seat)));
+            self.inspect.set(None);
+            self.economy_open.set(false);
         }
         let predicted = self.predict(&action);
         if !predicted {
@@ -1690,10 +1640,10 @@ impl AppState {
         let Some(before) = mv.game.clone() else {
             return false;
         };
-        if !can_predict(&before, action) {
+        let seat = mv.seat;
+        if !before.can_predict_action(seat, action) {
             return false;
         }
-        let seat = mv.seat;
         let before_seq = before.event_seq;
         let mut after = before.clone();
         let mut rng = Rng::new(0);
@@ -1708,6 +1658,8 @@ impl AppState {
         self.last_seq.replace(Some(after.event_seq));
         if !after.is_active(seat) {
             self.mode.set(Mode::Idle);
+        } else {
+            self.reconcile_unit_mode(&after, seat);
         }
         mv.can_undo = action.is_undoable_kind()
             && action.undoable(&fresh)
@@ -1805,7 +1757,7 @@ impl AppState {
         let mut rng = Rng::new(0);
         for item in remaining {
             let Queued::Act(action) = item else { return };
-            if !can_predict(&game, action) {
+            if !game.can_predict_action(seat, action) {
                 return;
             }
             if game.apply(seat, action.clone(), &mut rng).is_err() {
@@ -2044,7 +1996,7 @@ impl AppState {
         let mut jump_to_new_round = false;
         let watching = view.tournament.as_ref().and_then(|t| t.watching_pod);
         let spectating = view.tournament.as_ref().is_some_and(|t| t.spectating)
-            || view.game.as_ref().is_some_and(|g| g.is_forfeited(view.seat));
+            || view.game.as_ref().is_some_and(|g| g.is_inactive_player(view.seat));
         if let Some(tv) = &view.tournament {
             let prev_round = self.last_tournament_round.replace(tv.started.then_some(tv.current_round));
             if tv.started
@@ -2064,12 +2016,13 @@ impl AppState {
                 self.fx_cursor.replace(0.0);
                 self.mana_refilling.set(false);
                 self.mana_until.replace(0.0);
-                self.briefing_dismissed.set(None);
-                self.briefing_hidden.set(false);
-                self.briefing_until.replace(0.0);
                 self.mode.set(Mode::Idle);
                 self.inspect.set(None);
                 self.focus.set(None);
+                self.economy_open.set(false);
+                self.trade_open.set(false);
+                self.spellbook_open.set(false);
+                self.mage_upgrade.set(None);
                 self.nudge.set(None);
             }
         }
@@ -2097,6 +2050,8 @@ impl AppState {
             self.last_seq.replace(Some(latest));
             if spectating || !game.is_active(view.seat) {
                 self.mode.set(Mode::Idle);
+            } else {
+                self.reconcile_unit_mode(game, view.seat);
             }
         }
         let enchanted = view.game.as_ref().is_some_and(Game::spells_on_board);
@@ -2108,6 +2063,24 @@ impl AppState {
         }
         if jump_to_new_round {
             self.watch(None);
+        }
+    }
+
+    /// Keeps a selected unit active after acting whenever the engine reports it
+    /// still has remaining actions; otherwise returns cleanly to `Mode::Idle`.
+    fn reconcile_unit_mode(&self, g: &Game, seat: PlayerId) {
+        let cur = self.mode.get_untracked();
+        match cur {
+            Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _) => {
+                if g.unit_context(seat, id).is_some_and(|ctx| ctx.has_remaining_actions) {
+                    if !matches!(cur, Mode::Unit(_) | Mode::MageSpell(_, _)) {
+                        self.mode.set(Mode::Unit(id));
+                    }
+                } else if g.unit(id).is_none() || !matches!(cur, Mode::Unit(_)) {
+                    self.mode.set(Mode::Idle);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2143,9 +2116,9 @@ impl AppState {
         }
     }
 
-    /// Schedules what `events` show, one beat after another: the dice, the
-    /// tiles they hit and what they yield, each move on the board, and only
-    /// once the board has settled, the next turn's banner.
+    /// Schedules what `events` show, one beat after another: turn-start harvests,
+    /// upkeep/deficits, each move on the board, and only once the board has
+    /// settled, the next turn's banner.
     fn animate(
         &self,
         before: Option<&Game>,
@@ -2167,7 +2140,6 @@ impl AppState {
             let subtitle = match after.phase {
                 Phase::Setup { step, .. } if mine => format!("Place your {}", after.setup_building_kind(step).name()),
                 Phase::Setup { .. } => "Setting up the island".to_owned(),
-                _ if mine => format!("Round {round} · roll the dice"),
                 _ => format!("Round {round}"),
             };
             if mine {
@@ -2192,7 +2164,7 @@ impl AppState {
             if is_mine(player) { (Cue::Horn, 0.25, 1.0) } else { (Cue::TurnOther, 0.5, 1.0) }
         };
         // The player's own moves show at once (never waiting behind an earlier
-        // turn banner or dice harvest wave). Anyone else's, and what the
+        // turn banner or harvest wave). Anyone else's, and what the
         // round's end does (bandits wander, items come and go), play one
         // after another so each can be followed.
         let starts_mine = !spectating && before.is_some_and(|b| b.current == seat);
@@ -2204,9 +2176,7 @@ impl AppState {
         if cursor - now > MAX_BACKLOG_MS {
             self.anims.update(|a| a.retain(|x| x.start <= now));
             self.fx.update(|f| f.retain(|x| x.start <= now));
-            self.dice_until.replace(now);
             self.mana_until.replace(now);
-            self.briefing_until.replace(now);
             self.roll_gains_gen.with(|g| g.cancel += 1);
             cursor = now;
         }
@@ -2288,27 +2258,91 @@ impl AppState {
                     cur_roll = Some((harvest, Resources::ZERO));
                     cues.push((b.start, turn_cue(player)));
                     effects.push(b);
-                    if is_mine(player) {
-                        self.briefing_dismissed.set(None);
-                        let mut hide_until = banner_end - 220.0;
-                        let mana_just_refilled = before
-                            .is_some_and(|prev| prev.players[seat.index()].mana_ready_round > prev.round)
-                            && after.players[seat.index()].mana_ready_round <= round;
-                        if mana_just_refilled {
-                            let refill_start = banner_end - 200.0;
-                            effects.push(Fx {
-                                start: refill_start,
-                                dur: fx::MANA_REFILL_MS,
-                                kind: FxKind::ManaRefill,
-                            });
-                            cues.push((refill_start + 140.0, (Cue::Magic, 0.55, 1.1)));
-                            let landed = refill_start + fx::MANA_LANDED_MS;
-                            self.mana_refilling.set(true);
-                            self.mana_until.replace(self.mana_until.get().max(landed));
-                            hide_until = landed;
+                }
+                Event::ManaGenerated { player, amount, .. } => {
+                    if amount > 0 {
+                        let at = after
+                            .buildings
+                            .iter()
+                            .enumerate()
+                            .find_map(|(i, b)| {
+                                b.filter(|b| b.owner == player && b.kind == BuildingKind::City)
+                                    .map(|_| board::vertex_pos(after, kings_cove_engine::VertexId(i as u16)))
+                            })
+                            .unwrap_or((0.0, 0.0));
+                        anims.push(Anim {
+                            start: harvest + 180.0,
+                            dur: 1300.0,
+                            kind: AnimKind::Float { at, color: palette::MANA, label: format!("+{amount} Mana") },
+                        });
+                        if is_mine(player) {
+                            let bounce = harvest + 420.0;
+                            self.gains_at.replace(self.gains_at.get().max(bounce));
+                            if let Some((show_at, gained)) = &mut cur_roll {
+                                *show_at = show_at.max(bounce);
+                                gained.mana += amount;
+                            }
+                            cues.push((harvest + 180.0, (Cue::Magic, 0.4, 1.15)));
                         }
-                        self.briefing_hidden.set(true);
-                        self.briefing_until.replace(self.briefing_until.get().max(hide_until));
+                    }
+                }
+                Event::UpkeepPaid { .. } => {}
+                Event::TileBuildingStatusChanged { tile, kind, inactive, .. } => {
+                    let (col, text) = match inactive {
+                        Some(reason) => {
+                            (palette::WARM, format!("{} inactive ({})", crate::rules::tile_building_title(kind), crate::rules::inactive_label(reason)))
+                        }
+                        None => (palette::GO, format!("{} active!", crate::rules::tile_building_title(kind))),
+                    };
+                    anims.push(Anim {
+                        start: harvest + 260.0,
+                        dur: 1400.0,
+                        kind: AnimKind::Float { at: board::tile_pos(after, tile), color: col, label: text },
+                    });
+                }
+                Event::UnitUpkeepDeficit { unit, deficit, damage, .. } => {
+                    if let Some(u) = after.unit(unit).or_else(|| before.and_then(|b| b.unit(unit))) {
+                        let label = if damage > 0 {
+                            format!("-{damage} HP · {}", crate::rules::deficit_label(deficit))
+                        } else {
+                            crate::rules::deficit_label(deficit)
+                        };
+                        anims.push(Anim {
+                            start: harvest + 280.0,
+                            dur: 1400.0,
+                            kind: AnimKind::Float { at: board::piece_pos(after, u.tile), color: palette::DANGER, label },
+                        });
+                        cues.push((harvest + 280.0, (Cue::Omen, 0.45, 0.95)));
+                    }
+                }
+                Event::FinalStandActivated { vertex, bonus_hp, .. } => {
+                    let at = board::vertex_pos(after, vertex);
+                    anims.push(Anim { start: cursor, dur: 750.0, kind: AnimKind::Pop { at, color: palette::GOLD } });
+                    anims.push(Anim {
+                        start: cursor + 120.0,
+                        dur: 1500.0,
+                        kind: AnimKind::Float { at, color: palette::GOLD, label: format!("Final Stand! +{bonus_hp} HP") },
+                    });
+                    cues.push((cursor, (Cue::Horn, 0.45, 1.15)));
+                }
+                Event::PlayerEliminated { player, .. } => {
+                    anims.push(Anim {
+                        start: cursor,
+                        dur: 1800.0,
+                        kind: AnimKind::Float {
+                            at: (0.0, 0.0),
+                            color: palette::DANGER,
+                            label: format!("{} eliminated!", name(player)),
+                        },
+                    });
+                    cues.push((cursor, (Cue::Omen, 0.75, 0.8)));
+                }
+                Event::RecurringTradeEstablished { .. }
+                | Event::RecurringTradeSettled { .. }
+                | Event::RecurringTradeSkipped { .. }
+                | Event::RecurringTradeCancelled { .. } => {
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((cursor, cue));
                     }
                 }
                 Event::Won { .. } => {
@@ -2453,15 +2487,6 @@ impl AppState {
                     }
                     anims.push(anim);
                 }
-                Event::RingPaid { player, tile, resource, amount } => {
-                    let color = palette::player(player);
-                    let mine = is_mine(player);
-                    let kind = AnimKind::Gain { tile, resource, amount, color, mine, slot: 0, of: 1 };
-                    anims.push(Anim { start: cursor, dur: board::GAIN_MS, kind });
-                    if mine {
-                        cues.push((cursor, (Cue::Harvest, 0.5, 1.1)));
-                    }
-                }
                 Event::StructurePaid { player, tile, kind: skind, resource, amount } => {
                     let color = palette::player(player);
                     let mine = is_mine(player);
@@ -2560,7 +2585,7 @@ impl AppState {
                             effects.push(Fx {
                                 start: refill_start,
                                 dur: fx::MANA_REFILL_MS,
-                                kind: FxKind::ManaRefill,
+                                kind: FxKind::ManaRefill { amount: kings_cove_engine::balance::MANA_CRYSTAL_FIND },
                             });
                             cues.push((refill_start + 140.0, (Cue::Magic, 0.55, 1.15)));
                             let landed = refill_start + fx::MANA_LANDED_MS;
@@ -2671,28 +2696,20 @@ impl AppState {
                 }
             }
         }
-        // Check if any ringed tile (all 6 roads, 6 buildings, and at least one castle)
-        // was just completed by this batch of actions (whichever piece came last).
+        // Check if any production ring (all 6 roads and 6 corner buildings owned
+        // by one player) was just completed by this batch of actions.
         if let Some(prev) = before {
-            let upgraded_castle = events.iter().find_map(|e| match *e {
-                Event::Upgraded { vertex, to: BuildingKind::City, .. } => Some(vertex),
-                _ => None,
-            });
             for tile in after.board.tile_ids() {
-                let Some(owner) = after.ring_owner(tile).filter(|_| after.city_on(tile)) else {
+                let Some(owner) = after.ring_owner(tile) else {
                     continue;
                 };
-                if prev.ring_owner(tile).is_some() && prev.city_on(tile) {
+                if prev.ring_owner(tile).is_some() {
                     continue;
                 }
                 let verts = after.board.tile(tile).vertices;
-                let castle_corner = upgraded_castle
-                    .and_then(|v| verts.iter().position(|&c| c == v))
-                    .or_else(|| {
-                        verts.iter().position(|&v| {
-                            after.building(v).is_some_and(|b| b.kind == BuildingKind::City)
-                        })
-                    })
+                let castle_corner = verts
+                    .iter()
+                    .position(|&v| after.building(v).is_some_and(|b| b.kind == BuildingKind::City))
                     .unwrap_or(0);
                 let ring_start = if own { now } else { cursor };
                 anims.push(Anim {
@@ -2779,10 +2796,9 @@ impl AppState {
         let playing = self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
             || self.fx.with_untracked(|f| {
                 f.iter().any(|x| {
-                    x.end() > now && !matches!(x.kind, FxKind::Banner { .. } | FxKind::ManaRefill | FxKind::BankCoin { .. })
+                    x.end() > now && !matches!(x.kind, FxKind::Banner { .. } | FxKind::ManaRefill { .. } | FxKind::BankCoin { .. })
                 })
-            })
-            || self.dice_until.get() > now;
+            });
         if self.settled.get_untracked() == playing {
             self.settled.set(!playing);
         }
@@ -2837,9 +2853,7 @@ impl AppState {
         let now = now_ms();
         let pending = self.anims.with_untracked(|a| !a.is_empty())
             || self.fx.with_untracked(|f| !f.is_empty())
-            || self.dice_until.get() > now
-            || self.mana_until.get() > now
-            || self.briefing_until.get() > now;
+            || self.mana_until.get() > now;
         if pending {
             self.run_clock();
         } else if self
@@ -2857,23 +2871,13 @@ impl AppState {
             return;
         }
         let now = now_ms();
-        let dice_until = self.dice_until.get();
-        if dice_until <= now && self.dice_hidden.get_untracked() {
-            self.dice_hidden.set(false);
-        }
         let mana_until = self.mana_until.get();
         if mana_until <= now && self.mana_refilling.get_untracked() {
             self.mana_refilling.set(false);
         }
-        let briefing_until = self.briefing_until.get();
-        if briefing_until <= now && self.briefing_hidden.get_untracked() {
-            self.briefing_hidden.set(false);
-        }
         let busy = self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
             || self.fx.with_untracked(|f| f.iter().any(|x| x.end() > now))
-            || dice_until > now
-            || mana_until > now
-            || briefing_until > now;
+            || mana_until > now;
         self.clock.set(now);
         self.follow_settled(now);
         if busy {
