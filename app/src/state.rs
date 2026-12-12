@@ -2212,8 +2212,9 @@ impl AppState {
         }
     }
 
-    /// Keeps a selected unit active after acting whenever the engine reports it
-    /// still has remaining actions; otherwise returns cleanly to `Mode::Idle`.
+    /// Keeps the current targeting mode active after an update only while valid
+    /// targets remain; otherwise returns cleanly to `Mode::Idle` without
+    /// altering which menu drawer is open.
     fn reconcile_unit_mode(&self, g: &Game, seat: PlayerId) {
         let cur = self.mode.get_untracked();
         match cur {
@@ -2226,6 +2227,8 @@ impl AppState {
                     self.mode.set(Mode::Idle);
                 }
             }
+            Mode::Road if !g.has_road_spot(seat) => self.mode.set(Mode::Idle),
+            Mode::Outpost if !g.has_outpost_spot(seat) => self.mode.set(Mode::Idle),
             _ => {}
         }
     }

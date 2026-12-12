@@ -4470,7 +4470,7 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
         untracked(move || app.play_music(on));
     });
     cleanup(move || app.play_music(false));
-    // Leave a selection only when the unit no longer has meaningful actions (or turn ended).
+    // Leave a selection only when it no longer has valid targets (or turn ended).
     effect(move || {
         let mode = untracked(move || app.mode.get());
         let (stale, inactive) = app.view.with(|v| {
@@ -4480,6 +4480,8 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
                 Mode::Unit(u) | Mode::MageSpell(u, _) | Mode::ConfirmAttack(u, _) | Mode::ConfirmWardMove(u, _) => {
                     g.unit_context(view_.seat, u).is_none_or(|ctx| !ctx.has_remaining_actions)
                 }
+                Mode::Road => !g.is_active(view_.seat) || !g.has_road_spot(view_.seat),
+                Mode::Outpost => !g.is_active(view_.seat) || !g.has_outpost_spot(view_.seat),
                 Mode::Idle => false,
                 _ => !g.is_active(view_.seat),
             };

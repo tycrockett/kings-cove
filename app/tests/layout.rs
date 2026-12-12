@@ -1,6 +1,9 @@
 //! Layout regression checks across phone, desktop, and short viewports.
 
-use kings_cove_engine::{Action, Game, Phase, PlayerId, Resources, Rng, Spell, Unit, UnitId, UnitKind, balance::Settings};
+use kings_cove_engine::{
+    Action, Building, BuildingKind, Game, Phase, PlayerId, Resources, Rng, Road, Spell, Unit, UnitId, UnitKind,
+    balance::{self, Settings},
+};
 use kings_cove_protocol::{MatchView, Session};
 use nsh_core::prelude::*;
 use nsh_engine::{EngineConfig, Root};
@@ -795,4 +798,247 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
     app.wait_for("1 AP · 4 HP").unwrap();
     app.press("Back").unwrap();
     app.wait_for("2 ready").unwrap();
+}
+
+#[test]
+fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
+    const S: f32 = 44.0;
+    const HALF_SQRT3: f32 = 0.8660254;
+    let lattice = |x: i32, y: i32| (x as f32 * HALF_SQRT3 * S, y as f32 * 0.5 * S);
+    let world_to_screen = |app: &Headless, g: &Game, world: (f32, f32)| -> Point<Points> {
+        let nodes = app.screen().layout_nodes();
+        let (mut top_h, mut bottom_top) = (0.0_f32, WIDE.height.0);
+        for n in &nodes {
+            if n.text.as_ref().is_some_and(|t| t.text.text == "Alice (you)") {
+                top_h = top_h.max(n.bounds.origin.y.0 + n.bounds.size.height.0 + 18.0);
+            }
+            if n.text.as_ref().is_some_and(|t| t.text.text == "End turn") {
+                bottom_top = bottom_top.min(n.bounds.origin.y.0);
+            }
+            if n.test_id.as_deref() == Some("res-wood") {
+                bottom_top = bottom_top.min(n.bounds.origin.y.0 - 44.0);
+            }
+        }
+        let top = top_h + 8.0;
+        let usable_h = (bottom_top - top - 8.0).max(80.0);
+        let usable_w = WIDE.width.0;
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for v in &g.board.vertices {
+            let (x, y) = lattice(v.x, v.y);
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        min_x -= S * 0.4;
+        max_x += S * 0.4;
+        min_y -= S * 0.4;
+        max_y += S * 0.4;
+        let scale = ((usable_w - 16.0).max(40.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(18.0 / S);
+        let cx = usable_w / 2.0 - (min_x + max_x) / 2.0 * scale;
+        let cy = top + usable_h / 2.0 - (min_y + max_y) / 2.0 * scale;
+        Point { x: Points(world.0 * scale + cx), y: Points(world.1 * scale + cy) }
+    };
+
+    let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
+    let session_json = serde_json::to_string(&session).unwrap();
+    let mut rng = Rng::new(42);
+    let mut game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
+    game.phase = Phase::Playing;
+    game.round = 2;
+    game.current = PlayerId(0);
+    game.set_season(kings_cove_engine::Season::Summer, 100);
+    game.start_seasonal_event(kings_cove_engine::SeasonalEvent::Heatwave, 100);
+    game.buildings.fill(None);
+    game.tile_buildings.fill(None);
+    game.roads.fill(None);
+    game.robbers.clear();
+    game.items.clear();
+    game.structures.clear();
+    game.units.clear();
+
+    let center = game.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;
+    let verts = game.board.tile(center).vertices;
+    let edges = game.board.tile(center).edges;
+    // Start with an Outpost + two Roads so two outpost spots are legal and there is no tile-zone shimmer.
+    game.buildings[verts[0].index()] = Some(Building::new(PlayerId(0), BuildingKind::Outpost));
+    game.roads[edges[0].index()] = Some(Road { owner: PlayerId(0), hp: balance::ROAD_HP });
+    game.roads[edges[5].index()] = Some(Road { owner: PlayerId(0), hp: balance::ROAD_HP });
+    // Enough resources for 2 Outposts so after building the first, another outpost spot still remains.
+    let outpost_cost = game.outpost_cost();
+    game.players[0].resources = Resources {
+        wood: outpost_cost.wood * 2,
+        stone: outpost_cost.stone * 2,
+        food: outpost_cost.food * 2,
+        iron: outpost_cost.iron * 2,
+        mana: outpost_cost.mana * 2,
+    };
+    let outpost_v1 = verts[1];
+    let outpost_v2 = verts[5];
+    assert!(game.can_build_outpost(PlayerId(0), outpost_v1).is_ok());
+    assert!(game.can_build_outpost(PlayerId(0), outpost_v2).is_ok());
+
+    let nbs = game.board.tile(center).neighbors.clone();
+    let mut villager = Unit::new(UnitId(1), PlayerId(0), UnitKind::Villager, center);
+    villager.ap = 1;
+    game.units.push(villager);
+    let move_target = nbs[0];
+
+    let mut after_outpost1 = game.clone();
+    after_outpost1.apply(PlayerId(0), Action::BuildOutpost(outpost_v1), &mut rng).unwrap();
+    let mut after_outpost2 = after_outpost1.clone();
+    after_outpost2.apply(PlayerId(0), Action::BuildOutpost(outpost_v2), &mut rng).unwrap();
+    let mut after_move = after_outpost2.clone();
+    after_move.apply(PlayerId(0), Action::MoveUnit { unit: UnitId(1), to: move_target }, &mut rng).unwrap();
+
+    let make_view = |ver: u64, g: Game| MatchView {
+        code: "ABCD".into(),
+        version: ver,
+        seat: PlayerId(0),
+        players: vec!["Alice".into(), "Bob".into()],
+        game: Some(g),
+        ended: false,
+        settings: Settings::default(),
+        random: false,
+        reactions: vec![],
+        bots: vec![None, None],
+        can_undo: ver > 1,
+        tournament: None,
+    };
+
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = WIDE;
+    cfg.storage = Some(MemoryStorage::new([
+        ("session".to_owned(), session_json.clone()),
+        ("dock-side".to_owned(), "bottom".to_owned()),
+    ]));
+    cfg.network = Some(std::sync::Arc::new(StubNetwork::new([
+        ("http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(), json_ok(&make_view(1, game.clone()))),
+        ("POST http://127.0.0.1:8787/action".to_owned(), json_ok(&make_view(2, after_outpost1.clone()))),
+    ])));
+
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Build").unwrap();
+    app.settle();
+
+    // 1. Open Build -> Outpost and build the first outpost (while a second outpost is still affordable).
+    app.press("Build").unwrap();
+    app.wait_for("Outpost").unwrap();
+    app.press("Outpost").unwrap();
+    app.wait_for("Tap a glowing spot on your roads for an outpost").unwrap();
+    app.settle();
+
+    let vtx1 = game.board.vertex(outpost_v1);
+    let outpost_pt1 = world_to_screen(&app, &game, lattice(vtx1.x, vtx1.y));
+    app.press_at("board", outpost_pt1).unwrap();
+    app.settle();
+
+    // Build menu AND Outpost placement mode both stay active while another outpost can be built.
+    let texts = app.screen().texts();
+    assert!(texts.contains(&"Road"), "Build menu must stay open after building an outpost: {texts:?}");
+    assert!(texts.contains(&"Outpost"), "Build menu must stay open after building an outpost: {texts:?}");
+    assert!(!texts.contains(&"Spells"), "must not revert to root menu after building an outpost: {texts:?}");
+    assert!(
+        texts.contains(&"Tap a glowing spot on your roads for an outpost"),
+        "outpost targeting should remain active while another outpost is buildable: {texts:?}"
+    );
+
+    // 2. Build the second outpost, spending the remaining resources:
+    //    Build menu MUST STILL stay open (not revert to root), while the stale targeting prompt clears.
+    let mut cfg2 = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg2.viewport = WIDE;
+    cfg2.storage = Some(MemoryStorage::new([
+        ("session".to_owned(), session_json.clone()),
+        ("dock-side".to_owned(), "bottom".to_owned()),
+    ]));
+    cfg2.network = Some(std::sync::Arc::new(StubNetwork::new([
+        (
+            "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
+            json_ok(&make_view(2, after_outpost1.clone())),
+        ),
+        ("POST http://127.0.0.1:8787/action".to_owned(), json_ok(&make_view(3, after_outpost2.clone()))),
+    ])));
+    let mut app2 = Headless::start(cfg2).unwrap();
+    app2.first_render().unwrap();
+    app2.wait_for("Build").unwrap();
+    app2.settle();
+
+    app2.press("Build").unwrap();
+    app2.wait_for("Outpost").unwrap();
+    app2.press("Outpost").unwrap();
+    app2.wait_for("Tap a glowing spot on your roads for an outpost").unwrap();
+    app2.settle();
+
+    let vtx2 = after_outpost1.board.vertex(outpost_v2);
+    let outpost_pt2 = world_to_screen(&app2, &after_outpost1, lattice(vtx2.x, vtx2.y));
+    app2.press_at("board", outpost_pt2).unwrap();
+    app2.settle();
+
+    let texts = app2.screen().texts();
+    assert!(texts.contains(&"Road"), "Build menu must stay open after spending last outpost resources: {texts:?}");
+    assert!(texts.contains(&"Outpost"), "Build menu must stay open after spending last outpost resources: {texts:?}");
+    assert!(!texts.contains(&"Spells"), "must not revert to root menu after building an outpost: {texts:?}");
+    assert!(
+        !texts.contains(&"Tap a glowing spot on your roads for an outpost"),
+        "stale outpost prompt should clear when no outpost spots remain: {texts:?}"
+    );
+
+    // 3. Tapping empty water while in Build must keep the Build menu open.
+    app2.press_at("board", Point { x: Points(20.0), y: Points(200.0) }).unwrap();
+    app2.settle();
+    let texts = app2.screen().texts();
+    assert!(texts.contains(&"Road"), "tapping water must not close Build menu: {texts:?}");
+    assert!(!texts.contains(&"Spells"), "tapping water must not revert to root: {texts:?}");
+
+    // 4. Open Units, tap empty water -> Units stays open;
+    //    select the 1-AP Villager and spend its last AP moving on the map -> returns to Units (not root).
+    let mut cfg3 = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg3.viewport = WIDE;
+    cfg3.storage = Some(MemoryStorage::new([
+        ("session".to_owned(), session_json),
+        ("dock-side".to_owned(), "bottom".to_owned()),
+    ]));
+    cfg3.network = Some(std::sync::Arc::new(StubNetwork::new([
+        (
+            "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
+            json_ok(&make_view(3, after_outpost2.clone())),
+        ),
+        ("POST http://127.0.0.1:8787/action".to_owned(), json_ok(&make_view(4, after_move.clone()))),
+    ])));
+    let mut app3 = Headless::start(cfg3).unwrap();
+    app3.first_render().unwrap();
+    app3.wait_for("Units").unwrap();
+    app3.settle();
+
+    app3.press("Units").unwrap();
+    app3.wait_for("1 AP · 2 HP").unwrap();
+    app3.settle();
+
+    app3.press_at("board", Point { x: Points(20.0), y: Points(200.0) }).unwrap();
+    app3.settle();
+    assert!(
+        app3.screen().texts().contains(&"1 AP · 2 HP"),
+        "tapping water must not close Units menu: {:?}",
+        app3.screen().texts()
+    );
+
+    // Select the Villager on the board while Units is open, then move it to spend its last AP.
+    let (cx, cy) = after_outpost2.board.tile_center(center);
+    let (ux, uy) = lattice(cx, cy);
+    let unit_pt = world_to_screen(&app3, &after_outpost2, (ux, uy + 0.44 * S));
+    app3.press_at("board", unit_pt).unwrap();
+    app3.wait_for("Hold").unwrap();
+    app3.settle();
+
+    let (tx, ty) = after_outpost2.board.tile_center(move_target);
+    let move_pt = world_to_screen(&app3, &after_outpost2, lattice(tx, ty));
+    app3.press_at("board", move_pt).unwrap();
+    app3.wait_for("0 AP · 2 HP").unwrap();
+    app3.settle();
+
+    let texts = app3.screen().texts();
+    assert!(texts.contains(&"Villager"), "Units menu must stay open after moving unit on map: {texts:?}");
+    assert!(texts.contains(&"0 AP · 2 HP"), "Villager must have spent its AP and returned to Units drawer: {texts:?}");
+    assert!(!texts.contains(&"Spells"), "moving unit must not revert Units menu to root: {texts:?}");
 }

@@ -462,6 +462,7 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
             Then::Send(action) => {
                 let next_mode = match mode {
                     Mode::Road => Mode::Road,
+                    Mode::Outpost => Mode::Outpost,
                     Mode::Unit(u) | Mode::MageSpell(u, _) | Mode::ConfirmAttack(u, _) | Mode::ConfirmWardMove(u, _) => {
                         Mode::Unit(u)
                     }
@@ -4091,22 +4092,23 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         match outcome {
             Tap::Act(action, next) => {
                 app.inspect.set(None);
-                app.build_open.set(matches!(next, Mode::Road | Mode::Outpost));
-                app.units_open.set(false);
                 app.mode.set(next);
                 app.send(action);
-                // Keep Mode::Unit(u) active only while the engine confirms remaining actions.
-                if let Mode::Unit(u) = next
-                    && let Some(after) = app.game()
-                    && !after.unit_context(seat, u).is_some_and(|ctx| ctx.has_remaining_actions)
-                {
-                    app.mode.set(Mode::Idle);
+                // Keep targeting modes active only while the engine confirms valid targets remain.
+                if let Some(after) = app.game() {
+                    let done = match next {
+                        Mode::Unit(u) => !after.unit_context(seat, u).is_some_and(|ctx| ctx.has_remaining_actions),
+                        Mode::Road => !after.has_road_spot(seat),
+                        Mode::Outpost => !after.has_outpost_spot(seat),
+                        _ => false,
+                    };
+                    if done {
+                        app.mode.set(Mode::Idle);
+                    }
                 }
             }
             Tap::Select(mode) => {
                 app.inspect.set(None);
-                app.build_open.set(false);
-                app.units_open.set(false);
                 app.mode.set(mode);
                 if !matches!(mode, Mode::ConfirmAttack(..) | Mode::ConfirmWardMove(..)) {
                     // Tapping the selected unit again lets it go: back out.
@@ -4114,12 +4116,10 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                 }
             }
             Tap::Inspect(i) => {
-                app.units_open.set(false);
                 if !matches!(
                     app.mode.get_untracked(),
                     Mode::Road | Mode::Outpost | Mode::Recruit(..) | Mode::Cast(..)
                 ) {
-                    app.build_open.set(false);
                     app.mode.set(Mode::Idle);
                 }
                 // Tapping the currently inspected tile again lets it go and
@@ -4466,5 +4466,43 @@ mod tests {
         let (pos_built, r_built) = rich_badge_pos(&g, tile);
         assert!(pos_built.0 > c.0 && pos_built.1 < c.1, "badge should shift top-right when tile has a building");
         assert!(r_built < r_empty);
+    }
+
+    #[test]
+    fn resolve_tap_keeps_outpost_and_road_modes_after_building() {
+        let mut g = playing_game();
+        let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
+        let verts = g.board.tile(center).vertices;
+        let edges = g.board.tile(center).edges;
+        g.buildings[verts[0].index()] = Some(Building::new(PlayerId(0), BuildingKind::Town));
+        g.roads[edges[0].index()] = Some(kings_cove_engine::Road {
+            owner: PlayerId(0),
+            hp: kings_cove_engine::balance::ROAD_HP,
+        });
+        g.players[0].resources = kings_cove_engine::balance::res_mana(20, 20, 20, 20, 10);
+
+        let outpost_v = g
+            .board
+            .vertices
+            .iter()
+            .find(|v| g.can_build_outpost(PlayerId(0), v.id).is_ok())
+            .expect("legal outpost vertex")
+            .id;
+        match resolve_tap(&g, PlayerId(0), Mode::Outpost, vertex_pos(&g, outpost_v)) {
+            Tap::Act(Action::BuildOutpost(v), Mode::Outpost) => assert_eq!(v, outpost_v),
+            _ => panic!("expected Tap::Act(BuildOutpost, Mode::Outpost)"),
+        }
+
+        let road_e = g
+            .board
+            .edges
+            .iter()
+            .find(|e| g.can_build_road(PlayerId(0), e.id).is_ok())
+            .expect("legal road edge")
+            .id;
+        match resolve_tap(&g, PlayerId(0), Mode::Road, edge_mid(&g, road_e)) {
+            Tap::Act(Action::BuildRoad(e), Mode::Road) => assert_eq!(e, road_e),
+            _ => panic!("expected Tap::Act(BuildRoad, Mode::Road)"),
+        }
     }
 }
