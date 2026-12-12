@@ -2,6 +2,9 @@
 //! [`Action`] from a player and executes it, drawing any randomness from the
 //! [`Rng`] its caller (the server) owns.
 
+mod economy;
+mod territory;
+
 use std::collections::VecDeque;
 use std::fmt;
 
@@ -10,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     balance::{self, Settings},
     board::Board,
+    contracts::{InactiveReason, UnitDeficit},
     rng::Rng,
     types::{EdgeId, PlayerId, Resource, Resources, RobberId, TileId, UnitId, VertexId},
 };
@@ -143,6 +147,13 @@ impl TileBuildingKind {
         }
     }
 
+    pub fn required_tier(self) -> BuildingKind {
+        match self {
+            TileBuildingKind::Armory | TileBuildingKind::Tower => BuildingKind::Town,
+            TileBuildingKind::Arcanum | TileBuildingKind::Siegeworks => BuildingKind::City,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             TileBuildingKind::Armory => "armory",
@@ -158,9 +169,13 @@ pub struct TileBuilding {
     pub owner: PlayerId,
     pub kind: TileBuildingKind,
     pub hp: u32,
-    /// For [`TileBuildingKind::Tower`]: a villager bunkered inside permanently.
+    /// For [`TileBuildingKind::Tower`]: a villager bunkered inside permanently (removed in Phase 3A).
     #[serde(default)]
     pub garrisoned: bool,
+    /// `None` when active; `Some(reason)` when temporarily inactive due to lost
+    /// supporting influence or unpaid upkeep.
+    #[serde(default)]
+    pub inactive: Option<InactiveReason>,
 }
 
 /// Every kind of unit that can stand on a hex tile.
@@ -598,6 +613,9 @@ pub struct Unit {
     /// For summoned creatures: the mage that conjured them.
     #[serde(default)]
     pub summoner: Option<UnitId>,
+    /// True for the current turn when Iron upkeep was unpaid (reduces combat damage).
+    #[serde(default)]
+    pub equipment_degraded: bool,
 }
 
 impl Unit {
@@ -620,6 +638,7 @@ impl Unit {
             spell_ready_round: round,
             cast_this_turn: false,
             summoner: None,
+            equipment_degraded: false,
         }
     }
 
@@ -941,6 +960,8 @@ pub enum RuleError {
     SpellNotKnown,
     AlreadyCastThisTurn,
     ClearUnitFirst,
+    LocalUnlockRequired,
+    BuildingInactive(InactiveReason),
 }
 
 impl fmt::Display for RuleError {
@@ -987,6 +1008,13 @@ impl fmt::Display for RuleError {
             RuleError::SpellNotKnown => "That mage has not learned that spell",
             RuleError::AlreadyCastThisTurn => "That mage already cast a spell this turn",
             RuleError::ClearUnitFirst => "Defeat the enemy unit standing on that building first",
+            RuleError::LocalUnlockRequired => "This tile is not within range of a settlement that unlocks that building",
+            RuleError::BuildingInactive(InactiveReason::NoInfluence) => {
+                "That building is inactive because it lost supporting settlement influence"
+            }
+            RuleError::BuildingInactive(InactiveReason::Unfunded) => {
+                "That building is inactive this turn due to unpaid upkeep"
+            }
         })
     }
 }
@@ -1005,6 +1033,22 @@ pub enum Event {
         tile: TileId,
         resource: Resource,
         amount: u32,
+    },
+    UpkeepPaid {
+        player: PlayerId,
+        resources: Resources,
+    },
+    TileBuildingStatusChanged {
+        tile: TileId,
+        owner: PlayerId,
+        kind: TileBuildingKind,
+        inactive: Option<InactiveReason>,
+    },
+    UnitUpkeepDeficit {
+        unit: UnitId,
+        owner: PlayerId,
+        deficit: UnitDeficit,
+        damage: u32,
     },
     ProductionBlocked {
         tile: TileId,
@@ -1380,6 +1424,7 @@ impl Action {
                         | Event::Built { .. }
                         | Event::Upgraded { .. }
                         | Event::TileBuildingBuilt { .. }
+                        | Event::TileBuildingStatusChanged { .. }
                         | Event::CardBought { .. }
                         | Event::Deployed { .. }
                         | Event::UnitConverted { .. }
@@ -1685,127 +1730,6 @@ impl Game {
         !matches!(self.phase, Phase::Finished { .. }) && self.current == player
     }
 
-    fn touches_own_road(&self, player: PlayerId, v: VertexId) -> bool {
-        self.board.vertex(v).edges.iter().any(|&e| self.road_owner(e) == Some(player))
-    }
-
-    pub fn road_connects(&self, player: PlayerId, e: EdgeId) -> bool {
-        self.board
-            .edge(e)
-            .vertices
-            .iter()
-            .any(|&v| self.building(v).is_some_and(|b| b.owner == player) || self.touches_own_road(player, v))
-    }
-
-    pub fn can_build_road(&self, player: PlayerId, e: EdgeId) -> Result<(), RuleError> {
-        self.require_turn(player)?;
-        if e.index() >= self.roads.len() {
-            return Err(RuleError::InvalidTarget);
-        }
-        if self.road(e).is_some() {
-            return Err(RuleError::EdgeTaken);
-        }
-        if !self.road_connects(player, e) {
-            return Err(RuleError::NotConnected);
-        }
-        self.require_funds(player, &balance::ROAD_COST)
-    }
-
-    pub fn can_build_outpost(&self, player: PlayerId, v: VertexId) -> Result<(), RuleError> {
-        self.require_turn(player)?;
-        if v.index() >= self.buildings.len() {
-            return Err(RuleError::InvalidTarget);
-        }
-        if self.building(v).is_some() {
-            return Err(RuleError::VertexTaken);
-        }
-        if !self.touches_own_road(player, v) {
-            return Err(RuleError::NotConnected);
-        }
-        self.require_funds(player, &balance::OUTPOST_COST)
-    }
-
-    pub fn can_upgrade(&self, player: PlayerId, v: VertexId, to: BuildingKind) -> Result<(), RuleError> {
-        self.require_turn(player)?;
-        let building = self.building(v).ok_or(RuleError::NotUpgradable)?;
-        if building.owner != player {
-            return Err(RuleError::NotUpgradable);
-        }
-        match building.kind.upgrade() {
-            Some((next, cost)) if next == to => {
-                if self.settlement_nearby(v) {
-                    return Err(RuleError::SettlementTooClose);
-                }
-                self.require_funds(player, &cost)
-            }
-            _ => Err(RuleError::NotUpgradable),
-        }
-    }
-
-    pub fn settlement_nearby(&self, v: VertexId) -> bool {
-        self.board.vertex_neighbors(v).any(|n| self.building(n).is_some_and(|b| b.kind.is_settlement()))
-    }
-
-    /// Tiles where `player` may construct specialist tile buildings: the 3
-    /// tiles touching any of their castles, plus any tile they ring (with a
-    /// castle) and its 6 neighbours.
-    pub fn tile_building_zone(&self, player: PlayerId) -> Vec<TileId> {
-        let mut tiles: Vec<TileId> = Vec::new();
-        for v in &self.board.vertices {
-            if self.building(v.id).is_some_and(|b| b.owner == player && b.kind == BuildingKind::City) {
-                tiles.extend_from_slice(&v.tiles);
-            }
-        }
-        for ringed in self.ringed_tiles(player) {
-            if self.city_on(ringed) {
-                tiles.push(ringed);
-                tiles.extend_from_slice(&self.board.tile(ringed).neighbors);
-            }
-        }
-        tiles.sort();
-        tiles.dedup();
-        tiles
-    }
-
-    pub fn can_build_tile_building(
-        &self,
-        player: PlayerId,
-        kind: TileBuildingKind,
-        tile: TileId,
-    ) -> Result<(), RuleError> {
-        self.require_turn(player)?;
-        if !self.has_city(player) {
-            return Err(RuleError::RequiresCastle);
-        }
-        if tile.index() >= self.board.tiles.len() {
-            return Err(RuleError::InvalidTarget);
-        }
-        if self.board.tile(tile).barren || self.structure_at(tile).is_some() {
-            return Err(RuleError::InvalidTileBuildingSpot);
-        }
-        if self.tile_building(tile).is_some() {
-            return Err(RuleError::TileOccupied);
-        }
-        if self.robber_at(tile).is_some() || self.unit_at(tile).is_some_and(|u| u.owner != player) {
-            return Err(RuleError::TileOccupied);
-        }
-        if !self.tile_building_zone(player).contains(&tile) {
-            return Err(RuleError::InvalidTileBuildingSpot);
-        }
-        self.require_funds(player, &kind.cost())
-    }
-
-    pub fn tile_building_spots(&self, player: PlayerId, kind: TileBuildingKind) -> Vec<TileId> {
-        self.tile_building_zone(player)
-            .into_iter()
-            .filter(|&t| self.can_build_tile_building(player, kind, t).is_ok())
-            .collect()
-    }
-
-    pub fn has_tile_building_spot(&self, player: PlayerId, kind: TileBuildingKind) -> bool {
-        self.tile_building_zone(player).into_iter().any(|t| self.can_build_tile_building(player, kind, t).is_ok())
-    }
-
     pub fn can_buy_villager(&self, player: PlayerId) -> Result<(), RuleError> {
         self.require_turn(player)?;
         self.require_funds(player, &balance::VILLAGER_CARD_COST)
@@ -1846,18 +1770,6 @@ impl Game {
             return Err(RuleError::NotNextToYourTown);
         }
         Ok(())
-    }
-
-    pub fn has_road_spot(&self, player: PlayerId) -> bool {
-        self.board.edges.iter().any(|e| self.can_build_road(player, e.id).is_ok())
-    }
-
-    pub fn has_outpost_spot(&self, player: PlayerId) -> bool {
-        self.board.vertices.iter().any(|v| self.can_build_outpost(player, v.id).is_ok())
-    }
-
-    pub fn has_upgrade_spot(&self, player: PlayerId, to: BuildingKind) -> bool {
-        self.board.vertices.iter().any(|v| self.can_upgrade(player, v.id, to).is_ok())
     }
 
     pub fn has_deploy_spot(&self, player: PlayerId) -> bool {
@@ -1954,22 +1866,6 @@ impl Game {
 
     pub fn blockaded(&self, tile: TileId) -> bool {
         self.unit_at(tile).is_some_and(|u| u.blockade.is_some())
-    }
-
-    pub fn ring_owner(&self, tile: TileId) -> Option<PlayerId> {
-        let t = self.board.tile(tile);
-        let owner = self.road_owner(t.edges[0])?;
-        (t.edges[1..].iter().all(|&e| self.road_owner(e) == Some(owner))
-            && t.vertices.iter().all(|&v| self.building(v).is_some_and(|b| b.owner == owner)))
-        .then_some(owner)
-    }
-
-    pub fn ringed_tiles(&self, player: PlayerId) -> Vec<TileId> {
-        self.board.tile_ids().filter(|&t| self.ring_owner(t) == Some(player)).collect()
-    }
-
-    pub fn city_on(&self, tile: TileId) -> bool {
-        self.board.tile(tile).vertices.iter().any(|&v| self.building(v).is_some_and(|b| b.kind == BuildingKind::City))
     }
 
     pub fn move_targets(&self, player: PlayerId, id: UnitId) -> Vec<TileId> {
@@ -2469,7 +2365,7 @@ impl Game {
                         if self.board.tile(t).barren || self.tile_harvest_blocked(t).is_some() {
                             continue;
                         }
-                        let amt = self.tile_yield(t, b.kind);
+                        let amt = self.tile_yield_for(player, t, b.kind);
                         if let Some(entry) = per_tile.iter_mut().find(|(id, _)| *id == t) {
                             entry.1 += amt;
                         } else {
@@ -2493,7 +2389,7 @@ impl Game {
                     if let Some(b) = self.building(v)
                         && b.owner == player
                     {
-                        amount += self.tile_yield(tile, b.kind) * 2;
+                        amount += self.tile_yield_for(player, tile, b.kind) * 2;
                     }
                 }
                 if amount > 0 {
@@ -2677,7 +2573,7 @@ impl Game {
                 self.can_build_tile_building(player, kind, tile)?;
                 self.pay(player, &kind.cost());
                 self.tile_buildings[tile.index()] =
-                    Some(TileBuilding { owner: player, kind, hp: kind.max_hp(), garrisoned: false });
+                    Some(TileBuilding { owner: player, kind, hp: kind.max_hp(), garrisoned: false, inactive: None });
                 self.log(Event::TileBuildingBuilt { player, tile, kind });
                 Ok(())
             }
@@ -3067,49 +2963,6 @@ impl Game {
     }
 
     /// Why `tile` cannot produce right now, if blocked.
-    fn tile_harvest_blocked(&self, tile: TileId) -> Option<HarvestBlock> {
-        if self.robber_at(tile).is_some() {
-            Some(HarvestBlock::Robber)
-        } else if let Some(u) = self.unit_at(tile).filter(|u| u.blockade.is_some()) {
-            Some(HarvestBlock::Blockade(u.owner))
-        } else if let Some(e) = self.enchantment_at(tile).filter(|e| e.spell.stops()) {
-            Some(HarvestBlock::Spell(e.spell))
-        } else {
-            None
-        }
-    }
-
-    /// Resources harvested from `tile` by a building of `kind` (accounting for
-    /// Rich tile — Towns & Castles only — and Bounty multipliers).
-    pub fn tile_yield(&self, tile: TileId, kind: BuildingKind) -> u32 {
-        let rich = if kind != BuildingKind::Outpost && self.board.tile(tile).rich {
-            balance::RICH_TILE_MULTIPLIER
-        } else {
-            1
-        };
-        let bounty = if self.enchantment_at(tile).is_some_and(|e| e.spell.doubles()) { 2 } else { 1 };
-        kind.yield_per_tile() * rich * bounty
-    }
-
-    fn build_outpost(&mut self, player: PlayerId, v: VertexId) -> Result<(), RuleError> {
-        self.can_build_outpost(player, v)?;
-        self.pay(player, &balance::OUTPOST_COST);
-        self.buildings[v.index()] = Some(Building { owner: player, kind: BuildingKind::Outpost, hp: balance::OUTPOST_HP });
-        self.log(Event::Built { player, vertex: v, kind: BuildingKind::Outpost });
-        self.check_victory(player);
-        Ok(())
-    }
-
-    fn upgrade(&mut self, player: PlayerId, v: VertexId, to: BuildingKind) -> Result<(), RuleError> {
-        self.can_upgrade(player, v, to)?;
-        let (_, cost) = self.building(v).and_then(|b| b.kind.upgrade()).expect("checked");
-        self.pay(player, &cost);
-        self.buildings[v.index()] = Some(Building { owner: player, kind: to, hp: to.max_hp() });
-        self.log(Event::Upgraded { player, vertex: v, to });
-        self.check_victory(player);
-        Ok(())
-    }
-
     fn attack(&mut self, player: PlayerId, id: UnitId, target: Target) -> Result<(), RuleError> {
         self.can_attack(player, id, target)?;
         let attacker = self.unit(id).expect("checked").clone();
@@ -3211,6 +3064,7 @@ impl Game {
             self.log(Event::BuildingDestroyed { attacker, owner: b.owner, vertex: v, kind: b.kind, conquest_vp });
             self.award_xp(attacker, balance::XP_PER_ACTION);
             self.collapse_orphaned_roads(b.owner);
+            self.reconcile_influence();
             self.check_victory(attacker);
         } else {
             self.buildings[v.index()] = Some(b);
@@ -3244,43 +3098,7 @@ impl Game {
         }
     }
 
-    /// Supply-line rule: any road belonging to `owner` that is no longer
-    /// connected through `owner`'s roads to at least one of `owner`'s corner
-    /// buildings collapses immediately.
-    fn collapse_orphaned_roads(&mut self, owner: PlayerId) {
-        let mut visited_v = vec![false; self.board.vertices.len()];
-        let mut reachable_e = vec![false; self.board.edges.len()];
-        let mut queue = VecDeque::new();
-        for (i, b) in self.buildings.iter().enumerate() {
-            if b.is_some_and(|b| b.owner == owner) {
-                visited_v[i] = true;
-                queue.push_back(VertexId(i as u16));
-            }
-        }
-        while let Some(v) = queue.pop_front() {
-            for &e in &self.board.vertex(v).edges {
-                if self.road_owner(e) == Some(owner) {
-                    reachable_e[e.index()] = true;
-                    for &next_v in &self.board.edge(e).vertices {
-                        if !visited_v[next_v.index()] {
-                            visited_v[next_v.index()] = true;
-                            queue.push_back(next_v);
-                        }
-                    }
-                }
-            }
-        }
-        let orphaned: Vec<EdgeId> = (0..self.roads.len())
-            .filter(|&i| self.roads[i].is_some_and(|r| r.owner == owner) && !reachable_e[i])
-            .map(|i| EdgeId(i as u16))
-            .collect();
-        for edge in orphaned {
-            self.roads[edge.index()] = None;
-            self.log(Event::RoadCollapsed { owner, edge });
-        }
-    }
-
-    fn fall(&mut self, id: UnitId) {
+    pub(super) fn fall(&mut self, id: UnitId) {
         let Some(i) = self.units.iter().position(|u| u.id == id) else { return };
         let unit = self.units.remove(i);
         self.log(Event::UnitDied { player: unit.owner, unit: unit.id, tile: unit.tile, kind: unit.kind });
@@ -3472,100 +3290,35 @@ impl Game {
     }
 
     /// Starts `player`'s turn: refreshes unit AP, fires garrisoned defense
-    /// towers, and (from round 2 onward) collects resources from 1 random
-    /// surrounding tile per building plus rings and held mines/lumber mills.
+    /// Starts `player`'s turn: refreshes unit AP, clears transient upkeep flags,
+    /// runs economy harvesting & upkeep, and fires active defense towers.
     fn begin_turn(&mut self, player: PlayerId, rng: &mut Rng) {
         self.current = player;
         self.trade = None;
         for unit in self.units.iter_mut().filter(|u| u.owner == player) {
             unit.ap = unit.kind.max_ap();
             unit.cast_this_turn = false;
+            unit.equipment_degraded = false;
         }
         self.log(Event::TurnStarted { player, round: self.round });
 
-        // Skip harvest collection on round 1 (players spend starting stock first).
-        if self.round >= 2 {
-            // Each of `player`'s corner buildings picks 1 random adjacent non-barren tile.
-            let mut produced: Vec<(TileId, u32)> = Vec::new();
-            let mut blocked_tiles: Vec<(TileId, HarvestBlock)> = Vec::new();
-            let my_buildings: Vec<(VertexId, BuildingKind)> = self
-                .buildings
-                .iter()
-                .enumerate()
-                .filter_map(|(i, b)| b.filter(|b| b.owner == player).map(|b| (VertexId(i as u16), b.kind)))
-                .collect();
-            for (v, kind) in my_buildings {
-                let adj: Vec<TileId> =
-                    self.board.vertex(v).tiles.iter().copied().filter(|&t| !self.board.tile(t).barren).collect();
-                let Some(tile) = rng.pick(&adj) else { continue };
-                if let Some(block) = self.tile_harvest_blocked(tile) {
-                    if !blocked_tiles.iter().any(|(t, _)| *t == tile) {
-                        blocked_tiles.push((tile, block));
-                    }
-                    continue;
-                }
-                let amount = self.tile_yield(tile, kind);
-                if let Some(entry) = produced.iter_mut().find(|(t, _)| *t == tile) {
-                    entry.1 += amount;
-                } else {
-                    produced.push((tile, amount));
-                }
-            }
-            for (tile, block) in blocked_tiles {
-                match block {
-                    HarvestBlock::Robber => self.log(Event::ProductionBlocked { tile }),
-                    HarvestBlock::Blockade(owner) => self.log(Event::ProductionBlockaded { player: owner, tile }),
-                    HarvestBlock::Spell(spell) => self.log(Event::ProductionStopped { tile, spell }),
-                }
-            }
-            for (tile, amount) in produced {
-                let resource = self.board.tile(tile).resource;
-                *self.players[player.index()].resources.get_mut(resource) += amount;
-                self.log(Event::Produced { player, tile, resource, amount });
-            }
+        self.harvest_turn(player, rng);
+        self.resolve_upkeep(player);
 
-            // Ring income.
-            for tile in self.ringed_tiles(player) {
-                if self.board.tile(tile).barren
-                    || !self.city_on(tile)
-                    || self.tile_harvest_blocked(tile).is_some()
-                {
-                    continue;
-                }
-                let resource = self.board.tile(tile).resource;
-                let amount = balance::RING_INCOME;
-                *self.players[player.index()].resources.get_mut(resource) += amount;
-                self.log(Event::RingPaid { player, tile, resource, amount });
-            }
-
-            // Held mines and lumber mills.
-            let held: Vec<Structure> = self
-                .structures
-                .iter()
-                .copied()
-                .filter(|s| self.unit_at(s.tile).is_some_and(|u| u.owner == player))
-                .collect();
-            for Structure { kind, tile } in held {
-                let (resource, amount) = match kind {
-                    StructureKind::Shrine => continue,
-                    StructureKind::Mine => {
-                        (rng.pick(&[Resource::Iron, Resource::Stone]).expect("two ores"), balance::MINE_YIELD)
-                    }
-                    StructureKind::LumberMill => (Resource::Wood, balance::MILL_YIELD),
-                };
-                *self.players[player.index()].resources.get_mut(resource) += amount;
-                self.log(Event::StructurePaid { player, tile, kind, resource, amount });
-            }
-        }
-
-        // Garrisoned defense towers auto-fire at every adjacent enemy unit & bandit.
+        // Garrisoned defense towers auto-fire at every adjacent enemy unit & bandit
+        // (skipped if building is temporarily inactive).
         let towers: Vec<TileId> = self
             .tile_buildings
             .iter()
             .enumerate()
             .filter_map(|(i, tb)| {
-                tb.filter(|tb| tb.owner == player && tb.kind == TileBuildingKind::Tower && tb.garrisoned)
-                    .map(|_| TileId(i as u16))
+                tb.filter(|tb| {
+                    tb.owner == player
+                        && tb.kind == TileBuildingKind::Tower
+                        && tb.garrisoned
+                        && tb.inactive.is_none()
+                })
+                .map(|_| TileId(i as u16))
             })
             .collect();
         for from in towers {
@@ -3814,7 +3567,7 @@ impl Game {
 }
 
 #[derive(Copy, Clone)]
-enum HarvestBlock {
+pub(super) enum HarvestBlock {
     Robber,
     Blockade(PlayerId),
     Spell(Spell),

@@ -147,7 +147,8 @@ fn villager_converts_at_armory_arcanum_siegeworks_and_garrisons_tower() {
         TileBuildingKind::Tower,
     ];
     for (i, (&tile, &kind)) in tiles.iter().zip(kinds.iter()).enumerate() {
-        g.tile_buildings[tile.index()] = Some(TileBuilding { owner: P0, kind, hp: kind.max_hp(), garrisoned: false });
+        g.tile_buildings[tile.index()] =
+            Some(TileBuilding { owner: P0, kind, hp: kind.max_hp(), garrisoned: false, inactive: None });
         let mut v = Unit::new(UnitId(i as u32 + 1), P0, UnitKind::Villager, tile, 2);
         v.ap = 1;
         g.units.push(v);
