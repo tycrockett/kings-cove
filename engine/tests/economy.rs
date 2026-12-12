@@ -1,7 +1,7 @@
 use kings_cove_engine::{
     Action, Blockade, Board, Building, BuildingKind, EconomyProjection, Enchantment, Event, Game, InactiveReason,
-    ItemKind, Phase, PlayerId, Resource, ResourceDelta, Resources, Rng, Road, Robber, RobberId, Spell, Structure,
-    StructureKind, TileBuilding, TileBuildingKind, TileId, Unit, UnitDeficit, UnitId, UnitKind, VertexId,
+    ItemKind, Phase, PlayerId, Resource, ResourceDelta, Resources, Rng, Road, Robber, RobberId, Season, Spell,
+    Structure, StructureKind, TileBuilding, TileBuildingKind, TileId, Unit, UnitDeficit, UnitId, UnitKind, VertexId,
     balance::{self, MapSize, Settings},
 };
 
@@ -252,18 +252,23 @@ fn yield_formula_stacks_rich_ring_and_bounty_with_no_legacy_ring_paid() {
     assert_eq!(g.tile_yield_for(P1, center, BuildingKind::Town), town_y);
     assert_eq!(g.tile_yield_for(P1, center, BuildingKind::City), city_y);
 
-    // Expected total across 1 Castle + 1 Town + 4 Outposts.
+    // Expected total across 1 Castle + 1 Town + 4 Outposts, clamped to storage_capacity (8 + 2 + 3 = 13).
     let expected_iron = city_y + town_y + 4 * outpost_y;
+    let cap = g.storage_capacity(P1);
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs = events_since(&g, seq);
 
-    assert_eq!(g.players[1].resources, balance::res_mana(0, 0, 0, expected_iron, balance::BASE_MANA_INCOME));
+    assert_eq!(g.players[1].resources, balance::res_mana(0, 0, 0, expected_iron.min(cap), balance::BASE_MANA_INCOME));
     assert!(evs.contains(&Event::Produced {
         player: P1,
         tile: center,
         resource: Resource::Iron,
         amount: expected_iron,
+    }));
+    assert!(evs.contains(&Event::StorageClamped {
+        player: P1,
+        lost: balance::res(0, 0, 0, expected_iron.saturating_sub(cap)),
     }));
 }
 
@@ -429,9 +434,9 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     // Tile 4: Supported Arcanum (1 Food upkeep, 0 Mana upkeep)
     place_tile_building(&mut g, TileId(4), P1, TileBuildingKind::Arcanum, None);
 
-    // Give P1 1 Wood, 3 Stone, 2 Food (0 Iron) and cap Mana at 3 -> Tower (1W,2S) & Arcanum (1S,2F) funded;
-    // Armory (1S,1F,1I) & Siegeworks (2W,1S,1I) go Unfunded; Tile 0 (NoInfluence) untouched!
-    g.players[1].resources = balance::res_mana(1, 3, 2, 0, balance::BASE_MANA_CAPACITY);
+    // Give P1 1 Stone + 1 Food (0 Wood, 0 Iron) and cap Mana at 3 -> Tower (1S) & Arcanum (1F) funded;
+    // Armory (1I) & Siegeworks (1W) go Unfunded; Tile 0 (NoInfluence) untouched!
+    g.players[1].resources = balance::res_mana(0, 1, 1, 0, balance::BASE_MANA_CAPACITY);
 
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
@@ -444,7 +449,7 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     assert_eq!(g.tile_building(TileId(3)).unwrap().inactive, Some(InactiveReason::Unfunded));
     assert_eq!(g.tile_building(TileId(4)).unwrap().inactive, None);
 
-    assert!(evs.contains(&Event::UpkeepPaid { player: P1, resources: balance::res(1, 3, 2, 0) }));
+    assert!(evs.contains(&Event::UpkeepPaid { player: P1, resources: balance::res(0, 1, 1, 0) }));
     assert!(evs.contains(&Event::TileBuildingStatusChanged {
         tile: TileId(2),
         owner: P1,
@@ -474,11 +479,11 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
         "only newly-unfunded Tower and Arcanum should emit status change"
     );
 
-    // Next round: give P1 exact combined upkeep (Tower 1W2S + Armory 1S1F1I + Siegeworks 2W1S1I + Arcanum 1S2F) ->
+    // Next round: give P1 exact combined upkeep (Tower 1S + Armory 1I + Siegeworks 1W + Arcanum 1F) ->
     // all 4 supported Unfunded buildings pay upkeep and reactivate, while Tile 0 (NoInfluence) stays NoInfluence!
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    let total_upkeep = balance::res(3, 5, 3, 2);
-    g.players[1].resources = balance::res_mana(3, 5, 3, 2, balance::BASE_MANA_CAPACITY);
+    let total_upkeep = balance::res(1, 1, 1, 1);
+    g.players[1].resources = balance::res_mana(1, 1, 1, 1, balance::BASE_MANA_CAPACITY);
     let seq3 = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs3 = events_since(&g, seq3);
@@ -513,11 +518,11 @@ fn deficit_resolution_follows_deterministic_priority_and_never_underflows() {
     let knight_high = spawn_unit(&mut g, 20, P1, UnitKind::Knight, TileId(2));
     let knight_low = spawn_unit(&mut g, 5, P1, UnitKind::Knight, TileId(4));
 
-    // Give 3 Stone, 5 Food, 3 Iron:
-    // - Armories 1, 3, 5 take 3 Stone + 3 Food + 3 Iron (2 Food, 0 Iron left).
-    // - Knight 5 (lower ID) takes 2 Food (0 Food left), misses Iron -> EquipmentDegraded only.
+    // Give 1 Food, 3 Iron:
+    // - Armories 1, 3, 5 take 3 Iron (1 Food, 0 Iron left).
+    // - Knight 5 (lower ID) takes 1 Food (0 Food left), misses Iron -> EquipmentDegraded only.
     // - Knight 20 (higher ID) misses Food AND Iron -> Starving (-1 HP) AND EquipmentDegraded.
-    g.players[1].resources = balance::res(0, 3, 5, 3);
+    g.players[1].resources = balance::res(0, 0, 1, 3);
 
     let proj = g.economy_projection(P1);
     assert_eq!(proj.projected_stockpile, balance::mana(balance::BASE_MANA_INCOME));
@@ -545,9 +550,9 @@ fn deficit_resolution_follows_deterministic_priority_and_never_underflows() {
     assert_eq!(u_high.hp, UnitKind::Knight.max_hp() - balance::STARVATION_DAMAGE);
     assert!(u_high.equipment_degraded);
 
-    // Now test building-vs-building TileId ordering when only 2 Stone + 2 Iron available for 3 Armories.
+    // Now test building-vs-building TileId ordering when only 2 Iron available for 3 Armories.
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    g.players[1].resources = balance::res(0, 2, 6, 2);
+    g.players[1].resources = balance::res(0, 0, 2, 2);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
 
     assert_eq!(g.players[1].resources, balance::mana(balance::BASE_MANA_INCOME));
@@ -622,9 +627,9 @@ fn unit_starvation_kills_and_drops_relics_and_degradation_resets_when_funded() {
         damage: 0,
     }));
 
-    // Next turn with full funding (Mage 3F + Ram 3W,1I): `equipment_degraded` clears cleanly!
+    // Next turn with full funding (Mage 2F + Ram 2W,1I): `equipment_degraded` clears cleanly!
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    g.players[1].resources = balance::res(3, 0, 3, 1);
+    g.players[1].resources = balance::res(2, 0, 2, 1);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
 
     assert_eq!(g.players[1].resources, balance::mana(balance::BASE_MANA_INCOME));
@@ -640,23 +645,23 @@ fn reserves_cover_operating_deficit_without_penalties_until_exhausted() {
         t.barren = true;
     }
 
-    // 2 Mages (2 HP each) need 6 Food/turn; P1 produces 0 Food but holds 9 Food reserve.
+    // 2 Mages (2 HP each) need 4 Food/turn; P1 produces 0 Food but holds 6 Food reserve.
     let m1 = spawn_unit(&mut g, 1, P1, UnitKind::Mage, TileId(0));
     let m2 = spawn_unit(&mut g, 2, P1, UnitKind::Mage, TileId(1));
-    g.players[1].resources = balance::res(0, 0, 9, 0);
+    g.players[1].resources = balance::res(0, 0, 6, 0);
 
-    // Turn 1: net_income.food == -6, passive mana +1; reserves (9 Food) cover upkeep (6) -> 3 Food, 1 Mana left.
+    // Turn 1: net_income.food == -4, passive mana +1; reserves (6 Food) cover upkeep (4) -> 2 Food, 1 Mana left.
     let proj1 = g.economy_projection(P1);
-    assert_eq!(proj1.net_income, ResourceDelta { wood: 0, stone: 0, food: -6, iron: 0, mana: 1 });
-    assert_eq!(proj1.projected_stockpile, balance::res_mana(0, 0, 3, 0, 1));
+    assert_eq!(proj1.net_income, ResourceDelta { wood: 0, stone: 0, food: -4, iron: 0, mana: 1 });
+    assert_eq!(proj1.projected_stockpile, balance::res_mana(0, 0, 2, 0, 1));
     assert!(proj1.projected_unit_deficits.is_empty());
 
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.players[1].resources, balance::res_mana(0, 0, 3, 0, 1));
+    assert_eq!(g.players[1].resources, balance::res_mana(0, 0, 2, 0, 1));
     assert_eq!(g.unit(m1).unwrap().hp, UnitKind::Mage.max_hp());
     assert_eq!(g.unit(m2).unwrap().hp, UnitKind::Mage.max_hp());
 
-    // Turn 2: reserves (3) cover m1 only -> 0 Food left, m2 starves (-1 HP), passive mana reaches 2.
+    // Turn 2: reserves (2) cover m1 only -> 0 Food left, m2 starves (-1 HP), passive mana reaches 2.
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     let proj2 = g.economy_projection(P1);
     assert_eq!(proj2.projected_stockpile, balance::mana(2));
@@ -913,4 +918,187 @@ fn unfunded_building_decays_after_grace_turns_resets_when_funded_and_collapses_a
     let no_inf = g.tile_building(TileId(2)).unwrap();
     assert_eq!(no_inf.hp, balance::TILE_BUILDING_HP);
     assert_eq!(no_inf.unfunded_turns, 0);
+}
+
+fn place_building(g: &mut Game, vertex: VertexId, owner: PlayerId, kind: BuildingKind) {
+    g.buildings[vertex.index()] = Some(Building::new(owner, kind));
+}
+
+#[test]
+fn plains_tiles_are_non_productive_allow_military_buildings_and_block_markets() {
+    let mut rng = Rng::new(77);
+    let settings = Settings { map_size: MapSize::Medium, ..Settings::default() };
+    let mut g = Game::new(&["A".into(), "B".into()], &settings, &mut rng);
+    let total = g.board.tiles.len();
+    let plains_count = g.board.tiles.iter().filter(|t| t.plains).count();
+    let expected = (total * balance::PLAINS_TILE_PCT as usize + 50) / 100;
+    assert_eq!(plains_count, expected, "Medium board should have ~25% Plains tiles");
+    assert!(g.board.rich_balanced(), "no Plains tile may be rich");
+    assert!(g.board.tiles.iter().filter(|t| t.plains).all(|t| !t.rich && !t.is_productive()));
+
+    // Place a Town adjacent to a Plains tile: Plains yields 0, rejects Market, accepts Armory.
+    g.phase = Phase::Playing;
+    g.round = 2;
+    g.current = P0;
+    g.robbers.clear();
+    let plains_tile = g.board.tiles.iter().find(|t| t.plains).expect("plains tile").id;
+    let v = g.board.tile(plains_tile).vertices[0];
+    g.buildings[v.index()] = Some(Building::new(P0, BuildingKind::Town));
+    g.players[0].resources = balance::res(10, 10, 10, 10);
+
+    assert_eq!(g.tile_yield(plains_tile, BuildingKind::Town), 0);
+    assert_eq!(g.tile_yield_for(P0, plains_tile, BuildingKind::Town), 0);
+    assert_eq!(
+        g.can_build_tile_building(P0, TileBuildingKind::Market, plains_tile),
+        Err(kings_cove_engine::RuleError::InvalidTileBuildingSpot)
+    );
+    assert!(g.can_build_tile_building(P0, TileBuildingKind::Armory, plains_tile).is_ok());
+    g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: plains_tile }, &mut rng).unwrap();
+    assert_eq!(g.tile_building(plains_tile).unwrap().kind, TileBuildingKind::Armory);
+}
+
+#[test]
+fn storage_capacity_scales_with_settlements_caps_at_max_and_clamps_turn_surplus() {
+    let mut g = custom_game();
+    let mut rng = Rng::new(88);
+    assert_eq!(g.storage_capacity(P1), balance::BASE_STORAGE_CAPACITY); // 8
+
+    // 1 Town -> 8 + 2 = 10
+    let v0 = g.board.tiles[0].vertices[0];
+    place_building(&mut g, v0, P1, BuildingKind::Town);
+    assert_eq!(g.storage_capacity(P1), 10);
+
+    // 1 Town + 1 Castle -> 8 + 2 + 3 = 13
+    let v1 = g.board.tiles[5].vertices[0];
+    place_building(&mut g, v1, P1, BuildingKind::City);
+    assert_eq!(g.storage_capacity(P1), 13);
+
+    // 4 Castles + 1 Town -> capped at MAX_STORAGE_CAPACITY (18)
+    for vi in [6usize, 10, 14] {
+        place_building(&mut g, VertexId(vi as u16), P1, BuildingKind::City);
+    }
+    assert_eq!(g.storage_capacity(P1), balance::MAX_STORAGE_CAPACITY);
+
+    // Overflow after harvest + upkeep clamps to storage_capacity and matches projection bit-for-bit.
+    g.players[1].resources = balance::res(25, 0, 0, 0);
+    let proj = g.economy_projection(P1);
+    assert_eq!(proj.storage_capacity, balance::MAX_STORAGE_CAPACITY);
+    assert_eq!(proj.projected_stockpile.wood, balance::MAX_STORAGE_CAPACITY);
+
+    let seq = g.event_seq;
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+    let evs = events_since(&g, seq);
+    assert_eq!(g.players[1].resources, proj.projected_stockpile);
+    assert!(evs.iter().any(|e| matches!(e, Event::StorageClamped { player, .. } if *player == P1)));
+}
+
+#[test]
+fn winter_settlement_upkeep_locks_cold_recruitment_decays_min_1_hp_and_clears_in_spring() {
+    let mut g = custom_game();
+    let mut rng = Rng::new(99);
+    for t in &mut g.board.tiles {
+        t.barren = true;
+    }
+
+    let v_town = g.board.tiles[0].vertices[0];
+    let v_castle = g.board.tiles[6].vertices[0];
+    place_building(&mut g, v_town, P1, BuildingKind::Town);
+    place_building(&mut g, v_castle, P1, BuildingKind::City);
+
+    // Outside Winter: 0 settlement upkeep.
+    g.set_season(Season::Spring, 6);
+    assert_eq!(g.settlement_upkeep_effective(BuildingKind::Town), Resources::ZERO);
+    assert_eq!(g.settlement_upkeep_effective(BuildingKind::City), Resources::ZERO);
+
+    // In Winter: Town = 1 Food, Castle = 1 Wood + 1 Food.
+    g.set_season(Season::Winter, 10);
+    assert_eq!(g.settlement_upkeep_effective(BuildingKind::Town), balance::WINTER_TOWN_UPKEEP);
+    assert_eq!(g.settlement_upkeep_effective(BuildingKind::City), balance::WINTER_CASTLE_UPKEEP);
+
+    // Give P1 1 Food, 0 Wood -> Town (lower VertexId) funded, Castle drains 0 Wood & goes cold!
+    g.players[1].resources = balance::res(0, 0, 1, 0);
+    let proj = g.economy_projection(P1);
+    assert_eq!(proj.projected_cold_settlements, vec![v_castle]);
+
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.players[1].resources, proj.projected_stockpile);
+    assert!(!g.building(v_town).unwrap().cold);
+    assert!(g.building(v_castle).unwrap().cold);
+    assert_eq!(g.building(v_castle).unwrap().hp, BuildingKind::City.max_hp(), "grace turn deals 0 HP damage");
+
+    // Cold Castle cannot recruit Villagers even if player has Food!
+    g.players[1].resources = balance::res(0, 0, 6, 0);
+    let spawn_tile = g.board.vertex(v_castle).tiles[0];
+    assert_eq!(
+        g.can_recruit(P1, UnitKind::Villager, kings_cove_engine::RecruitSource::Settlement(v_castle), spawn_tile),
+        Err(kings_cove_engine::RuleError::SettlementCold)
+    );
+
+    // Keep starving the Castle past its 1-turn grace period: HP decays -1/turn down to 1 HP minimum (never 0!).
+    g.buildings[v_castle.index()].as_mut().unwrap().hp = 2;
+    for expected_hp in [1u32, 1] {
+        g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+        g.players[1].resources = Resources::ZERO;
+        g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+        assert_eq!(g.building(v_castle).unwrap().hp, expected_hp, "Winter decay clamps at 1 HP min");
+        assert!(g.building(v_castle).unwrap().cold);
+    }
+
+    // Transitioning out of Winter clears cold & unfunded counter immediately.
+    g.set_season(Season::Winter, 1);
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap(); // triggers end_round -> Spring
+    assert_eq!(g.season.current, Season::Spring);
+    assert!(!g.building(v_castle).unwrap().cold);
+    assert_eq!(g.building(v_castle).unwrap().winter_unfunded_turns, 0);
+}
+
+#[test]
+fn winter_bank_trade_limit_and_windfall_tile_cap() {
+    let mut g = custom_game();
+    let mut rng = Rng::new(101);
+    g.current = P0;
+    g.set_season(Season::Winter, 6);
+    g.players[0].resources = balance::res(20, 0, 0, 0);
+
+    // Execute up to WINTER_BANK_TRADE_LIMIT (2) bank trades in Winter; 3rd is blocked.
+    for _ in 0..balance::WINTER_BANK_TRADE_LIMIT {
+        g.apply(P0, Action::TradeWithBank { give: Resource::Wood, get: Resource::Stone }, &mut rng).unwrap();
+    }
+    assert_eq!(
+        g.apply(P0, Action::TradeWithBank { give: Resource::Wood, get: Resource::Stone }, &mut rng),
+        Err(kings_cove_engine::RuleError::WinterTradeLimitReached)
+    );
+
+    // Windfall caps to WINDFALL_MAX_TILES (6) highest-yielding tiles (use 19-tile board so >6 tiles are harvested).
+    let mut g2 = Game::with_board(&names(2), Board::hexagon(2));
+    g2.phase = Phase::Playing;
+    g2.round = 2;
+    g2.current = P0;
+    g2.set_season(Season::Summer, 6);
+    for t in &mut g2.board.tiles {
+        t.barren = false;
+        t.plains = false;
+        t.rich = false;
+        t.resource = Resource::Wood;
+    }
+    // Place Towns on spaced vertices touching >6 distinct tiles -> Windfall must harvest at most 6 tiles.
+    let mut placed = 0usize;
+    for v in 0..g2.board.vertices.len() {
+        let vid = VertexId(v as u16);
+        if g2.board.vertex(vid).tiles.len() == 3 && !g2.settlement_nearby(vid) {
+            place_building(&mut g2, vid, P0, BuildingKind::Town);
+            placed += 1;
+            if placed == 5 {
+                break;
+            }
+        }
+    }
+    g2.players[0].resources = balance::mana(balance::spell_mana_cost(Spell::Windfall));
+    let seq = g2.event_seq;
+    g2.apply(P0, Action::CastSpell { spell: Spell::Windfall, tiles: vec![] }, &mut rng).unwrap();
+    let produced_tiles = events_since(&g2, seq)
+        .iter()
+        .filter(|e| matches!(e, Event::Produced { .. }))
+        .count();
+    assert_eq!(produced_tiles, balance::WINDFALL_MAX_TILES, "Windfall must cap at top {} tiles", balance::WINDFALL_MAX_TILES);
 }

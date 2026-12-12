@@ -128,7 +128,7 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                         .into_iter()
                         .filter(|&t| !my_markets.contains(&g.board.tile(t).resource))
                         .find(|&t| {
-                            !g.board.tile(t).barren
+                            g.board.tile(t).is_productive()
                                 && g.structure_at(t).is_none()
                                 && g.tile_building(t).is_none()
                                 && g.robber_at(t).is_none()
@@ -334,6 +334,7 @@ fn count_units(g: &Game, p: PlayerId, kind: UnitKind) -> usize {
 fn first_buildable_tile(g: &Game, p: PlayerId, kind: TileBuildingKind) -> Option<TileId> {
     g.tile_building_zone_for(p, kind).into_iter().find(|&t| {
         !g.board.tile(t).barren
+            && (kind != TileBuildingKind::Market || !g.board.tile(t).plains)
             && g.structure_at(t).is_none()
             && g.tile_building(t).is_none()
             && g.robber_at(t).is_none()
@@ -353,7 +354,7 @@ fn best_upgrade_vertex(g: &Game, p: PlayerId, to: BuildingKind) -> Option<kings_
         .filter(|v| {
             g.building(v.id).is_some_and(|b| b.owner == p && b.kind == from) && !g.settlement_nearby(v.id)
         })
-        .max_by_key(|v| v.tiles.iter().filter(|&&t| !g.board.tile(t).barren).map(|&t| if g.board.tile(t).rich { 2 } else { 1 }).sum::<u32>())
+        .max_by_key(|v| v.tiles.iter().filter(|&&t| g.board.tile(t).is_productive()).map(|&t| if g.board.tile(t).rich { 2 } else { 1 }).sum::<u32>())
         .map(|v| v.id)
 }
 
@@ -366,7 +367,7 @@ fn best_outpost_vertex(g: &Game, p: PlayerId) -> Option<kings_cove_engine::Verte
                 && g.board.vertex(v.id).edges.iter().any(|&e| g.road_owner(e) == Some(p))
                 && g.is_connected_to_settlement(p, v.id)
         })
-        .max_by_key(|v| v.tiles.iter().filter(|&&t| !g.board.tile(t).barren).count())
+        .max_by_key(|v| v.tiles.iter().filter(|&&t| g.board.tile(t).is_productive()).count())
         .map(|v| v.id)
 }
 

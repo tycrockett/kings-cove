@@ -316,31 +316,31 @@ fn summer_autumn_and_winter_modifiers_apply_accurately() {
     assert_eq!(g.unit(knight).unwrap().ap, 2);
     assert_eq!(g.unit(mage).unwrap().ap, 3);
     assert_eq!(g.unit(villager).unwrap().ap, 2);
-    // Military food upkeep -25%: Knight 2 -> 1, Mage 3 -> 2 Food; Villager stays 1 Food.
+    // Military food upkeep -25%: Knight 1 -> 1 (min 1), Mage 2 -> 1 Food; Villager stays 1 Food.
     assert_eq!(g.unit_upkeep_effective(UnitKind::Knight).food, 1);
-    assert_eq!(g.unit_upkeep_effective(UnitKind::Mage).food, 2);
+    assert_eq!(g.unit_upkeep_effective(UnitKind::Mage).food, 1);
     assert_eq!(g.unit_upkeep_effective(UnitKind::Villager).food, 1);
     // Normal production: Town yields 2 on both Food & Wood.
     assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 2);
     assert_eq!(g.tile_yield_for(P0, wood_tile, BuildingKind::Town), 2);
 
-    // ----- Autumn: Food +50%, Wood +25% -----
+    // ----- Autumn: Food +25%, Wood +25% -----
     g.set_season(Season::Autumn, 10);
-    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 3); // 2 * 1.5 = 3
+    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 3); // 2 * 1.25 = 2.5 -> 3
     assert_eq!(g.tile_yield_for(P0, wood_tile, BuildingKind::Town), 3); // 2 * 1.25 = 2.5 -> 3
-    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::City), 5); // 3 * 1.5 = 4.5 -> 5
+    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::City), 4); // 3 * 1.25 = 3.75 -> 4
     assert_eq!(g.tile_yield_for(P0, wood_tile, BuildingKind::City), 4); // 3 * 1.25 = 3.75 -> 4
     assert_eq!(g.unit_max_ap(UnitKind::Knight), 1);
     assert_eq!(g.unit_max_ap(UnitKind::Mage), 2);
 
-    // ----- Winter: Food -50%, Food consumption +50%, Unit movement -1 (min 1) -----
+    // ----- Winter: Food -60%, Food consumption +50%, Unit movement -1 (min 1) -----
     g.set_season(Season::Winter, 2);
     g.players[0].resources = balance::res(20, 20, 40, 20);
     finish_round(&mut g, &mut rng);
     assert_eq!(g.season.active_event, None);
-    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 1); // 2 * 0.5 = 1
-    assert_eq!(g.unit_upkeep_effective(UnitKind::Knight).food, 3); // 2 * 1.5 = 3
-    assert_eq!(g.unit_upkeep_effective(UnitKind::Mage).food, 5); // 3 * 1.5 = 4.5 -> 5
+    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 1); // 2 * 0.4 = 0.8 -> 1
+    assert_eq!(g.unit_upkeep_effective(UnitKind::Knight).food, 2); // 1 * 1.5 = 1.5 -> 2
+    assert_eq!(g.unit_upkeep_effective(UnitKind::Mage).food, 3); // 2 * 1.5 = 3
     assert_eq!(g.unit_upkeep_effective(UnitKind::Villager).food, 2); // 1 * 1.5 = 1.5 -> 2
     // Movement -1 clamped to minimum 1: Mage drops 2 -> 1, Knight/Villager stay 1 (never 0!).
     assert_eq!(g.unit_max_ap(UnitKind::Mage), 1);
@@ -459,12 +459,12 @@ fn all_seasonal_events_modify_seasonal_effects_and_expire_cleanly() {
     assert_eq!(heat.military_food_consumption_pct, 0);
 
     let mild = SeasonalModifiers::compute(Season::Winter, Some(SeasonalEvent::MildWinter));
-    assert_eq!(mild.food_production_pct, -25);
+    assert_eq!(mild.food_production_pct, -35); // -60 + 25
     assert_eq!(mild.military_food_consumption_pct, 25); // +50 - 25
     assert_eq!(mild.unit_movement_delta, 0);
 
     let blizzard = SeasonalModifiers::compute(Season::Winter, Some(SeasonalEvent::Blizzard));
-    assert_eq!(blizzard.food_production_pct, -75);
+    assert_eq!(blizzard.food_production_pct, -85); // -60 - 25 (clamped to -85)
     assert_eq!(blizzard.construction_cost_pct, 20);
 
     // Verify event announcement & deterministic duration expiration.

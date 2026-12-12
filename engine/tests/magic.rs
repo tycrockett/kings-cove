@@ -1071,30 +1071,27 @@ fn arcanum_food_upkeep_becomes_inactive_without_mana_drain_and_reactivates_when_
     let mut g = custom_game();
     let mut rng = Rng::new(11);
 
-    // Give P0 a Castle on v0 (cap 6, passive +1M/turn) and an Arcanum on TileId(0) (1 Stone, 2 Food upkeep, 0 Mana upkeep).
+    // Give P0 a Castle on v0 (cap 6, passive +1M/turn) and an Arcanum on TileId(0) (1 Food upkeep, 0 Mana upkeep).
     let v0 = g.board.tile(TileId(0)).vertices[0];
     g.buildings[v0.index()] = Some(Building::new(P0, BuildingKind::City));
     g.tile_buildings[TileId(0).index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
-    g.players[P0.index()].resources.stone = 1;
-    g.players[P0.index()].resources.food = 2;
+    g.players[P0.index()].resources.food = 1;
 
-    // Funded: 1 Stone + 2 Food covers Arcanum upkeep; passive +1M is preserved intact (0 Mana drained).
+    // Funded: 1 Food covers Arcanum upkeep; passive +1M is preserved intact (0 Mana drained).
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(TileId(0)).unwrap().inactive, None);
-    assert_eq!(g.players[P0.index()].resources.stone, 0);
     assert_eq!(g.players[P0.index()].resources.food, 0);
     assert_eq!(g.players[P0.index()].resources.mana, 1);
 
-    // Place 3 Arcanums within the 1 Castle's 6-tile influence and give 2 Stone + 4 Food:
-    // Deterministic TileId order: first 2 Arcanums funded (2S, 4F), 3rd Arcanum becomes Inactive(Unfunded),
+    // Place 3 Arcanums within the 1 Castle's 6-tile influence and give 2 Food:
+    // Deterministic TileId order: first 2 Arcanums funded (2F), 3rd Arcanum becomes Inactive(Unfunded),
     // and passive +1M still accumulates (1 -> 2)!
     let castle_tiles = g.board.castle_influence_tiles(v0);
     assert!(castle_tiles.len() >= 3);
     for &t in &castle_tiles[..3] {
         g.tile_buildings[t.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
     }
-    g.players[P0.index()].resources.stone = 2;
-    g.players[P0.index()].resources.food = 4;
+    g.players[P0.index()].resources.food = 2;
 
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(castle_tiles[0]).unwrap().inactive, None);
@@ -1104,12 +1101,10 @@ fn arcanum_food_upkeep_becomes_inactive_without_mana_drain_and_reactivates_when_
     assert_eq!(g.players[P0.index()].resources.food, 0);
     assert_eq!(g.players[P0.index()].resources.mana, 2);
 
-    // Grant 3 Stone + 6 Food -> next turn all 3 Arcanums are funded and 3rd reactivates!
-    g.players[P0.index()].resources.stone = 3;
-    g.players[P0.index()].resources.food = 6;
+    // Grant 3 Food -> next turn all 3 Arcanums are funded and 3rd reactivates!
+    g.players[P0.index()].resources.food = 3;
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(castle_tiles[2]).unwrap().inactive, None);
-    assert_eq!(g.players[P0.index()].resources.stone, 0);
     assert_eq!(g.players[P0.index()].resources.food, 0);
     assert_eq!(g.players[P0.index()].resources.mana, 3);
 }

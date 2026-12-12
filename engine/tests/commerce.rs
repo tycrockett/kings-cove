@@ -92,8 +92,8 @@ fn establish_recurring(
 fn commerce_balance_constants_match_spec() {
     assert_eq!(balance::BANK_TRADE_RATE, 4);
     assert_eq!(balance::MARKET_TRADE_RATE, 2);
-    assert_eq!(balance::MARKET_COST, balance::res(4, 4, 3, 0));
-    assert_eq!(balance::tile_building_upkeep(TileBuildingKind::Market), balance::res(1, 0, 1, 0));
+    assert_eq!(balance::MARKET_COST, balance::res(3, 3, 2, 0));
+    assert_eq!(balance::tile_building_upkeep(TileBuildingKind::Market), Resources::ZERO);
 }
 
 #[test]
@@ -656,15 +656,14 @@ fn recurring_trade_atomic_round_end_settlement_and_skip_without_partial_transfer
 
     let id = establish_recurring(&mut g, P0, P1, balance::res(2, 0, 0, 0), balance::res(0, 0, 0, 1), &mut rng);
 
-    // Round 1 end: both funded -> exact atomic swap.
-    // Give P0 Wood + Food buffer to keep Market (1W, 1F) funded across rounds.
-    g.players[0].resources = balance::res(4, 0, 10, 0);
+    // Round 1 end: both funded -> exact atomic swap (Market has 0 upkeep).
+    g.players[0].resources = balance::res(3, 0, 0, 0);
     g.players[1].resources = balance::res(0, 0, 0, 2);
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end triggers end_round");
     assert_eq!(g.round, 2);
-    assert_eq!(g.players[0].resources, balance::res_mana(1, 0, 9, 1, 1));
+    assert_eq!(g.players[0].resources, balance::res_mana(1, 0, 0, 1, 1));
     assert_eq!(g.players[1].resources, balance::res_mana(2, 0, 0, 1, 1));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSettled {
         id,
@@ -680,7 +679,7 @@ fn recurring_trade_atomic_round_end_settlement_and_skip_without_partial_transfer
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end");
     assert_eq!(g.round, 3);
-    assert_eq!(g.players[0].resources, balance::res_mana(0, 0, 8, 1, 2));
+    assert_eq!(g.players[0].resources, balance::res_mana(1, 0, 0, 1, 2));
     assert_eq!(g.players[1].resources, balance::res_mana(2, 0, 0, 1, 2));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSkipped {
         id,
@@ -688,13 +687,13 @@ fn recurring_trade_atomic_round_end_settlement_and_skip_without_partial_transfer
     }));
     assert_eq!(g.recurring_trades.len(), 1, "skipped agreement must remain active");
 
-    // Round 3 end: P0 funded (4 Wood -> 3 Wood after Round 4 Market upkeep), P1 short (0 Iron) -> ZERO partial transfer!
-    g.players[0].resources = balance::res(4, 0, 5, 0);
+    // Round 3 end: P0 funded (3 Wood), P1 short (0 Iron) -> ZERO partial transfer!
+    g.players[0].resources = balance::res(3, 0, 0, 0);
     g.players[1].resources = balance::res(0, 0, 0, 0);
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end");
-    assert_eq!(g.players[0].resources, balance::res_mana(3, 0, 4, 0, 1));
+    assert_eq!(g.players[0].resources, balance::res_mana(3, 0, 0, 0, 1));
     assert_eq!(g.players[1].resources, balance::res_mana(0, 0, 0, 0, 1));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSkipped {
         id,
@@ -706,7 +705,7 @@ fn recurring_trade_atomic_round_end_settlement_and_skip_without_partial_transfer
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end");
-    assert_eq!(g.players[0].resources, balance::res_mana(0, 0, 3, 1, 2));
+    assert_eq!(g.players[0].resources, balance::res_mana(1, 0, 0, 1, 2));
     assert_eq!(g.players[1].resources, balance::res_mana(2, 0, 0, 0, 1));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSettled {
         id,
@@ -743,15 +742,13 @@ fn recurring_trade_suspends_on_no_active_market_and_resumes_when_restored() {
     }));
     assert_eq!(g.recurring_trades.len(), 1, "suspended agreement stays active");
 
-    // P1 gets an active Market (funded with Wood + Food) while P0's is still inactive -> settlement resumes!
+    // P1 gets an active Market (0 upkeep) while P0's is still inactive -> settlement resumes!
     place_market(&mut g, P1, m1, None);
-    g.players[1].resources.wood = 2;
-    g.players[1].resources.food = 2;
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).expect("P0 end");
     g.apply(P1, Action::EndTurn, &mut rng).expect("P1 end");
     assert_eq!(g.players[0].resources, balance::res_mana(1, 1, 0, 0, 2));
-    assert_eq!(g.players[1].resources, balance::res_mana(2, 1, 1, 0, 2));
+    assert_eq!(g.players[1].resources, balance::res_mana(1, 1, 0, 0, 2));
     assert!(events_since(&g, seq).contains(&Event::RecurringTradeSettled {
         id,
         party_a: P0,

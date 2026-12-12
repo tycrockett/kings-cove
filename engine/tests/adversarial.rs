@@ -361,19 +361,19 @@ fn upkeep_projection_matches_actual_turn_resolution_under_compound_deficits() {
             last_round: 10,
         });
     }
-    // Buildings: Armory (1S, 1F, 1I) on t0, Arcanum (1S, 2F) on t1.
+    // Buildings: Armory (1I) on t0, Arcanum (1F) on t1.
     g.tile_buildings[t0.index()] = Some(TileBuilding::new(p0, TileBuildingKind::Armory));
     g.tile_buildings[t1.index()] = Some(TileBuilding::new(p0, TileBuildingKind::Arcanum));
-    // Units: Knight (2F, 2I), Villager (1F), Wolf summon (1M), Giant summon (2M).
+    // Units: Knight (1F, 1I), Villager (1F), Wolf summon (1M), Giant summon (2M).
     g.units.push(Unit::new(UnitId(1), p0, UnitKind::Knight, t0));
     g.units.push(Unit::new(UnitId(2), p0, UnitKind::Villager, t1));
     g.units.push(Unit::new(UnitId(3), p0, UnitKind::Wolf, t2));
     let t3 = g.board.tile(t2).neighbors.iter().copied().find(|&t| t != t0 && t != t1).unwrap();
     g.units.push(Unit::new(UnitId(4), p0, UnitKind::Giant, t3));
 
-    // Reserves: 2 Stone (pays Armory 1S, Arcanum 1S), 5 Food (pays Armory 1F, Arcanum 2F, Knight 2F; starves Villager),
+    // Reserves: 2 Food (pays Arcanum 1F, Knight 1F; starves Villager),
     // 1 Iron (pays Armory, degrades Knight), 0 Mana (+1 passive = 1M -> pays Wolf 1M, collapses Giant!).
-    g.players[0].resources = Resources { wood: 0, stone: 2, food: 5, iron: 1, mana: 0 };
+    g.players[0].resources = Resources { wood: 0, stone: 0, food: 2, iron: 1, mana: 0 };
 
     let proj = g.economy_projection(p0);
     assert!(proj.projected_inactive_buildings.is_empty(), "Armory & Arcanum both funded first");

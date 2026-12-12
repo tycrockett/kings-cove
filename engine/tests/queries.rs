@@ -241,8 +241,8 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
         .iter()
         .any(|c| matches!(c, DeficitConsequence::RecurringTradeSkips { count: 1, next_turn_count: 0 })));
 
-    // 2. Food breakdown: 0 tile prod + 1 incoming trade - 6 upkeep (Market 1 + Armory 1 + Villager 1 + Knight 2 + Villager 1) = -5 net.
-    // Reserves = 1 < deficit 5 => insufficient next turn (1 turn), with Starving consequence!
+    // 2. Food breakdown: 0 tile prod + 1 incoming trade - 3 upkeep (Villager 1 + Knight 1 + Villager 1) = -2 net.
+    // Reserves = 1 < deficit 2 => insufficient next turn (1 turn), with Starving consequence!
     // (Ensure v0 does not touch food_tile for deterministic 0 food tile harvest.)
     if g.board.vertex(v0).tiles.contains(&food_tile) {
         g.board.tiles[food_tile.index()].resource = Resource::Stone;
@@ -251,9 +251,9 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
     assert_eq!(food.reserves, 1);
     assert_eq!(food.total_production, 0);
     assert_eq!(food.total_incoming_trades, 1);
-    assert_eq!(food.total_consumption, 6);
-    assert_eq!(food.consumption_sources.len(), 5);
-    assert_eq!(food.net_income, -5);
+    assert_eq!(food.total_consumption, 3);
+    assert_eq!(food.consumption_sources.len(), 3);
+    assert_eq!(food.net_income, -2);
     assert_eq!(food.turns_until_insufficient, Some(1));
     assert!(food.immediate_deficit);
     assert!(food.deficit_consequences.iter().any(|c| matches!(
@@ -262,18 +262,18 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
             deficit: UnitDeficit::Starving,
             damage,
             count: 3,
-            next_turn_count: 2,
+            next_turn_count: 1,
         } if *damage == balance::STARVATION_DAMAGE
     )));
 
-    // Give P0 10 Food reserves with net -5 => Turn 1: 10+1-6=5, Turn 2: 5+1-6=0, Turn 3: 0+1<6 => 3 turns!
-    g.players[0].resources.food = 10;
+    // Give P0 4 Food reserves with net -2 => Turn 1: 4+1-3=2, Turn 2: 2+1-3=0, Turn 3: 0+1<3 => 3 turns!
+    g.players[0].resources.food = 4;
     let food_multi = g.resource_breakdown(P0, Resource::Food);
-    assert_eq!(food_multi.net_income, -5);
+    assert_eq!(food_multi.net_income, -2);
     assert!(!food_multi.immediate_deficit);
     assert_eq!(food_multi.turns_until_insufficient, Some(3));
 
-    // 3. Iron breakdown: 0 prod, Mine random pool listed, Armory (1) + Knight (2) = 3 consumption,
+    // 3. Iron breakdown: 0 prod, Mine random pool listed, Armory (1) + Knight (1) = 2 consumption,
     // 0 reserves => immediate deficit (1 turn), both BuildingInactive(Armory) & EquipmentDegraded!
     let iron = g.resource_breakdown(P0, Resource::Iron);
     assert_eq!(iron.reserves, 0);
@@ -282,7 +282,7 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
         s,
         ResourceProductionSource::HeldStructure { kind: StructureKind::Mine, random_pool: true, .. }
     )));
-    assert_eq!(iron.total_consumption, 3);
+    assert_eq!(iron.total_consumption, 2);
     assert!(iron.consumption_sources.iter().any(|s| matches!(
         s,
         ResourceConsumptionSource::SpecialBuilding { kind: TileBuildingKind::Armory, funded: false, .. }
@@ -291,7 +291,7 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
         s,
         ResourceConsumptionSource::Unit { kind: UnitKind::Knight, deficit: Some(UnitDeficit::EquipmentDegraded), .. }
     )));
-    assert_eq!(iron.net_income, -3);
+    assert_eq!(iron.net_income, -2);
     assert_eq!(iron.turns_until_insufficient, Some(1));
     assert!(iron.immediate_deficit);
     assert!(iron.deficit_consequences.iter().any(|c| matches!(
