@@ -588,6 +588,8 @@ pub struct Unit {
     #[serde(default)]
     pub mage_level: u8,
     #[serde(default)]
+    pub attacked_this_turn: bool,
+    #[serde(default)]
     pub cast_this_turn: bool,
     #[serde(default)]
     pub summoner: Option<UnitId>,
@@ -614,6 +616,7 @@ impl Unit {
             blockade: None,
             mage_branch: None,
             mage_level: if kind == UnitKind::Mage { 1 } else { 0 },
+            attacked_this_turn: false,
             cast_this_turn: false,
             summoner: None,
             recruit_origin: None,
@@ -855,6 +858,7 @@ pub enum RuleError {
     NotEnoughXp,
     MageMaxLevel,
     SpellNotKnown,
+    AlreadyAttackedThisTurn,
     AlreadyCastThisTurn,
     ClearUnitFirst,
     RequiresActiveMarket,
@@ -917,6 +921,7 @@ impl fmt::Display for RuleError {
             RuleError::NotEnoughXp => "Not enough experience points",
             RuleError::MageMaxLevel => "That mage is already at maximum level",
             RuleError::SpellNotKnown => "That mage has not learned that spell",
+            RuleError::AlreadyAttackedThisTurn => "That unit already attacked this turn",
             RuleError::AlreadyCastThisTurn => "That mage already cast a spell this turn",
             RuleError::ClearUnitFirst => "Defeat the enemy unit standing on that building first",
             RuleError::RequiresActiveMarket => "Requires an active Market to propose recurring trade agreements",
@@ -1728,6 +1733,7 @@ impl Game {
         let mods = self.seasonal_modifiers();
         for unit in self.units.iter_mut().filter(|u| u.owner == player) {
             unit.ap = mods.apply_unit_movement(unit.kind.max_ap());
+            unit.attacked_this_turn = false;
             unit.cast_this_turn = false;
             unit.equipment_degraded = false;
         }

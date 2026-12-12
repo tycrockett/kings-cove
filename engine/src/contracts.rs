@@ -475,6 +475,7 @@ pub enum BlockerReason {
     SettlementTooClose,
     NotConnected,
     UnitExhausted,
+    AlreadyAttackedThisTurn,
     AlreadyCastThisTurn,
     NotEnoughXp { need: u32, have: u32 },
     MageMaxLevel,

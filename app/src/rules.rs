@@ -137,11 +137,12 @@ pub fn branch_summary(branch: MageBranch) -> String {
             balance::spell_mana_cost(Spell::Shatter),
         ),
         MageBranch::Summoner => format!(
-            "Lv 2: Wolf ({} HP, {} AP, {}M) → Lv 3: Giant ({} HP, {}M)",
+            "Lv 2: Wolf ({} HP, {} AP, {}M) → Lv 3: Giant ({} HP, {} AP, {}M)",
             balance::WOLF_HP,
             balance::WOLF_AP,
             balance::spell_mana_cost(Spell::SummonWolf),
             balance::GIANT_HP,
+            balance::GIANT_AP,
             balance::spell_mana_cost(Spell::SummonGiant),
         ),
     }
@@ -173,6 +174,7 @@ pub fn blocker_text(blocker: &BlockerReason) -> String {
         BlockerReason::SettlementTooClose => "Too close to another town/castle".to_owned(),
         BlockerReason::NotConnected => "Connect to your roads".to_owned(),
         BlockerReason::UnitExhausted => "0 AP remaining".to_owned(),
+        BlockerReason::AlreadyAttackedThisTurn => "Already attacked this turn".to_owned(),
         BlockerReason::AlreadyCastThisTurn => "Already cast this turn".to_owned(),
         BlockerReason::NotEnoughXp { need, have } => format!("Need {need} XP (have {have})"),
         BlockerReason::MageMaxLevel => "Max level reached".to_owned(),
@@ -636,7 +638,7 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
             Some(Glyph::Unit(UnitKind::Knight)),
             None,
             vec![
-                "Recruit units directly from your Towns/Castles (Villagers) and active Armory/Arcanum/Siegeworks (max 1/building/turn, spawns with 0 AP). Each building has local unit capacity; units travel freely and free their slot on death.".to_owned(),
+                "Recruit units directly from your Towns/Castles (Villagers) and active Armory/Arcanum/Siegeworks (max 1/building/turn, spawns with 0 AP). Each building has local unit capacity; units travel freely and free their slot on death. Units may attack at most once per turn (1 AP) and can spend remaining AP to move.".to_owned(),
                 format!(
                     "• Villager ({}, {} HP, {} AP, {} upkeep): civilian explorer, banks Relics, holds structures, repairs (+{} HP).",
                     balance::VILLAGER_RECRUIT_COST,

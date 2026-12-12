@@ -214,6 +214,7 @@ impl Game {
             RuleError::SettlementTooClose => BlockerReason::SettlementTooClose,
             RuleError::NotConnected => BlockerReason::NotConnected,
             RuleError::UnitExhausted => BlockerReason::UnitExhausted,
+            RuleError::AlreadyAttackedThisTurn => BlockerReason::AlreadyAttackedThisTurn,
             RuleError::AlreadyCastThisTurn => BlockerReason::AlreadyCastThisTurn,
             RuleError::MageMaxLevel => BlockerReason::MageMaxLevel,
             RuleError::RequiresActiveMarket => BlockerReason::RequiresActiveMarket,

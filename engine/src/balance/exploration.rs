@@ -25,7 +25,7 @@ pub const ROBBER_HP: u32 = 2;
 
 /// Items.
 pub const ITEMS_PER_PLAYER: u32 = 2;
-pub const ITEM_ROUNDS: u32 = 4;
+pub const ITEM_ROUNDS: u32 = 2;
 pub const ITEM_WEIGHTS: [(ItemKind, u32); 8] = [
     (ItemKind::IronOre, 3),
     (ItemKind::Supplies, 3),

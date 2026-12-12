@@ -215,11 +215,16 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
 
     // Step 3: Alice destroys v1 AGAIN -> v0 already received its one-time bonus, so NO second +2 HP farm!
     g.current = p0;
-    g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap().ap = 5;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap();
+        u.ap = 5;
+        u.attacked_this_turn = false;
+    }
     g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v1) }, &mut rng).unwrap();
     assert_eq!(g.building(v0).unwrap().hp, balance::OUTPOST_HP, "one-time Final Stand bonus cannot be farmed");
 
     // Step 4: Attack v0 under Final Stand: Ram 3 raw dmg -> reduced by 1 -> 2 dmg (leaves 1 HP), 2nd hit eliminates Bob!
+    g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap().attacked_this_turn = false;
     let preview = g.combat_preview(UnitId(10), Target::Building(v0)).unwrap();
     assert_eq!(preview.damage, 2);
     assert_eq!(preview.final_stand_reduction, 1);
@@ -228,6 +233,7 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
     g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v0) }, &mut rng).unwrap();
     assert_eq!(g.building(v0).unwrap().hp, 1);
 
+    g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap().attacked_this_turn = false;
     let kill_preview = g.combat_preview(UnitId(10), Target::Building(v0)).unwrap();
     assert_eq!(kill_preview.eliminates_player, Some(p1));
     g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v0) }, &mut rng).unwrap();
@@ -254,6 +260,7 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
     g.units.push(ram2);
     // Cara has 1 Town (5 HP), Final Stand gives -1 dmg -> Ram deals 2 dmg/hit -> 3 hits kills!
     for _ in 0..3 {
+        g.units.iter_mut().find(|u| u.id == UnitId(11)).unwrap().attacked_this_turn = false;
         g.apply(p0, Action::Attack { unit: UnitId(11), target: Target::Building(cara_v) }, &mut rng).unwrap();
     }
     assert_eq!(g.phase, Phase::Finished { winner: p0, reason: VictoryReason::LastSurvivor });

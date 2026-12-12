@@ -582,6 +582,7 @@ fn combat_matrix_in_play_for_all_units_and_targets_with_preview_parity() {
         ];
 
         for (target, class) in targets {
+            g.units.iter_mut().find(|u| u.id == attacker).unwrap().attacked_this_turn = false;
             let expected_dmg = balance::combat_damage(kind, class);
             if expected_dmg == 0 {
                 assert_eq!(g.can_attack(P0, attacker, target), Err(RuleError::InvalidTarget));
@@ -598,22 +599,58 @@ fn combat_matrix_in_play_for_all_units_and_targets_with_preview_parity() {
 }
 
 #[test]
-fn wolf_can_attack_twice_in_one_turn_with_two_ap() {
+fn unit_ap_spread_and_single_attack_per_turn_with_hit_and_run() {
+    assert_eq!(balance::VILLAGER_AP, 2);
+    assert_eq!(balance::KNIGHT_AP, 3);
+    assert_eq!(balance::MAGE_AP, 3);
+    assert_eq!(balance::RAM_AP, 2);
+    assert_eq!(balance::WOLF_AP, 4);
+    assert_eq!(balance::GIANT_AP, 2);
+
     let mut g = custom_game(2);
+    let mut rng = Rng::new(23);
     let center = center_tile(&g);
-    let nb = g.board.tile(center).neighbors[0];
-    let wolf = spawn_unit(&mut g, P0, UnitKind::Wolf, center, UnitKind::Wolf.max_ap());
-    let target = spawn_unit(&mut g, P1, UnitKind::Knight, nb, 1);
+    let nbs = g.board.tile(center).neighbors.clone();
+    let target_tile = nbs[0];
+    let retreat_tile = nbs[1];
+    let knight = spawn_unit(&mut g, P0, UnitKind::Knight, center, UnitKind::Knight.max_ap());
+    let wolf = spawn_unit(&mut g, P0, UnitKind::Wolf, nbs[2], UnitKind::Wolf.max_ap());
+    let enemy = spawn_unit(&mut g, P1, UnitKind::Knight, target_tile, UnitKind::Knight.max_ap());
 
+    // Knight (3 AP) attacks once (costs 1 AP), cannot attack a second time, and can still spend remaining 2 AP moving.
+    assert_eq!(g.unit(knight).unwrap().ap, 3);
+    assert_preview_matches_attack(&mut g, P0, knight, Target::Unit(enemy));
+    assert_eq!(g.unit(knight).unwrap().ap, 2);
+    assert!(g.unit(knight).unwrap().attacked_this_turn);
+    assert_eq!(g.can_attack(P0, knight, Target::Unit(enemy)), Err(RuleError::AlreadyAttackedThisTurn));
+    assert_eq!(g.combat_preview(knight, Target::Unit(enemy)), Err(RuleError::AlreadyAttackedThisTurn));
+    assert!(g.attack_targets(P0, knight).is_empty());
+
+    // Remaining AP can still be spent on hit-and-run movement.
+    g.apply(P0, Action::MoveUnit { unit: knight, to: retreat_tile }, &mut rng).unwrap();
+    assert_eq!(g.unit(knight).unwrap().tile, retreat_tile);
+    assert_eq!(g.unit(knight).unwrap().ap, 1);
+
+    // Wolf (4 AP) steps into `center` (adjacent to both `nbs[2]` and `target_tile`), attacks once, cannot attack again, and retreats with remaining AP.
+    g.apply(P0, Action::MoveUnit { unit: wolf, to: center }, &mut rng).unwrap();
+    assert_eq!(g.unit(wolf).unwrap().ap, 3);
+    assert_preview_matches_attack(&mut g, P0, wolf, Target::Unit(enemy));
     assert_eq!(g.unit(wolf).unwrap().ap, 2);
-    assert_preview_matches_attack(&mut g, P0, wolf, Target::Unit(target));
+    assert_eq!(g.can_attack(P0, wolf, Target::Unit(enemy)), Err(RuleError::AlreadyAttackedThisTurn));
+    assert_eq!(g.unit(enemy).unwrap().hp, balance::KNIGHT_HP - 3);
+    let wolf_retreat = g.board.tile(center).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
+    g.apply(P0, Action::MoveUnit { unit: wolf, to: wolf_retreat }, &mut rng).unwrap();
     assert_eq!(g.unit(wolf).unwrap().ap, 1);
-    assert_eq!(g.unit(target).unwrap().hp, balance::KNIGHT_HP - 1);
 
-    assert_preview_matches_attack(&mut g, P0, wolf, Target::Unit(target));
-    assert_eq!(g.unit(wolf).unwrap().ap, 0);
-    assert_eq!(g.unit(target).unwrap().hp, balance::KNIGHT_HP - 2);
-    assert_eq!(g.can_attack(P0, wolf, Target::Unit(target)), Err(RuleError::UnitExhausted));
+    // Passing a full round resets `attacked_this_turn` and restores full AP.
+    g.players[0].resources = balance::res_mana(20, 20, 20, 20, 20);
+    g.players[1].resources = balance::res_mana(20, 20, 20, 20, 20);
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    assert!(!g.unit(knight).unwrap().attacked_this_turn);
+    assert_eq!(g.unit(knight).unwrap().ap, g.unit_max_ap(UnitKind::Knight));
+    assert!(!g.unit(wolf).unwrap().attacked_this_turn);
+    assert_eq!(g.unit(wolf).unwrap().ap, g.unit_max_ap(UnitKind::Wolf));
 }
 
 #[test]
@@ -707,7 +744,8 @@ fn can_attack_tile_building_or_occupying_enemy_unit_independently() {
     // Enemy unit remains alive and intact on the tile.
     assert_eq!(g.unit(defender).unwrap().hp, balance::KNIGHT_HP);
 
-    // And the ram can still attack the enemy unit on the same tile.
+    // And on the next turn the ram can attack the enemy unit on the same tile.
+    g.units.iter_mut().find(|u| u.id == attacker).unwrap().attacked_this_turn = false;
     assert_preview_matches_attack(&mut g, P0, attacker, Target::Unit(defender));
     assert_eq!(g.unit(defender).unwrap().hp, balance::KNIGHT_HP - 1);
 }
@@ -748,6 +786,13 @@ fn combat_preview_and_can_attack_agree_on_all_error_cases() {
     u.ap = 0;
     assert_eq!(g.can_attack(P0, knight, Target::Unit(near_enemy)), Err(RuleError::UnitExhausted));
     assert_eq!(g.combat_preview(knight, Target::Unit(near_enemy)), Err(RuleError::UnitExhausted));
+
+    // Unit that already attacked this turn cannot attack again even with AP remaining.
+    let u = g.units.iter_mut().find(|u| u.id == knight).unwrap();
+    u.ap = 2;
+    u.attacked_this_turn = true;
+    assert_eq!(g.can_attack(P0, knight, Target::Unit(near_enemy)), Err(RuleError::AlreadyAttackedThisTurn));
+    assert_eq!(g.combat_preview(knight, Target::Unit(near_enemy)), Err(RuleError::AlreadyAttackedThisTurn));
 }
 
 // ============================================================================
@@ -803,12 +848,14 @@ fn final_stand_activates_once_reduces_damage_min_one_and_is_destructible_with_ze
     assert!(!g.is_final_settlement(v_p1_town));
     let hp_before_retrigger = g.building(v_p1_town).unwrap().hp;
     let seq2 = g.event_seq;
+    g.units.iter_mut().find(|u| u.id == ram).unwrap().attacked_this_turn = false;
     assert_preview_matches_attack(&mut g, P0, ram, Target::Building(v_p1_extra));
     assert_eq!(g.building(v_p1_town).unwrap().hp, hp_before_retrigger, "Final Stand +2 HP is one-time only");
     assert!(!events_since(&g, seq2).iter().any(|e| matches!(e, Event::FinalStandActivated { .. })));
 
     // Final Stand damage reduction:
     // 1) Ram (raw 3) vs Final Stand Town -> 3 - 1 = 2 dmg (final_stand_reduction == 1).
+    g.units.iter_mut().find(|u| u.id == ram).unwrap().attacked_this_turn = false;
     let p_ram = g.combat_preview(ram, Target::Building(v_p1_town)).unwrap();
     assert_eq!(p_ram.damage, 2);
     assert_eq!(p_ram.final_stand_reduction, 1);
@@ -825,7 +872,11 @@ fn final_stand_activates_once_reduces_damage_min_one_and_is_destructible_with_ze
     assert_eq!(g.building(v_p1_town).unwrap().hp, 4); // 5 - 1
 
     // 3) Degraded Ram (raw 3 -> degraded 2 -> Final Stand 1).
-    g.units.iter_mut().find(|u| u.id == ram).unwrap().equipment_degraded = true;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
+        u.equipment_degraded = true;
+        u.attacked_this_turn = false;
+    }
     let p_deg_ram = g.combat_preview(ram, Target::Building(v_p1_town)).unwrap();
     assert_eq!(p_deg_ram.damage, 1);
     assert_eq!(p_deg_ram.final_stand_reduction, 1);
@@ -834,11 +885,16 @@ fn final_stand_activates_once_reduces_damage_min_one_and_is_destructible_with_ze
     assert_eq!(g.building(v_p1_town).unwrap().hp, 3); // 4 - 1
 
     // Restore Ram, finish off the Final Stand Town (3 HP -> 1 HP -> 0 HP): completely destructible!
-    g.units.iter_mut().find(|u| u.id == ram).unwrap().equipment_degraded = false;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
+        u.equipment_degraded = false;
+        u.attacked_this_turn = false;
+    }
     assert_preview_matches_attack(&mut g, P0, ram, Target::Building(v_p1_town));
     assert_eq!(g.building(v_p1_town).unwrap().hp, 1);
 
     // Lethal hit previews `eliminates_player: Some(P1)` and triggers LastSurvivor win in 2-player game.
+    g.units.iter_mut().find(|u| u.id == ram).unwrap().attacked_this_turn = false;
     let lethal = g.combat_preview(ram, Target::Building(v_p1_town)).unwrap();
     assert!(lethal.destroys_target);
     assert_eq!(lethal.eliminates_player, Some(P1));
@@ -1592,7 +1648,11 @@ fn destroyed_building_leaves_units_alive_and_prevents_same_and_cross_tile_rebuil
 
     // 3. Anti-exploit (CROSS-TILE rebuild): destroy t1 again, then build Armory on a DIFFERENT tile t2!
     g.tile_buildings[t1.index()].as_mut().unwrap().hp = 2;
-    g.units.iter_mut().find(|u| u.id == ram).unwrap().ap = 1;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
+        u.ap = 1;
+        u.attacked_this_turn = false;
+    }
     g.current = P1;
     g.apply(P1, Action::Attack { unit: ram, target: Target::TileBuilding(t1) }, &mut rng).unwrap();
     assert!(g.tile_building(t1).is_none());

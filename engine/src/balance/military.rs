@@ -52,17 +52,17 @@ pub const fn unit_recruit_cost(kind: UnitKind) -> Option<Resources> {
 
 // Unit stats: hit points and action points per turn (GAME_DESIGN.md §10.2).
 pub const VILLAGER_HP: u32 = 2;
-pub const VILLAGER_AP: u32 = 1;
+pub const VILLAGER_AP: u32 = 2;
 pub const KNIGHT_HP: u32 = 4;
-pub const KNIGHT_AP: u32 = 1;
+pub const KNIGHT_AP: u32 = 3;
 pub const MAGE_HP: u32 = 2;
-pub const MAGE_AP: u32 = 2;
+pub const MAGE_AP: u32 = 3;
 pub const RAM_HP: u32 = 5;
-pub const RAM_AP: u32 = 1;
+pub const RAM_AP: u32 = 2;
 pub const WOLF_HP: u32 = 1;
-pub const WOLF_AP: u32 = 2;
+pub const WOLF_AP: u32 = 4;
 pub const GIANT_HP: u32 = 6;
-pub const GIANT_AP: u32 = 1;
+pub const GIANT_AP: u32 = 2;
 
 /// Centralized deterministic combat effectiveness matrix (GAME_DESIGN.md §5.2).
 pub const fn combat_damage(attacker: UnitKind, target: CombatTargetClass) -> u32 {

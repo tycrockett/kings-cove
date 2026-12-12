@@ -899,6 +899,7 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                     }
                     None => {
                         let deg = if ctx.unit.equipment_degraded { " · Degraded (-1 dmg)" } else { "" };
+                        let atk = if ctx.unit.attacked_this_turn { " · Attacked" } else { "" };
                         let mut hints = Vec::new();
                         if !ctx.move_targets.is_empty() {
                             hints.push("Gold: move");
@@ -911,7 +912,7 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                         }
                         let tail = if hints.is_empty() { "Select an action below".to_owned() } else { hints.join(" · ") };
                         format!(
-                            "{} ({}/{} HP · {} AP{deg}) · {tail}",
+                            "{} ({}/{} HP · {} AP{deg}{atk}) · {tail}",
                             rules::unit_title(ctx.unit.kind),
                             ctx.unit.hp,
                             ctx.max_hp,
@@ -3117,6 +3118,10 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                     format!("Resting · {upkeep_txt}")
                 } else if held {
                     format!("Holding · {upkeep_txt}")
+                } else if ctx.unit.attacked_this_turn && !ctx.move_targets.is_empty() {
+                    format!("Already attacked · Tap glowing tile to move · {upkeep_txt}")
+                } else if ctx.unit.attacked_this_turn {
+                    format!("Already attacked · {upkeep_txt}")
                 } else if !ctx.move_targets.is_empty() {
                     format!("Tap glowing tile to move · {upkeep_txt}")
                 } else {

@@ -1989,8 +1989,10 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             p = text_at(p, "-1", (deg.0, deg.1 + 0.01 * S), 0.105 * S, 0xffffff, 900, px1);
         }
         if my_turn && u.owner == s.seat && u.ready() {
+            let step = if u.ap > 3 { 0.12 } else { 0.14 };
+            let start = 0.24_f32.max((u.ap as f32 - 1.0) * step * 0.5);
             for k in 0..u.ap {
-                p = circle(p, (at.0 + (0.24 - k as f32 * 0.14) * S, at.1 - 0.24 * S), 0.075 * S)
+                p = circle(p, (at.0 + (start - k as f32 * step) * S, at.1 - 0.24 * S), 0.075 * S)
                     .fill_color(hex(palette::GOLD))
                     .fill()
                     .stroke_color(hex(palette::INK))

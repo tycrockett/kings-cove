@@ -443,7 +443,11 @@ fn mage_frost_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown(
     g.apply(P0, Action::CastMageSpell { unit: mage1, spell: Spell::Frost, target: MageSpellTarget::Tile(adj) }, &mut rng)
         .unwrap();
     assert_eq!(g.players[P0.index()].resources.mana, 18);
-    assert_eq!(g.unit(mage1).unwrap().ap, 1, "casting costs 1 AP, leaving 1 AP to move");
+    assert_eq!(
+        g.unit(mage1).unwrap().ap,
+        balance::MAGE_AP - 1,
+        "casting costs 1 AP, leaving remaining AP to move"
+    );
     assert!(g.unit(mage1).unwrap().cast_this_turn);
     assert_eq!(g.enchantment_at(adj).unwrap().spell, Spell::Frost);
     assert_eq!(g.enchantment_at(adj).unwrap().last_round, 1 + balance::FROST_ROUNDS - 1);

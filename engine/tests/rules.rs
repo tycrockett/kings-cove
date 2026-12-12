@@ -210,6 +210,7 @@ fn combat_has_no_retaliation_and_orphaned_roads_remain() {
     g.roads[e0.index()] = Some(Road { owner: P1, hp: 1 });
     g.roads[e1.index()] = Some(Road { owner: P1, hp: balance::ROAD_HP });
     g.units[0].ap = 1;
+    g.units[0].attacked_this_turn = false;
     g.apply(P0, Action::Attack { unit: UnitId(1), target: Target::Road(e0) }, &mut rng).unwrap();
     assert!(g.road(e0).is_none());
     assert!(g.road(e1).is_some(), "orphaned road segment remains on board");
@@ -244,9 +245,11 @@ fn ram_destroys_castle_for_zero_vp_and_eliminates_final_settlement_for_conquest_
 
     // Final Stand reduces Ram's 3 dmg by 1 -> 2 dmg/hit: two hits destroy it and win LastSurvivor!
     g.units[0].ap = 1;
+    g.units[0].attacked_this_turn = false;
     g.apply(P0, Action::Attack { unit: UnitId(1), target: Target::Building(v_last_town) }, &mut rng).unwrap();
     assert_eq!(g.building(v_last_town).unwrap().hp, 2);
     g.units[0].ap = 1;
+    g.units[0].attacked_this_turn = false;
     g.apply(P0, Action::Attack { unit: UnitId(1), target: Target::Building(v_last_town) }, &mut rng).unwrap();
     assert!(g.building(v_last_town).is_none());
     assert!(g.is_eliminated(P1));
@@ -448,4 +451,55 @@ fn structures_work_for_any_unit() {
     g.units.push(vil);
     g.apply(P0, Action::MoveUnit { unit: UnitId(1), to: t1 }, &mut rng).unwrap();
     assert_eq!(g.points(P0), balance::SHRINE_POINTS);
+}
+
+#[test]
+fn items_and_dropped_relics_expire_after_two_rounds() {
+    assert_eq!(balance::ITEM_ROUNDS, 2);
+
+    let (mut g, mut rng) = started_game(101);
+    assert_eq!(g.round, 1);
+    // Initial items spawned during setup have last_round == 2 (2 full rounds).
+    assert!(!g.items.is_empty());
+    assert!(g.items.iter().all(|it| it.last_round == 2));
+
+    // Clear robbers so they cannot steal our dropped relic, and pick an adjacent unoccupied item-free pair.
+    g.robbers.clear();
+    let (t0, t1) = g
+        .board
+        .tile_ids()
+        .find_map(|a| {
+            if g.occupied(a) || g.item_at(a).is_some() {
+                return None;
+            }
+            g.board.tile(a).neighbors.iter().copied().find(|&b| !g.occupied(b) && g.item_at(b).is_none()).map(|b| (a, b))
+        })
+        .expect("pair of free adjacent tiles");
+
+    // Drop a relic by killing a relic-carrying villager on round 1 -> last_round == 1 + 2 = 3.
+    let mut carrier = Unit::new(UnitId(100), P1, UnitKind::Villager, t1);
+    carrier.hp = 1;
+    carrier.relics = 1;
+    let mut knight = Unit::new(UnitId(101), P0, UnitKind::Knight, t0);
+    knight.ap = balance::KNIGHT_AP;
+    g.units.push(carrier);
+    g.units.push(knight);
+    g.apply(P0, Action::Attack { unit: UnitId(101), target: Target::Unit(UnitId(100)) }, &mut rng).unwrap();
+    let dropped = g.item_at(t1).expect("dropped relic appears on tile");
+    assert_eq!(dropped.kind, Some(ItemKind::Relic));
+    assert!(dropped.revealed);
+    assert_eq!(dropped.last_round, 1 + balance::ITEM_ROUNDS);
+
+    // End round 1 and round 2: dropped relic survives through round 2 end, vanishes at round 3 end.
+    g.end_round(&mut rng);
+    g.round += 1; // round 2
+    assert!(g.item_at(t1).is_some_and(|it| it.revealed && it.kind == Some(ItemKind::Relic)));
+    g.end_round(&mut rng);
+    g.round += 1; // round 3
+    assert!(g.item_at(t1).is_some_and(|it| it.revealed && it.kind == Some(ItemKind::Relic)));
+    g.end_round(&mut rng);
+    assert!(
+        g.items.iter().all(|it| !(it.tile == t1 && it.revealed && it.kind == Some(ItemKind::Relic))),
+        "dropped relic must expire after ITEM_ROUNDS (2) rounds"
+    );
 }

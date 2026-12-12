@@ -252,7 +252,7 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 ### 5.2 Deterministic Flexible Combat Matrix `[CONFIRMED]`
 
 - Combat is **100% deterministic** with **no retaliation** and **no randomness**.
-- Attacking costs `1 AP`.
+- Attacking costs `1 AP` and a unit may attack **at most once per turn** (`attacked_this_turn`); remaining AP can still be spent on movement.
 - **Flexible combat with natural strengths and weaknesses:** Military units are no longer hard-banned from attacking other target classes (e.g., Knights can damage Towns/Castles weakly; Battering Rams can damage units weakly), except civilian Villagers and spell-focused Mages who do not make melee attacks.
 - When an enemy unit occupies an enemy `TileBuilding`, attackers may choose to target either the unit or the `TileBuilding` directly.
 
@@ -260,12 +260,12 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 
 | Unit | HP | AP | vs Units / Bandits | vs Outpost / Road / Special Bldg | vs Town / Castle | Role |
 |---|---:|---:|---:|---:|---:|---|
-| **Villager** | 2 | 1 | — | — | — | Civilian explorer, relic carrier, repairer |
-| **Knight** | 4 | 1 | **2** | **2** | **1** | Frontline combatant & tile blockader |
-| **Mage** | 2 | 2 | — *(spells)* | — *(spells)* | — *(spells)* | Mobile arcane specialist (XP upgrades) |
-| **Battering Ram** | 5 | 1 | **1** | **3** | **3** | Siege engine against structures & castles |
-| **Wolf** *(Summon)* | 1 | 2 | **1** | **1** | **0** | Fast flanker / bandit hunter (2 attacks or hit-and-run) |
-| **Giant** *(Summon)* | 6 | 1 | **2** | **3** | **2** | Heavy apex bruiser & siege summon |
+| **Villager** | 2 | 2 | — | — | — | Civilian explorer, relic carrier, repairer |
+| **Knight** | 4 | 3 | **2** | **2** | **1** | Frontline combatant & tile blockader |
+| **Mage** | 2 | 3 | — *(spells)* | — *(spells)* | — *(spells)* | Mobile arcane specialist (XP upgrades) |
+| **Battering Ram** | 5 | 2 | **1** | **3** | **3** | Siege engine against structures & castles |
+| **Wolf** *(Summon)* | 1 | 4 | **1** | **1** | **0** | Fast flanker / bandit hunter (hit-and-run) |
+| **Giant** *(Summon)* | 6 | 2 | **2** | **3** | **2** | Heavy apex bruiser & siege summon |
 
 *(When a unit has `EquipmentDegraded` from unpaid Iron upkeep, its non-zero attack damages are reduced by `1`, minimum `1`.)*
 
@@ -315,8 +315,8 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 | **Ward** | Mage Lv3 (Warden) | **4** | Create 7-tile ward for 2 rounds; immediately deals `2 dmg` to enemy units & bandits in zone and strikes intruders. |
 | **Bolt** | Mage Lv2 (Battlemage) | **2** | Deal `2 dmg` `[PROVISIONAL]` to adjacent enemy unit or bandit. |
 | **Shatter** | Mage Lv3 (Battlemage) | **4** | Deal `3 dmg` `[PROVISIONAL]` to adjacent enemy unit, bandit, building, road, or special building (respects Final Stand `-1` reduction). |
-| **Summon Wolf** | Mage Lv2 (Summoner) | **2** | Summon a `Wolf` (1 HP, 2 AP, `1 Mana/turn` upkeep) on an adjacent unoccupied tile (max 1 active summon per Mage). |
-| **Summon Giant** | Mage Lv3 (Summoner) | **5** | Summon a `Giant` (6 HP, 1 AP, `2 Mana/turn` upkeep) on an adjacent unoccupied tile (max 1 active summon per Mage). |
+| **Summon Wolf** | Mage Lv2 (Summoner) | **2** | Summon a `Wolf` (1 HP, 4 AP, `1 Mana/turn` upkeep) on an adjacent unoccupied tile (max 1 active summon per Mage). |
+| **Summon Giant** | Mage Lv3 (Summoner) | **5** | Summon a `Giant` (6 HP, 2 AP, `2 Mana/turn` upkeep) on an adjacent unoccupied tile (max 1 active summon per Mage). |
 
 ### 6.3 Mage Progression & Summon Lifecycle `[CONFIRMED]`
 
@@ -366,7 +366,7 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 ## 8. Exploration `[CONFIRMED]`
 
 Retained mechanics:
-- **Replenishing hidden items** (`ITEMS_PER_PLAYER = 2`, `ITEM_ROUNDS = 4`, distance-weighted spawns).
+- **Replenishing hidden items** (`ITEMS_PER_PLAYER = 2`, `ITEM_ROUNDS = 2`, distance-weighted spawns).
 - **Relic delivery:** Carrying a Relic back to any tile adjacent to an owned corner building banks it for `+1` permanent VP; dying drops carried relics as revealed map items.
 - **Bandits (`Robber`):** Roam at round end, drawn toward unoccupied neutral structures, block tile production, steal items on landing, seize unoccupied structures.
 - **Capturable neutral structures:** `Shrine` (`+2 VP` while held), `Mine` (`+1 Iron` or `Stone` at turn start), `LumberMill` (`+1 Wood` at turn start).
@@ -396,7 +396,7 @@ Every state transition follows this exact order with no hidden side effects:
 Executed atomically in this exact sequence:
 1. Set `current = player`; clear any stale open immediate trade offer; emit `Event::TurnStarted { player, round }`.
 2. Reset per-turn flags for `player`:
-   - Units: `unit.ap = unit.kind.max_ap()`, `unit.cast_this_turn = false`, clear transient `EquipmentDegraded` (re-evaluated in step 6).
+   - Units: `unit.ap = unit.kind.max_ap()`, `unit.attacked_this_turn = false`, `unit.cast_this_turn = false`, clear transient `EquipmentDegraded` (re-evaluated in step 6).
    - Settlements & special buildings: `recruited_this_turn = false`.
 3. **Distributed Harvesting & Income** (runs on **every round including Round 1**):
    - Every owned corner building harvests all adjacent unblocked productive tiles (applying Rich, Production Ring, and Bounty modifiers) → emit `Event::Produced` / `Event::ProductionBlocked` / `Event::ProductionBlockaded` / `Event::ProductionStopped`.
@@ -454,12 +454,12 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 ### 10.2 Unit Recruitment Costs & Combat Stats
 | Unit | Recruit Cost | HP | AP | Upkeep | Unit/Bandit Dmg | Light Struct Dmg | Town/Castle Dmg |
 |---|---|---:|---:|---|---:|---:|---:|
-| **Villager** | `3F` | 2 | 1 | `1F` | 0 | 0 | 0 |
-| **Knight** | `3F, 2I` | 4 | 1 | `1F, 1I` | 2 | 2 | 1 |
-| **Mage** | `3F, 2I, 2M` | 2 | 2 | `1F` | 0 *(spells)* | 0 *(spells)* | 0 *(spells)* |
-| **Battering Ram** | `3W, 2I` | 5 | 1 | `1W, 1I` | 1 | 3 | 3 |
-| **Wolf** | `2M` *(spell)* | 1 | 2 | `1M` | 1 | 1 | 0 |
-| **Giant** | `5M` *(spell)* | 6 | 1 | `2M` | 2 | 3 | 2 |
+| **Villager** | `3F` | 2 | 2 | `1F` | 0 | 0 | 0 |
+| **Knight** | `3F, 2I` | 4 | 3 | `1F, 1I` | 2 | 2 | 1 |
+| **Mage** | `3F, 2I, 2M` | 2 | 3 | `1F` | 0 *(spells)* | 0 *(spells)* | 0 *(spells)* |
+| **Battering Ram** | `3W, 2I` | 5 | 2 | `1W, 1I` | 1 | 3 | 3 |
+| **Wolf** | `2M` *(spell)* | 1 | 4 | `1M` | 1 | 1 | 0 |
+| **Giant** | `5M` *(spell)* | 6 | 2 | `2M` | 2 | 3 | 2 |
 
 ### 10.3 Building HP & Modifiers
 | Parameter | Provisional Value |

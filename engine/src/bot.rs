@@ -458,8 +458,8 @@ fn upgrade_mages(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
 fn command_units(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
     let ids: Vec<crate::UnitId> = g.units.iter().filter(|u| u.owner == player && u.ap > 0).map(|u| u.id).collect();
     for id in ids {
-        // Loop up to 4 iterations so Summer-boosted 3-AP units (Mage, Wolf) can spend all AP.
-        for _ in 0..4 {
+        // Loop up to 6 iterations so Summer-boosted units (e.g. 5-AP Wolf) can spend all AP.
+        for _ in 0..6 {
             if g.winner().is_some() {
                 return;
             }
@@ -646,7 +646,7 @@ fn goals(g: &Game, stakes: &Stakes, unit: &Unit) -> Vec<(TileId, i64)> {
             }
         }
     }
-    if unit.kind.unit_damage() > 0 {
+    if unit.kind.unit_damage() > 0 && !unit.attacked_this_turn {
         for r in &g.robbers {
             let worth = 2 * stakes.own(g, r.tile) + structure_bonus(g.structure_at(r.tile));
             if worth > 0 {

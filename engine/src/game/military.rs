@@ -509,6 +509,9 @@ impl Game {
 
     pub fn can_attack(&self, player: PlayerId, id: UnitId, target: Target) -> Result<(), RuleError> {
         let attacker = self.free_unit(player, id)?;
+        if attacker.attacked_this_turn {
+            return Err(RuleError::AlreadyAttackedThisTurn);
+        }
         self.validate_attack_geometry(attacker, target).map(|_| ())
     }
 
@@ -535,17 +538,24 @@ impl Game {
         if unit.blockade.is_some() {
             return Err(RuleError::Blockading);
         }
+        if unit.attacked_this_turn {
+            return Err(RuleError::AlreadyAttackedThisTurn);
+        }
         self.validate_attack_geometry(unit, target).map(|r| r.preview)
     }
 
     pub(super) fn attack(&mut self, player: PlayerId, id: UnitId, target: Target) -> Result<(), RuleError> {
         let (attacker_tile, resolved) = {
             let attacker = self.free_unit(player, id)?;
+            if attacker.attacked_this_turn {
+                return Err(RuleError::AlreadyAttackedThisTurn);
+            }
             let resolved = self.validate_attack_geometry(attacker, target)?;
             (attacker.tile, resolved)
         };
         if let Some(u) = self.units.iter_mut().find(|u| u.id == id) {
             u.ap = u.ap.saturating_sub(1);
+            u.attacked_this_turn = true;
         }
         match target {
             Target::Robber(rid) => {

@@ -74,7 +74,9 @@ fn destroy_building_with_ram(g: &mut Game, attacker: PlayerId, target_v: VertexI
     let ram = place_unit(g, attacker, UnitKind::BatteringRam, adj_tile);
     g.current = attacker;
     while g.building(target_v).is_some() {
-        g.units.iter_mut().find(|u| u.id == ram).unwrap().ap = UnitKind::BatteringRam.max_ap();
+        let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
+        u.ap = UnitKind::BatteringRam.max_ap();
+        u.attacked_this_turn = false;
         g.apply(attacker, Action::Attack { unit: ram, target: Target::Building(target_v) }, rng)
             .expect("ram attack destroys building");
     }

@@ -634,7 +634,7 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
     let nodes = app.screen().layout_nodes();
     by_text(&nodes, "Back");
     by_text(&nodes, "Mage");
-    by_text(&nodes, "Lv 1 · 2 AP");
+    by_text(&nodes, "Lv 1 · 3 AP");
     assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Build")));
 
     // Tapping the Mage chip selects it inline and shows contextual Mage actions (no cooldowns, Mana costs).
@@ -650,7 +650,7 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
     // Deselecting a unit opened from Units via Back returns to the Units drawer;
     // pressing Back again returns to the 3-card root bar.
     app.press("Back").unwrap();
-    app.wait_for("Lv 1 · 2 AP").unwrap();
+    app.wait_for("Lv 1 · 3 AP").unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
     by_text(&nodes, "Back");
