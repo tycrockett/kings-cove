@@ -34,19 +34,21 @@ pub const SUMMER_UNIT_MOVEMENT_DELTA: i32 = 1;
 pub const SUMMER_MILITARY_FOOD_CONSUMPTION_PCT: i32 = -25;
 
 // Autumn — Harvest
-pub const AUTUMN_FOOD_PRODUCTION_PCT: i32 = 50;
+pub const AUTUMN_FOOD_PRODUCTION_PCT: i32 = 25;
 pub const AUTUMN_WOOD_PRODUCTION_PCT: i32 = 25;
 
 // Winter — Survival
-pub const WINTER_FOOD_PRODUCTION_PCT: i32 = -50;
+pub const WINTER_FOOD_PRODUCTION_PCT: i32 = -60;
 pub const WINTER_FOOD_CONSUMPTION_PCT: i32 = 50;
 pub const WINTER_UNIT_MOVEMENT_DELTA: i32 = -1;
+/// Maximum NPC Bank/Market trades a player may execute per turn during Winter.
+pub const WINTER_BANK_TRADE_LIMIT: u32 = 2;
 
 /// Minimum unit movement / action points regardless of seasonal penalties.
 pub const MIN_UNIT_MOVEMENT: u32 = 1;
 
-/// Clamp bounds on combined production percentage deltas (`-75%` to `+100%`).
-pub const MIN_PRODUCTION_DELTA_PCT: i32 = -75;
+/// Clamp bounds on combined production percentage deltas (`-85%` to `+100%`).
+pub const MIN_PRODUCTION_DELTA_PCT: i32 = -85;
 pub const MAX_PRODUCTION_DELTA_PCT: i32 = 100;
 
 /// Clamp bounds on combined food consumption percentage deltas (`-50%` to `+75%`).

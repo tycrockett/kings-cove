@@ -288,7 +288,7 @@ impl Stakes {
 
     fn yields(g: &Game, t: TileId) -> impl Iterator<Item = (PlayerId, i64)> + '_ {
         let tile = g.board.tile(t);
-        let mult = i64::from(tile_richness(tile.barren, tile.rich));
+        let mult = i64::from(tile_richness(!tile.is_productive(), tile.rich));
         tile.vertices
             .iter()
             .filter_map(move |&v| g.building(v))
@@ -804,7 +804,7 @@ fn touched(g: &Game, player: PlayerId) -> Vec<Resource> {
         .vertices
         .iter()
         .filter(|v| g.building(v.id).is_some_and(|b| b.owner == player))
-        .flat_map(|v| v.tiles.iter().filter(|&&t| !g.board.tile(t).barren).map(|&t| g.board.tile(t).resource))
+        .flat_map(|v| v.tiles.iter().filter(|&&t| g.board.tile(t).is_productive()).map(|&t| g.board.tile(t).resource))
         .collect()
 }
 
@@ -813,10 +813,10 @@ fn corner_value(g: &Game, touched: &[Resource], v: VertexId) -> u32 {
         .vertex(v)
         .tiles
         .iter()
-        .filter(|&&t| !g.board.tile(t).barren)
+        .filter(|&&t| g.board.tile(t).is_productive())
         .map(|&t| {
             let tile = g.board.tile(t);
-            tile_richness(tile.barren, tile.rich)
+            tile_richness(!tile.is_productive(), tile.rich)
                 + if touched.contains(&tile.resource) { 0 } else { NEW_RESOURCE_BONUS }
         })
         .sum()

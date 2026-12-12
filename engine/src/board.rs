@@ -33,11 +33,21 @@ pub struct Tile {
     /// A barren tile (where a structure stands) never produces.
     #[serde(default)]
     pub barren: bool,
+    /// Open plains terrain: yields no resource, still supports non-Market special buildings.
+    #[serde(default)]
+    pub plains: bool,
     /// Corners, clockwise from the top.
     pub vertices: [VertexId; 6],
     /// Sides: `edges[i]` joins `vertices[i]` and `vertices[(i + 1) % 6]`.
     pub edges: [EdgeId; 6],
     pub neighbors: Vec<TileId>,
+}
+
+impl Tile {
+    /// True when this tile produces resources (neither structure-barren nor open plains).
+    pub const fn is_productive(&self) -> bool {
+        !self.barren && !self.plains
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -145,6 +155,7 @@ impl Board {
                 resource: Resource::Wood,
                 rich: false,
                 barren: false,
+                plains: false,
                 vertices: corners,
                 edges: sides,
                 neighbors,
@@ -169,24 +180,66 @@ impl Board {
         }
     }
 
-    /// Deals the resources of [`balance::TILE_RESOURCES`] and scattered rich
-    /// tiles onto every tile except the `barren` ones, so no two rich tiles
-    /// touch. Barren tiles (where a structure stands) never produce.
+    /// Deals spaced open Plains (`PLAINS_TILE_PCT`), the resources of
+    /// [`balance::TILE_RESOURCES`], and scattered non-adjacent rich tiles onto
+    /// every tile except the `barren` ones. Barren (structure) and Plains tiles
+    /// never produce resources and are never rich.
     pub fn deal_out(&mut self, barren: &[TileId], rng: &mut Rng) {
         for tile in &mut self.tiles {
             tile.barren = barren.contains(&tile.id);
+            tile.plains = false;
             tile.rich = false;
         }
         let open: Vec<usize> = self.tile_ids().filter(|t| !barren.contains(t)).map(TileId::index).collect();
+        let target_plains = ((open.len() * (balance::PLAINS_TILE_PCT as usize) + 50) / 100)
+            .min(open.len().saturating_sub(balance::MIN_PRODUCTIVE_TILES));
+        let target_res = open.len().saturating_sub(target_plains);
+
+        // Pick productive tiles greedily preferring fewest already-assigned productive
+        // neighbors so Plains evenly separate resource tiles across the island.
+        let mut productive_indices: Vec<usize> = if target_plains == 0 {
+            open
+        } else {
+            let mut is_prod = vec![false; self.tiles.len()];
+            let mut candidates = open;
+            rng.shuffle(&mut candidates);
+            let mut chosen = Vec::with_capacity(target_res);
+            while chosen.len() < target_res {
+                let mut best_pos = 0usize;
+                let mut best_score = (usize::MAX, usize::MAX);
+                for (pos, &idx) in candidates.iter().enumerate() {
+                    let prod_nb = self.tiles[idx].neighbors.iter().filter(|&&nb| is_prod[nb.index()]).count();
+                    let coastal_pen = usize::from(self.tiles[idx].neighbors.len() < 3);
+                    let score = (prod_nb, coastal_pen);
+                    if score < best_score {
+                        best_score = score;
+                        best_pos = pos;
+                        if score == (0, 0) {
+                            break;
+                        }
+                    }
+                }
+                let idx = candidates.swap_remove(best_pos);
+                is_prod[idx] = true;
+                chosen.push(idx);
+            }
+            for &idx in &candidates {
+                self.tiles[idx].plains = true;
+            }
+            chosen
+        };
+
         let pool: Vec<Resource> =
             balance::TILE_RESOURCES.iter().flat_map(|&(r, count)| std::iter::repeat_n(r, count)).collect();
-        let mut resources = deal(&pool, open.len(), rng);
+        let mut resources = deal(&pool, productive_indices.len(), rng);
         rng.shuffle(&mut resources);
-        for (&i, resource) in open.iter().zip(resources) {
+        rng.shuffle(&mut productive_indices);
+        for (&i, resource) in productive_indices.iter().zip(resources) {
             self.tiles[i].resource = resource;
         }
-        let target_rich = (open.len() * balance::RICH_TILES_PER_19).div_ceil(19).min(open.len());
-        self.place_rich(target_rich, &open, rng);
+        let target_rich =
+            (productive_indices.len() * balance::RICH_TILES_PER_19).div_ceil(19).min(productive_indices.len());
+        self.place_rich(target_rich, &productive_indices, rng);
     }
 
     /// Marks up to `target` non-barren tiles as rich with no two adjacent,
@@ -214,10 +267,10 @@ impl Board {
         }
     }
 
-    /// No two rich tiles sit side by side, and no barren tile is rich.
+    /// No two rich tiles sit side by side, and no barren or plains tile is rich.
     pub fn rich_balanced(&self) -> bool {
         self.tiles.iter().all(|t| {
-            !(t.barren && t.rich)
+            !((!t.is_productive()) && t.rich)
                 && (!t.rich || t.neighbors.iter().all(|&nb| !self.tile(nb).rich))
         })
     }

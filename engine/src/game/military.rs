@@ -170,6 +170,9 @@ impl Game {
                 if b.owner != player || !b.kind.is_settlement() || kind != UnitKind::Villager {
                     return Err(RuleError::InvalidTarget);
                 }
+                if b.cold {
+                    return Err(RuleError::SettlementCold);
+                }
                 if self.building_capacity(source).is_some_and(BuildingCapacity::is_full) {
                     return Err(RuleError::BuildingCapacityFull);
                 }
@@ -628,7 +631,7 @@ impl Game {
     /// Modest resource bounty granted when defeating a bandit standing on `tile`.
     pub fn robber_bounty(&self, tile: TileId) -> Resources {
         let info = self.board.tile(tile);
-        if !info.barren && info.resource.is_tradeable() {
+        if info.is_productive() && info.resource.is_tradeable() {
             let mut r = Resources::ZERO;
             *r.get_mut(info.resource) = balance::ROBBER_BOUNTY_AMOUNT;
             r

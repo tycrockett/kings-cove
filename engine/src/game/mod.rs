@@ -107,11 +107,25 @@ pub struct Building {
     /// True once this building has received its one-time Final Stand HP fortification.
     #[serde(default)]
     pub final_stand_granted: bool,
+    /// True during Winter when this Town/Castle failed to pay its Winter upkeep (locks Villager recruitment).
+    #[serde(default)]
+    pub cold: bool,
+    /// Consecutive Winter turns this Town/Castle has been unfunded (resets to `0` when funded or when Winter ends).
+    #[serde(default)]
+    pub winter_unfunded_turns: u32,
 }
 
 impl Building {
     pub fn new(owner: PlayerId, kind: BuildingKind) -> Building {
-        Building { owner, kind, hp: kind.max_hp(), recruited_this_turn: false, final_stand_granted: false }
+        Building {
+            owner,
+            kind,
+            hp: kind.max_hp(),
+            recruited_this_turn: false,
+            final_stand_granted: false,
+            cold: false,
+            winter_unfunded_turns: 0,
+        }
     }
 }
 
@@ -833,6 +847,8 @@ pub enum RuleError {
     InvalidTileBuildingSpot,
     LocalUnlockRequired,
     BuildingInactive(InactiveReason),
+    SettlementCold,
+    WinterTradeLimitReached,
     BuildingCapacityFull,
     AlreadyRecruitedThisTurn,
     NotDamaged,
@@ -889,6 +905,12 @@ impl fmt::Display for RuleError {
             RuleError::BuildingInactive(InactiveReason::Unfunded) => {
                 "That building is inactive this turn due to unpaid upkeep"
             }
+            RuleError::SettlementCold => {
+                "That settlement is cold due to unpaid Winter upkeep and cannot recruit this turn"
+            }
+            RuleError::WinterTradeLimitReached => {
+                "Winter trade limit reached (max 2 Bank/Market trades per turn during Winter)"
+            }
             RuleError::BuildingCapacityFull => "That building is at unit capacity",
             RuleError::AlreadyRecruitedThisTurn => "That building already recruited a unit this turn",
             RuleError::NotDamaged => "That structure is already at full health",
@@ -915,6 +937,14 @@ pub enum Event {
     Produced { player: PlayerId, tile: TileId, resource: Resource, amount: u32 },
     ManaGenerated { player: PlayerId, castles: u32, amount: u32 },
     UpkeepPaid { player: PlayerId, resources: Resources },
+    SettlementWinterDeficit {
+        vertex: VertexId,
+        owner: PlayerId,
+        kind: BuildingKind,
+        damage: u32,
+        hp_left: u32,
+    },
+    StorageClamped { player: PlayerId, lost: Resources },
     TileBuildingStatusChanged { tile: TileId, owner: PlayerId, kind: TileBuildingKind, inactive: Option<InactiveReason> },
     TileBuildingDecayed { tile: TileId, owner: PlayerId, kind: TileBuildingKind, damage: u32, destroyed: bool },
     UnitUpkeepDeficit { unit: UnitId, owner: PlayerId, deficit: UnitDeficit, damage: u32 },
@@ -1113,6 +1143,8 @@ pub struct Game {
     #[serde(default)]
     pub next_recurring_trade_id: u32,
     pub next_piece_id: u32,
+    #[serde(default)]
+    pub bank_trades_this_turn: u32,
     pub events: Vec<LoggedEvent>,
     pub event_seq: u64,
 }
@@ -1181,6 +1213,7 @@ impl Game {
             pending_recurring_trade: None,
             next_recurring_trade_id: 1,
             next_piece_id: 1,
+            bank_trades_this_turn: 0,
             events: Vec::new(),
             event_seq: 0,
         }
@@ -1689,6 +1722,7 @@ impl Game {
     /// Explicit deterministic turn start (GAME_DESIGN.md §9 Phase B).
     pub(super) fn begin_turn(&mut self, player: PlayerId, rng: &mut Rng) {
         self.current = player;
+        self.bank_trades_this_turn = 0;
         self.trade = None;
         self.pending_recurring_trade = None;
         let mods = self.seasonal_modifiers();

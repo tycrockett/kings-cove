@@ -166,7 +166,7 @@ impl Game {
     /// True if `tile` is a productive resource tile currently harvested by at least one player building.
     pub fn is_harvested_resource_tile(&self, tile: TileId) -> bool {
         let info = self.board.tile(tile);
-        !info.barren
+        info.is_productive()
             && self.structure_at(tile).is_none()
             && info.vertices.iter().any(|&v| self.building(v).is_some())
     }

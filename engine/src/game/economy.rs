@@ -6,8 +6,8 @@ use crate::{
     contracts::{
         ActionEconomyImpact, BuildingUpkeepEntry, DeficitConsequence, EconomyProjection, InactiveReason,
         ProductionBreakdown, RecurringSkipReason, ResourceConsumptionSource, ResourceDelta, ResourceEconomyBreakdown,
-        ResourceProductionSource, ResourceTradeFlow, StructureIncomeProjection, TileHarvestProjection, UnitDeficit,
-        UnitUpkeepEntry, UpkeepBreakdown,
+        ResourceProductionSource, ResourceTradeFlow, SettlementUpkeepEntry, StructureIncomeProjection,
+        TileHarvestProjection, UnitDeficit, UnitUpkeepEntry, UpkeepBreakdown,
     },
     game::{
         Action, Blockade, Building, BuildingKind, Event, Game, HarvestBlock, MageSpellTarget, RecruitSource, Road,
@@ -50,10 +50,45 @@ impl Game {
         }
     }
 
+    /// Per-resource storage capacity for tradeable resources (`Wood`, `Stone`, `Food`, `Iron`):
+    /// `min(BASE_STORAGE_CAPACITY + towns * TOWN_STORAGE_CAPACITY + castles * CASTLE_STORAGE_CAPACITY, MAX_STORAGE_CAPACITY)`.
+    pub fn storage_capacity(&self, player: PlayerId) -> u32 {
+        let mut towns = 0u32;
+        let mut castles = 0u32;
+        for b in self.buildings.iter().flatten() {
+            if b.owner == player {
+                match b.kind {
+                    BuildingKind::Town => towns += 1,
+                    BuildingKind::City => castles += 1,
+                    BuildingKind::Outpost => {}
+                }
+            }
+        }
+        (balance::BASE_STORAGE_CAPACITY
+            + towns * balance::TOWN_STORAGE_CAPACITY
+            + castles * balance::CASTLE_STORAGE_CAPACITY)
+            .min(balance::MAX_STORAGE_CAPACITY)
+    }
+
+    /// Winter-only per-turn upkeep for a corner building (`Town`: 1 Food, `Castle`: 1 Wood + 1 Food; `0` outside Winter).
+    pub fn settlement_upkeep_effective(&self, kind: BuildingKind) -> Resources {
+        if self.season.current != Season::Winter {
+            return Resources::ZERO;
+        }
+        match kind {
+            BuildingKind::Outpost => Resources::ZERO,
+            BuildingKind::Town => balance::WINTER_TOWN_UPKEEP,
+            BuildingKind::City => balance::WINTER_CASTLE_UPKEEP,
+        }
+    }
+
     /// Resources harvested from `tile` by a building of `kind` (accounting for
     /// Rich tile — Towns & Castles only — Bounty, and active seasonal production modifiers,
     /// without player-specific ring bonuses).
     pub fn tile_yield(&self, tile: TileId, kind: BuildingKind) -> u32 {
+        if !self.board.tile(tile).is_productive() {
+            return 0;
+        }
         let base = kind.yield_per_tile();
         let rich_base = if self.board.tile(tile).rich && kind != BuildingKind::Outpost {
             base * balance::RICH_TILE_MULTIPLIER
@@ -73,6 +108,9 @@ impl Game {
     /// applying the exact deterministic formula:
     /// `seasonal((rich_base + ring_bonus) * bounty_mult)`.
     pub fn tile_yield_for(&self, player: PlayerId, tile: TileId, kind: BuildingKind) -> u32 {
+        if !self.board.tile(tile).is_productive() {
+            return 0;
+        }
         let base = kind.yield_per_tile();
         let rich_base = if self.board.tile(tile).rich && kind != BuildingKind::Outpost {
             base * balance::RICH_TILE_MULTIPLIER
@@ -106,7 +144,7 @@ impl Game {
 
         for (v, kind) in my_buildings {
             let adj: Vec<TileId> =
-                self.board.vertex(v).tiles.iter().copied().filter(|&t| !self.board.tile(t).barren).collect();
+                self.board.vertex(v).tiles.iter().copied().filter(|&t| self.board.tile(t).is_productive()).collect();
             for tile in adj {
                 if let Some(block) = self.tile_harvest_blocked(tile) {
                     if !blocked_tiles.iter().any(|(t, _)| *t == tile) {
@@ -170,11 +208,75 @@ impl Game {
     }
 
     /// Turn-start recurring upkeep & deterministic deficit resolution:
+    /// 0. Winter-only Settlement Upkeep (`VertexId` ascending, Towns & Castles)
     /// 1. Influence-supported Special Buildings (`TileId` ascending)
     /// 2. Mortal Units (`UnitId` ascending)
     /// 3. Summoned Units (`UnitId` ascending)
+    /// Followed by clamping excess tradeable surplus to [`Game::storage_capacity`].
     pub(super) fn resolve_upkeep(&mut self, player: PlayerId) {
         let mut upkeep_paid = Resources::ZERO;
+
+        // Step 0 — Winter-only Settlement Upkeep (sorted by VertexId ascending).
+        if self.season.current == Season::Winter {
+            for idx in 0..self.buildings.len() {
+                let Some(b) = self.buildings[idx] else { continue };
+                if b.owner != player || !b.kind.is_settlement() {
+                    continue;
+                }
+                let cost = self.settlement_upkeep_effective(b.kind);
+                if cost.is_empty() {
+                    continue;
+                }
+                let mut fully_paid = true;
+                for r in Resource::TRADEABLE {
+                    let need = cost.get(r);
+                    if need == 0 {
+                        continue;
+                    }
+                    let have = self.players[player.index()].resources.get(r);
+                    let paid = have.min(need);
+                    *self.players[player.index()].resources.get_mut(r) -= paid;
+                    *upkeep_paid.get_mut(r) += paid;
+                    if paid < need {
+                        fully_paid = false;
+                    }
+                }
+                if fully_paid {
+                    if let Some(slot) = self.buildings[idx].as_mut() {
+                        slot.cold = false;
+                        slot.winter_unfunded_turns = 0;
+                    }
+                } else {
+                    let next_unfunded = b.winter_unfunded_turns.saturating_add(1);
+                    let mut damage = 0u32;
+                    let mut hp_left = b.hp;
+                    if next_unfunded > balance::SETTLEMENT_WINTER_UNFUNDED_GRACE_TURNS && hp_left > 1 {
+                        let reduced = hp_left.saturating_sub(balance::SETTLEMENT_WINTER_DECAY_DAMAGE).max(1);
+                        damage = hp_left - reduced;
+                        hp_left = reduced;
+                    }
+                    if let Some(slot) = self.buildings[idx].as_mut() {
+                        slot.cold = true;
+                        slot.winter_unfunded_turns = next_unfunded;
+                        slot.hp = hp_left;
+                    }
+                    self.log(Event::SettlementWinterDeficit {
+                        vertex: VertexId(idx as u16),
+                        owner: player,
+                        kind: b.kind,
+                        damage,
+                        hp_left,
+                    });
+                }
+            }
+        } else {
+            for slot in self.buildings.iter_mut().flatten() {
+                if slot.owner == player {
+                    slot.cold = false;
+                    slot.winter_unfunded_turns = 0;
+                }
+            }
+        }
 
         // Step 1 — Special Buildings (sorted by TileId ascending).
         for idx in 0..self.tile_buildings.len() {
@@ -317,6 +419,20 @@ impl Game {
         if !upkeep_paid.is_empty() {
             self.log(Event::UpkeepPaid { player, resources: upkeep_paid });
         }
+
+        // Clamp excess tradeable surplus to storage capacity after harvest + upkeep.
+        let cap = self.storage_capacity(player);
+        let mut lost = Resources::ZERO;
+        for r in Resource::TRADEABLE {
+            let slot = self.players[player.index()].resources.get_mut(r);
+            if *slot > cap {
+                *lost.get_mut(r) = *slot - cap;
+                *slot = cap;
+            }
+        }
+        if !lost.is_empty() {
+            self.log(Event::StorageClamped { player, lost });
+        }
     }
 
     /// Authoritative economic projection for `player`'s next turn.
@@ -335,7 +451,7 @@ impl Game {
             }
             let v = VertexId(i as u16);
             for &tile in &self.board.vertex(v).tiles {
-                if self.board.tile(tile).barren {
+                if !self.board.tile(tile).is_productive() {
                     continue;
                 }
                 let blocked = self.tile_harvest_blocked(tile).is_some();
@@ -421,9 +537,44 @@ impl Game {
             }
         }
         sim_stock.add(&production.total);
+        let storage_capacity = self.storage_capacity(player);
         let mut upkeep = UpkeepBreakdown::default();
+        let mut projected_cold_settlements: Vec<VertexId> = Vec::new();
         let mut projected_inactive_buildings: Vec<TileId> = Vec::new();
         let mut projected_unit_deficits: Vec<(UnitId, Vec<UnitDeficit>)> = Vec::new();
+
+        // Step 0 — Winter-only Settlement Upkeep (`VertexId` ascending).
+        if self.season.current == Season::Winter {
+            for (idx, slot) in self.buildings.iter().enumerate() {
+                let Some(b) = slot else { continue };
+                if b.owner != player || !b.kind.is_settlement() {
+                    continue;
+                }
+                let cost = self.settlement_upkeep_effective(b.kind);
+                if cost.is_empty() {
+                    continue;
+                }
+                let vertex = VertexId(idx as u16);
+                upkeep.total.add(&cost);
+                let mut funded = true;
+                for r in Resource::TRADEABLE {
+                    let need = cost.get(r);
+                    if need == 0 {
+                        continue;
+                    }
+                    let have = sim_stock.get(r);
+                    let paid = have.min(need);
+                    *sim_stock.get_mut(r) -= paid;
+                    if paid < need {
+                        funded = false;
+                    }
+                }
+                if !funded {
+                    projected_cold_settlements.push(vertex);
+                }
+                upkeep.settlements.push(SettlementUpkeepEntry { vertex, kind: b.kind, cost, funded });
+            }
+        }
 
         // Step 1 — Special Buildings (`TileId` ascending).
         for (idx, slot) in self.tile_buildings.iter().enumerate() {
@@ -512,6 +663,14 @@ impl Game {
             upkeep.units.push(UnitUpkeepEntry { unit, cost, deficits });
         }
 
+        // Clamp projected tradeable surplus to storage capacity (matches `resolve_upkeep`).
+        for r in Resource::TRADEABLE {
+            let slot = sim_stock.get_mut(r);
+            if *slot > storage_capacity {
+                *slot = storage_capacity;
+            }
+        }
+
         // 4. Signed net income (`production.total + expected_recurring_trades - upkeep.total`).
         let mut net_income = ResourceDelta::from_resources(&production.total);
         for rt in &recurring_trades {
@@ -523,12 +682,14 @@ impl Game {
 
         EconomyProjection {
             stockpile,
+            storage_capacity,
             mana_capacity,
             production,
             recurring_trades,
             upkeep,
             net_income,
             projected_stockpile: sim_stock,
+            projected_cold_settlements,
             projected_inactive_buildings,
             projected_unit_deficits,
         }
@@ -599,6 +760,33 @@ impl Game {
 
         // Track applicable deficit consequences grouped deterministically.
         let mut avail_r = reserves + total_production;
+        let mut settlement_groups: Vec<(BuildingKind, u32, u32)> = Vec::new();
+        for s in &eco.upkeep.settlements {
+            let amount = s.cost.get(resource);
+            if amount == 0 {
+                continue;
+            }
+            let short_here = !s.funded && avail_r < amount;
+            avail_r = avail_r.saturating_sub(amount);
+            if short_here {
+                immediate_deficit = true;
+            }
+            if let Some(entry) = settlement_groups.iter_mut().find(|(k, _, _)| *k == s.kind) {
+                entry.1 += 1;
+                if short_here {
+                    entry.2 += 1;
+                }
+            } else {
+                settlement_groups.push((s.kind, 1, u32::from(short_here)));
+            }
+            consumption_sources.push(ResourceConsumptionSource::Settlement {
+                vertex: s.vertex,
+                kind: s.kind,
+                amount,
+                funded: s.funded,
+            });
+        }
+
         let mut building_groups: Vec<(TileBuildingKind, u32, u32)> = Vec::new();
         for b in &eco.upkeep.buildings {
             let nominal = self.tile_building_upkeep_effective(b.kind).get(resource);
@@ -699,6 +887,9 @@ impl Game {
         }
 
         let mut deficit_consequences = Vec::new();
+        for (kind, count, next_turn_count) in settlement_groups {
+            deficit_consequences.push(DeficitConsequence::SettlementCold { kind, count, next_turn_count });
+        }
         for (kind, count, next_turn_count) in building_groups {
             deficit_consequences.push(DeficitConsequence::BuildingInactive { kind, count, next_turn_count });
         }
@@ -762,7 +953,7 @@ impl Game {
         ResourceEconomyBreakdown {
             resource,
             reserves,
-            capacity: (resource == Resource::Mana).then_some(eco.mana_capacity),
+            capacity: Some(if resource == Resource::Mana { eco.mana_capacity } else { eco.storage_capacity }),
             total_production,
             production_sources,
             total_consumption,
@@ -978,7 +1169,13 @@ impl Game {
             .iter()
             .filter(|(_, deficits)| deficits.contains(&UnitDeficit::Starving))
             .count() as u32;
-        if starving_units > 0 {
+        let cold_settlements = eco
+            .upkeep
+            .settlements
+            .iter()
+            .filter(|s| !s.funded && s.cost.food > 0)
+            .count() as u32;
+        if starving_units > 0 || cold_settlements > 0 {
             let mut available = eco.stockpile.food as i32 + eco.production.total.food as i32;
             for rt in &eco.recurring_trades {
                 if rt.expected_to_settle {
@@ -987,7 +1184,10 @@ impl Game {
             }
             let available = available.max(0) as u32;
             let food_shortfall = eco.upkeep.total.food.saturating_sub(available).max(1);
-            return Some(StarvationWarning::Immediate { starving_units, food_shortfall });
+            return Some(StarvationWarning::Immediate {
+                starving_units: if starving_units > 0 { starving_units } else { cold_settlements },
+                food_shortfall,
+            });
         }
 
         let food_units = self
@@ -995,18 +1195,30 @@ impl Game {
             .iter()
             .filter(|u| u.owner == player && self.unit_upkeep_effective(u.kind).food > 0)
             .count() as u32;
-        if food_units == 0 {
+        let food_settlements = if self.season.current == Season::Winter {
+            self.buildings
+                .iter()
+                .flatten()
+                .filter(|b| b.owner == player && self.settlement_upkeep_effective(b.kind).food > 0)
+                .count() as u32
+        } else {
+            0
+        };
+        let food_obligations = food_units + food_settlements;
+        if food_obligations == 0 && !(self.season.current == Season::Autumn && self.season.approaching) {
             return None;
         }
 
-        let food_bd = self.resource_breakdown_from(player, eco, Resource::Food);
-        if let Some(turns) = food_bd.turns_until_insufficient
-            && turns <= 3
-        {
-            return Some(StarvationWarning::Approaching {
-                turns_until_shortage: turns,
-                at_risk_units: food_units,
-            });
+        if food_obligations > 0 {
+            let food_bd = self.resource_breakdown_from(player, eco, Resource::Food);
+            if let Some(turns) = food_bd.turns_until_insufficient
+                && turns <= 3
+            {
+                return Some(StarvationWarning::Approaching {
+                    turns_until_shortage: turns,
+                    at_risk_units: food_obligations,
+                });
+            }
         }
 
         if self.season.current == Season::Autumn && self.season.approaching {
@@ -1017,10 +1229,21 @@ impl Game {
                 .projected_unit_deficits
                 .iter()
                 .filter(|(_, d)| d.contains(&UnitDeficit::Starving))
+                .count() as u32
+                + winter_eco.projected_cold_settlements.len() as u32;
+            let winter_settlement_count = self
+                .buildings
+                .iter()
+                .flatten()
+                .filter(|b| b.owner == player && b.kind.is_settlement())
                 .count() as u32;
-            if winter_starving > 0 || winter_eco.net_income.food < 0 {
+            if winter_starving > 0 || (winter_eco.net_income.food < 0 && (food_units + winter_settlement_count) > 0) {
                 return Some(StarvationWarning::WinterRisk {
-                    at_risk_units: if winter_starving > 0 { winter_starving } else { food_units },
+                    at_risk_units: if winter_starving > 0 {
+                        winter_starving
+                    } else {
+                        food_units + winter_settlement_count
+                    },
                     projected_winter_deficit: winter_eco.net_income.food,
                 });
             }

@@ -262,6 +262,9 @@ impl Game {
         if self.board.tile(tile).barren || self.structure_at(tile).is_some() {
             return Err(RuleError::InvalidTileBuildingSpot);
         }
+        if kind == TileBuildingKind::Market && self.board.tile(tile).plains {
+            return Err(RuleError::InvalidTileBuildingSpot);
+        }
         if self.tile_building(tile).is_some() {
             return Err(RuleError::TileOccupied);
         }
@@ -370,6 +373,8 @@ impl Game {
             hp: to.max_hp() + bonus,
             recruited_this_turn: prev.recruited_this_turn,
             final_stand_granted: prev.final_stand_granted,
+            cold: prev.cold,
+            winter_unfunded_turns: prev.winter_unfunded_turns,
         });
         self.adopt_orphaned_units(player, RecruitSource::Settlement(v));
         self.log(Event::Upgraded { player, vertex: v, to });

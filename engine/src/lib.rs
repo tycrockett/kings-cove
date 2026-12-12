@@ -15,8 +15,8 @@ pub use contracts::{
     ActionEconomyImpact, ActionOption, BlockerReason, BuildingCapacity, BuildingUpkeepEntry, CombatPreview,
     CombatTargetClass, DeficitConsequence, EconomyProjection, InactiveReason, InfluenceSummary, ProductionBreakdown,
     RecruitOrigin, RecruitSource, RecurringSkipReason, RecurringTradeProjection, ResourceConsumptionSource,
-    ResourceDelta, ResourceEconomyBreakdown, ResourceProductionSource, ResourceTradeFlow, StructureIncomeProjection,
-    TileHarvestProjection, UnitDeficit, UnitUpkeepEntry, UpkeepBreakdown, VictoryReason,
+    ResourceDelta, ResourceEconomyBreakdown, ResourceProductionSource, ResourceTradeFlow, SettlementUpkeepEntry,
+    StructureIncomeProjection, TileHarvestProjection, UnitDeficit, UnitUpkeepEntry, UpkeepBreakdown, VictoryReason,
 };
 pub use game::{
     Action, ActiveSeasonalEvent, Answer, Blockade, Building, BuildingKind, Enchantment, Event, GAME_SCHEMA_VERSION,

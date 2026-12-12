@@ -63,7 +63,7 @@ impl Game {
     /// A non-barren, non-blocked tile touched by at least one of `player`'s
     /// corner buildings (legal target for Global `Luck`).
     pub fn is_luck_tile(&self, player: PlayerId, tile: TileId) -> bool {
-        if tile.index() >= self.board.tiles.len() || self.board.tile(tile).barren {
+        if tile.index() >= self.board.tiles.len() || !self.board.tile(tile).is_productive() {
             return false;
         }
         if self.tile_harvest_blocked(tile).is_some() {
@@ -142,7 +142,7 @@ impl Game {
                     }
                     let adj: Vec<TileId> = self.board.vertices[v].tiles.clone();
                     for t in adj {
-                        if self.board.tile(t).barren || self.tile_harvest_blocked(t).is_some() {
+                        if !self.board.tile(t).is_productive() || self.tile_harvest_blocked(t).is_some() {
                             continue;
                         }
                         let amt = self.tile_yield_for(player, t, b.kind);
@@ -152,6 +152,10 @@ impl Game {
                             per_tile.push((t, amt));
                         }
                     }
+                }
+                if per_tile.len() > balance::WINDFALL_MAX_TILES {
+                    per_tile.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    per_tile.truncate(balance::WINDFALL_MAX_TILES);
                 }
                 per_tile.sort_by_key(|(t, _)| *t);
                 for (tile, amount) in per_tile {
@@ -274,7 +278,7 @@ impl Game {
                 if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
                     return Err(RuleError::NotAdjacent);
                 }
-                if self.board.tile(t).barren || self.structure_at(t).is_some() {
+                if !self.board.tile(t).is_productive() || self.structure_at(t).is_some() {
                     return Err(RuleError::SpellTarget);
                 }
                 Ok(())

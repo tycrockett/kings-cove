@@ -94,6 +94,8 @@ pub struct TileContext {
     pub resource: Resource,
     pub rich: bool,
     pub barren: bool,
+    #[serde(default)]
+    pub plains: bool,
     pub structure: Option<StructureKind>,
     pub structure_holder: Option<PlayerId>,
     pub enchantment: Option<Enchantment>,
@@ -179,6 +181,9 @@ pub struct PlayerHudSummary {
     /// Clear pre-attrition starvation warning when unit Food obligations are at risk.
     #[serde(default)]
     pub starvation_warning: Option<StarvationWarning>,
+    /// Remaining Bank/Market trades this turn when Winter rationing is active (`None` outside Winter).
+    #[serde(default)]
+    pub winter_trades_remaining: Option<u32>,
 }
 
 impl Game {
@@ -200,6 +205,10 @@ impl Game {
                 BlockerReason::InsufficientMana { need, have }
             }
             RuleError::BuildingInactive(reason) => BlockerReason::BuildingInactive(reason),
+            RuleError::SettlementCold => BlockerReason::SettlementCold,
+            RuleError::WinterTradeLimitReached => {
+                BlockerReason::WinterTradeLimitReached { limit: balance::WINTER_BANK_TRADE_LIMIT }
+            }
             RuleError::AlreadyRecruitedThisTurn => BlockerReason::AlreadyRecruitedThisTurn,
             RuleError::TileOccupied | RuleError::VertexTaken | RuleError::EdgeTaken => BlockerReason::TileOccupied,
             RuleError::SettlementTooClose => BlockerReason::SettlementTooClose,
@@ -266,6 +275,9 @@ impl Game {
         let has_meaningful_actions = self.has_meaningful_actions(viewer);
         let seasonal_modifiers = self.seasonal_modifiers();
         let starvation_warning = self.starvation_warning_from(viewer, &economy);
+        let winter_trades_remaining = (self.current == viewer)
+            .then(|| self.winter_bank_trades_remaining())
+            .flatten();
 
         PlayerHudSummary {
             economy,
@@ -278,6 +290,7 @@ impl Game {
             victory_points: self.victory_points,
             seasonal_modifiers,
             starvation_warning,
+            winter_trades_remaining,
         }
     }
 
@@ -404,6 +417,9 @@ impl Game {
         if tb.is_none() && !info.barren && self.structure_at(tile).is_none() && !influence.unlocked_for_viewer.is_empty()
         {
             for kind in TileBuildingKind::ALL {
+                if kind == TileBuildingKind::Market && info.plains {
+                    continue;
+                }
                 let cost = self.tile_building_cost(kind);
                 let blocker = if !influence.unlocked_for_viewer.contains(&kind) {
                     Some(BlockerReason::NoLocalInfluence { required_tier: kind.required_tier() })
@@ -468,7 +484,7 @@ impl Game {
         });
 
         let active_own_market = tb.is_some_and(|b| {
-            b.owner == viewer && b.kind == TileBuildingKind::Market && b.inactive.is_none() && !info.barren
+            b.owner == viewer && b.kind == TileBuildingKind::Market && b.inactive.is_none() && info.is_productive()
         });
         let market_rates: Vec<(Resource, u32)> = if active_own_market {
             Resource::TRADEABLE
@@ -491,6 +507,7 @@ impl Game {
             resource: info.resource,
             rich: info.rich,
             barren: info.barren,
+            plains: info.plains,
             structure: self.structure_at(tile),
             structure_holder: self.structure_holder(tile),
             enchantment: self.enchantment_at(tile).copied(),
@@ -570,6 +587,8 @@ impl Game {
                 None
             } else if let Err(err) = self.require_turn(viewer) {
                 Some(self.blocker_for(viewer, err, Some(&cost)))
+            } else if b.cold {
+                Some(BlockerReason::SettlementCold)
             } else if capacity.is_full() {
                 Some(BlockerReason::BuildingCapacityFull { occupied: capacity.occupied, max: capacity.max })
             } else if b.recruited_this_turn {

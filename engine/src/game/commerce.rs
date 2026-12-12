@@ -36,7 +36,7 @@ impl Game {
                 tb.owner == player
                     && tb.kind == TileBuildingKind::Market
                     && tb.inactive.is_none()
-                    && self.board.tiles.get(i).is_some_and(|t| !t.barren)
+                    && self.board.tiles.get(i).is_some_and(|t| t.is_productive())
             })
         })
     }
@@ -48,7 +48,7 @@ impl Game {
                 tb.owner == player
                     && tb.kind == TileBuildingKind::Market
                     && tb.inactive.is_none()
-                    && self.board.tiles.get(i).is_some_and(|t| !t.barren && t.resource == give)
+                    && self.board.tiles.get(i).is_some_and(|t| t.is_productive() && t.resource == give)
             })
             .map(|_| TileId(i as u16))
         })
@@ -112,6 +112,9 @@ impl Game {
     /// (tradeable resources only, accounting for exact seasonal `(give, get)` rates
     /// and preferring active Market tiles first).
     pub fn bank_step(&self, player: PlayerId, have: &Resources, cost: &Resources) -> Option<(Resource, Resource)> {
+        if self.winter_bank_trades_remaining() == Some(0) {
+            return None;
+        }
         let mut short = have.shortfall(cost);
         if short.mana > 0 {
             return None;
@@ -138,8 +141,17 @@ impl Game {
         Some((give, get))
     }
 
+    /// Remaining NPC Bank/Market trades this turn when Winter trade rationing is active (`None` outside Winter).
+    pub fn winter_bank_trades_remaining(&self) -> Option<u32> {
+        (self.season.current == crate::game::Season::Winter)
+            .then(|| balance::WINTER_BANK_TRADE_LIMIT.saturating_sub(self.bank_trades_this_turn))
+    }
+
     pub fn can_trade_with_bank(&self, player: PlayerId, give: Resource, get: Resource) -> Result<(), RuleError> {
         self.require_turn(player)?;
+        if self.winter_bank_trades_remaining() == Some(0) {
+            return Err(RuleError::WinterTradeLimitReached);
+        }
         let rate = self.bank_exchange_rate(player, give, get)?;
         let mut cost = Resources::ZERO;
         *cost.get_mut(give) = rate;
@@ -152,6 +164,7 @@ impl Game {
         let r = &mut self.players[player.index()].resources;
         *r.get_mut(give) -= rate;
         *r.get_mut(get) += 1;
+        self.bank_trades_this_turn += 1;
         self.log(Event::BankTraded { player, give, get, rate });
         Ok(())
     }
@@ -159,6 +172,9 @@ impl Game {
     /// Validates a seasonal exchange directly at an active Market tile owned by `player`.
     pub fn can_trade_at_market(&self, player: PlayerId, tile: TileId, get: Resource) -> Result<Resource, RuleError> {
         self.require_turn(player)?;
+        if self.winter_bank_trades_remaining() == Some(0) {
+            return Err(RuleError::WinterTradeLimitReached);
+        }
         if !get.is_tradeable() {
             return Err(RuleError::NonTradeableResource);
         }
@@ -169,7 +185,7 @@ impl Game {
         let Some(tb) = self.tile_building(tile) else {
             return Err(RuleError::InvalidTarget);
         };
-        if tb.owner != player || tb.kind != TileBuildingKind::Market || tb.inactive.is_some() || info.barren {
+        if tb.owner != player || tb.kind != TileBuildingKind::Market || tb.inactive.is_some() || !info.is_productive() {
             return Err(RuleError::InvalidTarget);
         }
         let give = info.resource;
@@ -186,6 +202,7 @@ impl Game {
         let r = &mut self.players[player.index()].resources;
         *r.get_mut(give) -= rate;
         *r.get_mut(get) += 1;
+        self.bank_trades_this_turn += 1;
         self.log(Event::BankTraded { player, give, get, rate });
         Ok(())
     }

@@ -539,6 +539,12 @@ impl Game {
             }
             let from = self.season.current;
             let to = from.next();
+            if from == Season::Winter {
+                for b in self.buildings.iter_mut().flatten() {
+                    b.cold = false;
+                    b.winter_unfunded_turns = 0;
+                }
+            }
             let next_dur = draw_season_duration(rng);
             self.season.current = to;
             self.season.rounds_elapsed = 0;

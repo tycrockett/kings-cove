@@ -222,6 +222,15 @@ pub struct ProductionBreakdown {
     pub structures: Vec<StructureIncomeProjection>,
 }
 
+/// Projected Winter upkeep entry for an owned Town or Castle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettlementUpkeepEntry {
+    pub vertex: VertexId,
+    pub kind: BuildingKind,
+    pub cost: Resources,
+    pub funded: bool,
+}
+
 /// Projected upkeep entry for an owned special tile building.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildingUpkeepEntry {
@@ -244,6 +253,8 @@ pub struct UnitUpkeepEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpkeepBreakdown {
     pub total: Resources,
+    #[serde(default)]
+    pub settlements: Vec<SettlementUpkeepEntry>,
     pub buildings: Vec<BuildingUpkeepEntry>,
     pub units: Vec<UnitUpkeepEntry>,
 }
@@ -265,12 +276,16 @@ pub struct RecurringTradeProjection {
 pub struct EconomyProjection {
     pub stockpile: Resources,
     #[serde(default)]
+    pub storage_capacity: u32,
+    #[serde(default)]
     pub mana_capacity: u32,
     pub production: ProductionBreakdown,
     pub recurring_trades: Vec<RecurringTradeProjection>,
     pub upkeep: UpkeepBreakdown,
     pub net_income: ResourceDelta,
     pub projected_stockpile: Resources,
+    #[serde(default)]
+    pub projected_cold_settlements: Vec<VertexId>,
     pub projected_inactive_buildings: Vec<TileId>,
     pub projected_unit_deficits: Vec<(UnitId, Vec<UnitDeficit>)>,
 }
@@ -305,6 +320,12 @@ pub enum ResourceProductionSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceConsumptionSource {
+    Settlement {
+        vertex: VertexId,
+        kind: BuildingKind,
+        amount: u32,
+        funded: bool,
+    },
     SpecialBuilding {
         tile: TileId,
         kind: TileBuildingKind,
@@ -334,6 +355,8 @@ pub struct ResourceTradeFlow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeficitConsequence {
+    /// Owned Towns/Castles requiring this resource in Winter turn cold (recruitment locked; -1 HP decay after 1 grace turn, min 1 HP).
+    SettlementCold { kind: BuildingKind, count: u32, next_turn_count: u32 },
     /// Owned special buildings requiring this resource turn Inactive when unfunded.
     BuildingInactive { kind: TileBuildingKind, count: u32, next_turn_count: u32 },
     /// Owned units requiring this resource suffer a resource-specific penalty when unfunded.
@@ -443,6 +466,8 @@ pub enum BlockerReason {
     InsufficientMana { need: u32, have: u32 },
     NoLocalInfluence { required_tier: BuildingKind },
     BuildingInactive(InactiveReason),
+    SettlementCold,
+    WinterTradeLimitReached { limit: u32 },
     BuildingCapacityFull { occupied: u32, max: u32 },
     AlreadyRecruitedThisTurn,
     NoValidTarget,

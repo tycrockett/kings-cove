@@ -24,6 +24,26 @@ pub const RING_PRODUCTION_BONUS: u32 = 2;
 /// Harvest multiplier of a Bounty enchantment.
 pub const BOUNTY_MULTIPLIER: u32 = 2;
 
+/// Fraction of non-structure open tiles converted to 0-resource Plains (`25%`).
+pub const PLAINS_TILE_PCT: u32 = 25;
+/// Minimum productive (non-plains) tiles preserved on any island (protects ExtraSmall maps).
+pub const MIN_PRODUCTIVE_TILES: usize = 8;
+
+/// Per-resource storage capacity for tradeable resources (`Wood`, `Stone`, `Food`, `Iron`):
+/// `min(BASE + towns * TOWN + castles * CASTLE, MAX)`.
+pub const BASE_STORAGE_CAPACITY: u32 = 8;
+pub const TOWN_STORAGE_CAPACITY: u32 = 2;
+pub const CASTLE_STORAGE_CAPACITY: u32 = 3;
+pub const MAX_STORAGE_CAPACITY: u32 = 18;
+
+/// Winter-only per-turn settlement upkeep (0 in Spring, Summer, and Autumn).
+pub const WINTER_TOWN_UPKEEP: Resources = res(0, 0, 1, 0);
+pub const WINTER_CASTLE_UPKEEP: Resources = res(1, 0, 1, 0);
+/// Consecutive unfunded Winter turns before a cold Town/Castle loses HP (clamped to min 1 HP).
+pub const SETTLEMENT_WINTER_UNFUNDED_GRACE_TURNS: u32 = 1;
+/// HP decay applied per turn to a cold Town/Castle past the grace turn (never destroys below 1 HP).
+pub const SETTLEMENT_WINTER_DECAY_DAMAGE: u32 = 1;
+
 /// Consecutive unfunded turns before an inactive special building starts decaying.
 pub const BUILDING_UNFUNDED_GRACE_TURNS: u32 = 2;
 /// HP damage applied per turn to a special building once unfunded past the grace period.
@@ -42,9 +62,9 @@ pub const GIANT_MANA_COLLAPSE_DAMAGE: u32 = 2;
 pub const fn unit_upkeep(kind: UnitKind) -> Resources {
     match kind {
         UnitKind::Villager => res(0, 0, 1, 0),
-        UnitKind::Knight => res(0, 0, 2, 2),
-        UnitKind::Mage => res(0, 0, 3, 0),
-        UnitKind::BatteringRam => res(3, 0, 0, 1),
+        UnitKind::Knight => res(0, 0, 1, 1),
+        UnitKind::Mage => res(0, 0, 2, 0),
+        UnitKind::BatteringRam => res(2, 0, 0, 1),
         UnitKind::Wolf => mana(1),
         UnitKind::Giant => mana(2),
     }
@@ -53,10 +73,10 @@ pub const fn unit_upkeep(kind: UnitKind) -> Resources {
 /// Recurring per-turn upkeep for a special tile building.
 pub const fn tile_building_upkeep(kind: TileBuildingKind) -> Resources {
     match kind {
-        TileBuildingKind::Market => res(1, 0, 1, 0),
-        TileBuildingKind::Tower => res(1, 2, 0, 0),
-        TileBuildingKind::Armory => res(0, 1, 1, 1),
-        TileBuildingKind::Arcanum => res(0, 1, 2, 0),
-        TileBuildingKind::Siegeworks => res(2, 1, 0, 1),
+        TileBuildingKind::Market => Resources::ZERO,
+        TileBuildingKind::Tower => res(0, 1, 0, 0),
+        TileBuildingKind::Armory => res(0, 0, 0, 1),
+        TileBuildingKind::Arcanum => res(0, 0, 1, 0),
+        TileBuildingKind::Siegeworks => res(1, 0, 0, 0),
     }
 }
