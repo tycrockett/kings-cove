@@ -1,7 +1,7 @@
 //! Modal sheets and full-screen overlays: spellbook, item card, attack/ward
 //! confirmation, rulebook, winner card, game menu, and ended-match notice.
 
-use kings_cove_engine::{Action, BuildingKind, PlayerId, Spell, Target};
+use kings_cove_engine::{Action, BuildingKind, MageBranch, PlayerId, Resource, Resources, Spell, Target, UnitKind, balance};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -108,7 +108,7 @@ fn sheet_card(
 /// The spellbook: every spell with its price and what it does; pick one to
 /// read it in full and cast it.
 pub fn spellbook(app: AppState) -> impl IntoElement {
-    let chosen = signal(Spell::Frost);
+    let chosen = signal(Spell::Windfall);
     let close = move || app.spellbook_open.set(false);
     // Made once per opening, so it rises into view only then; the mana line
     // and the spells update in place, so picking one does not flash.
@@ -134,7 +134,7 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                 let seat = view_.seat;
                 let have = g.players[seat.index()].resources;
                 let castle = g.has_city(seat);
-                let rows: Vec<View> = Spell::ALL
+                let rows: Vec<View> = Spell::GLOBAL
                     .into_iter()
                     .map(|spell| {
                         let open = spell == picked;
@@ -265,7 +265,7 @@ pub fn item_card(app: AppState) -> impl IntoElement {
                 app.item_card.set(None);
                 match item_use(item) {
                     Use::Place(mode) => app.mode.set(mode),
-                    Use::BuyKnight => app.send(Action::BuyKnight),
+                    Use::BuyVillager => app.send(Action::BuyVillager),
                 }
             });
             Some(
@@ -311,22 +311,42 @@ pub fn attack_confirm(app: AppState) -> impl IntoElement {
     sheet(open, cancel, move || {
         let action = app.confirm_attack.get()?;
         let busy = app.busy.get();
-        let (title, outcome, mover, victim, victim_color, verb) = app.view.with(|v| {
+        let (title, outcome, mover_glyph, mover, victim, victim_color, verb) = app.view.with(|v| {
             let view_ = v.as_ref()?;
             let g = view_.game.as_ref()?;
             match action {
                 Action::Attack { unit, target } => {
                     let (title, outcome) = rules::attack_outcome(g, &view_.players, unit, target)?;
+                    let attacker = g.unit(unit)?;
                     let (victim, color) = match target {
                         Target::Robber(_) => (Glyph::Robber, 0x2b2b2e),
-                        Target::Unit(u) => (Glyph::Knight, palette::player(g.unit(u)?.owner)),
+                        Target::Unit(u) => {
+                            let d = g.unit(u)?;
+                            (Glyph::Unit(d.kind), palette::player(d.owner))
+                        }
+                        Target::Building(vtx) => {
+                            let b = g.building(vtx)?;
+                            (Glyph::Building(b.kind), palette::player(b.owner))
+                        }
+                        Target::Road(e) => {
+                            let r = g.road(e)?;
+                            (Glyph::Road, palette::player(r.owner))
+                        }
+                        Target::TileBuilding(t) => {
+                            let tb = g.tile_building(t)?;
+                            (Glyph::TileBuilding(tb.kind), palette::player(tb.owner))
+                        }
                     };
-                    Some((title, outcome, g.unit(unit)?.owner, victim, color, "Attack"))
+                    Some((title, outcome, Glyph::Unit(attacker.kind), attacker.owner, victim, color, "Attack"))
                 }
-                Action::MoveUnit { to: tile, .. } | Action::Deploy { tile } => {
+                Action::MoveUnit { unit, to: tile } => {
+                    let u = g.unit(unit)?;
                     let (title, outcome, caster) = rules::ward_outcome(g, &view_.players, view_.seat, tile)?;
-                    let verb = if matches!(action, Action::Deploy { .. }) { "Deploy anyway" } else { "Move anyway" };
-                    Some((title, outcome, view_.seat, Glyph::Spell(Spell::Ward), palette::player(caster), verb))
+                    Some((title, outcome, Glyph::Unit(u.kind), view_.seat, Glyph::Spell(Spell::Ward), palette::player(caster), "Move anyway"))
+                }
+                Action::Deploy { tile } => {
+                    let (title, outcome, caster) = rules::ward_outcome(g, &view_.players, view_.seat, tile)?;
+                    Some((title, outcome, Glyph::Unit(UnitKind::Villager), view_.seat, Glyph::Spell(Spell::Ward), palette::player(caster), "Deploy anyway"))
                 }
                 _ => None,
             }
@@ -341,7 +361,7 @@ pub fn attack_confirm(app: AppState) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap(px(10.0))
-                        .child(glyph_icon(Glyph::Knight, palette::player(mover), 64.0, 52.0))
+                        .child(glyph_icon(mover_glyph, palette::player(mover), 64.0, 52.0))
                         .child(bold("vs", 18.0, palette::DANGER))
                         .child(glyph_icon(victim, victim_color, 64.0, 52.0)),
                 )
@@ -355,6 +375,176 @@ pub fn attack_confirm(app: AppState) -> impl IntoElement {
                     .self_stretch(),
                 )
                 .child(pill("Cancel", 0x8a8070, 0xffffff, true, cancel).self_stretch()),
+        )
+    })
+}
+
+/// Battering ram raiding a rival's last settlement: pick up to 2 resources
+/// from what they hold.
+pub fn raid_picker(app: AppState) -> impl IntoElement {
+    let picked = signal(Resources::ZERO);
+    let open = computed(move || app.raid_picker.with(Option::is_some));
+    let cancel = move || {
+        picked.set(Resources::ZERO);
+        app.raid_picker.set(None);
+    };
+    sheet(open, cancel, move || {
+        let (unit, vertex) = app.raid_picker.get()?;
+        let busy = app.busy.get();
+        let (victim_name, avail) = app.view.with(|v| {
+            let view_ = v.as_ref()?;
+            let g = view_.game.as_ref()?;
+            let b = g.building(vertex)?;
+            Some((rules::player_name(&view_.players, b.owner), g.players[b.owner.index()].resources))
+        })?;
+        let need = avail.total().min(balance::RAM_RAID_STEAL);
+        let cur = picked.get();
+        // Clamp selection if victim's hand changed.
+        let ready = cur.total() == need && avail.covers(&cur) && !busy;
+        let buttons: Vec<View> = Resource::ALL
+            .into_iter()
+            .map(|r| {
+                let held = avail.get(r);
+                let chosen_n = cur.get(r);
+                let can_add = chosen_n < held && cur.total() < need;
+                view()
+                    .flex_1()
+                    .items_center()
+                    .gap(px(4.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(hex(if chosen_n > 0 { 0xfff4d6 } else { 0xfffdf6 }))
+                    .border_2()
+                    .border_color(hex(if chosen_n > 0 { palette::GOLD } else { palette::PAPER_DIM }))
+                    .opacity(if held == 0 { 0.35 } else { 1.0 })
+                    .on_press(move || {
+                        if can_add {
+                            picked.update(|p| *p.get_mut(r) += 1);
+                        } else if chosen_n > 0 {
+                            picked.update(|p| *p.get_mut(r) -= 1);
+                        }
+                    })
+                    .child(canvas(move || art::resource_icon(Painter::new(), r, (14.0, 14.0), 26.0, 1.4)).size(px(28.0)))
+                    .child(bold(format!("{chosen_n}/{held}"), 13.0, palette::INK))
+            })
+            .collect();
+        Some(
+            view()
+                .gap(px(12.0))
+                .items_center()
+                .child(bold(format!("Raid {victim_name}"), 20.0, palette::INK))
+                .child(
+                    label(
+                        if need == 0 {
+                            format!("{victim_name} has no resources to steal.")
+                        } else {
+                            format!("Pick {need} resource{} to steal ({victim_name}'s last settlement cannot be razed).", if need == 1 { "" } else { "s" })
+                        },
+                        13.5,
+                        palette::MUTED,
+                    )
+                    .text_center(),
+                )
+                .child(view().flex_row().self_stretch().gap(px(6.0)).child(buttons))
+                .child(
+                    pill("Raid!", palette::DANGER, 0xffffff, ready, move || {
+                        let steal = picked.get_untracked();
+                        picked.set(Resources::ZERO);
+                        app.raid_picker.set(None);
+                        app.mode.set(Mode::Idle);
+                        app.send(Action::RaidSettlement { unit, vertex, steal });
+                    })
+                    .self_stretch(),
+                )
+                .child(pill("Cancel", 0x8a8070, 0xffffff, true, cancel).self_stretch()),
+        )
+    })
+}
+
+/// Spend player-wide XP to upgrade a specific mage along Warden, Battlemage
+/// or Summoner branches.
+pub fn mage_upgrade(app: AppState) -> impl IntoElement {
+    let open = computed(move || app.mage_upgrade.with(Option::is_some));
+    let close = move || app.mage_upgrade.set(None);
+    sheet(open, close, move || {
+        let unit = app.mage_upgrade.get()?;
+        let busy = app.busy.get();
+        let (xp, level, branch, seat) = app.view.with(|v| {
+            let view_ = v.as_ref()?;
+            let g = view_.game.as_ref()?;
+            let u = g.unit(unit)?;
+            Some((g.players[view_.seat.index()].xp, u.mage_level, u.mage_branch, view_.seat))
+        })?;
+        let body = if level == 1 {
+            let cost = balance::MAGE_LV2_XP;
+            let cards: Vec<View> = MageBranch::ALL
+                .into_iter()
+                .map(|b| {
+                    let can = xp >= cost && !busy;
+                    view()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .gap(px(6.0))
+                        .rounded(px(12.0))
+                        .bg(hex(0xfffdf6))
+                        .border_2()
+                        .border_color(hex(palette::PAPER_DIM))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(glyph_icon(Glyph::Spell(b.lv2_spell()), palette::player(seat), 32.0, 32.0))
+                                .child(bold(b.name(), 16.0, palette::INK).flex_1())
+                                .child(bold(format!("{cost} XP"), 13.0, if xp >= cost { palette::GO } else { palette::DANGER })),
+                        )
+                        .child(label(rules::branch_summary(b), 12.5, palette::MUTED))
+                        .child(pill(format!("Choose {}", b.name()), palette::GO, 0xffffff, can, move || {
+                            app.mage_upgrade.set(None);
+                            app.send(Action::UpgradeMage { unit, branch: Some(b) });
+                        }))
+                })
+                .collect();
+            view().gap(px(8.0)).child(cards)
+        } else if level == 2 {
+            let b = branch?;
+            let cost = balance::MAGE_LV3_XP;
+            let spell = b.lv3_spell();
+            let can = xp >= cost && !busy;
+            view()
+                .gap(px(10.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(glyph_icon(Glyph::Spell(spell), palette::player(seat), 42.0, 42.0))
+                        .child(
+                            view()
+                                .flex_1()
+                                .child(bold(format!("{} Lv 3: {}", b.name(), rules::spell_title(spell)), 16.0, palette::INK))
+                                .child(label(rules::spell_summary(spell), 13.0, palette::MUTED)),
+                        ),
+                )
+                .child(pill(format!("Unlock ({cost} XP)"), palette::GO, 0xffffff, can, move || {
+                    app.mage_upgrade.set(None);
+                    app.send(Action::UpgradeMage { unit, branch: None });
+                }))
+        } else {
+            view().child(label("This mage has reached maximum level (Lv 3).", 14.0, palette::MUTED))
+        };
+        Some(
+            view()
+                .gap(px(12.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .child(bold(format!("Upgrade Mage (Lv {level})"), 20.0, palette::INK).flex_1())
+                        .child(bold(format!("{xp} XP"), 15.0, palette::GOLD)),
+                )
+                .child(body)
+                .child(pill("Close", 0x8a8070, 0xffffff, true, close)),
         )
     })
 }

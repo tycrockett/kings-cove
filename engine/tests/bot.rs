@@ -1,5 +1,5 @@
 use kings_cove_engine::{
-    Action, Answer, Board, Event, Game, Phase, PlayerId, Resources, Rng, TileId, Unit, UnitId, balance,
+    Action, Answer, Board, Event, Game, Phase, PlayerId, Resources, Rng, TileId, Unit, UnitId, UnitKind, balance,
     balance::{Amount, MapShape, MapSize, Settings},
     bot::{self, Style, Turn},
 };
@@ -11,9 +11,6 @@ fn names(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("Bot {i}")).collect()
 }
 
-/// Plays `g` as the server does: the bot whose turn it is plays, and when it
-/// waits on an offer the others answer it, for it to settle as it goes on.
-/// Counts the events it saw.
 fn play_out(g: &mut Game, styles: &[Style], rng: &mut Rng, seen: &mut Vec<Event>) {
     let mut turns = 0;
     let mut last_seq = 0;
@@ -38,10 +35,8 @@ fn play_out(g: &mut Game, styles: &[Style], rng: &mut Rng, seen: &mut Vec<Event>
     }
 }
 
-/// Played to 10: buildings alone can't make 20 on the smallest island with
-/// four players. Every shape and number of each structure comes up.
 #[test]
-fn bots_of_every_style_play_a_match_to_a_winner_with_trades_knights_spells_and_structures() {
+fn bots_of_every_style_play_a_match_to_a_winner_with_trades_units_spells_and_structures() {
     let mut seen = Vec::new();
     for (seed, size) in MapSize::ALL.into_iter().enumerate() {
         for players in balance::MIN_PLAYERS..=balance::MAX_PLAYERS {
@@ -63,28 +58,26 @@ fn bots_of_every_style_play_a_match_to_a_winner_with_trades_knights_spells_and_s
     }
     let count = |f: fn(&Event) -> bool| seen.iter().filter(|e| f(e)).count();
     assert!(count(|e| matches!(e, Event::Traded { .. })) > 0, "bots trade with each other");
-    assert!(count(|e| matches!(e, Event::Deployed { .. })) > 0, "bots deploy knights");
-    assert!(count(|e| matches!(e, Event::UnitMoved { .. })) > 0, "bots move knights");
-    assert!(count(|e| matches!(e, Event::SpellCast { .. })) > 0, "bots cast spells");
+    assert!(count(|e| matches!(e, Event::Deployed { .. })) > 0, "bots deploy villagers");
+    assert!(count(|e| matches!(e, Event::UnitMoved { .. })) > 0, "bots move units");
+    assert!(count(|e| matches!(e, Event::SpellCast { .. })) > 0, "bots cast global spells");
     assert!(count(|e| matches!(e, Event::StructureTaken { .. })) > 0, "bots take structures");
     assert!(count(|e| matches!(e, Event::StructurePaid { .. })) > 0, "mines and mills pay bots");
 }
 
-/// Player 0's turn, rolled, a knight of each player's side by side on the
-/// small island and nothing else on it.
 fn knights_face_to_face() -> Game {
     let mut g = Game::with_board(&names(2), Board::hexagon(2));
     g.phase = Phase::Playing;
     g.round = 1;
-    g.dice = Some((1, 2));
     for p in &mut g.players {
         p.resources = Resources::ZERO;
-        p.cards.knights = 0;
+        p.cards.villagers = 0;
     }
     let centre = g.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;
     let next: TileId = g.board.tile(centre).neighbors[0];
     for (id, owner, tile) in [(1, P0, centre), (2, P1, next)] {
-        let unit = Unit { id: UnitId(id), owner, tile, ready: true, relics: 0, blockade: None };
+        let mut unit = Unit::new(UnitId(id), owner, UnitKind::Knight, tile, 1);
+        unit.ap = UnitKind::Knight.max_ap();
         g.units.push(unit);
     }
     g
@@ -96,7 +89,8 @@ fn a_ruthless_bot_attacks_a_knight_a_friendly_one_leaves_alone() {
         let mut g = knights_face_to_face();
         let mut rng = Rng::new(1);
         assert_eq!(bot::play_turn(&mut g, P0, style, &mut rng).unwrap(), Turn::Over);
-        assert_eq!(g.unit(UnitId(2)).is_none(), attacks, "{style:?}");
+        let damaged = g.unit(UnitId(2)).is_none_or(|u| u.hp < UnitKind::Knight.max_hp());
+        assert_eq!(damaged, attacks, "{style:?}");
         assert_eq!(g.current, P1, "{style:?} ends its turn");
     }
 }
@@ -105,12 +99,8 @@ fn a_ruthless_bot_attacks_a_knight_a_friendly_one_leaves_alone() {
 fn a_bot_takes_a_trade_its_style_finds_worth_it_and_haggles_over_the_rest() {
     let mut rng = Rng::new(3);
     let mut g = after_setup(&mut rng);
-    g.apply(P0, Action::Roll, &mut rng).unwrap();
     let wood = |n| balance::res(n, 0, 0, 0);
     let iron = |n| balance::res(0, 0, 0, n);
-    // What the bot holds, the wood it is offered for some iron, and what a
-    // friendly, balanced and ruthless bot answer: `None` takes it, `Some`
-    // counters with those terms (from the maker's side).
     let cases = [
         (balance::res(1, 0, 0, 1), iron(1), [None, Some((wood(2), iron(1))), Some((wood(2), iron(1)))]),
         (iron(3), iron(3), [None, None, Some((wood(1), iron(2)))]),
@@ -140,9 +130,7 @@ fn a_bot_takes_a_trade_its_style_finds_worth_it_and_haggles_over_the_rest() {
 fn a_bot_trades_on_a_counter_to_its_own_offer_it_finds_worth_it() {
     let mut rng = Rng::new(3);
     let mut g = after_setup(&mut rng);
-    g.apply(P0, Action::Roll, &mut rng).unwrap();
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    g.apply(P1, Action::Roll, &mut rng).unwrap();
     g.players[0].resources = balance::res(0, 0, 0, 3);
     g.players[1].resources = balance::res(4, 0, 0, 0);
     let (give, want) = (balance::res(1, 0, 0, 0), balance::res(0, 0, 0, 1));
@@ -153,7 +141,6 @@ fn a_bot_trades_on_a_counter_to_its_own_offer_it_finds_worth_it() {
     assert!(g.events.iter().any(|e| matches!(e.event, Event::Traded { from: P1, give, .. } if give.wood == 2)));
 }
 
-/// Two balanced bots' match on the smallest island, set up.
 fn after_setup(rng: &mut Rng) -> Game {
     let settings = Settings { map_size: MapSize::ExtraSmall, ..Settings::default() };
     let mut g = Game::new(&names(2), &settings, rng);

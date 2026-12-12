@@ -875,7 +875,7 @@ mod tests {
         let guest = store.join(&host.code.to_lowercase(), "Bo").unwrap();
         assert_eq!(guest.seat, PlayerId(1));
         assert!(store.start(&host.code, &guest.token).is_err(), "only the host starts");
-        assert!(store.act(&host.code, &host.token, Action::Roll).is_err(), "no game before start");
+        assert!(store.act(&host.code, &host.token, Action::EndTurn).is_err(), "no game before start");
         let view = store.start(&host.code, &host.token).unwrap();
         let game = view.game.unwrap();
         assert!(matches!(game.phase, Phase::Setup { .. }));
@@ -1090,7 +1090,6 @@ mod tests {
         let m = store.matches.get_mut(&host.code).unwrap();
         let g = m.game.as_mut().unwrap();
         g.current = PlayerId(1);
-        g.dice = Some((1, 2));
         g.players[0].resources = balance::res(5, 5, 5, 5);
         g.players[1].resources = balance::res(3, 0, 0, 0);
         m.play_bots();
@@ -1155,28 +1154,26 @@ mod tests {
             let mut store = Store::new(seed);
             let me = store.practice("Ada").unwrap();
             let game = store.view(&me.code, &me.token).unwrap().game.unwrap();
-            assert_eq!((game.phase, game.current, game.dice), (Phase::Playing, PlayerId(0), None));
+            assert_eq!((game.phase, game.current), (Phase::Playing, PlayerId(0)));
             assert!(game.has_city(PlayerId(0)));
-            for p in [PlayerId(0), PlayerId(1)] {
-                let knights: Vec<_> = game.units.iter().filter(|u| u.owner == p).collect();
-                assert_eq!(knights.len(), 2, "seed {seed}");
-                assert!(knights.iter().all(|u| u.ready == (p == PlayerId(0))));
+            for (p, expected) in [(PlayerId(0), 3), (PlayerId(1), 2)] {
+                let units: Vec<_> = game.units.iter().filter(|u| u.owner == p).collect();
+                assert_eq!(units.len(), expected, "seed {seed}");
+                assert!(units.iter().all(|u| u.ready() == (p == PlayerId(0))));
             }
             let mine = game.units.iter().find(|u| u.owner == PlayerId(0)).unwrap().tile;
             let theirs = game.units.iter().find(|u| u.owner == PlayerId(1)).unwrap().tile;
             assert!(game.board.are_adjacent(mine, theirs), "seed {seed}: a rival knight to attack");
 
-            store.act(&me.code, &me.token, Action::Roll).unwrap();
             let passed = store.act(&me.code, &me.token, Action::EndTurn).unwrap().game.unwrap();
-            assert_eq!((passed.current, passed.round, passed.dice), (PlayerId(0), 2, None), "seed {seed}");
+            assert_eq!((passed.current, passed.round), (PlayerId(0), 2), "seed {seed}");
         }
     }
 
-    /// A practice match after the roll, with a road the host can build.
-    fn rolled_practice(seed: u64) -> (Store, Session, kings_cove_engine::EdgeId) {
+    /// A practice match with a road the host can build.
+    fn ready_practice(seed: u64) -> (Store, Session, kings_cove_engine::EdgeId) {
         let mut store = Store::new(seed);
         let me = store.practice("Ada").unwrap();
-        store.act(&me.code, &me.token, Action::Roll).unwrap();
         let game = store.view(&me.code, &me.token).unwrap().game.unwrap();
         let edge = (0..game.roads.len())
             .map(|i| kings_cove_engine::EdgeId(i as _))
@@ -1187,9 +1184,9 @@ mod tests {
 
     #[test]
     fn a_built_road_can_be_taken_back_once() {
-        let (mut store, me, edge) = rolled_practice(1);
+        let (mut store, me, edge) = ready_practice(1);
         let before = store.view(&me.code, &me.token).unwrap();
-        assert!(!before.can_undo, "a roll cannot be undone");
+        assert!(!before.can_undo, "nothing taken yet");
         let built = store.act(&me.code, &me.token, Action::BuildRoad(edge)).unwrap();
         assert!(built.can_undo);
         assert_ne!(
@@ -1209,9 +1206,9 @@ mod tests {
 
     #[test]
     fn only_the_latest_plain_action_is_undoable() {
-        let (mut store, me, edge) = rolled_practice(1);
+        let (mut store, me, edge) = ready_practice(1);
         store.act(&me.code, &me.token, Action::BuildRoad(edge)).unwrap();
-        let bought = store.act(&me.code, &me.token, Action::BuyKnight).unwrap();
+        let bought = store.act(&me.code, &me.token, Action::BuyVillager).unwrap();
         assert!(bought.can_undo);
         let back = store.undo(&me.code, &me.token).unwrap().game.unwrap();
         assert!(back.roads[edge.index()].is_some(), "the road before it stays");
@@ -1223,7 +1220,7 @@ mod tests {
 
     #[test]
     fn another_seat_cannot_undo() {
-        let (mut store, me, edge) = rolled_practice(1);
+        let (mut store, me, edge) = ready_practice(1);
         let rival = store.matches[&me.code].seats[1].token.clone();
         store.act(&me.code, &me.token, Action::BuildRoad(edge)).unwrap();
         assert!(!store.view(&me.code, &rival).unwrap().can_undo);

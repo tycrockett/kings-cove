@@ -6,7 +6,7 @@
 use std::time::{Duration, SystemTime};
 
 use kings_cove_engine::{
-    Action, Building, BuildingKind, Game, Market, Phase, PlayerId, Resource, Resources, Rng, balance::Settings,
+    Building, BuildingKind, Game, Market, Phase, PlayerId, Resource, Resources, Rng, balance::Settings,
 };
 use kings_cove_protocol::{MatchView, Session};
 use nsh_core::prelude::*;
@@ -61,19 +61,14 @@ fn overlaps((ax, ay, aw, ah): (f32, f32, f32, f32), (bx, by, bw, bh): (f32, f32,
     ax < bx + bw - 0.5 && ax + aw > bx + 0.5 && ay < by + bh - 0.5 && ay + ah > by + 0.5
 }
 
-/// Finds a deterministic non-7 roll that leaves player 0 without unexpected gains.
-fn roll_non_seven(before: &Game) -> Game {
-    for seed in 1_u64..100 {
-        let mut g = before.clone();
-        let mut rng = Rng::new(seed);
-        if g.apply(PlayerId(0), Action::Roll, &mut rng).is_ok()
-            && let Some((a, b)) = g.dice
-            && a + b != 7
-        {
-            return g;
-        }
-    }
-    panic!("could not find non-7 roll");
+/// Transitions from Bob's turn to Alice's turn (without random harvests on
+/// Alice's tiles) so `follow_nudges` evaluates fresh turn-start tips.
+fn start_alice_turn(after_template: &Game) -> (Game, Game) {
+    let mut before = after_template.clone();
+    before.current = PlayerId(1);
+    before.round = after_template.round.saturating_sub(1).max(1);
+    let after = after_template.clone();
+    (before, after)
 }
 
 fn base_playing_game() -> Game {
@@ -82,24 +77,35 @@ fn base_playing_game() -> Game {
     game.phase = Phase::Playing;
     game.round = 5;
     game.current = PlayerId(0);
-    game.dice = None;
     game.players[0].mana_ready_round = 9;
     game.players[0].resources = Resources::ZERO;
-    game.players[0].cards.knights = 0;
+    game.players[0].cards.villagers = 0;
     game.market = Some(Market { hot: Resource::Food, warm: Resource::Stone });
     game
 }
 
-/// Starts a headless app at `viewport` and `dock_side`, presses "Roll the dice",
-/// advances past the dice-landing animation, and waits for `tip_text` to settle.
-fn start_and_roll(
-    before: Game,
+/// Starts a headless app at `viewport` and `dock_side` on Bob's turn, then
+/// delivers Alice's turn via poll and waits for `tip_text` to settle.
+fn start_and_trigger(
     after: Game,
     viewport: Size<Points>,
     dock_side: &str,
     can_undo: bool,
     tip_text: &str,
 ) -> Headless {
+    start_and_trigger_with(after, viewport, dock_side, can_undo, tip_text, Duration::from_millis(300), |_| {})
+}
+
+fn start_and_trigger_with(
+    after: Game,
+    viewport: Size<Points>,
+    dock_side: &str,
+    can_undo: bool,
+    tip_text: &str,
+    poll_delay: Duration,
+    before_turn: impl FnOnce(&mut Headless),
+) -> Headless {
+    let (before, after) = start_alice_turn(&after);
     let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
     let session_json = serde_json::to_string(&session).unwrap();
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
@@ -109,26 +115,22 @@ fn start_and_roll(
         ("session".to_owned(), session_json),
         ("dock-side".to_owned(), dock_side.to_owned()),
     ]));
-    cfg.network = Some(std::sync::Arc::new(StubNetwork::new([
+    let mut poll2 = json_ok(&match_view(2, PlayerId(0), after, can_undo));
+    poll2.delay = poll_delay;
+    let network = StubNetwork::new([
         (
             "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
             json_ok(&match_view(1, PlayerId(0), before, false)),
         ),
-        (
-            "POST http://127.0.0.1:8787/action".to_owned(),
-            json_ok(&match_view(2, PlayerId(0), after, can_undo)),
-        ),
-    ])));
+        ("http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=1".to_owned(), poll2),
+    ])
+    .with_clock(cfg.clock.clone());
+    cfg.network = Some(std::sync::Arc::new(network));
 
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
-    app.wait_for("Roll the dice").unwrap();
-    app.settle();
-
-    app.press("Roll the dice").unwrap();
-    // Advance past dice flight animation so `dice_hidden` becomes false and the tip appears.
-    app.clock().advance_to(app.clock().now() + Duration::from_millis(2500));
-    app.settle();
+    before_turn(&mut app);
+    app.fast_forward(poll_delay + Duration::from_millis(200)).unwrap();
     app.wait_for(tip_text).unwrap();
     app.settle();
     app
@@ -187,9 +189,8 @@ fn assert_in_viewport(rect: (f32, f32, f32, f32), vp: Size<Points>, label: &str)
 #[test]
 fn bottom_dock_tooltips_connect_accurately_for_all_anchors_and_viewports() {
     // 1. EndTurn ("Nothing left: end your turn") across PHONE, WIDE, SHORT, NARROW_PHONE + Undo.
-    let before = base_playing_game();
-    let after = roll_non_seven(&before);
-    let mut app = start_and_roll(before, after, PHONE, "bottom", true, "Nothing left: end your turn");
+    let after = base_playing_game();
+    let mut app = start_and_trigger(after, PHONE, "bottom", true, "Nothing left: end your turn");
 
     for (vp_name, vp) in [("phone", PHONE), ("wide", WIDE), ("short", SHORT), ("narrow", NARROW_PHONE)] {
         app.set_viewport(vp).unwrap();
@@ -227,11 +228,10 @@ fn bottom_dock_tooltips_connect_accurately_for_all_anchors_and_viewports() {
     }
 
     // 2. Spells ("Magic is ready!") on PHONE and WIDE.
-    let mut before = base_playing_game();
-    before.players[0].mana_ready_round = 5;
-    before.players[0].resources = Resources { wood: 3, stone: 3, food: 3, iron: 3 };
-    let after = roll_non_seven(&before);
-    let mut app = start_and_roll(before, after, PHONE, "bottom", false, "Magic is ready!");
+    let mut after = base_playing_game();
+    after.players[0].mana_ready_round = 5;
+    after.players[0].resources = Resources { wood: 3, stone: 3, food: 3, iron: 3 };
+    let mut app = start_and_trigger(after, PHONE, "bottom", false, "Magic is ready!");
 
     for (vp_name, vp) in [("phone", PHONE), ("wide", WIDE)] {
         app.set_viewport(vp).unwrap();
@@ -261,13 +261,13 @@ fn bottom_dock_tooltips_connect_accurately_for_all_anchors_and_viewports() {
         assert!(br.1 + br.3 < ar.1 - 20.0, "Spells/{vp_name}: bubble covered dock/strip");
     }
 
-    // 3. Trade ("Market: 2 Food → 1 of anything") — long text on narrow phone!
-    let mut before = base_playing_game();
-    before.players[0].resources = Resources { wood: 0, stone: 0, food: 3, iron: 0 };
-    let after = roll_non_seven(&before);
-    let app = start_and_roll(before, after, NARROW_PHONE, "bottom", false, "Market: 2 Food → 1 of anything");
+    // 3. Trade ("Market: 2 Stone → 1 of anything") — long text on narrow phone!
+    let mut after = base_playing_game();
+    after.market = Some(Market { hot: Resource::Stone, warm: Resource::Wood });
+    after.players[0].resources = Resources { wood: 0, stone: 3, food: 0, iron: 0 };
+    let app = start_and_trigger(after, NARROW_PHONE, "bottom", false, "Market: 2 Stone → 1 of anything");
     let nodes = app.screen().layout_nodes();
-    let (bubble, segs) = tip_geometry(&nodes, "Market: 2 Food → 1 of anything");
+    let (bubble, segs) = tip_geometry(&nodes, "Market: 2 Stone → 1 of anything");
     let (trade, _, _) = inventory_chips(&nodes);
     let br = rect_of(bubble);
     let ar = rect_of(trade);
@@ -284,11 +284,10 @@ fn bottom_dock_tooltips_connect_accurately_for_all_anchors_and_viewports() {
 fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
     // Test Spells (inner on Right, edge-adjacent on Left) and Trade (edge-adjacent on Right, inner on Left).
     // 1. Right dock + Spells ("Magic is ready!"): uses gutter elbow and stays strictly left of sidebar.
-    let mut before = base_playing_game();
-    before.players[0].mana_ready_round = 5;
-    before.players[0].resources = Resources { wood: 3, stone: 3, food: 3, iron: 3 };
-    let after = roll_non_seven(&before);
-    let app = start_and_roll(before.clone(), after.clone(), WIDE, "right", false, "Magic is ready!");
+    let mut after = base_playing_game();
+    after.players[0].mana_ready_round = 5;
+    after.players[0].resources = Resources { wood: 3, stone: 3, food: 3, iron: 3 };
+    let app = start_and_trigger(after.clone(), WIDE, "right", false, "Magic is ready!");
 
     let nodes = app.screen().layout_nodes();
     let (bubble, segs) = tip_geometry(&nodes, "Magic is ready!");
@@ -318,7 +317,7 @@ fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
     );
 
     // 2. Left dock + Spells ("Magic is ready!"): edge-adjacent -> straight horizontal line outside left sidebar.
-    let app = start_and_roll(before, after, WIDE, "left", false, "Magic is ready!");
+    let app = start_and_trigger(after, WIDE, "left", false, "Magic is ready!");
     let nodes = app.screen().layout_nodes();
     let (bubble, segs) = tip_geometry(&nodes, "Magic is ready!");
     let (trade, knight, spells) = inventory_chips(&nodes);
@@ -339,13 +338,13 @@ fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
     assert!((sr.0 - (ar.0 + ar.2 + 3.0)).abs() <= 2.0, "Left/Spells: line should start at Spells right ring edge");
     assert!(((sr.0 + sr.2) - br.0).abs() <= 2.0, "Left/Spells: line should end at bubble left edge");
 
-    // 3. Left dock + Trade ("Market: 2 Food → 1 of anything"): inner -> gutter elbow outside left sidebar!
-    let mut before = base_playing_game();
-    before.players[0].resources = Resources { wood: 0, stone: 0, food: 3, iron: 0 };
-    let after = roll_non_seven(&before);
-    let app = start_and_roll(before, after, WIDE, "left", false, "Market: 2 Food → 1 of anything");
+    // 3. Left dock + Trade ("Market: 2 Stone → 1 of anything"): inner -> gutter elbow outside left sidebar!
+    let mut after = base_playing_game();
+    after.market = Some(Market { hot: Resource::Stone, warm: Resource::Wood });
+    after.players[0].resources = Resources { wood: 0, stone: 3, food: 0, iron: 0 };
+    let app = start_and_trigger(after, WIDE, "left", false, "Market: 2 Stone → 1 of anything");
     let nodes = app.screen().layout_nodes();
-    let (bubble, segs) = tip_geometry(&nodes, "Market: 2 Food → 1 of anything");
+    let (bubble, segs) = tip_geometry(&nodes, "Market: 2 Stone → 1 of anything");
     let (trade, knight, spells) = inventory_chips(&nodes);
     let br = rect_of(bubble);
     let tr = rect_of(trade);
@@ -361,13 +360,13 @@ fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
         "Left/Trade: vertical stub must align with Trade center"
     );
 
-    // 4. Right dock + Trade ("Market: 2 Food → 1 of anything"): edge-adjacent -> straight horizontal line.
-    let mut before = base_playing_game();
-    before.players[0].resources = Resources { wood: 0, stone: 0, food: 3, iron: 0 };
-    let after = roll_non_seven(&before);
-    let app = start_and_roll(before, after, WIDE, "right", false, "Market: 2 Food → 1 of anything");
+    // 4. Right dock + Trade ("Market: 2 Stone → 1 of anything"): edge-adjacent -> straight horizontal line.
+    let mut after = base_playing_game();
+    after.market = Some(Market { hot: Resource::Stone, warm: Resource::Wood });
+    after.players[0].resources = Resources { wood: 0, stone: 3, food: 0, iron: 0 };
+    let app = start_and_trigger(after, WIDE, "right", false, "Market: 2 Stone → 1 of anything");
     let nodes = app.screen().layout_nodes();
-    let (bubble, segs) = tip_geometry(&nodes, "Market: 2 Food → 1 of anything");
+    let (bubble, segs) = tip_geometry(&nodes, "Market: 2 Stone → 1 of anything");
     let (trade, knight, spells) = inventory_chips(&nodes);
     let br = rect_of(bubble);
     let tr = rect_of(trade);
@@ -381,21 +380,21 @@ fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
     assert!((sr.0 - (br.0 + br.2)).abs() <= 2.0, "Right/Trade: line must meet bubble right edge");
 
     // 5. Right & Left dock + Knight ("Deploy Knight"): middle chip -> gutter elbow on BOTH sides.
-    let mut before = base_playing_game();
-    let town_vertex = before
+    let mut after = base_playing_game();
+    let town_vertex = after
         .board
         .tiles
         .iter()
-        .find(|t| before.structure_at(t.id).is_none() && before.robber_at(t.id).is_none())
+        .find(|t| after.structure_at(t.id).is_none() && after.robber_at(t.id).is_none())
         .unwrap()
         .vertices[0];
-    before.buildings[town_vertex.index()] = Some(Building { owner: PlayerId(0), kind: BuildingKind::Town });
-    before.players[0].cards.knights = 1;
-    let after = roll_non_seven(&before);
+    after.buildings[town_vertex.index()] =
+        Some(Building { owner: PlayerId(0), kind: BuildingKind::Town, hp: BuildingKind::Town.max_hp() });
+    after.players[0].cards.villagers = 1;
     for (side, check_left) in [("right", true), ("left", false)] {
-        let app = start_and_roll(before.clone(), after.clone(), WIDE, side, false, "Deploy Knight");
+        let app = start_and_trigger(after.clone(), WIDE, side, false, "Deploy Villager");
         let nodes = app.screen().layout_nodes();
-        let (bubble, segs) = tip_geometry(&nodes, "Deploy Knight");
+        let (bubble, segs) = tip_geometry(&nodes, "Deploy Villager");
         let (trade, knight, spells) = inventory_chips(&nodes);
         let br = rect_of(bubble);
         let kr = rect_of(knight);
@@ -414,10 +413,9 @@ fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
     }
 
     // 6. Right & Left dock + EndTurn ("Nothing left: end your turn") on SHORT viewport.
-    let before = base_playing_game();
-    let after = roll_non_seven(&before);
+    let after = base_playing_game();
     for (side, check_left) in [("right", true), ("left", false)] {
-        let app = start_and_roll(before.clone(), after.clone(), SHORT, side, true, "Nothing left: end your turn");
+        let app = start_and_trigger(after.clone(), SHORT, side, true, "Nothing left: end your turn");
         let nodes = app.screen().layout_nodes();
         let (bubble, segs) = tip_geometry(&nodes, "Nothing left: end your turn");
         let end_turn = end_turn_button(&nodes);
@@ -441,25 +439,35 @@ fn side_dock_tooltips_stay_outside_sidebar_and_never_cover_sibling_chips() {
 #[test]
 fn tooltips_hide_under_modals_and_targeting_modes_and_resume_cleanly() {
     // Queue BOTH DeployKnight AND MagicReady at once.
-    let mut before = base_playing_game();
-    let town_vertex = before
+    let mut after = base_playing_game();
+    let town_vertex = after
         .board
         .tiles
         .iter()
-        .find(|t| before.structure_at(t.id).is_none() && before.robber_at(t.id).is_none())
+        .find(|t| after.structure_at(t.id).is_none() && after.robber_at(t.id).is_none())
         .unwrap()
         .vertices[0];
-    before.buildings[town_vertex.index()] = Some(Building { owner: PlayerId(0), kind: BuildingKind::Town });
-    before.players[0].cards.knights = 1;
-    before.players[0].mana_ready_round = 5;
-    before.players[0].resources = Resources { wood: 3, stone: 3, food: 3, iron: 3 };
-    let after = roll_non_seven(&before);
+    after.buildings[town_vertex.index()] =
+        Some(Building { owner: PlayerId(0), kind: BuildingKind::Town, hp: BuildingKind::Town.max_hp() });
+    after.players[0].cards.villagers = 1;
+    after.players[0].mana_ready_round = 5;
+    after.players[0].resources = Resources { wood: 3, stone: 3, food: 3, iron: 3 };
 
-    let mut app = start_and_roll(before.clone(), after.clone(), WIDE, "bottom", false, "Deploy Knight");
+    let mut app = start_and_trigger_with(
+        after.clone(),
+        WIDE,
+        "bottom",
+        false,
+        "Deploy Villager",
+        Duration::from_secs(10),
+        |app| {
+            app.fast_forward(Duration::from_millis(50)).unwrap();
+            app.press("Basic").unwrap();
+        },
+    );
 
-    // Verify Deploy Knight is properly anchored to Knight chip.
     let nodes = app.screen().layout_nodes();
-    let (bubble, segs) = tip_geometry(&nodes, "Deploy Knight");
+    let (bubble, segs) = tip_geometry(&nodes, "Deploy Villager");
     let (_, knight, _) = inventory_chips(&nodes);
     assert_in_viewport(rect_of(bubble), WIDE, "DeployKnight");
     assert_eq!(segs.len(), 1);
@@ -467,23 +475,19 @@ fn tooltips_hide_under_modals_and_targeting_modes_and_resume_cleanly() {
     let kr = rect_of(knight);
     assert!(((sr.0 + sr.2 * 0.5) - (kr.0 + kr.2 * 0.5)).abs() <= 2.0);
 
-    // Tapping "Road" dismisses Deploy Knight (promoting MagicReady from pending_nudges)
-    // AND opens the Road item card sheet — MagicReady MUST NOT float over the open sheet!
     app.press("Road").unwrap();
     app.wait_for("Close").unwrap();
     app.settle();
     assert!(
-        !app.screen().texts().iter().any(|t| *t == "Magic is ready!" || *t == "Deploy Knight"),
+        !app.screen().texts().iter().any(|t| *t == "Magic is ready!" || *t == "Deploy Villager"),
         "tooltips must stay hidden while item card sheet is open"
     );
 
-    // Closing the sheet lets MagicReady appear cleanly anchored to Spells.
     app.press("Close").unwrap();
     app.wait_for_gone("Close", Duration::from_secs(2)).unwrap();
     app.wait_for("Magic is ready!").unwrap();
     app.settle();
 
-    // Tapping the Knight chip enters Mode::Deploy: tooltip hides while targeting.
     app.press("×1").unwrap();
     app.settle();
     assert!(
@@ -491,13 +495,12 @@ fn tooltips_hide_under_modals_and_targeting_modes_and_resume_cleanly() {
         "tooltips must hide while in a board targeting mode"
     );
 
-    // Now test switching dock side via Menu on Right dock -> Left dock while a tip is queued.
-    let mut app2 = start_and_roll(before, after, WIDE, "right", false, "Deploy Knight");
+    let mut app2 = start_and_trigger(after, WIDE, "right", false, "Deploy Villager");
     app2.press("Menu").unwrap();
     app2.wait_for("Resume").unwrap();
     app2.settle();
     assert!(
-        !app2.screen().texts().iter().any(|t| *t == "Magic is ready!" || *t == "Deploy Knight"),
+        !app2.screen().texts().iter().any(|t| *t == "Magic is ready!" || *t == "Deploy Villager"),
         "tooltips must stay hidden while Menu sheet is open"
     );
 

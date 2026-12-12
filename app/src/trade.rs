@@ -509,7 +509,7 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
             && app.view.with(|v| {
                 v.as_ref()
                     .and_then(|v| v.game.as_ref().map(|g| (g, v.seat)))
-                    .is_some_and(|(g, seat)| g.is_active(seat) && g.dice.is_some() && g.trade.is_none())
+                    .is_some_and(|(g, seat)| g.is_active(seat) && matches!(g.phase, Phase::Playing) && g.trade.is_none())
             })
     });
     let mine = move || my_resources(app);
@@ -700,7 +700,7 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
 /// the card it sits in when the table is asked.
 pub fn trade_for(app: AppState, g: &Game, seat: PlayerId, cost: Resources, leave: impl Fn() + 'static) -> Option<View> {
     let have = g.players[seat.index()].resources;
-    let can_trade = g.is_active(seat) && g.dice.is_some() && matches!(g.phase, Phase::Playing) && g.trade.is_none();
+    let can_trade = g.is_active(seat) && matches!(g.phase, Phase::Playing) && g.trade.is_none();
     if !can_trade || have.covers(&cost) {
         return None;
     }

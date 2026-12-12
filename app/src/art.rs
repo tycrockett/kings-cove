@@ -5,7 +5,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use kings_cove_engine::{BuildingKind, Resource, Spell};
+use kings_cove_engine::{BuildingKind, Resource, Spell, TileBuildingKind, UnitKind};
 use nsh_core::{
     canvas::{CanvasGradient, CanvasTextAlign, CanvasTextBaseline, LineCap},
     prelude::*,
@@ -610,10 +610,14 @@ pub fn spell_colors(spell: Spell) -> (u32, u32, u32) {
         Spell::Frost => (0xcfeeff, 0x2f7fb8, 0x9fdcff),
         Spell::Bounty => (0xffe58a, 0xb7791f, 0xffd447),
         Spell::Lure => (0xffd9d0, 0xa33a2a, 0xff8a6a),
-        Spell::Swap => (0xf0dcff, 0x7a3fb8, 0xc99cff),
         Spell::Windfall => (0xfff0c8, 0xa86b00, 0xffc94a),
         Spell::Luck => (0xd2f5dc, 0x1f7a44, 0x6fe09a),
         Spell::Ward => (0xdfe6ff, 0x34479e, 0x8fa8ff),
+        Spell::Mend => (0xd5f7e3, 0x1e8449, 0x6ce39f),
+        Spell::Bolt => (0xe5e0ff, 0x5c3cb8, 0xb8a3ff),
+        Spell::Shatter => (0xffdcc8, 0xb5351b, 0xff8855),
+        Spell::SummonWolf => (0xe2e8f0, 0x475569, 0x94a3b8),
+        Spell::SummonGiant => (0xf3e4d0, 0x7c4a1d, 0xd8a468),
     }
 }
 
@@ -695,18 +699,6 @@ pub fn spell_emblem(p: Painter, spell: Spell, (x, y): (f32, f32), r: f32, line: 
                 .quadratic_curve_to(point(px(e.0), px(e.1)), point(px(f.0), px(f.1)))
                 .stroke()
         }
-        Spell::Swap => {
-            let mut p = p.stroke_color(ink).fill_color(ink).line_width(stroke);
-            for start in [PI * 1.1, PI * 0.1] {
-                let end = start + PI * 0.8;
-                p = p.begin_path().arc(x, y, r * 0.5, start, end).stroke();
-                let back = end - 0.5;
-                let tip = at(end.cos() * 0.5, end.sin() * 0.5);
-                let (t1, t2) = (at(back.cos() * 0.72, back.sin() * 0.72), at(back.cos() * 0.28, back.sin() * 0.28));
-                p = poly(p, &[tip, t1, t2]).fill();
-            }
-            p
-        }
         Spell::Luck => {
             let mut p = segment(p.stroke_color(ink).line_width(stroke), at(0.0, 0.05), at(0.22, 0.66));
             p = p.fill_color(ink);
@@ -731,6 +723,29 @@ pub fn spell_emblem(p: Painter, spell: Spell, (x, y): (f32, f32), r: f32, line: 
             let shield = [at(-0.5, -0.55), at(0.5, -0.55), at(0.5, 0.0), at(0.0, 0.62), at(-0.5, 0.0)];
             let p = poly(p, &shield).fill_color(ink).fill();
             segment(p.stroke_color(hex(0xffffff)).line_width(stroke * 0.8), at(0.0, -0.4), at(0.0, 0.38))
+        }
+        Spell::Mend => {
+            let p = rrect(p, (x, y), r * 0.36, r * 1.05, r * 0.08).fill_color(ink).fill();
+            rrect(p, (x, y), r * 1.05, r * 0.36, r * 0.08).fill_color(ink).fill()
+        }
+        Spell::Bolt => {
+            let bolt = [at(0.15, -0.68), at(-0.35, 0.04), at(0.02, 0.04), at(-0.18, 0.68), at(0.38, -0.08), at(0.02, -0.08)];
+            poly(p, &bolt).fill_color(ink).fill()
+        }
+        Spell::Shatter => {
+            let p = star(p, (x, y), r * 0.7).fill_color(ink).fill();
+            circle(p, (x, y), r * 0.22).fill_color(hex(0xfff3c0)).fill()
+        }
+        Spell::SummonWolf => {
+            let head = [at(-0.48, -0.55), at(-0.18, -0.18), at(0.18, -0.18), at(0.48, -0.55), at(0.52, 0.12), at(0.0, 0.62), at(-0.52, 0.12)];
+            let p = poly(p, &head).fill_color(ink).fill();
+            let p = circle(p, at(-0.2, 0.02), r * 0.09).fill_color(hex(0xffffff)).fill();
+            circle(p, at(0.2, 0.02), r * 0.09).fill_color(hex(0xffffff)).fill()
+        }
+        Spell::SummonGiant => {
+            let p = circle(p, at(0.0, -0.35), r * 0.26).fill_color(ink).fill();
+            let body = [at(-0.52, -0.08), at(0.52, -0.08), at(0.36, 0.62), at(-0.36, 0.62)];
+            poly(p, &body).fill_color(ink).fill()
         }
     }
 }
@@ -1323,12 +1338,299 @@ pub fn die(p: Painter, (x, y): (f32, f32), s: f32, value: u8, rot: f32, line: f3
     p.restore()
 }
 
+/// Draws any v2 unit piece centered at `(x, y)` with radius `r`.
+pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r: f32, line: f32) -> Painter {
+    let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r);
+    let ink = hex(palette::INK);
+    match kind {
+        UnitKind::Knight => knight(p, (x, y), color, r, line),
+        UnitKind::Villager => {
+            // Simple tunic + straw/cloth hat + tool silhouette.
+            let p = ground_shadow(p, at(0.0, 0.95), r * 0.95);
+            let tunic = [at(-0.65, 0.88), at(-0.42, -0.1), at(0.42, -0.1), at(0.65, 0.88)];
+            let p = poly(p, &tunic)
+                .fill_style(vgrad(y - 0.1 * r, y + 0.9 * r, palette::lighten(color, 0.2), palette::shade(color, 0.78)))
+                .fill()
+                .stroke_color(ink)
+                .line_width(line)
+                .stroke();
+            let p = circle(p, at(0.0, -0.35), r * 0.34).fill_color(hex(0xf3d2b3)).fill().stroke();
+            // Wide brimmed hat.
+            let p = ellipse(p, at(0.0, -0.58), r * 0.65, r * 0.16, 0.0)
+                .fill_color(hex(0xd4a45a))
+                .fill()
+                .stroke();
+            poly(p, &[at(-0.34, -0.58), at(0.0, -0.96), at(0.34, -0.58)])
+                .fill_color(hex(0xc49042))
+                .fill()
+                .stroke()
+        }
+        UnitKind::Mage => {
+            // Flowing robe + pointed wizard hat + glowing staff orb.
+            let p = ground_shadow(p, at(0.0, 0.98), r * 1.0);
+            let robe = [at(-0.72, 0.92), at(-0.38, -0.12), at(0.38, -0.12), at(0.72, 0.92)];
+            let p = poly(p, &robe)
+                .fill_style(vgrad(y - 0.1 * r, y + 0.95 * r, color, palette::shade(color, 0.65)))
+                .fill()
+                .stroke_color(ink)
+                .line_width(line)
+                .stroke();
+            // Pointed hat.
+            let p = ellipse(p, at(0.0, -0.32), r * 0.66, r * 0.16, 0.0)
+                .fill_color(hex(palette::shade(color, 0.72)))
+                .fill()
+                .stroke();
+            let p = poly(p, &[at(-0.42, -0.32), at(0.08, -1.12), at(0.42, -0.32)])
+                .fill_color(hex(color))
+                .fill()
+                .stroke();
+            // Glowing staff on right.
+            let p = p
+                .stroke_color(hex(0x6b4423))
+                .line_width((line * 1.4).max(1.5))
+                .begin_path()
+                .move_to(x + 0.7 * r, y + 0.85 * r)
+                .line_to(x + 0.7 * r, y - 0.55 * r)
+                .stroke();
+            circle(p, at(0.7, -0.68), r * 0.24)
+                .fill_color(hex(0x9fdcff))
+                .fill()
+                .stroke_color(hex(0x3a2a8c))
+                .line_width(line * 0.8)
+                .stroke()
+        }
+        UnitKind::BatteringRam => {
+            // Wheeled timber roof + iron-capped ram beam.
+            let p = ground_shadow(p, at(0.0, 0.92), r * 1.2);
+            let roof = [at(-0.95, 0.45), at(-0.65, -0.58), at(0.65, -0.58), at(0.95, 0.45)];
+            let p = poly(p, &roof)
+                .fill_style(vgrad(y - 0.6 * r, y + 0.5 * r, 0x9c6633, 0x633c18))
+                .fill()
+                .stroke_color(ink)
+                .line_width(line)
+                .stroke();
+            // Player banner stripe.
+            let p = rrect(p, at(0.0, -0.18), r * 1.15, r * 0.34, r * 0.08)
+                .fill_color(hex(color))
+                .fill()
+                .stroke();
+            // Iron-tipped ram log protruding right.
+            let p = rrect(p, at(0.25, 0.28), r * 1.5, r * 0.3, r * 0.08)
+                .fill_color(hex(0x7c5025))
+                .fill()
+                .stroke();
+            let p = rrect(p, at(0.92, 0.28), r * 0.32, r * 0.38, r * 0.08)
+                .fill_color(hex(0xd4dce6))
+                .fill()
+                .stroke();
+            // Wheels.
+            let p = circle(p, at(-0.48, 0.62), r * 0.28).fill_color(hex(0x4a3118)).fill().stroke();
+            circle(p, at(0.48, 0.62), r * 0.28).fill_color(hex(0x4a3118)).fill().stroke()
+        }
+        UnitKind::Wolf => {
+            // Swift lupine head badge in player tint.
+            let p = ground_shadow(p, at(0.0, 0.88), r * 0.95);
+            let p = circle(p, (x, y), r * 0.85)
+                .fill_color(hex(color))
+                .fill()
+                .stroke_color(ink)
+                .line_width(line)
+                .stroke();
+            let wolf = [
+                at(-0.55, -0.65),
+                at(-0.18, -0.22),
+                at(0.18, -0.22),
+                at(0.55, -0.65),
+                at(0.58, 0.12),
+                at(0.0, 0.65),
+                at(-0.58, 0.12),
+            ];
+            let p = poly(p, &wolf).fill_color(hex(0xe2e8f0)).fill().stroke();
+            let p = circle(p, at(-0.2, 0.02), r * 0.1).fill_color(hex(0x1f2937)).fill();
+            circle(p, at(0.2, 0.02), r * 0.1).fill_color(hex(0x1f2937)).fill()
+        }
+        UnitKind::Giant => {
+            // Broad-shouldered towering colossus + club.
+            let p = ground_shadow(p, at(0.0, 1.05), r * 1.25);
+            let shoulders = [
+                at(-0.88, 0.92),
+                at(-0.95, -0.22),
+                at(-0.48, -0.68),
+                at(0.48, -0.68),
+                at(0.95, -0.22),
+                at(0.88, 0.92),
+            ];
+            let p = poly(p, &shoulders)
+                .fill_style(vgrad(y - 0.7 * r, y + 0.95 * r, 0xc79563, 0x7a5029))
+                .fill()
+                .stroke_color(ink)
+                .line_width(line * 1.1)
+                .stroke();
+            // Player sash.
+            let p = poly(p, &[at(-0.62, -0.5), at(-0.18, -0.5), at(0.55, 0.85), at(0.12, 0.85)])
+                .fill_color(hex(color))
+                .fill();
+            // Head + horned brow.
+            let p = circle(p, at(0.0, -0.78), r * 0.36).fill_color(hex(0xd6a777)).fill().stroke();
+            // Heavy club on right.
+            rrect(p, at(0.88, 0.05), r * 0.3, r * 1.35, r * 0.14)
+                .fill_color(hex(0x5c381a))
+                .fill()
+                .stroke()
+        }
+    }
+}
+
+/// Specialist tile building drawn on a hex tile.
+pub fn tile_building(
+    p: Painter,
+    (x, y): (f32, f32),
+    kind: TileBuildingKind,
+    color: u32,
+    garrisoned: bool,
+    u: f32,
+    line: f32,
+) -> Painter {
+    let at = |dx: f32, dy: f32| (x + dx * u, y + dy * u);
+    let ink = hex(palette::INK);
+    let p = ground_shadow(p, at(0.0, 1.05), u * 1.35).stroke_color(ink).line_width(line);
+    match kind {
+        TileBuildingKind::Armory => {
+            // Stone forge + anvil crest.
+            let p = rrect(p, at(0.0, 0.25), 1.9 * u, 1.2 * u, 0.12 * u)
+                .fill_style(vgrad(y - 0.4 * u, y + 0.9 * u, 0x9ca3af, 0x525866))
+                .fill()
+                .stroke();
+            let p = poly(p, &[at(-1.1, -0.35), at(1.1, -0.35), at(0.75, -1.0), at(-0.75, -1.0)])
+                .fill_color(hex(color))
+                .fill()
+                .stroke();
+            // Crossed blade emblem.
+            let p = p
+                .stroke_color(hex(0xffffff))
+                .line_width((line * 1.3).max(1.4))
+                .begin_path()
+                .move_to(x - 0.42 * u, y - 0.05 * u)
+                .line_to(x + 0.42 * u, y + 0.6 * u)
+                .move_to(x + 0.42 * u, y - 0.05 * u)
+                .line_to(x - 0.42 * u, y + 0.6 * u)
+                .stroke();
+            p
+        }
+        TileBuildingKind::Arcanum => {
+            // Arcane spire + glowing violet crystal.
+            let p = poly(p, &[at(-0.85, 0.95), at(-0.6, -0.6), at(0.6, -0.6), at(0.85, 0.95)])
+                .fill_style(vgrad(y - 0.6 * u, y + 0.95 * u, 0x8b6ad6, 0x4b2a86))
+                .fill()
+                .stroke();
+            let p = poly(p, &[at(-0.85, -0.6), at(0.0, -1.45), at(0.85, -0.6)])
+                .fill_color(hex(color))
+                .fill()
+                .stroke();
+            star(p, at(0.0, 0.18), 0.45 * u).fill_color(hex(0xffe066)).fill().stroke()
+        }
+        TileBuildingKind::Siegeworks => {
+            // Heavy timber workshop + gear/wheel.
+            let p = rrect(p, at(0.0, 0.25), 2.0 * u, 1.2 * u, 0.1 * u)
+                .fill_style(vgrad(y - 0.35 * u, y + 0.9 * u, 0xb87d43, 0x73441b))
+                .fill()
+                .stroke();
+            let p = poly(p, &[at(-1.15, -0.35), at(0.0, -1.1), at(1.15, -0.35)])
+                .fill_color(hex(color))
+                .fill()
+                .stroke();
+            let p = circle(p, at(0.0, 0.32), 0.42 * u).fill_color(hex(0xd9dde2)).fill().stroke();
+            circle(p, at(0.0, 0.32), 0.15 * u).fill_color(hex(0x3b2614)).fill()
+        }
+        TileBuildingKind::Tower => {
+            // Stone watchtower; glows with gold battlements & archer crest when garrisoned.
+            let p = rrect(p, at(0.0, 0.1), 1.35 * u, 1.75 * u, 0.08 * u)
+                .fill_style(vgrad(y - 0.8 * u, y + 0.95 * u, 0xc7c2b6, 0x7d786c))
+                .fill()
+                .stroke();
+            // Battlements.
+            for dx in [-0.55, 0.0, 0.55] {
+                let p_color = if garrisoned { palette::GOLD } else { color };
+                let _ = p_color;
+                let _ = dx;
+            }
+            let mut p = p;
+            let top_col = if garrisoned { color } else { palette::shade(color, 0.72) };
+            for dx in [-0.52, 0.0, 0.52] {
+                p = rrect(p, at(dx, -0.92), 0.38 * u, 0.38 * u, 0.04 * u)
+                    .fill_color(hex(top_col))
+                    .fill()
+                    .stroke();
+            }
+            // Arrow slit.
+            p = rrect(p, at(0.0, 0.05), 0.22 * u, 0.62 * u, 0.04 * u)
+                .fill_color(hex(if garrisoned { 0xffd447 } else { 0x2a251e }))
+                .fill();
+            if garrisoned {
+                // Active defense beacon glow!
+                p = circle(p, at(0.0, -1.3), 0.26 * u)
+                    .fill_color(hex(palette::GOLD))
+                    .fill()
+                    .stroke_color(hex(palette::HOT))
+                    .line_width(line)
+                    .stroke();
+            }
+            p
+        }
+    }
+}
+
+/// Compact HP pips row centered at `(cx, cy)`.
+pub fn hp_pips(mut p: Painter, (cx, cy): (f32, f32), hp: u32, max_hp: u32, r: f32) -> Painter {
+    if max_hp == 0 {
+        return p;
+    }
+    let gap = r * 2.55;
+    let total_w = gap * (max_hp.saturating_sub(1) as f32);
+    let x0 = cx - total_w * 0.5;
+    for i in 0..max_hp {
+        let px_ = x0 + i as f32 * gap;
+        let filled = i < hp;
+        let fill = if filled {
+            if hp == 1 && max_hp > 1 { 0xd93829 } else { 0x34c759 }
+        } else {
+            0x2a251e
+        };
+        p = circle(p, (px_, cy), r)
+            .fill_color(hex(fill))
+            .fill()
+            .stroke_color(hex(0x16120c))
+            .line_width((r * 0.35).max(0.7))
+            .stroke();
+    }
+    p
+}
+
+/// Rich ("hot") tile indicator badge: centered crimson medallion with "2×".
+pub fn rich_badge(p: Painter, (x, y): (f32, f32), r: f32, line: f32) -> Painter {
+    let p = circle(p, (x, y + r * 0.08), r * 1.04)
+        .fill_color(hexa(0x3a0707, 0.32))
+        .fill();
+    let p = circle(p, (x, y), r)
+        .fill_style(vgrad(y - r, y + r, 0xe84a3c, 0xa31919))
+        .fill()
+        .stroke_color(hex(0x5e0c0c))
+        .line_width(line)
+        .stroke();
+    let p = circle(p, (x, y), r * 0.84)
+        .stroke_color(hexa(0xffd2c4, 0.35))
+        .line_width((line * 0.65).max(0.8))
+        .stroke();
+    text_at(p, "2×", (x, y + r * 0.04), r * 1.08, 0xfff6f0, 900, 1.0)
+}
+
 /// What a tray button shows.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Glyph {
     Road,
     Building(BuildingKind),
-    Knight,
+    Unit(UnitKind),
+    TileBuilding(TileBuildingKind),
     Spell(Spell),
     Spellbook,
     Trade,
@@ -1347,7 +1649,8 @@ pub fn glyph(p: Painter, glyph: Glyph, color: u32, w: f32, h: f32) -> Painter {
             let y = if kind == BuildingKind::City { h * 0.6 } else { h * 0.52 };
             building(p, (c.0, y), kind, color, u, 1.2)
         }
-        Glyph::Knight => knight(p, (c.0, h * 0.45), color, h * 0.36, 1.2),
+        Glyph::Unit(kind) => unit_piece(p, (c.0, h * 0.52), kind, color, h * 0.34, 1.2),
+        Glyph::TileBuilding(kind) => tile_building(p, (c.0, h * 0.56), kind, color, kind == TileBuildingKind::Tower, h * 0.28, 1.1),
         Glyph::Spell(spell) => spell_emblem(p, spell, c, h * 0.44, 1.2),
         Glyph::Spellbook => spellbook(p, w, h),
         Glyph::Robber => bandit(p, (c.0, h * 0.5), h * 0.36, 1.2),

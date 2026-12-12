@@ -1,35 +1,28 @@
 //! Practice matches, for trying the client alone during development: the
-//! player against a rival the server plays (it only rolls and passes),
-//! dealt into the middle of a game so every kind of piece is on the board
-//! from the first turn.
+//! player against a rival the server plays (it simply passes), dealt into the
+//! middle of a game so every kind of piece is on the board from the first turn.
 
 use kings_cove_engine::{
-    Action, Building, BuildingKind, Game, Phase, PlayerId, Rng, RuleError, TileId, Unit, UnitId, VertexId, balance,
+    Action, Building, BuildingKind, Game, Phase, PlayerId, Rng, RuleError, TileId, Unit, UnitId, UnitKind, VertexId,
+    balance,
     balance::{Amount, Settings},
 };
 
 /// The rival's name.
 pub const RIVAL: &str = "Rival";
 
-/// What the player starts with: enough to build, upgrade and cast a while.
 const PLAYER_STOCK: u32 = 12;
-/// Knight tokens the player holds, besides the knights on the board.
 const PLAYER_TOKENS: u32 = 2;
-/// Knights each side has on the board.
-const KNIGHTS_EACH: usize = 2;
 
 /// A game of `name` against [`RIVAL`], setup done, on the player's first
-/// turn, not yet rolled: the player's first town a castle, two knights a
-/// side, one of the rival's next to one of the player's to attack, and a
-/// full stock of resources.
+/// turn: the player's first town is a castle, the player has a knight, a
+/// villager and a mage (plus XP to try upgrading), the rival has a knight
+/// adjacent to fight, and a full stock of resources.
 pub fn game(name: &str, rng: &mut Rng) -> Game {
     let me = PlayerId(0);
     let names = [name.to_owned(), RIVAL.to_owned()];
-    // A few of each structure, so every kind of piece is there to try.
     let settings = Settings { shrines: Amount::Few, mines: Amount::Few, mills: Amount::Few, ..Settings::default() };
     let mut g = Game::new(&names, &settings, rng);
-    // Setup as the players would: each building on a random inland corner,
-    // with a road beside it.
     while matches!(g.phase, Phase::Setup { .. }) {
         let p = g.current;
         let corners = g.setup_vertices(p);
@@ -42,33 +35,33 @@ pub fn game(name: &str, rng: &mut Rng) -> Game {
 
     let castle = g.buildings.iter().position(|b| b.is_some_and(|b| b.owner == me && b.kind == BuildingKind::Town));
     if let Some(v) = castle {
-        g.buildings[v] = Some(Building { owner: me, kind: BuildingKind::City });
+        g.buildings[v] = Some(Building { owner: me, kind: BuildingKind::City, hp: BuildingKind::City.max_hp() });
     }
     let player = &mut g.players[me.index()];
     player.resources = balance::res(PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK);
-    player.cards.knights = PLAYER_TOKENS;
+    player.cards.villagers = PLAYER_TOKENS;
+    player.xp = 3;
 
     let rival = PlayerId(1);
-    for _ in 0..KNIGHTS_EACH {
-        let tiles = home_tiles(&g, me);
-        deploy(&mut g, me, &tiles, rng);
-    }
-    // The rival's first knight faces one of the player's, when there is room.
+    let tiles = home_tiles(&g, me);
+    deploy(&mut g, me, UnitKind::Knight, &tiles, rng);
+    let tiles = home_tiles(&g, me);
+    deploy(&mut g, me, UnitKind::Mage, &tiles, rng);
+    let tiles = home_tiles(&g, me);
+    deploy(&mut g, me, UnitKind::Villager, &tiles, rng);
+
     let facing = g.units.first().map(|u| free_tiles(&g, &g.board.tile(u.tile).neighbors)).unwrap_or_default();
-    for k in 0..KNIGHTS_EACH {
-        let tiles = if k == 0 && !facing.is_empty() { facing.clone() } else { home_tiles(&g, rival) };
-        deploy(&mut g, rival, &tiles, rng);
-    }
+    let tiles = if !facing.is_empty() { facing } else { home_tiles(&g, rival) };
+    deploy(&mut g, rival, UnitKind::Knight, &tiles, rng);
+    let tiles = home_tiles(&g, rival);
+    deploy(&mut g, rival, UnitKind::Villager, &tiles, rng);
     g
 }
 
-/// Of `tiles`, those a knight may stand on.
 fn free_tiles(g: &Game, tiles: &[TileId]) -> Vec<TileId> {
     tiles.iter().copied().filter(|&t| !g.occupied(t) && g.item_at(t).is_none()).collect()
 }
 
-/// Where a knight of `owner`'s may start: where it could deploy, else on a
-/// free tile by any of its buildings, else anywhere free.
 fn home_tiles(g: &Game, owner: PlayerId) -> Vec<TileId> {
     let deploy = g.deploy_tiles(owner);
     if !deploy.is_empty() {
@@ -85,20 +78,18 @@ fn home_tiles(g: &Game, owner: PlayerId) -> Vec<TileId> {
     if near.is_empty() { free_tiles(g, &g.board.tile_ids().collect::<Vec<_>>()) } else { near }
 }
 
-/// A knight of `owner`'s on a random one of `tiles`, ready on its owner's
-/// turn.
-fn deploy(g: &mut Game, owner: PlayerId, tiles: &[TileId], rng: &mut Rng) {
+fn deploy(g: &mut Game, owner: PlayerId, kind: UnitKind, tiles: &[TileId], rng: &mut Rng) {
     let Some(tile) = rng.pick(tiles) else { return };
     let id = UnitId(g.next_piece_id);
     g.next_piece_id += 1;
-    let ready = g.current == owner;
-    g.units.push(Unit { id, owner, tile, ready, relics: 0, blockade: None });
+    let mut unit = Unit::new(id, owner, kind, tile, g.round);
+    if g.current == owner {
+        unit.ap = kind.max_ap();
+    }
+    g.units.push(unit);
 }
 
-/// The rival's turn: it rolls and passes.
+/// The rival's turn: it passes straight back.
 pub fn pass_turn(g: &mut Game, rival: PlayerId, rng: &mut Rng) -> Result<(), RuleError> {
-    if g.dice.is_none() {
-        g.apply(rival, Action::Roll, rng)?;
-    }
     g.apply(rival, Action::EndTurn, rng)
 }

@@ -7,7 +7,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use kings_cove_engine::{
-    Action, Blockade, BuildingKind, Event, Game, Phase, PlayerId, Resource, Resources, SetupPlacing, Spell, balance,
+    Action, Blockade, BuildingKind, Event, Game, Phase, PlayerId, Resource, Resources, SetupPlacing, Spell,
+    TileBuildingKind, UnitKind, balance,
 };
 use kings_cove_protocol::{Reaction, SentReaction};
 use nsh_core::{LayoutCurve, LayoutTransition, TouchPhase, element::TouchEvent, prelude::*};
@@ -20,7 +21,7 @@ use crate::{
     rules::{self, Item},
     sheets,
     sound::{self, Cue},
-    state::{AppState, DockSide, Hud, Inspect, Menu, Mode, now_ms},
+    state::{AppState, DockSide, Hud, Inspect, Menu, Mode, TrayCategory, now_ms},
     trade,
 };
 
@@ -140,10 +141,6 @@ fn cards_icon(s: f32) -> impl IntoElement {
     .size(px(s))
 }
 
-fn die_face(value: u8, s: f32) -> impl IntoElement {
-    canvas(move || art::die(Painter::new(), (s / 2.0, s / 2.0), s - 2.0, value, 0.0, 1.2)).size(px(s))
-}
-
 /// Resources as icons with counts; counts the player lacks (`have`) in red.
 pub(crate) fn cost_row(cost: &Resources, have: Option<&Resources>, icon: f32, font: f32) -> View {
     let cells: Vec<View> = Resource::ALL
@@ -180,7 +177,6 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
     let n = |p: PlayerId| rules::player_name(names, p);
     Some(match e {
         Event::TurnStarted { player, round } => format!("Round {round}: {}'s turn", n(*player)),
-        Event::Rolled { player, dice } => format!("{} rolled {} ({}+{})", n(*player), dice.0 + dice.1, dice.0, dice.1),
         Event::Produced { player, resource, amount, .. } => {
             format!("{} collected {amount} {}", n(*player), resource.name())
         }
@@ -190,49 +186,77 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
             format!("{} placed {} {}", n(*player), article(*kind), kind.name())
         }
         Event::Upgraded { player, to, .. } => format!("{} upgraded to a {}", n(*player), to.name()),
-        Event::CardBought { player } => format!("{} bought a knight token", n(*player)),
-        Event::Deployed { player, .. } => format!("{} deployed a knight", n(*player)),
-        Event::UnitMoved { player, .. } => format!("{}'s knight moved", n(*player)),
-        Event::KnightKilledRobber { player, .. } => {
-            format!("{}'s knight fell bringing down a bandit", n(*player))
+        Event::TileBuildingBuilt { player, kind, .. } => format!("{} built a {}", n(*player), kind.name()),
+        Event::CardBought { player } => format!("{} bought a villager token", n(*player)),
+        Event::Deployed { player, kind, .. } => format!("{} deployed a {}", n(*player), kind.name()),
+        Event::UnitConverted { player, to, .. } => format!("{} trained a {}", n(*player), to.name()),
+        Event::TowerGarrisoned { player, .. } => format!("{} garrisoned a defense tower", n(*player)),
+        Event::TowerFired { player, damage, .. } => format!("{}'s defense tower fired ({damage} dmg)", n(*player)),
+        Event::MageUpgraded { player, branch, level, .. } => {
+            format!("{} upgraded a mage to {} Lv {level}", n(*player), branch.name())
         }
-        Event::KnightsClashed { attacker, defender, .. } => {
-            format!("{}'s and {}'s knights fell together", n(*attacker), n(*defender))
+        Event::Summoned { player, kind, .. } => format!("{}'s mage summoned a {}", n(*player), kind.name()),
+        Event::SummonDismissed { .. } => return None,
+        Event::UnitMoved { player, .. } => format!("{} moved a unit", n(*player)),
+        Event::UnitAttacked { attacker, damage, .. } => format!("{} attacked ({damage} dmg)", n(*attacker)),
+        Event::UnitDamaged { .. } | Event::RobberDamaged { .. } => return None,
+        Event::UnitDied { player, kind, .. } => format!("{}'s {} fell", n(*player), kind.name()),
+        Event::RobberKilled { by, .. } => format!("{} defeated a bandit", n(*by)),
+        Event::BuildingDamaged { owner, kind, hp_left, .. } => {
+            format!("{}'s {} took damage ({hp_left} HP left)", n(*owner), kind.name())
         }
+        Event::BuildingDestroyed { attacker, owner, kind, conquest_vp, .. } => {
+            let bonus = if *conquest_vp > 0 { format!(" (+{conquest_vp} VP)") } else { String::new() };
+            format!("{} destroyed {}'s {}{bonus}", n(*attacker), n(*owner), kind.name())
+        }
+        Event::RoadDamaged { .. } => return None,
+        Event::RoadDestroyed { attacker, owner, .. } => format!("{} destroyed {}'s road", n(*attacker), n(*owner)),
+        Event::RoadCollapsed { owner, .. } => format!("{}'s cut-off road collapsed", n(*owner)),
+        Event::TileBuildingDamaged { .. } => return None,
+        Event::TileBuildingDestroyed { attacker, owner, kind, .. } => {
+            format!("{} destroyed {}'s {}", n(*attacker), n(*owner), kind.name())
+        }
+        Event::SettlementRaided { attacker, defender, stolen, .. } => {
+            format!("{} raided {} for {stolen}", n(*attacker), n(*defender))
+        }
+        Event::Repaired { player, hp, .. } => format!("{} repaired a structure ({hp} HP)", n(*player)),
+        Event::UnitHealed { player, hp, .. } => format!("{} healed a unit ({hp} HP)", n(*player)),
+        Event::XpGained { .. } => return None,
         Event::SpellCast { player, spell, .. } => format!("{} cast {}", n(*player), spell.name()),
+        Event::MageSpellCast { player, spell, .. } => format!("{}'s mage cast {}", n(*player), spell.name()),
         Event::ProductionStopped { spell, .. } => format!("{} stopped a harvest", rules::spell_title(*spell)),
         Event::WindfallPaid { player, gained } => format!("{} collected a windfall: {gained}", n(*player)),
         Event::ItemAppeared { .. } => "An item appeared on the island".to_owned(),
         Event::ItemFound { player, kind, count, gained, scroll, .. } => {
-            format!("{}'s knight found {}", n(*player), rules::item_found(*kind, *count, gained, *scroll))
+            format!("{} found {}", n(*player), rules::item_found(*kind, *count, gained, *scroll))
         }
         Event::ItemVanished { .. } => "An item vanished".to_owned(),
         Event::ItemStolen { .. } => "A bandit took an item".to_owned(),
         Event::RelicDropped { player, count, .. } => {
-            format!("{}'s fallen knight dropped {count} relic{}", n(*player), if *count == 1 { "" } else { "s" })
+            format!("{}'s fallen unit dropped {count} relic{}", n(*player), if *count == 1 { "" } else { "s" })
         }
-        Event::SpellFaded { spell, .. } => {
-            format!("The {} faded", spell.name())
+        Event::RelicBanked { player, count, .. } => {
+            format!(
+                "{} delivered {count} relic{} (+{} VP)!",
+                n(*player),
+                if *count == 1 { "" } else { "s" },
+                count * balance::RELIC_POINTS
+            )
         }
-        Event::RobberRelocated { player, .. } => format!("{} moved a bandit", n(*player)),
+        Event::SpellFaded { spell, .. } => format!("The {} faded", spell.name()),
+        Event::RobberRelocated { player, .. } => format!("{} lured a bandit", n(*player)),
         Event::RobberWandered { .. } => "A bandit wandered".to_owned(),
         Event::RobberSpawned { .. } => "A bandit appeared".to_owned(),
-        Event::RobberPlaced { player, .. } => format!("{} placed a bandit", n(*player)),
         Event::StructureTaken { player, kind, .. } => {
-            format!(
-                "{}'s knight took a {}: {} while it stands there",
-                n(*player),
-                kind.name(),
-                rules::structure_gain(*kind)
-            )
+            format!("{} claimed a {} ({})", n(*player), kind.name(), rules::structure_gain(*kind))
         }
         Event::StructureSeized { kind, .. } => format!("A bandit seized a {}", kind.name()),
         Event::StructurePaid { player, kind, resource, amount, .. } => {
             format!("{} collected {amount} {} from a {}", n(*player), resource.name(), kind.name())
         }
-        Event::WardStruck { caster, knight, .. } => match knight {
-            Some(owner) => format!("{}'s ward felled {}'s knight", n(*caster), n(*owner)),
-            None => format!("{}'s ward felled a bandit", n(*caster)),
+        Event::WardStruck { caster, victim, damage, .. } => match victim {
+            Some(owner) => format!("{}'s ward struck {}'s unit ({damage} dmg)", n(*caster), n(*owner)),
+            None => format!("{}'s ward struck a bandit ({damage} dmg)", n(*caster)),
         },
         Event::BlockadeLaid { player, .. } => format!("{}'s knight blockaded a tile", n(*player)),
         Event::BlockadeLifting { player, free_after, .. } => {
@@ -276,41 +300,6 @@ fn article(kind: BuildingKind) -> &'static str {
 }
 
 // ----- Top -----
-
-/// The corner the rolled dice fly into; empty while they are in the air.
-fn dice(app: AppState) -> impl IntoElement {
-    let shown = computed(move || {
-        if app.dice_hidden.get() {
-            return None;
-        }
-        app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().and_then(|g| g.dice)))
-    });
-    view().flex_row().justify_end().w(px(fx::SLOT_WIDTH)).h(px(fx::SLOT_DIE)).child(dynamic(move || {
-        let (a, b) = shown.get()?;
-        let sum = a + b;
-        let fill = if sum == 7 { palette::DANGER } else { palette::GOLD };
-        Some(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .child(die_face(a, fx::SLOT_DIE))
-                .child(die_face(b, fx::SLOT_DIE))
-                .child(
-                    view()
-                        .size(px(24.0))
-                        .rounded(px(12.0))
-                        .items_center()
-                        .justify_center()
-                        .bg(hex(fill))
-                        .border_2()
-                        .border_color(hex(0xffffff))
-                        .bind_motion(&motion().entering(MotionPreset::PopIn))
-                        .child(bold(sum.to_string(), 12.0, palette::ink_on(fill))),
-                ),
-        )
-    }))
-}
 
 /// A player's avatar: their initial on their color, ringed in gold while it
 /// is their turn.
@@ -406,7 +395,7 @@ fn turn_queue(app: AppState) -> impl IntoElement {
 /// A player's chip: color and initial, name, and their points, resources,
 /// knight tokens and mana.
 fn player_chip(g: &Game, p: &kings_cove_engine::Player, me: bool, active: bool) -> View {
-    let cards = p.cards.knights;
+    let cards = p.cards.villagers;
     let color = palette::player(p.id);
     let stats = view()
         .flex_row()
@@ -422,8 +411,15 @@ fn player_chip(g: &Game, p: &kings_cove_engine::Player, me: bool, active: bool) 
                 .flex_row()
                 .items_center()
                 .child(view().w(px(3.0)))
-                .child(glyph_icon(Glyph::Knight, color, 12.0, 12.0))
+                .child(glyph_icon(Glyph::Unit(UnitKind::Villager), color, 12.0, 12.0))
                 .child(bold(cards.to_string(), 11.0, palette::MUTED))
+        }))
+        .child((p.xp > 0).then(|| {
+            view()
+                .flex_row()
+                .items_center()
+                .child(view().w(px(3.0)))
+                .child(bold(format!("{}xp", p.xp), 10.5, 0x6b3fa0))
         }))
         .child({
             let wait = p.mana_ready_round.saturating_sub(g.round);
@@ -546,28 +542,33 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
             SetupPlacing::Road { .. } => "Tap a glowing edge for a road beside it".to_owned(),
         },
         Phase::Setup { .. } => return None,
-        // Not before the board has shown the turn before it.
-        Phase::Playing if g.current != seat || (g.dice.is_none() && !app.settled.get()) => return None,
-        Phase::Playing if g.dice.is_none() => "Your turn! Roll the dice".to_owned(),
+        Phase::Playing if g.current != seat => return None,
         Phase::Playing => match app.mode.get() {
             Mode::Road => "Tap a glowing edge to build a road".to_owned(),
             Mode::Outpost => "Tap a spot on your roads for an outpost".to_owned(),
             Mode::UpgradeTown => "Tap an outpost to make it a town".to_owned(),
             Mode::UpgradeCity => "Tap a town to make it a castle".to_owned(),
-            Mode::Deploy => "Tap a tile beside your town or castle for the knight".to_owned(),
+            Mode::TileBuilding(kind) => format!("Tap a glowing tile for your {}", kind.name()),
+            Mode::Deploy => "Tap a tile beside your town or castle for the villager".to_owned(),
             Mode::Cast(spell, first) => rules::spell_hint(spell, first.is_some()),
-            Mode::Unit(u) => match g.unit(u).and_then(|u| u.blockade) {
-                Some(Blockade::Holding) => "Your knight holds a blockade: it can't move or attack".to_owned(),
-                Some(Blockade::Lifting { free_after }) => {
-                    format!("Your knight is packing up: free after round {free_after}")
-                }
-                None => "Gold: move · Red: attack bandits and knights".to_owned(),
+            Mode::MageSpell(_, spell) => rules::spell_hint(spell, false),
+            Mode::Unit(u) => match g.unit(u) {
+                Some(unit) => match unit.blockade {
+                    Some(Blockade::Holding) => "Your knight holds a blockade: it can't move or attack".to_owned(),
+                    Some(Blockade::Lifting { free_after }) => {
+                        format!("Your knight is packing up: free after round {free_after}")
+                    }
+                    None => match unit.kind {
+                        UnitKind::Villager => "Gold: move or repair · Stand on a specialist building to train".to_owned(),
+                        UnitKind::Mage => format!("Mage Lv {} ({} AP) · Gold: move · Pick a spell or upgrade below", unit.mage_level, unit.ap),
+                        UnitKind::BatteringRam => "Gold: move · Red: smash buildings, roads or raid last settlement".to_owned(),
+                        UnitKind::Knight => "Gold: move · Red: attack units, bandits, roads, outposts & buildings".to_owned(),
+                        UnitKind::Wolf => format!("Wolf ({} AP) · Gold: move · Red: attack units & bandits", unit.ap),
+                        UnitKind::Giant => "Giant (5 HP) · Gold: move · Red: smash units, bandits & buildings".to_owned(),
+                    },
+                },
+                None => return None,
             },
-            Mode::Robber(_) => "Tap any free tile to move the bandit".to_owned(),
-            Mode::Idle if g.robber_relocation && g.robbers.is_empty() => {
-                "You rolled 7: tap a tile to place a bandit".to_owned()
-            }
-            Mode::Idle if g.robber_relocation => "You rolled 7: tap a bandit to move it".to_owned(),
             Mode::Idle => return None,
         },
     })
@@ -580,8 +581,16 @@ fn inspect_text(g: &Game, names: &[String], i: Inspect) -> String {
             let tile = g.board.tile(t);
             let mut s = match g.structure_at(t) {
                 Some(kind) => rules::structure_title(kind).to_owned(),
-                None => format!("{} · {}", tile.resource.name(), tile.number),
+                None => format!("{}{}", tile.resource.name(), if tile.rich { " · Rich (2×)" } else { "" }),
             };
+            if let Some(tb) = g.tile_building(t) {
+                let gar = if tb.kind == TileBuildingKind::Tower {
+                    if tb.garrisoned { " (Defense active!)" } else { " (empty)" }
+                } else {
+                    ""
+                };
+                s += &format!(" · {}'s {} ({}/{} HP){gar}", n(tb.owner), tb.kind.name(), tb.hp, tb.kind.max_hp());
+            }
             if let Some(u) = g.unit_at(t) {
                 let relics = match u.relics {
                     0 => String::new(),
@@ -593,24 +602,24 @@ fn inspect_text(g: &Game, names: &[String], i: Inspect) -> String {
                     Some(Blockade::Holding) => " blockading".to_owned(),
                     Some(Blockade::Lifting { free_after }) => format!(" packing up (free after round {free_after})"),
                 };
-                s +=
-                    &format!(" · {}'s knight{relics}{blockade}{}", n(u.owner), if u.ready { "" } else { " (resting)" });
+                let lv = if u.kind == UnitKind::Mage { format!(" Lv {}", u.mage_level) } else { String::new() };
+                s += &format!(
+                    " · {}'s {}{lv} ({}/{} HP){relics}{blockade}{}",
+                    n(u.owner),
+                    u.kind.name(),
+                    u.hp,
+                    u.kind.max_hp(),
+                    if u.ready() { "" } else { " (resting)" }
+                );
             }
-            if g.robber_at(t).is_some() {
-                s += " · bandit (blocked)";
+            if let Some(r) = g.robber_at(t) {
+                s += &format!(" · bandit ({}/{} HP, blocks tile)", r.hp, balance::ROBBER_HP);
             }
             if let Some(e) = g.enchantment_at(t) {
-                let left = match e.last_round {
-                    Some(last) => format!("ends after round {last}"),
-                    None => rules::charges_word(e.charges),
-                };
-                s += &format!(" · {} ({left})", e.spell.name());
+                s += &format!(" · {} (ends after round {})", e.spell.name(), e.last_round);
             }
             if let Some(ward) = g.wards_over(t).find(|e| e.tile != t) {
                 s += &format!(" · guarded by {}'s ward", n(ward.caster));
-            }
-            if g.luck == Some(t) {
-                s += " · luck (next roll)";
             }
             if let Some(owner) = g.ring_owner(t) {
                 s += &format!(" · ringed by {}", n(owner));
@@ -627,23 +636,25 @@ fn inspect_text(g: &Game, names: &[String], i: Inspect) -> String {
                 s += &match g.unit_at(t).map(|u| u.owner) {
                     Some(p) => format!(" · {} held by {} ({gain})", kind.name(), n(p)),
                     None if g.robber_at(t).is_some() => format!(" · {} held by a bandit", kind.name()),
-                    None => format!(" · empty {}: a knight here gets {gain}", kind.name()),
+                    None => format!(" · empty {}: any unit here gets {gain}", kind.name()),
                 };
             }
             s
         }
         Inspect::Vertex(v) => match g.building(v) {
             Some(b) => format!(
-                "{}'s {} · {} VP · yields {} per roll",
+                "{}'s {} ({}/{} HP) · {} VP · {} yield",
                 n(b.owner),
                 b.kind.name(),
+                b.hp,
+                b.kind.max_hp(),
                 b.kind.points(),
                 b.kind.yield_per_tile()
             ),
             None => "Empty spot".to_owned(),
         },
         Inspect::Edge(e) => match g.road(e) {
-            Some(p) => format!("{}'s road", n(p)),
+            Some(r) => format!("{}'s road ({}/{} HP)", n(r.owner), r.hp, balance::ROAD_HP),
             None => "Open edge".to_owned(),
         },
     }
@@ -671,7 +682,6 @@ fn top(app: AppState) -> impl IntoElement {
             view()
                 .items_end()
                 .gap(px(4.0))
-                .child(dice(app))
                 .child(dynamic(move || {
                     let (round, goal) =
                         app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| (g.round, g.victory_points))))?;
@@ -847,8 +857,7 @@ fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
                         .flex_1()
                         .gap(px(2.0))
                         .child(ask.map(|a| bold(a, 13.5, if g.is_active(seat) { 0xffe7a3 } else { 0xffffff })))
-                        .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1)))
-                        .child(unit_command(app, g, seat)),
+                        .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1))),
                 )
                 .child(view().flex_row().items_center().gap(px(4.0)).child(star_icon(15.0)).child(bold(
                     g.points(seat).to_string(),
@@ -883,19 +892,275 @@ fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
     }))
 }
 
-/// The selected knight's blockade order, under the prompt.
-fn unit_command(app: AppState, g: &Game, seat: PlayerId) -> Option<View> {
-    let Mode::Unit(id) = app.mode.get() else { return None };
-    let (text, action, ok) = match g.unit(id)?.blockade {
-        None => ("Blockade this tile", Action::LayBlockade { unit: id }, g.can_lay_blockade(seat, id).is_ok()),
-        Some(Blockade::Holding) => {
-            ("Lift the blockade", Action::LiftBlockade { unit: id }, g.can_lift_blockade(seat, id).is_ok())
-        }
-        Some(Blockade::Lifting { .. }) => return None,
-    };
-    Some(pill(text, palette::GOLD, palette::INK, ok && !app.busy.get(), move || {
-        app.mode.set(Mode::Idle);
-        app.send(action.clone());
+/// Returns the selected unit's id when in unit-control or mage-spell mode.
+fn selected_unit_id(mode: Mode) -> Option<kings_cove_engine::UnitId> {
+    match mode {
+        Mode::Unit(id) | Mode::MageSpell(id, _) => Some(id),
+        _ => None,
+    }
+}
+
+/// Action cards replacing the build tray while a unit is selected:
+/// - Villager on own specialist building: Convert / Garrison card
+/// - Knight: Blockade / Lift blockade card
+/// - Mage: Known spell cards + Upgrade (XP) card
+/// - Any unit: compact status card when it has no extra button commands
+fn tray_unit_actions(app: AppState, unit_id: kings_cove_engine::UnitId, vertical: bool) -> View {
+    view().child(dynamic(move || {
+        let mode = app.mode.get();
+        let busy = app.busy.get();
+        app.view.with(|v| {
+            let v = v.as_ref()?;
+            let g = v.game.as_ref()?;
+            let seat = v.seat;
+            let unit = g.unit(unit_id)?;
+            let have = g.players[seat.index()].resources;
+            let color = palette::player(seat);
+
+            let make_action_card =
+                |glyph: Glyph,
+                 title: String,
+                 sub: View,
+                 selected: bool,
+                 enabled: bool,
+                 highlight_border: bool,
+                 on_press: Box<dyn Fn()>| {
+                    let card = view()
+                        .rounded(px(14.0))
+                        .bg(hex(if selected { palette::GOLD } else { 0xfffdf6 }))
+                        .border_2()
+                        .border_color(hex(if selected {
+                            0xb8860b
+                        } else if highlight_border {
+                            palette::GOLD
+                        } else {
+                            palette::PAPER_DIM
+                        }))
+                        .opacity(if enabled || selected { 1.0 } else { 0.48 });
+                    let card = if enabled || selected {
+                        card.active(|s| s.opacity(0.75).scale(0.95)).on_press(move || {
+                            sound::play(Cue::Tap, 0.3, 1.0);
+                            on_press();
+                        })
+                    } else {
+                        card
+                    };
+                    if vertical {
+                        card.flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .child(glyph_icon(glyph, color, 34.0, 24.0))
+                            .child(view().flex_1().gap(px(2.0)).child(bold(title, 12.0, palette::INK)).child(sub))
+                    } else {
+                        card.items_center()
+                            .justify_center()
+                            .gap(px(2.0))
+                            .px(px(7.0))
+                            .pt(px(5.0))
+                            .pb(px(6.0))
+                            .min_w(px(74.0))
+                            .child(glyph_icon(glyph, color, 38.0, 25.0))
+                            .child(bold(title, 11.5, palette::INK))
+                            .child(sub)
+                    }
+                };
+
+            let status_card = |hint: &str| {
+                let stats = format!("{} HP · {} AP", unit.hp, unit.ap);
+                let box_v = view()
+                    .rounded(px(14.0))
+                    .bg(hexa(palette::INK, 0.05))
+                    .border_1()
+                    .border_color(hexa(palette::INK, 0.12));
+                if vertical {
+                    box_v
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .gap(px(3.0))
+                        .child(bold(format!("{} · {stats}", rules::unit_title(unit.kind)), 12.0, palette::INK))
+                        .child(label(hint, 11.0, palette::MUTED))
+                } else {
+                    box_v
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .child(glyph_icon(Glyph::Unit(unit.kind), color, 32.0, 24.0))
+                        .child(
+                            view()
+                                .gap(px(1.0))
+                                .child(bold(format!("{} · {stats}", unit_chip_title(unit.kind)), 12.0, palette::INK))
+                                .child(label(hint, 10.5, palette::MUTED)),
+                        )
+                }
+            };
+
+            let mut cards: Vec<View> = Vec::new();
+            match unit.kind {
+                UnitKind::Villager => {
+                    if let Some(tb) = g.tile_building(unit.tile).filter(|tb| tb.owner == seat)
+                        && !(tb.kind == TileBuildingKind::Tower && tb.garrisoned)
+                    {
+                        let ok = g.can_convert_unit(seat, unit_id).is_ok() && !busy;
+                        let (glyph, title, sub) = match tb.kind {
+                            TileBuildingKind::Armory => (
+                                Glyph::Unit(UnitKind::Knight),
+                                "Train Knight".to_owned(),
+                                cost_row(&tb.kind.convert_cost(), Some(&have), 13.5, 11.5),
+                            ),
+                            TileBuildingKind::Arcanum => (
+                                Glyph::Unit(UnitKind::Mage),
+                                "Train Mage".to_owned(),
+                                cost_row(&tb.kind.convert_cost(), Some(&have), 13.5, 11.5),
+                            ),
+                            TileBuildingKind::Siegeworks => (
+                                Glyph::Unit(UnitKind::BatteringRam),
+                                "Build Ram".to_owned(),
+                                cost_row(&tb.kind.convert_cost(), Some(&have), 13.5, 11.5),
+                            ),
+                            TileBuildingKind::Tower => (
+                                Glyph::TileBuilding(TileBuildingKind::Tower),
+                                "Garrison".to_owned(),
+                                view().child(bold("Free", 11.0, palette::GO)),
+                            ),
+                        };
+                        cards.push(make_action_card(
+                            glyph,
+                            title,
+                            sub,
+                            false,
+                            ok,
+                            ok,
+                            Box::new(move || {
+                                app.mode.set(Mode::Idle);
+                                app.send(Action::ConvertUnit { unit: unit_id });
+                            }),
+                        ));
+                    }
+                    if cards.is_empty() {
+                        cards.push(status_card("Tap a tile to move, or a building to repair"));
+                    }
+                }
+                UnitKind::Knight => {
+                    match unit.blockade {
+                        None => {
+                            let ok = g.can_lay_blockade(seat, unit_id).is_ok() && !busy;
+                            cards.push(make_action_card(
+                                Glyph::Unit(UnitKind::Knight),
+                                "Blockade".to_owned(),
+                                view().child(label("Stop tile yield", 10.5, palette::MUTED)),
+                                false,
+                                ok,
+                                false,
+                                Box::new(move || {
+                                    app.mode.set(Mode::Idle);
+                                    app.send(Action::LayBlockade { unit: unit_id });
+                                }),
+                            ));
+                        }
+                        Some(Blockade::Holding) => {
+                            let ok = g.can_lift_blockade(seat, unit_id).is_ok() && !busy;
+                            cards.push(make_action_card(
+                                Glyph::Unit(UnitKind::Knight),
+                                "Lift blockade".to_owned(),
+                                view().child(label("Free in 2 rounds", 10.5, palette::MUTED)),
+                                false,
+                                ok,
+                                ok,
+                                Box::new(move || {
+                                    app.mode.set(Mode::Idle);
+                                    app.send(Action::LiftBlockade { unit: unit_id });
+                                }),
+                            ));
+                        }
+                        Some(Blockade::Lifting { free_after }) => {
+                            cards.push(status_card(&format!("Packing up (free after round {free_after})")));
+                        }
+                    }
+                    if unit.blockade.is_none() {
+                        cards.push(status_card("Tap a tile to move or target to attack"));
+                    }
+                }
+                UnitKind::Mage => {
+                    let cur_spell = match mode {
+                        Mode::MageSpell(_, s) => Some(s),
+                        _ => None,
+                    };
+                    let wait = unit.spell_ready_round.saturating_sub(g.round);
+                    let can_cast_any = !unit.cast_this_turn && wait == 0 && unit.ap > 0 && !busy;
+                    for spell in unit.known_spells() {
+                        let selected = cur_spell == Some(spell);
+                        let has_targets = !g.mage_spell_targets(seat, unit_id, spell).is_empty();
+                        let ok = can_cast_any && has_targets;
+                        let sub_text = if selected {
+                            "Tap target".to_owned()
+                        } else if wait > 0 {
+                            format!("{wait}r cooldown")
+                        } else if unit.cast_this_turn {
+                            "Cast used".to_owned()
+                        } else if !has_targets {
+                            "No target".to_owned()
+                        } else {
+                            "Free · 1 AP".to_owned()
+                        };
+                        let sub_col = if selected {
+                            palette::INK
+                        } else if ok {
+                            0x5c3cb8
+                        } else {
+                            palette::MUTED
+                        };
+                        cards.push(make_action_card(
+                            Glyph::Spell(spell),
+                            rules::spell_title(spell).to_owned(),
+                            view().child(bold(sub_text, 10.5, sub_col)),
+                            selected,
+                            ok,
+                            false,
+                            Box::new(move || {
+                                if selected {
+                                    app.mode.set(Mode::Unit(unit_id));
+                                } else {
+                                    app.mode.set(Mode::MageSpell(unit_id, spell));
+                                }
+                            }),
+                        ));
+                    }
+                    if let Some(xp_cost) = unit.next_upgrade_xp() {
+                        let xp = g.players[seat.index()].xp;
+                        let can_up = xp >= xp_cost && !busy;
+                        cards.push(make_action_card(
+                            Glyph::Unit(UnitKind::Mage),
+                            "Upgrade".to_owned(),
+                            view().child(bold(
+                                format!("{xp}/{xp_cost} XP"),
+                                10.5,
+                                if can_up { palette::GO } else { palette::MUTED },
+                            )),
+                            false,
+                            can_up,
+                            can_up,
+                            Box::new(move || app.mage_upgrade.set(Some(unit_id))),
+                        ));
+                    }
+                }
+                UnitKind::BatteringRam => {
+                    cards.push(status_card("Tap a tile to move or settlement to siege"));
+                }
+                UnitKind::Wolf | UnitKind::Giant => {
+                    cards.push(status_card("Tap a tile to move or target to attack"));
+                }
+            }
+
+            Some(if vertical {
+                view().gap(px(5.0)).child(cards)
+            } else {
+                view().flex_row().items_stretch().gap(px(6.0)).child(cards)
+            })
+        })
     }))
 }
 
@@ -983,7 +1248,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
         let (seat, trade_enabled) = app.view.with(|v| {
             let v = v.as_ref()?;
             let g = v.game.as_ref()?;
-            let ok = g.is_active(v.seat) && g.dice.is_some() && matches!(g.phase, Phase::Playing) && g.trade.is_none();
+            let ok = g.is_active(v.seat) && matches!(g.phase, Phase::Playing) && g.trade.is_none();
             Some((v.seat, ok))
         })?;
         let trade = view()
@@ -1013,7 +1278,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
         let (seat, count, can_deploy) = app.view.with(|v| {
             let v = v.as_ref()?;
             let g = v.game.as_ref()?;
-            Some((v.seat, g.players[v.seat.index()].cards.knights, g.is_active(v.seat) && g.dice.is_some()))
+            Some((v.seat, g.players[v.seat.index()].cards.villagers, g.is_active(v.seat) && matches!(g.phase, Phase::Playing)))
         })?;
         let enabled = can_deploy && count > 0;
         let v = view()
@@ -1029,7 +1294,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
             .on_layout(move |_: &Bounds<Points>| nudge::measure(app, Anchor::Knight))
             .element_ref(&app.anchors.get(Anchor::Knight))
             .child(nudge::ring(app, Anchor::Knight))
-            .child(glyph_icon(Glyph::Knight, palette::player(seat), 22.0, 26.0))
+            .child(glyph_icon(Glyph::Unit(UnitKind::Villager), palette::player(seat), 22.0, 26.0))
             .child(bold(format!("×{count}"), 14.0, if selected { palette::INK } else { 0xffffff }));
         let v = if vertical { v.flex_1() } else { v };
         Some(if enabled {
@@ -1115,10 +1380,10 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
     }
 }
 
-/// What buying an item does: pick a place on the board, or buy a knight token.
+/// What buying an item does: pick a place on the board, or buy a villager token.
 pub(crate) enum Use {
     Place(Mode),
-    BuyKnight,
+    BuyVillager,
 }
 
 pub(crate) fn item_use(item: Item) -> Use {
@@ -1127,7 +1392,11 @@ pub(crate) fn item_use(item: Item) -> Use {
         Item::Outpost => Use::Place(Mode::Outpost),
         Item::Town => Use::Place(Mode::UpgradeTown),
         Item::City => Use::Place(Mode::UpgradeCity),
-        Item::Knight => Use::BuyKnight,
+        Item::Villager => Use::BuyVillager,
+        Item::Armory => Use::Place(Mode::TileBuilding(TileBuildingKind::Armory)),
+        Item::Arcanum => Use::Place(Mode::TileBuilding(TileBuildingKind::Arcanum)),
+        Item::Siegeworks => Use::Place(Mode::TileBuilding(TileBuildingKind::Siegeworks)),
+        Item::Tower => Use::Place(Mode::TileBuilding(TileBuildingKind::Tower)),
     }
 }
 
@@ -1136,8 +1405,8 @@ pub(crate) fn item_blocker(g: &Game, seat: PlayerId, item: Item) -> Option<Strin
     if !g.is_active(seat) || !matches!(g.phase, Phase::Playing) {
         return Some("Wait for your turn".to_owned());
     }
-    if g.dice.is_none() {
-        return Some("Roll the dice first".to_owned());
+    if item.tile_building_kind().is_some() && !g.has_city(seat) {
+        return Some("Build a castle first to unlock".to_owned());
     }
     if !g.players[seat.index()].resources.covers(&item.cost()) {
         return Some("Not enough resources".to_owned());
@@ -1147,85 +1416,405 @@ pub(crate) fn item_blocker(g: &Game, seat: PlayerId, item: Item) -> Option<Strin
         Item::Outpost => g.has_outpost_spot(seat),
         Item::Town => g.has_upgrade_spot(seat, BuildingKind::Town),
         Item::City => g.has_upgrade_spot(seat, BuildingKind::City),
-        Item::Knight => g.can_buy_knight(seat).is_ok(),
+        Item::Villager => g.can_buy_villager(seat).is_ok(),
+        Item::Armory => g.has_tile_building_spot(seat, TileBuildingKind::Armory),
+        Item::Arcanum => g.has_tile_building_spot(seat, TileBuildingKind::Arcanum),
+        Item::Siegeworks => g.has_tile_building_spot(seat, TileBuildingKind::Siegeworks),
+        Item::Tower => g.has_tile_building_spot(seat, TileBuildingKind::Tower),
     };
     (!usable).then(|| item.no_place().to_owned())
 }
 
-/// Every build, upgrade and card with its price. The scroll container stays
-/// mounted and each button updates independently, keeping scroll position
-/// across mode switches.
-fn tray(app: AppState, side: DockSide) -> impl IntoElement {
-    let vertical = side.is_side();
-    let buttons: Vec<View> = Item::ALL
-        .into_iter()
-        .map(|item| {
-            view().child(dynamic(move || {
-                let current = app.mode.get();
-                let selected = matches!(item_use(item), Use::Place(m) if m == current);
-                let (have, color, usable, my_move) = app.view.with(|v| {
-                    let v = v.as_ref()?;
-                    let g = v.game.as_ref()?;
-                    let seat = v.seat;
-                    let my_move = g.is_active(seat) && g.dice.is_some() && matches!(g.phase, Phase::Playing);
-                    Some((
-                        g.players[seat.index()].resources,
-                        palette::player(seat),
-                        item_blocker(g, seat, item).is_none(),
-                        my_move,
-                    ))
-                })?;
-                let opacity = if usable || selected {
-                    1.0
-                } else if my_move {
-                    0.62
+/// Short label for unit quick-select chips in the tray.
+fn unit_chip_title(kind: UnitKind) -> &'static str {
+    match kind {
+        UnitKind::BatteringRam => "Ram",
+        _ => rules::unit_title(kind),
+    }
+}
+
+/// One build/upgrade/buy card in the tray.
+fn tray_item_card(app: AppState, item: Item, vertical: bool) -> View {
+    view().child(dynamic(move || {
+        let current = app.mode.get();
+        let selected = matches!(item_use(item), Use::Place(m) if m == current);
+        let (have, color, usable, my_move, locked) = app.view.with(|v| {
+            let v = v.as_ref()?;
+            let g = v.game.as_ref()?;
+            let seat = v.seat;
+            let my_move = g.is_active(seat) && matches!(g.phase, Phase::Playing);
+            let locked = item.tile_building_kind().is_some() && !g.has_city(seat);
+            Some((
+                g.players[seat.index()].resources,
+                palette::player(seat),
+                item_blocker(g, seat, item).is_none(),
+                my_move,
+                locked,
+            ))
+        })?;
+        let opacity = if usable || selected {
+            1.0
+        } else if locked {
+            0.48
+        } else if my_move {
+            0.62
+        } else {
+            0.5
+        };
+        let card = view()
+            .rounded(px(14.0))
+            .bg(hex(if selected { palette::GOLD } else { 0xfffdf6 }))
+            .border_2()
+            .border_color(hex(if selected { 0xb8860b } else { palette::PAPER_DIM }))
+            .opacity(opacity)
+            .active(|s| s.opacity(0.75).scale(0.95))
+            .on_press(move || {
+                app.inspect.set(None);
+                if selected {
+                    app.mode.set(Mode::Idle);
                 } else {
-                    0.5
+                    app.item_card.set(Some(item));
+                }
+            });
+        Some(if vertical {
+            card.flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .child(glyph_icon(item.glyph(), color, 34.0, 24.0))
+                .child(
+                    view()
+                        .flex_1()
+                        .gap(px(2.0))
+                        .child(bold(item.title(), 12.0, palette::INK))
+                        .child(cost_row(&item.cost(), Some(&have), 13.5, 11.5)),
+                )
+        } else {
+            card.items_center()
+                .gap(px(2.0))
+                .px(px(6.0))
+                .pt(px(5.0))
+                .pb(px(6.0))
+                .min_w(px(68.0))
+                .child(glyph_icon(item.glyph(), color, 40.0, 26.0))
+                .child(bold(item.title(), 11.5, palette::INK))
+                .child(cost_row(&item.cost(), Some(&have), 14.0, 11.5))
+        })
+    }))
+}
+
+/// Quick-select chips for every ready unit owned by the player on the board.
+fn tray_ready_units(app: AppState, vertical: bool) -> View {
+    view().child(dynamic(move || {
+        let current = app.mode.get();
+        let (color, my_move, units) = app.view.with(|v| {
+            let v = v.as_ref()?;
+            let g = v.game.as_ref()?;
+            let seat = v.seat;
+            let my_move = g.is_active(seat) && matches!(g.phase, Phase::Playing);
+            let units: Vec<_> = if my_move {
+                g.units
+                    .iter()
+                    .filter(|u| u.owner == seat && u.ready())
+                    .map(|u| (u.id, u.kind, u.tile, u.hp, u.ap, u.mage_level, u.relics))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some((palette::player(seat), my_move, units))
+        })?;
+        if units.is_empty() {
+            let msg = if my_move { "No ready units" } else { "Ready on your turn" };
+            let empty = view()
+                .items_center()
+                .justify_center()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(14.0))
+                .bg(hexa(palette::INK, 0.05))
+                .border_1()
+                .border_color(hexa(palette::INK, 0.1))
+                .child(label(msg, 11.5, palette::MUTED));
+            return Some(empty);
+        }
+        let chips: Vec<View> = units
+            .into_iter()
+            .map(|(unit_id, kind, tile, hp, ap, mage_level, relics)| {
+                let selected = matches!(current, Mode::Unit(id) | Mode::MageSpell(id, _) if id == unit_id);
+                let sub = if kind == UnitKind::Mage {
+                    if relics > 0 {
+                        format!("Lv {mage_level} · {ap} AP · Relic")
+                    } else {
+                        format!("Lv {mage_level} · {ap} AP")
+                    }
+                } else if relics > 0 {
+                    format!("{ap} AP · Relic")
+                } else {
+                    format!("{ap} AP · {hp} HP")
                 };
-                let card = view()
+                let chip = view()
                     .rounded(px(14.0))
                     .bg(hex(if selected { palette::GOLD } else { 0xfffdf6 }))
                     .border_2()
                     .border_color(hex(if selected { 0xb8860b } else { palette::PAPER_DIM }))
-                    .opacity(opacity)
                     .active(|s| s.opacity(0.75).scale(0.95))
                     .on_press(move || {
                         app.inspect.set(None);
+                        sound::play(Cue::Tap, 0.3, 1.0);
                         if selected {
                             app.mode.set(Mode::Idle);
+                            app.look_at(None);
                         } else {
-                            app.item_card.set(Some(item));
+                            app.mode.set(Mode::Unit(unit_id));
+                            app.look_at(Some(tile));
                         }
+                    });
+                if vertical {
+                    chip.flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .child(glyph_icon(Glyph::Unit(kind), color, 34.0, 24.0))
+                        .child(
+                            view()
+                                .flex_1()
+                                .gap(px(2.0))
+                                .child(bold(unit_chip_title(kind), 12.0, palette::INK))
+                                .child(label(sub, 11.0, palette::MUTED)),
+                        )
+                } else {
+                    chip.items_center()
+                        .gap(px(2.0))
+                        .px(px(7.0))
+                        .pt(px(5.0))
+                        .pb(px(6.0))
+                        .min_w(px(72.0))
+                        .child(glyph_icon(Glyph::Unit(kind), color, 40.0, 26.0))
+                        .child(bold(unit_chip_title(kind), 11.5, palette::INK))
+                        .child(label(sub, 10.5, palette::MUTED))
+                }
+            })
+            .collect();
+        Some(if vertical {
+            view().gap(px(5.0)).child(chips)
+        } else {
+            view().flex_row().gap(px(6.0)).child(chips)
+        })
+    }))
+}
+
+/// Top-level category buttons shown in the build tray before drilling in.
+fn tray_category_buttons(app: AppState, vertical: bool) -> View {
+    let cards: Vec<View> = TrayCategory::ALL
+        .into_iter()
+        .map(|cat| {
+            let slot = dynamic(move || {
+                let (color, locked, dot, subtitle, highlight_sub) = app.view.with(|v| {
+                    let v = v.as_ref()?;
+                    let g = v.game.as_ref()?;
+                    let seat = v.seat;
+                    let has_city = g.has_city(seat);
+                    let my_move = g.is_active(seat) && matches!(g.phase, Phase::Playing);
+                    let ready_units = if my_move {
+                        g.units.iter().filter(|u| u.owner == seat && u.ready()).count()
+                    } else {
+                        0
+                    };
+                    let locked = cat == TrayCategory::Special && !has_city;
+                    let actionable = match cat {
+                        TrayCategory::Basic => Item::BASIC.into_iter().any(|i| item_blocker(g, seat, i).is_none()),
+                        TrayCategory::Special => {
+                            has_city && Item::SPECIAL.into_iter().any(|i| item_blocker(g, seat, i).is_none())
+                        }
+                        TrayCategory::Units => item_blocker(g, seat, Item::Villager).is_none() || ready_units > 0,
+                    };
+                    let (subtitle, highlight_sub) = match cat {
+                        TrayCategory::Basic => ("Roads & towns".to_owned(), false),
+                        TrayCategory::Special if !has_city => ("Needs Castle".to_owned(), false),
+                        TrayCategory::Special => ("Armory, Tower…".to_owned(), false),
+                        TrayCategory::Units if ready_units > 0 => (format!("{ready_units} ready"), true),
+                        TrayCategory::Units => ("Buy & select".to_owned(), false),
+                    };
+                    Some((palette::player(seat), locked, actionable, subtitle, highlight_sub))
+                })?;
+                let glyph = match cat {
+                    TrayCategory::Basic => Glyph::Building(BuildingKind::City),
+                    TrayCategory::Special => Glyph::TileBuilding(TileBuildingKind::Armory),
+                    TrayCategory::Units => Glyph::Unit(UnitKind::Knight),
+                };
+                let sub_color = if highlight_sub {
+                    palette::GO
+                } else if locked {
+                    0x9a6d18
+                } else {
+                    palette::MUTED
+                };
+                let dot_view = dot.then(|| {
+                    view()
+                        .size(px(8.0))
+                        .rounded(px(4.0))
+                        .bg(hex(palette::GOLD))
+                        .border_1()
+                        .border_color(hex(0xb8860b))
+                });
+                let card = view()
+                    .rounded(px(14.0))
+                    .bg(hex(0xfffdf6))
+                    .border_2()
+                    .border_color(hex(if dot { palette::GOLD } else { palette::PAPER_DIM }))
+                    .opacity(if locked { 0.72 } else { 1.0 })
+                    .active(|s| s.opacity(0.75).scale(0.96))
+                    .on_press(move || {
+                        sound::play(Cue::Tap, 0.3, 1.0);
+                        app.tray_menu.set(Some(cat));
                     });
                 Some(if vertical {
                     card.flex_row()
                         .items_center()
                         .gap(px(8.0))
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .child(glyph_icon(item.glyph(), color, 34.0, 24.0))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .child(glyph_icon(glyph, color, 34.0, 24.0))
                         .child(
-                            view().flex_1().gap(px(2.0)).child(bold(item.title(), 12.0, palette::INK)).child(cost_row(
-                                &item.cost(),
-                                Some(&have),
-                                13.5,
-                                11.5,
-                            )),
+                            view()
+                                .flex_1()
+                                .gap(px(1.0))
+                                .child(bold(cat.label(), 13.0, palette::INK))
+                                .child(label(subtitle, 11.0, sub_color)),
                         )
+                        .child(dot_view)
                 } else {
                     card.items_center()
+                        .justify_center()
                         .gap(px(2.0))
-                        .px(px(6.0))
-                        .pt(px(5.0))
+                        .px(px(8.0))
+                        .pt(px(6.0))
                         .pb(px(6.0))
-                        .min_w(px(68.0))
-                        .child(glyph_icon(item.glyph(), color, 40.0, 26.0))
-                        .child(bold(item.title(), 11.5, palette::INK))
-                        .child(cost_row(&item.cost(), Some(&have), 14.0, 11.5))
+                        .child(dot_view.map(|d| d.absolute().top(px(6.0)).right(px(6.0))))
+                        .child(glyph_icon(glyph, color, 40.0, 26.0))
+                        .child(bold(cat.label(), 12.5, palette::INK))
+                        .child(label(subtitle, 10.5, sub_color))
                 })
-            }))
+            });
+            if vertical { view().child(slot) } else { view().flex_1().child(slot) }
         })
         .collect();
+    if vertical {
+        view().gap(px(5.0)).child(cards)
+    } else {
+        view().flex_row().items_stretch().gap(px(6.0)).child(cards)
+    }
+}
+
+/// Inline Back button shown when a build-tray category or a unit is active.
+fn tray_back_button(title: String, vertical: bool, on_back: impl Fn() + 'static) -> View {
+    let btn = view()
+        .rounded(px(14.0))
+        .bg(hex(0x4a3c30))
+        .active(|s| s.opacity(0.75).scale(0.95))
+        .on_press(move || {
+            sound::play(Cue::Tap, 0.25, 1.0);
+            on_back();
+        });
+    if vertical {
+        btn.flex_row()
+            .items_center()
+            .justify_between()
+            .px(px(10.0))
+            .py(px(6.0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(bold("←", 13.0, 0xffffff))
+                    .child(bold("Back", 12.0, 0xffffff)),
+            )
+            .child(label(title, 11.5, 0xd9cfb8))
+    } else {
+        btn.items_center()
+            .justify_center()
+            .gap(px(1.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .min_w(px(52.0))
+            .child(bold("←", 15.0, 0xffffff))
+            .child(bold("Back", 11.0, 0xffffff))
+    }
+}
+
+/// Subtle unlock hint shown inside the Special category before a player owns a Castle.
+fn special_lock_banner(app: AppState) -> impl IntoElement {
+    dynamic(move || {
+        if selected_unit_id(app.mode.get()).is_some() || app.tray_menu.get() != Some(TrayCategory::Special) {
+            return None;
+        }
+        let locked = app.view.with(|v| {
+            let v = v.as_ref()?;
+            let g = v.game.as_ref()?;
+            Some(!g.has_city(v.seat))
+        })?;
+        locked.then(|| {
+            view()
+                .items_center()
+                .justify_center()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(8.0))
+                .bg(hexa(palette::GOLD, 0.2))
+                .border_1()
+                .border_color(hexa(0xb8860b, 0.35))
+                .child(bold("Build a Castle to unlock", 10.5, 0x7a5600))
+        })
+    })
+}
+
+/// Items inside a drilled-in build-tray category.
+fn tray_category_items(app: AppState, cat: TrayCategory, vertical: bool) -> View {
+    match cat {
+        TrayCategory::Basic => {
+            let cards: Vec<View> = Item::BASIC.into_iter().map(|i| tray_item_card(app, i, vertical)).collect();
+            if vertical { view().gap(px(5.0)).child(cards) } else { view().flex_row().gap(px(6.0)).child(cards) }
+        }
+        TrayCategory::Special => {
+            let cards: Vec<View> = Item::SPECIAL.into_iter().map(|i| tray_item_card(app, i, vertical)).collect();
+            if vertical { view().gap(px(5.0)).child(cards) } else { view().flex_row().gap(px(6.0)).child(cards) }
+        }
+        TrayCategory::Units => {
+            let buy = tray_item_card(app, Item::Villager, vertical);
+            let ready = tray_ready_units(app, vertical);
+            if vertical {
+                view().gap(px(5.0)).child(buy).child(ready)
+            } else {
+                view().flex_row().items_stretch().gap(px(6.0)).child(buy).child(ready)
+            }
+        }
+    }
+}
+
+/// Selected unit's header label (e.g. `"Mage Lv 1"` or `"Knight"`).
+fn selected_unit_header(app: AppState, unit_id: kings_cove_engine::UnitId) -> String {
+    app.view
+        .with(|v| {
+            let g = v.as_ref()?.game.as_ref()?;
+            let u = g.unit(unit_id)?;
+            Some(if u.kind == UnitKind::Mage {
+                format!("Mage Lv {}", u.mage_level)
+            } else {
+                rules::unit_title(u.kind).to_owned()
+            })
+        })
+        .unwrap_or_else(|| "Unit".to_owned())
+}
+
+/// Drill-down build tray: top-level category buttons (`Basic`, `Special`,
+/// `Units`) that replace inline with `← Back` + that category's items, or with
+/// the selected unit's actions while a unit is selected.
+fn tray(app: AppState, side: DockSide) -> impl IntoElement {
+    let vertical = side.is_side();
+    let active_unit = computed(move || selected_unit_id(app.mode.get()));
     if vertical {
         let view_h = signal(0.0_f32);
         let content_h = signal(0.0_f32);
@@ -1233,32 +1822,100 @@ fn tray(app: AppState, side: DockSide) -> impl IntoElement {
             let (vh, ch) = (view_h.get(), content_h.get());
             vh > 0.0 && ch > vh + 0.5
         });
-        scroll()
+        let back_header = dynamic(move || {
+            if let Some(uid) = active_unit.get() {
+                let title = selected_unit_header(app, uid);
+                return Some(tray_back_button(title, true, move || {
+                    app.mode.set(Mode::Idle);
+                    app.look_at(None);
+                }));
+            }
+            app.tray_menu.get().map(|cat| {
+                tray_back_button(cat.label().to_owned(), true, move || app.tray_menu.set(None))
+            })
+        });
+        let body = dynamic(move || {
+            if let Some(uid) = active_unit.get() {
+                return Some(tray_unit_actions(app, uid, true));
+            }
+            Some(match app.tray_menu.get() {
+                None => tray_category_buttons(app, true),
+                Some(cat) => tray_category_items(app, cat, true),
+            })
+        });
+        view()
             .flex_1()
             .min_h(px(0.0))
-            .scrollable(overflows)
-            .bounces(overflows)
-            .scrollbar(overflows)
-            .on_layout(move |f: &Bounds<Points>| {
-                let h = f.size.height.0;
-                if (view_h.get_untracked() - h).abs() >= 0.5 {
-                    view_h.set(h);
-                }
-            })
+            .gap(px(5.0))
+            .child(back_header)
+            .child(special_lock_banner(app))
             .child(
-                view()
-                    .gap(px(5.0))
+                scroll()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .scrollable(overflows)
+                    .bounces(overflows)
+                    .scrollbar(overflows)
                     .on_layout(move |f: &Bounds<Points>| {
                         let h = f.size.height.0;
-                        if (content_h.get_untracked() - h).abs() >= 0.5 {
-                            content_h.set(h);
+                        if (view_h.get_untracked() - h).abs() >= 0.5 {
+                            view_h.set(h);
                         }
                     })
-                    .child(buttons),
+                    .child(
+                        view()
+                            .on_layout(move |f: &Bounds<Points>| {
+                                let h = f.size.height.0;
+                                if (content_h.get_untracked() - h).abs() >= 0.5 {
+                                    content_h.set(h);
+                                }
+                            })
+                            .child(body),
+                    ),
             )
             .into_element()
     } else {
-        view().child(scroll().horizontal().child(view().flex_row().gap(px(6.0)).child(buttons))).into_element()
+        view()
+            .gap(px(5.0))
+            .child(special_lock_banner(app))
+            .child(dynamic(move || {
+                if let Some(uid) = active_unit.get() {
+                    let title = selected_unit_header(app, uid);
+                    return Some(
+                        view()
+                            .flex_row()
+                            .items_stretch()
+                            .gap(px(6.0))
+                            .child(tray_back_button(title, false, move || {
+                                app.mode.set(Mode::Idle);
+                                app.look_at(None);
+                            }))
+                            .child(
+                                scroll()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .horizontal()
+                                    .child(tray_unit_actions(app, uid, false)),
+                            ),
+                    );
+                }
+                Some(match app.tray_menu.get() {
+                    None => tray_category_buttons(app, false),
+                    Some(cat) => view()
+                        .flex_row()
+                        .items_stretch()
+                        .gap(px(6.0))
+                        .child(tray_back_button(cat.label().to_owned(), false, move || app.tray_menu.set(None)))
+                        .child(
+                            scroll()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .horizontal()
+                                .child(tray_category_items(app, cat, false)),
+                        ),
+                })
+            }))
+            .into_element()
     }
 }
 
@@ -1275,9 +1932,6 @@ pub(crate) fn mana_state(g: &Game, seat: PlayerId) -> String {
 pub(crate) fn spell_blocker(g: &Game, seat: PlayerId, spell: Spell) -> Option<String> {
     if !g.is_active(seat) || !matches!(g.phase, Phase::Playing) {
         return Some("Wait for your turn".to_owned());
-    }
-    if g.dice.is_none() {
-        return Some("Roll the dice first".to_owned());
     }
     // A scroll of the spell casts it free, whatever the mana.
     if !g.players[seat.index()].scrolls.contains(&spell) {
@@ -1306,7 +1960,7 @@ fn primary(app: AppState, compact: bool) -> impl IntoElement {
             let seat = mv.seat;
             // The turn came back, but the board still shows the last one being
             // played (moves, bandits, finds): the player before is still "playing".
-            let replaying = matches!(g.phase, Phase::Playing) && g.current == seat && g.dice.is_none() && !settled;
+            let replaying = matches!(g.phase, Phase::Playing) && g.current == seat && !settled;
             let playing = if replaying {
                 PlayerId(((seat.index() + g.players.len() - 1) % g.players.len()) as u8)
             } else {
@@ -1314,28 +1968,6 @@ fn primary(app: AppState, compact: bool) -> impl IntoElement {
             };
             let current = rules::player_name(&mv.players, playing);
             Some(match g.phase {
-                Phase::Playing if g.current == seat && g.dice.is_none() && !replaying => {
-                    let breathe =
-                        MotionSpec::new(KeyframeTiming::new(750.0).infinite().direction(PlaybackDirection::Alternate))
-                            .values(MotionChannel::Scale, [1.0, 1.05]);
-                    let die_s = if compact { 20.0 } else { 24.0 };
-                    let roll = big_button(palette::GOLD, !busy, compact, move || app.send(Action::Roll))
-                        .bg_linear(deg(180.0))
-                        .gradient_from(hex(0xffd978))
-                        .gradient_to(hex(0xe3a630))
-                        .border_2()
-                        .border_color(hex(0xffffff))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(if compact { 6.0 } else { 8.0 }))
-                                .child(die_face(5, die_s))
-                                .child(bold("Roll the dice", if compact { 16.0 } else { 19.0 }, palette::INK))
-                                .child(die_face(3, die_s)),
-                        );
-                    if busy { roll } else { roll.bind_motion(&motion().entering(breathe)) }
-                }
                 Phase::Playing if g.current == seat && !replaying => {
                     big_button(palette::GO, !busy, compact, move || {
                         app.mode.set(Mode::Idle);
@@ -1384,7 +2016,7 @@ pub(crate) fn undo_shown(app: AppState) -> bool {
             v.can_undo
                 && v.game
                     .as_ref()
-                    .is_some_and(|g| g.is_active(v.seat) && g.dice.is_some() && matches!(g.phase, Phase::Playing))
+                    .is_some_and(|g| g.is_active(v.seat) && matches!(g.phase, Phase::Playing))
         })
     });
     can && !app.busy.get()
@@ -2127,11 +2759,11 @@ fn briefing_notes(g: &Game, seat: PlayerId) -> Vec<BriefingNote> {
 
     // 5. Knight tokens in hand if there's room.
     if notes.len() < 3 {
-        let tokens = me.cards.knights;
+        let tokens = me.cards.villagers;
         if tokens > 0 && g.has_deploy_spot(seat) {
             notes.push(BriefingNote {
                 accent: palette::player(seat),
-                headline: format!("{tokens} knight token{} in hand", if tokens == 1 { "" } else { "s" }),
+                headline: format!("{tokens} villager token{} in hand", if tokens == 1 { "" } else { "s" }),
                 icon: BriefingIcon::Knight(seat),
             });
         }
@@ -2154,7 +2786,7 @@ fn briefing_icon_view(icon: BriefingIcon) -> View {
         BriefingIcon::Resource(r) => view().child(resource_icon(r, 24.0)),
         BriefingIcon::Bandit => view().child(glyph_icon(Glyph::Robber, palette::INK, 24.0, 24.0)),
         BriefingIcon::Star => view().child(star_icon(24.0)),
-        BriefingIcon::Knight(p) => view().child(glyph_icon(Glyph::Knight, palette::player(p), 24.0, 24.0)),
+        BriefingIcon::Knight(p) => view().child(glyph_icon(Glyph::Unit(UnitKind::Villager), palette::player(p), 24.0, 24.0)),
     };
     view().min_w(px(36.0)).items_center().justify_center().child(inner)
 }
@@ -2179,7 +2811,7 @@ fn turn_briefing_overlay(app: AppState) -> impl IntoElement {
         let (round, seat, notes) = app.view.with(|v| {
             let mv = v.as_ref()?;
             let g = mv.game.as_ref()?;
-            if !matches!(g.phase, Phase::Playing) || g.current != mv.seat || g.dice.is_some() {
+            if !matches!(g.phase, Phase::Playing) || g.current != mv.seat {
                 return None;
             }
             if dismissed == Some((g.round, mv.seat)) {
@@ -2306,19 +2938,19 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
             let Some(view_) = v.as_ref() else { return (false, false) };
             let Some(g) = view_.game.as_ref() else { return (false, false) };
             let stale = match mode {
-                Mode::Unit(u) => g.unit(u).is_none_or(|u| !u.ready),
-                Mode::Robber(_) => !g.robber_relocation,
+                Mode::Unit(u) | Mode::MageSpell(u, _) => g.unit(u).is_none_or(|u| !u.ready()),
                 Mode::Idle => false,
-                _ => !g.is_active(view_.seat) || g.dice.is_none(),
+                _ => !g.is_active(view_.seat),
             };
             (stale, !g.is_active(view_.seat))
         });
         if stale {
             app.mode.set(Mode::Idle);
         }
-        // An attack waiting for confirmation lapses when the turn does.
         if inactive {
             app.confirm_attack.set(None);
+            app.raid_picker.set(None);
+            app.mage_upgrade.set(None);
         }
     });
     view()
@@ -2338,6 +2970,8 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
         .child(sheets::item_card(app))
         .child(sheets::spellbook(app))
         .child(sheets::attack_confirm(app))
+        .child(sheets::raid_picker(app))
+        .child(sheets::mage_upgrade(app))
         .child(sheets::menu(app))
         .child(sheets::ended(app))
 }

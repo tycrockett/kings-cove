@@ -13,8 +13,12 @@ pub const VICTORY_POINT_GOALS: [u32; 7] = [5, 10, 15, 20, 30, 40, 50];
 pub const DEFAULT_VICTORY_POINTS: u32 = 20;
 /// Victory points of a town.
 pub const TOWN_POINTS: u32 = 1;
-/// Victory points of a city.
+/// Victory points of a city (castle).
 pub const CITY_POINTS: u32 = 2;
+/// Victory points while holding a ringed tile.
+pub const RING_POINTS: u32 = 1;
+/// Permanent victory points earned for razing an enemy castle.
+pub const CONQUEST_POINTS: u32 = 1;
 
 pub const MIN_PLAYERS: usize = 2;
 pub const MAX_PLAYERS: usize = 4;
@@ -240,16 +244,11 @@ impl Settings {
 pub const TILE_RESOURCES: [(Resource, usize); 4] =
     [(Resource::Wood, 5), (Resource::Stone, 5), (Resource::Food, 5), (Resource::Iron, 4)];
 
-/// The production numbers of every 19 tiles: 2..=12 without 7, weighted
-/// toward the middle like two dice are (a bigger board repeats them).
-pub const PRODUCTION_NUMBERS: [u8; 19] = [2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12];
-
-/// Numbers that may not sit next to each other (the most frequent ones).
-pub const HOT_NUMBERS: [u8; 2] = [6, 8];
-
-/// The dice total that produces nothing and lets the roller move a robber
-/// (or place one when the board has none).
-pub const ROBBER_ROLL: u8 = 7;
+/// How many rich (double-yield) tiles appear per 19 non-barren tiles; rich
+/// tiles never sit side by side.
+pub const RICH_TILES_PER_19: usize = 3;
+/// Harvest multiplier of a rich tile.
+pub const RICH_TILE_MULTIPLIER: u32 = 2;
 
 /// The island always has at least this many robbers: one stands from the
 /// start, and a removed one comes back (see `ROBBER_RESPAWN_ROUNDS`).
@@ -263,40 +262,82 @@ pub const TILES_PER_EXTRA_ROBBER: u32 = 40;
 /// Chance (numerator / denominator) an extra robber appears at the end of a
 /// round while below capacity.
 pub const ROBBER_SPAWN_CHANCE: (u64, u64) = (1, 2);
-/// After a knight removes a robber, no robber appears for this many full
-/// rounds; one appears at the end of the last of them if the island is
-/// below its minimum.
+/// After a robber is slain, no robber appears for this many full rounds; one
+/// appears at the end of the last of them if the island is below its minimum.
 pub const ROBBER_RESPAWN_ROUNDS: u32 = 2;
+/// Hit points of a wandering bandit.
+pub const ROBBER_HP: u32 = 2;
 
-// Spells, all sharing the caster's mana; free to a caster with a city. Iron
-// is the heart of every one of them.
+// Hit points of buildings, roads and tile buildings.
+pub const ROAD_HP: u32 = 2;
+pub const OUTPOST_HP: u32 = 3;
+pub const TOWN_HP: u32 = 3;
+pub const CITY_HP: u32 = 4;
+pub const TILE_BUILDING_HP: u32 = 3;
 
-/// Iron and stone to freeze a field or a mine.
-pub const FROST_COST: Resources = res(0, 1, 0, 3);
-/// Timber, grain and iron tools for a double harvest.
-pub const BOUNTY_COST: Resources = res(1, 0, 1, 3);
-/// Bait and a hook.
-pub const LURE_COST: Resources = res(0, 0, 1, 3);
-/// One of each, traded around, with iron to bind it.
-pub const SWAP_COST: Resources = res(1, 1, 1, 3);
-/// A cartload of goods on iron wheels.
+// Unit stats: hit points, action points per turn, and attack damage.
+pub const VILLAGER_HP: u32 = 1;
+pub const VILLAGER_AP: u32 = 1;
+pub const KNIGHT_HP: u32 = 3;
+pub const KNIGHT_AP: u32 = 1;
+pub const KNIGHT_UNIT_DAMAGE: u32 = 2;
+pub const KNIGHT_BUILDING_DAMAGE: u32 = 1;
+pub const MAGE_HP: u32 = 2;
+pub const MAGE_AP: u32 = 2;
+pub const RAM_HP: u32 = 4;
+pub const RAM_AP: u32 = 1;
+pub const RAM_BUILDING_DAMAGE: u32 = 2;
+/// Resources stolen when a battering ram raids a player's last settlement.
+pub const RAM_RAID_STEAL: u32 = 2;
+pub const WOLF_HP: u32 = 1;
+pub const WOLF_AP: u32 = 2;
+pub const WOLF_UNIT_DAMAGE: u32 = 1;
+pub const GIANT_HP: u32 = 5;
+pub const GIANT_AP: u32 = 1;
+pub const GIANT_DAMAGE: u32 = 2;
+
+/// Damage a garrisoned defense tower deals to each adjacent enemy unit and
+/// bandit at the start of its owner's turn.
+pub const TOWER_DAMAGE: u32 = 1;
+/// HP restored when a villager spends their turn repairing an adjacent
+/// friendly building, road or tile building.
+pub const REPAIR_AMOUNT: u32 = 1;
+
+// Experience points and mage upgrades.
+pub const XP_PER_ACTION: u32 = 1;
+pub const MAGE_LV2_XP: u32 = 2;
+pub const MAGE_LV3_XP: u32 = 3;
+/// Personal rounds a mage waits after casting before casting again.
+pub const MAGE_SPELL_COOLDOWN: u32 = 3;
+
+// Global spells share the caster's global mana; free to a caster with a
+// castle. Mage spells are free and use each mage's own cooldown.
+
+/// A cartload of goods on iron wheels: every building harvests all its tiles.
 pub const WINDFALL_COST: Resources = res(1, 0, 1, 1);
-/// An iron horseshoe nailed to a post.
-pub const LUCK_COST: Resources = res(1, 0, 0, 3);
-/// Chance (numerator / denominator) the roll after a Luck comes up as its
-/// tile's number; otherwise any other total does.
-pub const LUCK_CHANCE: (u64, u64) = (1, 2);
-/// Warding stones, rations for the watch and iron to bind it: the dearest
-/// spell with Swap, for it fells knights and bandits and holds 7 tiles.
-pub const WARD_COST: Resources = res(0, 2, 1, 3);
+/// An iron horseshoe nailed to a post: harvest double from one tile's
+/// adjacent buildings.
+pub const LUCK_COST: Resources = res(1, 0, 0, 2);
+/// Bait and a hook: move any bandit to any free tile.
+pub const LURE_COST: Resources = res(0, 0, 1, 2);
+/// Rounds a frost enchantment freezes a tile.
+pub const FROST_ROUNDS: u32 = 2;
+/// Rounds a bounty enchantment doubles a tile's yield.
+pub const BOUNTY_ROUNDS: u32 = 2;
 /// Rounds a ward holds: the one it is cast in and the next.
 pub const WARD_ROUNDS: u32 = 2;
-/// Rolls of its tile's number a lingering spell lasts (frost, bounty, swap).
-pub const SPELL_CHARGES: u32 = 2;
-/// Rounds the caster's mana takes to refill after any spell.
+/// Damage a ward deals to enemy units and bandits caught in or entering it.
+pub const WARD_DAMAGE: u32 = 2;
+/// HP restored by a mage's Mend spell.
+pub const MEND_HEAL: u32 = 1;
+/// Damage dealt by a mage's Bolt spell.
+pub const BOLT_DAMAGE: u32 = 1;
+/// Damage dealt by a mage's Shatter spell.
+pub const SHATTER_DAMAGE: u32 = 2;
+/// Rounds the caster's global mana takes to refill after a global spell.
 pub const MANA_RECHARGE_ROUNDS: u32 = 4;
 
-// Items turn up on the island for knights to walk onto.
+// Items turn up on the island for non-summoned units to walk onto.
 
 /// The island is topped up to this many hidden items per player.
 pub const ITEMS_PER_PLAYER: u32 = 2;
@@ -316,14 +357,16 @@ pub const ITEM_WEIGHTS: [(ItemKind, u32); 8] = [
 pub const IRON_ORE_FIND: Resources = res(0, 0, 0, 2);
 /// Of one resource, drawn when found.
 pub const SUPPLIES_FIND: u32 = 2;
-pub const HOARD_FIND: Resources = res(2, 2, 2, 2);
-/// Victory points of each relic a player's knights carry.
+pub const HOARD_FIND: Resources = res(1, 1, 1, 1);
+/// Damage a trap deals to the unit that steps on it.
+pub const TRAP_DAMAGE: u32 = 2;
+/// Victory points of each relic delivered to a friendly building.
 pub const RELIC_POINTS: u32 = 1;
 
 /// Full rounds a knight's blockade holds after it starts packing up.
 pub const BLOCKADE_LIFT_ROUNDS: u32 = 2;
 /// What a tile pays each turn to the player ringing it with roads and
-/// buildings, a city among them.
+/// buildings, a castle among them.
 pub const RING_INCOME: u32 = 1;
 
 /// How many of one resource the bank takes for one of another, outside
@@ -341,20 +384,33 @@ pub const fn res(wood: u32, stone: u32, food: u32, iron: u32) -> Resources {
     Resources { wood, stone, food, iron }
 }
 
-pub const STARTING_RESOURCES: Resources = res(2, 2, 2, 1);
-/// Unit tokens of knights every player starts with.
-pub const STARTING_KNIGHTS: u32 = 1;
+pub const STARTING_RESOURCES: Resources = res(1, 1, 1, 1);
+/// Villager tokens every player starts with.
+pub const STARTING_VILLAGERS: u32 = 1;
 
-/// Resources a building collects per matching adjacent tile.
+/// Base resources a building collects from its chosen adjacent tile.
 pub const OUTPOST_YIELD: u32 = 1;
 pub const TOWN_YIELD: u32 = 1;
 pub const CITY_YIELD: u32 = 2;
 
-pub const ROAD_COST: Resources = res(1, 1, 0, 0);
-/// Every new building starts as an outpost.
-pub const OUTPOST_COST: Resources = res(2, 1, 0, 0);
+pub const ROAD_COST: Resources = res(2, 1, 0, 0);
+/// Every new corner building starts as an outpost.
+pub const OUTPOST_COST: Resources = res(2, 2, 1, 0);
 /// Outpost → town.
-pub const TOWN_UPGRADE_COST: Resources = res(0, 1, 2, 1);
-/// Town → city.
-pub const CITY_UPGRADE_COST: Resources = res(0, 3, 2, 2);
-pub const KNIGHT_CARD_COST: Resources = res(0, 0, 1, 1);
+pub const TOWN_UPGRADE_COST: Resources = res(0, 2, 2, 2);
+/// Town → castle.
+pub const CITY_UPGRADE_COST: Resources = res(0, 4, 3, 3);
+/// Buying a villager token into hand.
+pub const VILLAGER_CARD_COST: Resources = res(0, 0, 3, 0);
+
+// Tile buildings unlocked by owning a castle (built adjacent to a castle or a
+// ringed tile).
+pub const TOWER_COST: Resources = res(3, 3, 0, 0);
+pub const ARMORY_COST: Resources = res(2, 3, 0, 2);
+pub const ARCANUM_COST: Resources = res(2, 2, 1, 2);
+pub const SIEGEWORKS_COST: Resources = res(4, 2, 0, 2);
+
+// Converting a villager standing on one of your tile buildings.
+pub const KNIGHT_CONVERT_COST: Resources = res(0, 0, 2, 2);
+pub const MAGE_CONVERT_COST: Resources = res(0, 0, 2, 2);
+pub const RAM_CONVERT_COST: Resources = res(3, 0, 0, 2);

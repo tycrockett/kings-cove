@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use kings_cove_engine::{
-    Action, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, Resource, Resources, Rng, RobberId, Spell,
-    StructureKind, TileId, UnitId, bot::Style,
+    Action, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, Resource, Resources, Rng, Spell,
+    StructureKind, TileBuildingKind, TileId, UnitId, VertexId, bot::Style,
 };
 use kings_cove_protocol::{
     AccountView, ActionRequest, AddBotRequest, AdminGrantRequest, AuthSessionView, AuthStartRequest, AuthVerifyRequest,
@@ -39,7 +39,6 @@ const SETTLE_MS: f64 = 250.0;
 /// this far apart (ms), each up to `WAVE_JITTER_MS` late, so their badges
 /// and pops never land together.
 const WAVE_STEP_MS: f64 = 55.0;
-const WAVE_JITTER_MS: f64 = 10.0;
 /// How soon after a tile starts to wobble its badges (or its "Blocked")
 /// show, and it pops (ms).
 const YIELD_MS: f64 = 100.0;
@@ -216,11 +215,13 @@ pub enum Mode {
     Outpost,
     UpgradeTown,
     UpgradeCity,
+    TileBuilding(TileBuildingKind),
     Deploy,
-    /// Aiming a spell: for two-tile spells, the first tile once picked.
+    /// Aiming a global spell: for two-tile spells (`Lure`), the first tile once picked.
     Cast(Spell, Option<kings_cove_engine::TileId>),
+    /// Aiming one of a mage's spells.
+    MageSpell(UnitId, Spell),
     Unit(UnitId),
-    Robber(RobberId),
 }
 
 /// Something the player tapped to look at.
@@ -299,8 +300,10 @@ enum Queued {
 /// and does not reveal a hidden item) so it can be applied optimistically.
 fn can_predict(g: &Game, action: &Action) -> bool {
     match action {
-        Action::Roll | Action::EndTurn | Action::Forfeit => false,
-        Action::MoveUnit { to, .. } => g.item_at(*to).is_none(),
+        Action::EndTurn | Action::Forfeit => false,
+        Action::MoveUnit { unit, to } => {
+            g.item_at(*to).is_none() || g.unit(*unit).is_some_and(|u| !u.kind.can_collect_items())
+        }
         Action::SetupRoad(_) => match g.phase {
             Phase::Setup { step, .. } => step + 1 < g.players.len() * 2,
             _ => false,
@@ -318,6 +321,27 @@ pub enum Menu {
     ConfirmForfeit,
     ConfirmLeave,
     ConfirmEnd,
+}
+
+/// Which category is drilled open in the in-game build tray (`None` shows the
+/// top-level category buttons).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TrayCategory {
+    Basic,
+    Special,
+    Units,
+}
+
+impl TrayCategory {
+    pub const ALL: [TrayCategory; 3] = [TrayCategory::Basic, TrayCategory::Special, TrayCategory::Units];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TrayCategory::Basic => "Basic",
+            TrayCategory::Special => "Special",
+            TrayCategory::Units => "Units",
+        }
+    }
 }
 
 /// State of an in-game device handoff request.
@@ -402,6 +426,8 @@ pub struct AppState {
     pub hud: Signal<Hud>,
     /// Which edge of the screen the in-game dock is anchored to.
     pub dock_side: Signal<DockSide>,
+    /// Which category is drilled open in the build tray (`None` = top-level buttons).
+    pub tray_menu: Signal<Option<TrayCategory>>,
     /// Target edge highlighted while the player drags the dock to re-anchor it.
     pub dock_drag: Signal<Option<DockSide>>,
     /// The tile the board is zoomed in on; `None` shows the whole island.
@@ -465,6 +491,10 @@ pub struct AppState {
     pub spellbook_open: Signal<bool>,
     /// An attack the player tapped, waiting for them to confirm its outcome.
     pub confirm_attack: Signal<Option<Action>>,
+    /// Ram raiding a rival's last settlement: `(ram_unit, target_vertex)`.
+    pub raid_picker: Signal<Option<(UnitId, VertexId)>>,
+    /// Open mage upgrade modal for this mage unit.
+    pub mage_upgrade: Signal<Option<UnitId>>,
     /// The room or switch code was just copied: the card says so for a moment.
     pub code_copied: Signal<bool>,
     /// The room or switch link was just copied, where there is no share sheet.
@@ -555,6 +585,7 @@ impl AppState {
             dock_side: signal(
                 Storage::get_item(DOCK_SIDE_KEY).as_deref().map(DockSide::from_key).unwrap_or(DockSide::Bottom),
             ),
+            tray_menu: signal(None),
             dock_drag: signal(None),
             focus: signal(None),
             busy: signal(false),
@@ -590,6 +621,8 @@ impl AppState {
             rules_open: signal(false),
             spellbook_open: signal(false),
             confirm_attack: signal(None),
+            raid_picker: signal(None),
+            mage_upgrade: signal(None),
             code_copied: signal(false),
             link_copied: signal(false),
             join_code: signal(String::new()),
@@ -1411,6 +1444,7 @@ impl AppState {
         self.players_open.set(false);
         self.reactions_open.set(false);
         self.item_card.set(None);
+        self.tray_menu.set(None);
         self.spellbook_open.set(false);
         self.confirm_attack.set(None);
         self.watch_pod.set(pod_id);
@@ -1521,6 +1555,7 @@ impl AppState {
         self.home_modal.set(HomeModal::Closed);
         self.handoff.set(HandoffState::Idle);
         self.item_card.set(None);
+        self.tray_menu.set(None);
         self.confirm_attack.set(None);
         self.nudge.set(None);
         self.spots.set(Spots::default());
@@ -1616,9 +1651,8 @@ impl AppState {
         if action == Action::EndTurn {
             self.look_at(None);
         }
-        if action == Action::Roll
-            && let Some((round, seat)) =
-                self.view.with_untracked(|v| v.as_ref().and_then(|mv| mv.game.as_ref().map(|g| (g.round, mv.seat))))
+        if let Some((round, seat)) =
+            self.view.with_untracked(|v| v.as_ref().and_then(|mv| mv.game.as_ref().map(|g| (g.round, mv.seat))))
         {
             self.briefing_dismissed.set(Some((round, seat)));
         }
@@ -2196,81 +2230,6 @@ impl AppState {
         let mut pending_lure_reel: Option<f64> = None;
         for event in events {
             match *event {
-                Event::Rolled { player, dice } => {
-                    if let Some(prev) = cur_roll.take() {
-                        pending_roll_gains.push(prev);
-                    }
-                    let sum = dice.0 + dice.1;
-                    let mine = is_mine(player);
-                    effects.push(Fx {
-                        start: cursor,
-                        dur: fx::DICE_MS,
-                        kind: FxKind::Dice {
-                            dice,
-                            caption: if mine { "You rolled".to_owned() } else { format!("{} rolled", name(player)) },
-                            note: (sum == 7).then(|| {
-                                let place = after.robber_relocation && after.robbers.is_empty();
-                                match (mine, place) {
-                                    (true, true) => "Place a bandit!".to_owned(),
-                                    (true, false) => "Move a bandit!".to_owned(),
-                                    (false, true) => "A bandit is coming".to_owned(),
-                                    (false, false) => "A bandit moves".to_owned(),
-                                }
-                            }),
-                        },
-                    });
-                    self.dice_hidden.set(true);
-                    self.dice_until.replace(cursor + fx::DICE_LANDED_MS);
-                    harvest = cursor + fx::DICE_LANDED_MS - 100.0;
-                    cur_roll = Some((harvest, Resources::ZERO));
-                    cues.push((cursor, (Cue::Dice, 0.45, 1.0)));
-                    let seed = now as u64 as u32;
-                    let mut hit: Vec<(TileId, f32)> = after
-                        .board
-                        .tiles
-                        .iter()
-                        .filter(|t| t.number == sum)
-                        .map(|t| (t.id, crate::art::hash01(seed.wrapping_add(t.id.0 as u32 * 7919))))
-                        .collect();
-                    hit.sort_by(|a, b| a.1.total_cmp(&b.1));
-                    wave = hit
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &(tile, r))| (tile, i as f64 * WAVE_STEP_MS + r as f64 * WAVE_JITTER_MS))
-                        .collect();
-                    for t in after.board.tiles.iter().filter(|t| t.number == sum) {
-                        let spell = before.and_then(|b| b.enchantment_at(t.id)).map(|e| e.spell);
-                        let mood = match (after.robber_at(t.id).is_some() || after.blockaded(t.id), spell) {
-                            (true, _) => Mood::Blocked,
-                            (false, Some(s)) if s.stops() => Mood::Stopped(s),
-                            (false, Some(s)) if s.doubles() => Mood::Doubled(s),
-                            _ => Mood::Normal,
-                        };
-                        let kind = AnimKind::Jelly { tile: t.id, mood };
-                        let start = harvest + lag(&wave, t.id);
-                        anims.push(Anim { start, dur: board::JELLY_MS, kind });
-                        // Every tile hit pops as its badges (or its "Blocked")
-                        // show, each a step up a major pentatonic on the last.
-                        const STEPS: [f32; 6] = [0.0, 2.0, 4.0, 7.0, 9.0, 12.0];
-                        let place = wave.iter().position(|w| w.0 == t.id).unwrap_or(0).min(STEPS.len() - 1);
-                        let rate = 2f32.powf(STEPS[place] / 12.0);
-                        cues.push((start + YIELD_MS, (Cue::Harvest, 1.0, rate)));
-                    }
-                    if sum == 7 {
-                        for r in &after.robbers {
-                            anims.push(Anim {
-                                start: harvest,
-                                dur: board::BANDIT_GLINT_MS,
-                                kind: AnimKind::BanditGlint { tile: r.tile },
-                            });
-                        }
-                    }
-                    badges.clear();
-                    cursor = harvest + 300.0 + wave.last().map_or(0.0, |w| w.1);
-                    if mine {
-                        haptic(Haptic::Impact(HapticImpact::Medium));
-                    }
-                }
                 Event::Produced { player, tile, resource, amount } => {
                     let of =
                         events.iter().filter(|e| matches!(e, Event::Produced { tile: t, .. } if *t == tile)).count();
@@ -2281,6 +2240,23 @@ impl AppState {
                         }
                         None => {
                             badges.push((tile, 1));
+                            let idx = wave.len();
+                            let delay = idx as f64 * WAVE_STEP_MS;
+                            wave.push((tile, delay));
+                            let spell = before.and_then(|b| b.enchantment_at(tile)).map(|e| e.spell);
+                            let mood = if spell.is_some_and(Spell::doubles) {
+                                Mood::Doubled(Spell::Bounty)
+                            } else {
+                                Mood::Normal
+                            };
+                            anims.push(Anim {
+                                start: harvest + delay,
+                                dur: board::JELLY_MS,
+                                kind: AnimKind::Jelly { tile, mood },
+                            });
+                            const STEPS: [f32; 6] = [0.0, 2.0, 4.0, 7.0, 9.0, 12.0];
+                            let rate = 2f32.powf(STEPS[idx.min(STEPS.len() - 1)] / 12.0);
+                            cues.push((harvest + delay + YIELD_MS, (Cue::Harvest, 0.85, rate)));
                             0
                         }
                     };
@@ -2295,15 +2271,21 @@ impl AppState {
                             *show_at = show_at.max(bounce);
                             *gained.get_mut(resource) += amount;
                         }
-                        // The wave lands out of order: bounce after the last.
                         self.gains_at.replace(self.gains_at.get().max(bounce));
                     }
                     anims.push(anim);
                 }
                 Event::TurnStarted { player, round } => {
+                    if let Some(prev) = cur_roll.take() {
+                        pending_roll_gains.push(prev);
+                    }
                     let b = banner(player, round, cursor.max(calm(&anims)));
                     let banner_end = b.end();
                     cursor = banner_end - 300.0;
+                    harvest = banner_end - 220.0;
+                    wave.clear();
+                    badges.clear();
+                    cur_roll = Some((harvest, Resources::ZERO));
                     cues.push((b.start, turn_cue(player)));
                     effects.push(b);
                     if is_mine(player) {
@@ -2333,27 +2315,33 @@ impl AppState {
                     effects.push(Fx { start: cursor, dur: fx::CONFETTI_MS, kind: FxKind::Confetti });
                     cues.push((cursor, (Cue::Fanfare, 0.8, 1.0)));
                 }
-                // What a roll's tiles did, shown with their wobble.
                 Event::ProductionBlocked { tile }
                 | Event::ProductionBlockaded { tile, .. }
                 | Event::ProductionStopped { tile, .. }
                 | Event::SpellFaded { tile, .. } => {
-                    let (label, delay) = match *event {
-                        Event::ProductionBlocked { .. } => ("Blocked", YIELD_MS),
-                        Event::ProductionBlockaded { .. } => ("Blockaded!", YIELD_MS),
-                        Event::ProductionStopped { .. } => ("Frozen!", YIELD_MS),
+                    let (label, delay, mood) = match *event {
+                        Event::ProductionBlocked { .. } => ("Blocked", YIELD_MS, Some(Mood::Blocked)),
+                        Event::ProductionBlockaded { .. } => ("Blockaded!", YIELD_MS, Some(Mood::Blocked)),
+                        Event::ProductionStopped { spell, .. } => ("Frozen!", YIELD_MS, Some(Mood::Stopped(spell))),
                         Event::SpellFaded { spell, .. } => (
                             match spell {
                                 Spell::Frost => "The frost melts",
-                                Spell::Bounty => "Bounty spent",
-                                Spell::Luck => "Luck spent",
+                                Spell::Bounty => "Bounty ended",
                                 Spell::Ward => "The ward fades",
-                                _ => "The numbers swap back",
+                                _ => "Spell faded",
                             },
-                            1100.0,
+                            800.0,
+                            None,
                         ),
                         _ => continue,
                     };
+                    if let Some(mood) = mood {
+                        anims.push(Anim {
+                            start: harvest + lag(&wave, tile),
+                            dur: board::JELLY_MS,
+                            kind: AnimKind::Jelly { tile, mood },
+                        });
+                    }
                     let color = match *event {
                         Event::ProductionStopped { spell, .. } | Event::SpellFaded { spell, .. } => {
                             crate::art::spell_colors(spell).1
@@ -2362,6 +2350,86 @@ impl AppState {
                     };
                     let kind = AnimKind::Float { at: board::tile_pos(after, tile), color, label: label.to_owned() };
                     anims.push(Anim { start: harvest + lag(&wave, tile) + delay, dur: 1300.0, kind });
+                }
+                Event::RelicBanked { player, tile, vertex, count, .. } => {
+                    let start = last_unit_move
+                        .filter(|(t, _)| *t == tile)
+                        .map_or(cursor, |(_, landed)| landed.max(cursor));
+                    let color = palette::player(player);
+                    anims.push(Anim {
+                        start,
+                        dur: board::RELIC_DELIVER_MS,
+                        kind: AnimKind::RelicDeliver { from_tile: tile, to_vertex: vertex, count, color },
+                    });
+                    anims.push(Anim {
+                        start: start + board::RELIC_DELIVER_MS * 0.65,
+                        dur: 1400.0,
+                        kind: AnimKind::Points {
+                            at: board::vertex_pos(after, vertex),
+                            amount: count * kings_cove_engine::balance::RELIC_POINTS,
+                        },
+                    });
+                    effects.push(Fx {
+                        start: start + 180.0,
+                        dur: fx::RELIC_BANKED_MS,
+                        kind: FxKind::RelicBanked {
+                            count,
+                            player_name: name(player),
+                            player_color: color,
+                            mine: is_mine(player),
+                        },
+                    });
+                    cues.push((start + 120.0, (Cue::Fanfare, 0.55, 1.25)));
+                    if !own {
+                        cursor = cursor.max(start + board::RELIC_DELIVER_MS);
+                    }
+                }
+                Event::TowerFired { player, from, to, damage } => {
+                    let start = cursor.max(harvest);
+                    anims.push(Anim {
+                        start,
+                        dur: board::TOWER_SHOT_MS,
+                        kind: AnimKind::TowerShot { from, to, color: palette::player(player) },
+                    });
+                    anims.push(Anim {
+                        start: start + board::TOWER_SHOT_MS * 0.65,
+                        dur: 1000.0,
+                        kind: AnimKind::Float {
+                            at: board::piece_pos(after, to),
+                            color: palette::DANGER,
+                            label: format!("-{damage} HP"),
+                        },
+                    });
+                    cues.push((start, (Cue::Omen, 0.45, 1.35)));
+                    cursor = start + 260.0;
+                }
+                Event::UnitAttacked { attacker, from, to, damage, .. } => {
+                    let defender_color = before.and_then(|b| b.unit_at(to)).map(|u| palette::player(u.owner));
+                    anims.push(Anim {
+                        start: cursor,
+                        dur: board::CLASH_MS,
+                        kind: AnimKind::Clash {
+                            from,
+                            to,
+                            attacker_color: palette::player(attacker),
+                            defender_color,
+                        },
+                    });
+                    anims.push(Anim {
+                        start: cursor + 220.0,
+                        dur: 1100.0,
+                        kind: AnimKind::Float {
+                            at: board::piece_pos(after, to),
+                            color: palette::DANGER,
+                            label: format!("-{damage} HP"),
+                        },
+                    });
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((cursor + 160.0, cue));
+                    }
+                    if !own {
+                        cursor += board::CLASH_MS.min(MOVE_STEP_MS);
+                    }
                 }
                 Event::WindfallPaid { player, gained } => {
                     let label = format!("{} windfall: +{}", if is_mine(player) { "Your" } else { "A" }, gained.total());
@@ -2514,25 +2582,6 @@ impl AppState {
                     cues.push((ambush_start + 220.0, (Cue::Omen, 0.75, 0.92)));
                     if !own {
                         cursor = cursor.max(ambush_start + board::AMBUSH_MS * 0.7);
-                    }
-                }
-                Event::KnightKilledRobber { player, unit, tile, .. } => {
-                    let from = before.and_then(|b| b.unit(unit)).map_or(tile, |u| u.tile);
-                    anims.push(Anim {
-                        start: cursor,
-                        dur: board::CLASH_MS,
-                        kind: AnimKind::Clash {
-                            from,
-                            to: tile,
-                            attacker_color: palette::player(player),
-                            defender_color: None,
-                        },
-                    });
-                    if let Some(cue) = sound::cue_for(event) {
-                        cues.push((cursor + 180.0, cue));
-                    }
-                    if !own {
-                        cursor += board::CLASH_MS.min(MOVE_STEP_MS);
                     }
                 }
                 Event::WardStruck { caster, tile, .. } => {

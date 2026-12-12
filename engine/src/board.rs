@@ -27,9 +27,12 @@ pub struct Tile {
     pub r: i32,
     /// What it produces; meaningless on a barren tile.
     pub resource: Resource,
-    /// Its production number, 2..=12 without 7; 0 on a barren tile (where a
-    /// structure stands), which never produces.
-    pub number: u8,
+    /// A rich (fertile / abundant) tile yields double when harvested.
+    #[serde(default)]
+    pub rich: bool,
+    /// A barren tile (where a structure stands) never produces.
+    #[serde(default)]
+    pub barren: bool,
     /// Corners, clockwise from the top.
     pub vertices: [VertexId; 6],
     /// Sides: `edges[i]` joins `vertices[i]` and `vertices[(i + 1) % 6]`.
@@ -140,7 +143,8 @@ impl Board {
                 q,
                 r,
                 resource: Resource::Wood,
-                number: 2,
+                rich: false,
+                barren: false,
                 vertices: corners,
                 edges: sides,
                 neighbors,
@@ -150,14 +154,14 @@ impl Board {
     }
 
     /// A playable island of `size` and `shape`: [`Board::layout`] with
-    /// resources and numbers dealt onto every tile ([`Board::deal_out`]).
+    /// resources and rich tiles dealt onto every tile ([`Board::deal_out`]).
     pub fn generate(size: MapSize, shape: MapShape, rng: &mut Rng) -> Board {
         let mut board = Board::layout(size, shape, rng);
         board.deal_out(&[], rng);
         board
     }
 
-    /// The tiles of an island of `size` and `shape`, every tile Wood 2.
+    /// The tiles of an island of `size` and `shape`, every tile normal Wood.
     pub fn layout(size: MapSize, shape: MapShape, rng: &mut Rng) -> Board {
         match shape {
             MapShape::Classic => Board::hexagon(size.radius()),
@@ -165,12 +169,14 @@ impl Board {
         }
     }
 
-    /// Deals the resources of [`balance::TILE_RESOURCES`] and the numbers of
-    /// [`balance::PRODUCTION_NUMBERS`] (repeated for a bigger board) onto
-    /// every tile but the `barren` ones, so no two hot numbers touch and no
-    /// tile shares its number with a neighbour. Barren tiles (where a
-    /// structure stands) get number 0: they never produce.
+    /// Deals the resources of [`balance::TILE_RESOURCES`] and scattered rich
+    /// tiles onto every tile except the `barren` ones, so no two rich tiles
+    /// touch. Barren tiles (where a structure stands) never produce.
     pub fn deal_out(&mut self, barren: &[TileId], rng: &mut Rng) {
+        for tile in &mut self.tiles {
+            tile.barren = barren.contains(&tile.id);
+            tile.rich = false;
+        }
         let open: Vec<usize> = self.tile_ids().filter(|t| !barren.contains(t)).map(TileId::index).collect();
         let pool: Vec<Resource> =
             balance::TILE_RESOURCES.iter().flat_map(|&(r, count)| std::iter::repeat_n(r, count)).collect();
@@ -179,74 +185,40 @@ impl Board {
         for (&i, resource) in open.iter().zip(resources) {
             self.tiles[i].resource = resource;
         }
-        let numbers = deal(&balance::PRODUCTION_NUMBERS, open.len(), rng);
-        while !self.place_numbers(&numbers, &open, rng) {}
+        let target_rich = (open.len() * balance::RICH_TILES_PER_19).div_ceil(19).min(open.len());
+        self.place_rich(target_rich, &open, rng);
     }
 
-    /// Places `numbers` one per `open` tile (the rest get 0) so they are
-    /// balanced, backtracking when a tile has no fitting number left; gives
-    /// up (to be retried with another draw) when that takes too long.
-    fn place_numbers(&mut self, numbers: &[u8], open: &[usize], rng: &mut Rng) -> bool {
-        let mut counts = [0usize; 13];
-        for &n in numbers {
-            counts[n as usize] += 1;
-        }
-        for tile in &mut self.tiles {
-            tile.number = 0;
-        }
-        let mut budget = 20_000;
-        self.fill(open, &mut counts, rng, &mut budget)
-    }
+    /// Marks up to `target` non-barren tiles as rich with no two adjacent,
+    /// preferring inland tiles (at least 3 land neighbours) so single-tile
+    /// coastal tips don't monopolise double yield.
+    fn place_rich(&mut self, target: usize, open: &[usize], rng: &mut Rng) {
+        let mut inland: Vec<usize> =
+            open.iter().copied().filter(|&i| self.tiles[i].neighbors.len() >= 3).collect();
+        let mut outer: Vec<usize> =
+            open.iter().copied().filter(|&i| self.tiles[i].neighbors.len() < 3).collect();
+        rng.shuffle(&mut inland);
+        rng.shuffle(&mut outer);
+        inland.extend(outer);
 
-    /// Numbers the first of `open` and, recursively, the rest.
-    fn fill(&mut self, open: &[usize], counts: &mut [usize; 13], rng: &mut Rng, budget: &mut u32) -> bool {
-        let Some((&i, rest)) = open.split_first() else { return true };
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        let mut options = [0u8; 13];
-        let mut len = 0;
-        for (n, &c) in counts.iter().enumerate() {
-            if c > 0 {
-                options[len] = n as u8;
-                len += 1;
+        let mut placed = 0;
+        for i in inland {
+            if placed >= target {
+                break;
+            }
+            let touches_rich = self.tiles[i].neighbors.iter().any(|&nb| self.tiles[nb.index()].rich);
+            if !touches_rich {
+                self.tiles[i].rich = true;
+                placed += 1;
             }
         }
-        rng.shuffle(&mut options[..len]);
-        for &n in &options[..len] {
-            if self.fits(TileId(i as u16), n) {
-                self.tiles[i].number = n;
-                counts[n as usize] -= 1;
-                if self.fill(rest, counts, rng, budget) {
-                    return true;
-                }
-                counts[n as usize] += 1;
-                self.tiles[i].number = 0;
-            }
-        }
-        false
     }
 
-    /// Whether `number` may go on `tile` next to the numbers already placed.
-    fn fits(&self, tile: TileId, number: u8) -> bool {
-        let hot = |n: u8| balance::HOT_NUMBERS.contains(&n);
-        self.tile(tile).neighbors.iter().all(|&nb| {
-            let other = self.tile(nb).number;
-            other == 0 || (other != number && !(hot(number) && hot(other)))
-        })
-    }
-
-    /// No hot numbers side by side, and no neighbours sharing a number;
-    /// barren tiles (number 0) aside.
-    pub fn numbers_balanced(&self) -> bool {
-        let hot = |n: u8| balance::HOT_NUMBERS.contains(&n);
-        self.tiles.iter().filter(|t| t.number != 0).all(|t| {
-            t.neighbors
-                .iter()
-                .map(|&n| self.tile(n).number)
-                .filter(|&other| other != 0)
-                .all(|other| other != t.number && !(hot(t.number) && hot(other)))
+    /// No two rich tiles sit side by side, and no barren tile is rich.
+    pub fn rich_balanced(&self) -> bool {
+        self.tiles.iter().all(|t| {
+            !(t.barren && t.rich)
+                && (!t.rich || t.neighbors.iter().all(|&nb| !self.tile(nb).rich))
         })
     }
 

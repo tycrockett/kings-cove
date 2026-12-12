@@ -1,6 +1,6 @@
 //! Layout regression checks across phone, desktop, and short viewports.
 
-use kings_cove_engine::{Action, Game, Phase, PlayerId, Resources, Rng, Spell, balance::Settings};
+use kings_cove_engine::{Action, Game, Phase, PlayerId, Resources, Rng, Spell, Unit, UnitId, UnitKind, balance::Settings};
 use kings_cove_protocol::{MatchView, Session};
 use nsh_core::prelude::*;
 use nsh_engine::{EngineConfig, Root};
@@ -112,6 +112,8 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
     assert!(move_btn.bounds.size.width.0 < 360.0, "primary button should not stretch full screen");
 
     // Item card sheet: centered 440pt, non-zero height, shrink-wraps on tall screen.
+    app.press("Basic").unwrap();
+    app.wait_for("Road").unwrap();
     app.press("Road").unwrap();
     app.wait_for("Close").unwrap();
     let nodes = app.screen().layout_nodes();
@@ -265,7 +267,6 @@ fn turn_queue_sits_in_a_row_to_the_right_of_active_player_and_undo_sits_right_of
     let mut game =
         Game::new(&["Alice".into(), "Bob".into(), "Cara".into(), "Dan".into()], &Settings::default(), &mut rng);
     game.phase = kings_cove_engine::Phase::Playing;
-    game.dice = Some((3, 4));
     let view = MatchView {
         code: "ABCD".into(),
         version: 1,
@@ -391,6 +392,8 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
     )])));
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
+    app.wait_for("Basic").unwrap();
+    app.press("Basic").unwrap();
     app.wait_for("Road").unwrap();
     app.settle();
 
@@ -427,7 +430,6 @@ fn trade_proposal_is_prominent_with_large_resource_icons() {
     game.phase = Phase::Playing;
     game.round = 3;
     game.current = PlayerId(1);
-    game.dice = Some((3, 4));
     game.players[0].resources = Resources { wood: 2, stone: 2, food: 2, iron: 2 };
     game.players[1].resources = Resources { wood: 3, stone: 2, food: 2, iron: 2 };
     game.apply(
@@ -525,4 +527,126 @@ fn trade_proposal_is_prominent_with_large_resource_icons() {
         offer_card.bounds.origin.y.0,
         offer_card.bounds.size.height.0
     );
+}
+
+#[test]
+fn tray_buttons_drill_down_inline_with_back_and_quick_select_units() {
+    let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
+    let session_json = serde_json::to_string(&session).unwrap();
+    let mut rng = Rng::new(42);
+    let mut game = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
+    game.phase = Phase::Playing;
+    game.current = PlayerId(0);
+    // Give Alice a ready Mage on tile 0 (no castle yet, so Special is locked).
+    let tile = game.board.tiles[0].id;
+    let mut mage = Unit::new(UnitId(1), PlayerId(0), UnitKind::Mage, tile, game.round);
+    mage.ap = UnitKind::Mage.max_ap();
+    game.units.push(mage);
+    let view = MatchView {
+        code: "ABCD".into(),
+        version: 1,
+        seat: PlayerId(0),
+        players: vec!["Alice".into(), "Bob".into()],
+        game: Some(game),
+        ended: false,
+        settings: Settings::default(),
+        random: false,
+        reactions: vec![],
+        bots: vec![None, None],
+        can_undo: false,
+        tournament: None,
+    };
+
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = PHONE;
+    cfg.storage = Some(MemoryStorage::new([("session".to_owned(), session_json)]));
+    cfg.network = Some(std::sync::Arc::new(StubNetwork::new([(
+        "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
+        json_ok(&view),
+    )])));
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Basic").unwrap();
+    app.settle();
+
+    // Top level shows the 3 category buttons only — no Road/Armory/Villager/Back yet.
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Basic");
+    by_text(&nodes, "Special");
+    by_text(&nodes, "Units");
+    by_text(&nodes, "1 ready");
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Road")));
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Back")));
+
+    // Tap Basic -> replaced inline by Back + Road/Outpost/Town/Castle.
+    app.press("Basic").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Back");
+    by_text(&nodes, "Road");
+    by_text(&nodes, "Outpost");
+    by_text(&nodes, "Town");
+    by_text(&nodes, "Castle");
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Special")));
+
+    // Tap Back -> returns to the 3 category buttons.
+    app.press("Back").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Basic");
+    by_text(&nodes, "Special");
+    by_text(&nodes, "Units");
+
+    // Tap Special -> shows Castle-lock banner, Back, and all 4 Special building cards.
+    app.press("Special").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Back");
+    by_text(&nodes, "Build a Castle to unlock");
+    by_text(&nodes, "Armory");
+    by_text(&nodes, "Arcanum");
+    by_text(&nodes, "Siegeworks");
+    by_text(&nodes, "Tower");
+
+    // Tapping a locked Special card opens its info sheet explaining the Castle requirement.
+    app.press("Armory").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Build a castle first to unlock");
+    app.press("Close").unwrap();
+    app.settle();
+
+    // Tap Back -> then Units -> shows Back, Villager buy card, and ready Mage chip.
+    app.press("Back").unwrap();
+    app.settle();
+    app.press("Units").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Back");
+    by_text(&nodes, "Villager");
+    by_text(&nodes, "Mage");
+    by_text(&nodes, "Lv 1 · 2 AP");
+
+    // Tapping the Mage chip selects it and replaces the tray inline with its actions.
+    app.press("Mage").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Back");
+    by_text(&nodes, "Frost");
+    by_text(&nodes, "Bounty");
+    by_text(&nodes, "Upgrade");
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Villager")));
+
+    // Deselecting via Back hides unit actions and restores the normal tray.
+    app.press("Back").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Villager");
+    assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Frost")));
+    app.press("Back").unwrap();
+    app.settle();
+    let nodes = app.screen().layout_nodes();
+    by_text(&nodes, "Basic");
+    by_text(&nodes, "Special");
+    by_text(&nodes, "Units");
 }

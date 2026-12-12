@@ -253,7 +253,7 @@ impl Nudge {
     /// What the tip says.
     pub fn text(self, g: &Game) -> String {
         match self {
-            Nudge::DeployKnight => "Deploy Knight".to_owned(),
+            Nudge::DeployKnight => "Deploy Villager".to_owned(),
             Nudge::MagicReady => "Magic is ready!".to_owned(),
             Nudge::FreeSpell(spell) => {
                 let name = spell.name();
@@ -279,12 +279,12 @@ impl Nudge {
 /// own turn, after the roll.
 pub fn available(g: &Game, seat: PlayerId) -> Vec<Nudge> {
     let mut out = Vec::new();
-    if !g.is_active(seat) || !matches!(g.phase, Phase::Playing) || g.dice.is_none() {
+    if !g.is_active(seat) || !matches!(g.phase, Phase::Playing) {
         return out;
     }
     let me = &g.players[seat.index()];
     let knight = g.has_deploy_spot(seat);
-    let castable: Vec<Spell> = Spell::ALL.into_iter().filter(|&s| spell_blocker(g, seat, s).is_none()).collect();
+    let castable: Vec<Spell> = Spell::GLOBAL.into_iter().filter(|&s| spell_blocker(g, seat, s).is_none()).collect();
     if knight {
         out.push(Nudge::DeployKnight);
     }
@@ -331,7 +331,7 @@ pub fn available(g: &Game, seat: PlayerId) -> Vec<Nudge> {
 pub fn fresh(before: &Game, after: &Game, seat: PlayerId, on_offer: &[Nudge], seen: &[Nudge]) -> Vec<Nudge> {
     let was = available(before, seat);
     let (b, a) = (&before.players[seat.index()], &after.players[seat.index()]);
-    let new_token = a.cards.knights > b.cards.knights;
+    let new_token = a.cards.villagers > b.cards.villagers;
     on_offer
         .iter()
         .copied()

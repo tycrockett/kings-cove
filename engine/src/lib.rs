@@ -11,8 +11,8 @@ pub mod types;
 pub use board::{Board, Edge, Tile, Vertex};
 pub use game::{
     Action, Answer, Blockade, Building, BuildingKind, Cards, Enchantment, Event, Game, Item, ItemKind, LoggedEvent,
-    Market, Phase, Player, Robber, RuleError, SetupPlacing, Spell, Structure, StructureKind, Target, TradeOffer, Unit,
-    suggest_offer,
+    MageBranch, MageSpellTarget, Market, Phase, Player, RepairTarget, Road, Robber, RuleError, SetupPlacing, Spell,
+    Structure, StructureKind, Target, TileBuilding, TileBuildingKind, TradeOffer, Unit, UnitKind, suggest_offer,
 };
 pub use rng::Rng;
 pub use types::{EdgeId, PlayerId, Resource, Resources, RobberId, TileId, UnitId, VertexId};

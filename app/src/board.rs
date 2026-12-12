@@ -5,8 +5,9 @@ use std::f32::consts::{PI, TAU};
 use std::time::Duration;
 
 use kings_cove_engine::{
-    Action, Blockade, BuildingKind, EdgeId, Enchantment, Event, Game, ItemKind, Phase, PlayerId, Resource, Resources,
-    RobberId, SetupPlacing, Spell, StructureKind, Target, TileId, UnitId, VertexId, balance,
+    Action, Blockade, BuildingKind, EdgeId, Enchantment, Event, Game, ItemKind, MageSpellTarget, Phase, PlayerId,
+    RepairTarget, Resource, Resources, RobberId, SetupPlacing, Spell, StructureKind, Target, TileId, UnitId, UnitKind,
+    VertexId, balance,
 };
 use nsh_core::{
     TouchPhase,
@@ -236,6 +237,8 @@ pub enum Then {
     Send(Action),
     /// Picks this place and goes on choosing (a two-tile spell's first tile).
     Pick(Mode),
+    /// Opens the Ram Raid resource picker for a protected last settlement.
+    Raid(UnitId, VertexId),
 }
 
 /// A highlighted place and what a tap on it does.
@@ -247,8 +250,7 @@ pub struct Opt {
     pub hostile: bool,
 }
 
-/// Legal targets for the seat in the current mode. These only guide the
-/// player; the server validates every action again.
+/// Legal targets for the seat in the current mode.
 pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
     let opt = |spot, action| Opt { spot, then: Then::Send(action), hostile: false };
     if let Phase::Setup { placing, .. } = g.phase {
@@ -261,18 +263,11 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
             }
         };
     }
-    if !g.is_active(seat) || g.dice.is_none() {
+    if !g.is_active(seat) {
         return Vec::new();
     }
     let vertices = || g.board.vertices.iter().map(|v| v.id);
     match mode {
-        // A 7 with no robber on the island: the roller places a new one.
-        Mode::Idle if g.robber_relocation && g.robbers.is_empty() => g
-            .board
-            .tile_ids()
-            .filter(|&t| g.can_place_robber(seat, t).is_ok())
-            .map(|t| opt(Spot::Tile(t), Action::PlaceRobber { to: t }))
-            .collect(),
         Mode::Idle => Vec::new(),
         Mode::Road => g
             .board
@@ -293,9 +288,13 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
             .filter(|&v| g.can_upgrade(seat, v, BuildingKind::City).is_ok())
             .map(|v| opt(Spot::Vertex(v), Action::UpgradeCity(v)))
             .collect(),
-        // A rival's ward would fell the knight: asked first, in red.
+        Mode::TileBuilding(kind) => g
+            .tile_building_spots(seat, kind)
+            .into_iter()
+            .map(|t| opt(Spot::Tile(t), Action::BuildTileBuilding { kind, tile: t }))
+            .collect(),
         Mode::Deploy => {
-            if g.players[seat.index()].cards.knights == 0 {
+            if g.players[seat.index()].cards.villagers == 0 {
                 return Vec::new();
             }
             g.deploy_tiles(seat)
@@ -323,7 +322,6 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
                         |a| Opt { spot: Spot::Tile(a), then: Then::Pick(Mode::Cast(spell, Some(a))), hostile: false };
                     match spell {
                         Spell::Lure => g.robbers.iter().map(|r| pick(r.tile)).collect(),
-                        Spell::Swap => tiles().filter(|&a| g.structure_at(a).is_none()).map(pick).collect(),
                         _ => Vec::new(),
                     }
                 }
@@ -334,40 +332,67 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
                 _ => Vec::new(),
             }
         }
+        Mode::MageSpell(unit, spell) => {
+            let hostile = matches!(spell, Spell::Bolt | Spell::Shatter | Spell::Frost | Spell::Ward);
+            g.mage_spell_targets(seat, unit, spell)
+                .into_iter()
+                .map(|target| {
+                    let spot = match target {
+                        MageSpellTarget::Tile(t) => Spot::Tile(t),
+                        MageSpellTarget::Building(v) => Spot::Vertex(v),
+                        MageSpellTarget::Road(e) => Spot::Edge(e),
+                    };
+                    Opt {
+                        spot,
+                        then: Then::Send(Action::CastMageSpell { unit, spell, target }),
+                        hostile,
+                    }
+                })
+                .collect()
+        }
         Mode::Unit(unit) => {
             let moves = g.move_targets(seat, unit).into_iter().map(|t| Opt {
                 spot: Spot::Tile(t),
                 then: Then::Send(Action::MoveUnit { unit, to: t }),
                 hostile: g.warded_against(t, seat),
             });
+            let repairs = g.repair_targets(seat, unit).into_iter().map(|target| {
+                let spot = match target {
+                    RepairTarget::Building(v) => Spot::Vertex(v),
+                    RepairTarget::Road(e) => Spot::Edge(e),
+                    RepairTarget::TileBuilding(t) => Spot::Tile(t),
+                };
+                Opt { spot, then: Then::Send(Action::Repair { unit, target }), hostile: false }
+            });
             let attacks = g.attack_targets(seat, unit).into_iter().filter_map(|target| {
                 let spot = match target {
                     Target::Robber(r) => Spot::Tile(g.robber(r)?.tile),
                     Target::Unit(u) => Spot::Tile(g.unit(u)?.tile),
+                    Target::Building(v) => Spot::Vertex(v),
+                    Target::Road(e) => Spot::Edge(e),
+                    Target::TileBuilding(t) => Spot::Tile(t),
                 };
                 Some(Opt { spot, then: Then::Send(Action::Attack { unit, target }), hostile: true })
             });
-            moves.chain(attacks).collect()
+            let raids = g.raid_targets(seat, unit).into_iter().map(|v| Opt {
+                spot: Spot::Vertex(v),
+                then: Then::Raid(unit, v),
+                hostile: true,
+            });
+            moves.chain(repairs).chain(attacks).chain(raids).collect()
         }
-        Mode::Robber(robber) => g
-            .board
-            .tile_ids()
-            .filter(|&t| g.can_relocate_robber(seat, robber, t).is_ok())
-            .map(|t| opt(Spot::Tile(t), Action::RelocateRobber { robber, to: t }))
-            .collect(),
     }
 }
 
 pub enum Tap {
     Act(Action, Mode),
     Select(Mode),
-    /// An attack: show its outcome and let the player confirm it.
     Confirm(Action),
+    Raid(UnitId, VertexId),
     Inspect(Option<Inspect>),
 }
 
 fn spot_distance(g: &Game, spot: Spot, p: (f32, f32)) -> f32 {
-    // Distance as a fraction of each kind's reach, so the nearest wins fairly.
     match spot {
         Spot::Vertex(v) => dist(vertex_pos(g, v), p) / (0.42 * S),
         Spot::Edge(e) => dist(edge_mid(g, e), p) / (0.4 * S),
@@ -375,7 +400,6 @@ fn spot_distance(g: &Game, spot: Spot, p: (f32, f32)) -> f32 {
     }
 }
 
-/// What a tap at world point `p` means.
 pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
     let opts = options(g, seat, mode);
     let best = opts
@@ -386,20 +410,31 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
     if let Some((_, o)) = best {
         return match &o.then {
             Then::Pick(next) => Tap::Select(*next),
-            Then::Send(action) if o.hostile => Tap::Confirm(action.clone()),
-            Then::Send(action) => Tap::Act(action.clone(), if mode == Mode::Road { Mode::Road } else { Mode::Idle }),
+            Then::Raid(unit, v) => Tap::Raid(*unit, *v),
+            Then::Send(action) if o.hostile && !matches!(action, Action::CastMageSpell { .. }) => {
+                Tap::Confirm(action.clone())
+            }
+            Then::Send(action) => {
+                let next_mode = match mode {
+                    Mode::Road => Mode::Road,
+                    Mode::Unit(u) | Mode::MageSpell(u, _)
+                        if g.unit(u).is_some_and(|unit| unit.ap > 1) =>
+                    {
+                        Mode::Unit(u)
+                    }
+                    _ => Mode::Idle,
+                };
+                Tap::Act(action.clone(), next_mode)
+            }
         };
     }
-    let my_move = g.is_active(seat) && g.dice.is_some();
+    let my_move = g.is_active(seat) && matches!(g.phase, Phase::Playing);
     let tile = g.board.tile_ids().find(|&t| dist(tile_pos(g, t), p) <= 0.86 * S);
     if let Some(t) = tile {
-        let near_piece = dist(piece_pos(g, t), p) <= 0.4 * S;
+        let near_piece = dist(piece_pos(g, t), p) <= 0.45 * S;
         if my_move && near_piece {
-            if let Some(u) = g.unit_at(t).filter(|u| u.owner == seat && u.ready) {
+            if let Some(u) = g.unit_at(t).filter(|u| u.owner == seat && u.ready()) {
                 return Tap::Select(if mode == Mode::Unit(u.id) { Mode::Idle } else { Mode::Unit(u.id) });
-            }
-            if let Some(r) = g.robber_at(t).filter(|_| g.robber_relocation) {
-                return Tap::Select(Mode::Robber(r.id));
             }
         }
     }
@@ -481,6 +516,7 @@ pub enum AnimKind {
     WindfallSwirl { player: PlayerId, gained: Resources },
     /// Swap cast: both number tokens lift off their tiles, arc past each other
     /// mid-air, and slap down onto their new tiles.
+    #[allow(dead_code)]
     SwapJuggle { a: TileId, b: TileId, num_a: u8, num_b: u8 },
     /// Lure cast: a glowing bait line & hook shoots to the bandit and reels it in.
     LureHook { from: TileId, to: TileId },
@@ -506,8 +542,13 @@ pub enum AnimKind {
     ItemHeist { tile: TileId },
     /// Unclaimed chest dissolving upward into drifting golden fireflies.
     ItemFade { tile: TileId },
-    /// Bandit flashing a cheeky golden eye-glint when a 7 is rolled.
+    /// Bandit flashing a cheeky golden eye-glint.
+    #[allow(dead_code)]
     BanditGlint { tile: TileId },
+    /// Relic flying from a unit into an adjacent friendly building to bank VP.
+    RelicDeliver { from_tile: TileId, to_vertex: VertexId, count: u32, color: u32 },
+    /// Garrisoned Defense Tower firing a bolt at an adjacent enemy or bandit.
+    TowerShot { from: TileId, to: TileId, color: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -545,7 +586,6 @@ pub const ARC_MS: f64 = 540.0;
 pub const AMBUSH_MS: f64 = 1200.0;
 pub const WINDFALL_WAVE_MS: f64 = 1350.0;
 pub const WINDFALL_SWIRL_MS: f64 = 1450.0;
-pub const SWAP_JUGGLE_MS: f64 = 950.0;
 pub const LURE_HOOK_MS: f64 = 800.0;
 pub const WARD_ZAP_MS: f64 = 650.0;
 pub const CLASH_MS: f64 = 780.0;
@@ -558,7 +598,8 @@ pub const ROAD_BUILD_MS: f64 = 340.0;
 pub const BUILD_DROP_MS: f64 = 520.0;
 pub const ITEM_HEIST_MS: f64 = 850.0;
 pub const ITEM_FADE_MS: f64 = 950.0;
-pub const BANDIT_GLINT_MS: f64 = 750.0;
+pub const RELIC_DELIVER_MS: f64 = 900.0;
+pub const TOWER_SHOT_MS: f64 = 480.0;
 
 /// Nearest non-barren tile producing `resource` to `from` (preferring another
 /// tile so the magic arc travels visibly, falling back to `from` if needed).
@@ -603,15 +644,38 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             let [va, vb] = g.board.edge(edge).vertices;
             let connected = |v: VertexId| {
                 g.building(v).is_some_and(|b| b.owner == player)
-                    || g.board.vertex(v).edges.iter().any(|&e| e != edge && g.road(e) == Some(player))
+                    || g.board.vertex(v).edges.iter().any(|&e| e != edge && g.road_owner(e) == Some(player))
             };
             let from_vertex = if connected(va) { va } else { vb };
             vec![a(ROAD_BUILD_MS, AnimKind::RoadBuild { edge, from_vertex, color: color(player) })]
         }
+        Event::TileBuildingBuilt { player, tile, kind } => vec![
+            a(650.0, AnimKind::Pop { at: tile_pos(g, tile), color: color(player) }),
+            a(1300.0, AnimKind::Float { at: tile_pos(g, tile), color: color(player), label: format!("{} built!", kind.name()) }),
+        ],
         Event::Deployed { player, tile, .. } => {
             vec![a(650.0, AnimKind::Pop { at: piece_pos(g, tile), color: color(player) })]
         }
-        Event::RobberSpawned { tile, .. } | Event::RobberPlaced { tile, .. } => vec![
+        Event::UnitConverted { player, tile, to, .. } => vec![
+            a(650.0, AnimKind::Pop { at: piece_pos(g, tile), color: color(player) }),
+            a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: color(player), label: format!("Trained {}!", to.name()) }),
+        ],
+        Event::TowerGarrisoned { player, tile } => vec![
+            a(700.0, AnimKind::Pop { at: tile_pos(g, tile), color: palette::GOLD }),
+            a(1300.0, AnimKind::Float { at: tile_pos(g, tile), color: color(player), label: "Tower armed!".to_owned() }),
+        ],
+        Event::MageUpgraded { player, unit, branch, level } => {
+            let at = g.unit(unit).map_or((0.0, 0.0), |u| piece_pos(g, u.tile));
+            vec![
+                a(750.0, AnimKind::Pop { at, color: 0x7a3fb8 }),
+                a(1400.0, AnimKind::Float { at, color: color(player), label: format!("{} Lv {level}!", branch.name()) }),
+            ]
+        }
+        Event::Summoned { player, kind, tile, .. } => vec![
+            a(750.0, AnimKind::Pop { at: piece_pos(g, tile), color: 0x7a3fb8 }),
+            a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: color(player), label: format!("{}!", kind.name()) }),
+        ],
+        Event::RobberSpawned { tile, .. } => vec![
             a(800.0, AnimKind::Pop { at: piece_pos(g, tile), color: 0x222222 }),
             a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: 0x2b2b2e, label: "A bandit!".to_owned() }),
         ],
@@ -621,18 +685,75 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
         Event::RobberWandered { robber, from, .. } | Event::RobberRelocated { robber, from, .. } => {
             vec![a(520.0, AnimKind::Slide { piece: Piece::Robber(robber), from: piece_pos(g, from) })]
         }
-        Event::KnightKilledRobber { player, tile, .. } => {
-            vec![a(CLASH_MS, AnimKind::Clash { from: tile, to: tile, attacker_color: color(player), defender_color: None })]
+        Event::UnitDied { tile, .. } | Event::RobberKilled { tile, .. } => {
+            vec![a(650.0, AnimKind::Burst { at: piece_pos(g, tile) })]
         }
-        Event::KnightsClashed { attacker, defender, tiles: (x, y) } => vec![a(
-            CLASH_MS,
-            AnimKind::Clash {
-                from: x,
-                to: y,
-                attacker_color: color(attacker),
-                defender_color: Some(color(defender)),
-            },
-        )],
+        Event::BuildingDamaged { vertex, damage, .. } => vec![
+            a(500.0, AnimKind::Burst { at: vertex_pos(g, vertex) }),
+            a(1100.0, AnimKind::Float { at: vertex_pos(g, vertex), color: palette::DANGER, label: format!("-{damage} HP") }),
+        ],
+        Event::BuildingDestroyed { attacker, vertex, kind, conquest_vp, .. } => {
+            let mut v = vec![
+                a(750.0, AnimKind::Burst { at: vertex_pos(g, vertex) }),
+                a(1400.0, AnimKind::Float { at: vertex_pos(g, vertex), color: palette::DANGER, label: format!("{} razed!", kind.name()) }),
+            ];
+            if conquest_vp > 0 {
+                let _ = attacker;
+                v.push(points(vertex, conquest_vp));
+            }
+            v
+        }
+        Event::RoadDamaged { edge, damage, .. } => vec![
+            a(1000.0, AnimKind::Float { at: edge_mid(g, edge), color: palette::DANGER, label: format!("-{damage} HP") }),
+        ],
+        Event::RoadDestroyed { edge, .. } | Event::RoadCollapsed { edge, .. } => vec![
+            a(600.0, AnimKind::Burst { at: edge_mid(g, edge) }),
+        ],
+        Event::TileBuildingDamaged { tile, damage, .. } => vec![
+            a(500.0, AnimKind::Burst { at: tile_pos(g, tile) }),
+            a(1100.0, AnimKind::Float { at: tile_pos(g, tile), color: palette::DANGER, label: format!("-{damage} HP") }),
+        ],
+        Event::TileBuildingDestroyed { tile, kind, .. } => vec![
+            a(750.0, AnimKind::Burst { at: tile_pos(g, tile) }),
+            a(1300.0, AnimKind::Float { at: tile_pos(g, tile), color: palette::DANGER, label: format!("{} destroyed!", kind.name()) }),
+        ],
+        Event::SettlementRaided { vertex, stolen, .. } => vec![
+            a(650.0, AnimKind::Burst { at: vertex_pos(g, vertex) }),
+            a(1400.0, AnimKind::Float { at: vertex_pos(g, vertex), color: palette::GOLD, label: format!("Raided {stolen}!") }),
+        ],
+        Event::Repaired { target, .. } => {
+            let at = match target {
+                RepairTarget::Building(v) => vertex_pos(g, v),
+                RepairTarget::Road(e) => edge_mid(g, e),
+                RepairTarget::TileBuilding(t) => tile_pos(g, t),
+            };
+            vec![
+                a(650.0, AnimKind::Pop { at, color: palette::GO }),
+                a(1100.0, AnimKind::Float { at, color: palette::GO, label: "+1 HP".to_owned() }),
+            ]
+        }
+        Event::UnitHealed { tile, .. } => vec![
+            a(650.0, AnimKind::Pop { at: piece_pos(g, tile), color: palette::GO }),
+            a(1100.0, AnimKind::Float { at: piece_pos(g, tile), color: palette::GO, label: "+1 HP".to_owned() }),
+        ],
+        Event::MageSpellCast { spell, target, .. } => {
+            let (_, deep, _) = art::spell_colors(spell);
+            let label = format!("{}!", crate::rules::spell_title(spell));
+            match target {
+                MageSpellTarget::Tile(tile) => vec![
+                    a(1100.0, AnimKind::Cast { tile, spell }),
+                    Anim { start: start + 250.0, dur: 1200.0, kind: AnimKind::Float { at: tile_pos(g, tile), color: deep, label } },
+                ],
+                MageSpellTarget::Building(v) => vec![
+                    a(650.0, AnimKind::Pop { at: vertex_pos(g, v), color: deep }),
+                    Anim { start: start + 200.0, dur: 1200.0, kind: AnimKind::Float { at: vertex_pos(g, v), color: deep, label } },
+                ],
+                MageSpellTarget::Road(e) => vec![
+                    a(650.0, AnimKind::Pop { at: edge_mid(g, e), color: deep }),
+                    Anim { start: start + 200.0, dur: 1200.0, kind: AnimKind::Float { at: edge_mid(g, e), color: deep, label } },
+                ],
+            }
+        }
         Event::SpellCast { spell, ref tiles, .. } => {
             let (_, deep, _) = art::spell_colors(spell);
             let label = format!("{}!", crate::rules::spell_title(spell));
@@ -641,16 +762,6 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
                     a(WINDFALL_WAVE_MS, AnimKind::WindfallWave),
                     Anim { start: start + 250.0, dur: 1300.0, kind: AnimKind::Float { at: (0.0, 0.0), color: deep, label } },
                 ],
-                Spell::Swap if tiles.len() >= 2 => {
-                    let (ta, tb) = (tiles[0], tiles[1]);
-                    let num_a = g.board.tile(ta).number;
-                    let num_b = g.board.tile(tb).number;
-                    let mid = lerp(tile_pos(g, ta), tile_pos(g, tb), 0.5);
-                    vec![
-                        a(SWAP_JUGGLE_MS, AnimKind::SwapJuggle { a: ta, b: tb, num_a, num_b }),
-                        Anim { start: start + 300.0, dur: 1300.0, kind: AnimKind::Float { at: mid, color: deep, label } },
-                    ]
-                }
                 Spell::Lure if tiles.len() >= 2 => {
                     let (from, to) = (tiles[0], tiles[1]);
                     vec![
@@ -895,18 +1006,18 @@ pub fn draw_spells(s: &Scene) -> Painter {
             (None, None) => tile_art(p, g, t, px1, true),
         };
     }
+    for tile in g.board.tiles.iter().filter(|tile| !tile.barren && tile.rich && g.structure_at(tile.id).is_none() && seen(tile.id)) {
+        p = rich_tile_smoke(p, tile_pos(g, tile.id), tile.id.0 as u32, s.now, px1);
+    }
     for (e, t) in spelled(g).filter(|&(_, t)| seen(t)) {
         p = enchanted_tile(p, g, e, t, s.now, px1);
-    }
-    if let Some(t) = g.luck.filter(|&t| seen(t)) {
-        p = lucky_tile(p, g, t, s.now, px1);
     }
     p.restore()
 }
 
-/// Every tile under a spell, with its spell: both tiles of a swap.
+/// Every tile under a spell.
 fn spelled(g: &Game) -> impl Iterator<Item = (&Enchantment, TileId)> {
-    g.enchantments.iter().flat_map(|e| std::iter::once(e.tile).chain(e.partner).map(move |t| (e, t)))
+    g.enchantments.iter().map(|e| (e, e.tile))
 }
 
 /// The top layer: highlights, roads, buildings, pieces and the effects of
@@ -1005,6 +1116,22 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         };
     }
 
+    // Specialist tile buildings (Armory, Arcanum, Siegeworks, Tower).
+    let tb_u = (0.23 * S).max(6.5 * px1);
+    for (i, tb) in g.tile_buildings.iter().enumerate() {
+        let Some(tb) = tb else { continue };
+        let tile = TileId(i as u16);
+        let c = tile_pos(g, tile);
+        if !on_screen(s, c, S) {
+            continue;
+        }
+        let at = (c.0, c.1 - 0.14 * S);
+        p = art::tile_building(p, at, tb.kind, palette::player(tb.owner), tb.garrisoned, tb_u, 1.5 * px1);
+        if tb.hp < tb.kind.max_hp() {
+            p = art::hp_pips(p, (at.0, at.1 + 1.15 * tb_u), tb.hp, tb.kind.max_hp(), 0.065 * S);
+        }
+    }
+
     // Magic flash racing around a newly completed ring — drawn underneath
     // the roads and buildings, wide enough to shine past them.
     for a in s.anims.iter().filter(|a| a.running(s.now)) {
@@ -1014,8 +1141,8 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     }
 
     // Roads (skip any edge currently zip-laying via `RoadBuild`).
-    for (i, owner) in g.roads.iter().enumerate() {
-        if let Some(owner) = owner {
+    for (i, road) in g.roads.iter().enumerate() {
+        if let Some(road) = road {
             let edge = EdgeId(i as u16);
             if s.anims.iter().any(|a| a.now_or_pending(s.now) && matches!(a.kind, AnimKind::RoadBuild { edge: e, .. } if e == edge)) {
                 continue;
@@ -1025,7 +1152,10 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             if !on_screen(s, mid, 0.7 * S) {
                 continue;
             }
-            p = art::road(p, lerp(a, b, 0.17), lerp(a, b, 0.83), palette::player(*owner), 0.2 * S);
+            p = art::road(p, lerp(a, b, 0.17), lerp(a, b, 0.83), palette::player(road.owner), 0.2 * S);
+            if road.hp < balance::ROAD_HP {
+                p = art::hp_pips(p, mid, road.hp, balance::ROAD_HP, 0.06 * S);
+            }
         }
     }
     for a in s.anims.iter().filter(|a| a.running(s.now)) {
@@ -1041,11 +1171,12 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 continue;
             }
             let (a, b) = (lerp(a, b, 0.2), lerp(a, b, 0.8));
+            let col = if o.hostile { palette::DANGER } else { palette::GOLD };
             p = p
                 .begin_path()
                 .move_to(a.0, a.1)
                 .line_to(b.0, b.1)
-                .stroke_color(hexa(palette::GOLD, 0.55))
+                .stroke_color(hexa(col, 0.65))
                 .line_width(0.2 * S)
                 .stroke()
                 .begin_path()
@@ -1069,6 +1200,9 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 continue;
             }
             p = art::building(p, at, b.kind, palette::player(b.owner), 0.155 * S, 2.0 * px1);
+            if b.hp < b.kind.max_hp() {
+                p = art::hp_pips(p, (at.0, at.1 + 0.28 * S), b.hp, b.kind.max_hp(), 0.055 * S);
+            }
             // Gentle animated wind glint on castle pennants.
             if b.kind == BuildingKind::City {
                 let bu = 0.155 * S;
@@ -1157,9 +1291,12 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         let at = slide_pos(&Piece::Robber(r.id), piece_pos(g, r.tile));
         if on_screen(s, at, 0.7 * S) {
             p = art::bandit(p, at, 0.22 * S, 1.6 * px1);
+            if r.hp < balance::ROBBER_HP {
+                p = art::hp_pips(p, (at.0, at.1 + 0.28 * S), r.hp, balance::ROBBER_HP, 0.055 * S);
+            }
         }
     }
-    let my_turn = !s.spectating && g.is_active(s.seat) && g.dice.is_some();
+    let my_turn = !s.spectating && g.is_active(s.seat) && matches!(g.phase, Phase::Playing);
     for u in &g.units {
         let at = slide_pos(&Piece::Unit(u.id), piece_pos(g, u.tile));
         if !on_screen(s, at, S) {
@@ -1174,34 +1311,31 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 p = palisade(p, g, u.tile, u.owner, b, px1);
             }
         }
-        p = art::knight(p, at, palette::player(u.owner), 0.25 * S, 2.0 * px1);
+        p = art::unit_piece(p, at, u.kind, palette::player(u.owner), 0.25 * S, 2.0 * px1);
+        // Compact HP pips beneath every unit (always visible for multi-HP or damaged units).
+        if u.kind.max_hp() > 1 {
+            p = art::hp_pips(p, (at.0, at.1 + 0.30 * S), u.hp, u.kind.max_hp(), 0.052 * S);
+        }
+        if u.kind == UnitKind::Mage && u.mage_level > 1 {
+            let badge = (at.0 - 0.26 * S, at.1 - 0.24 * S);
+            p = circle(p, badge, 0.1 * S).fill_color(hex(0x5c3cb8)).fill().stroke_color(hex(0xffffff)).line_width(1.2 * px1).stroke();
+            p = text_at(p, &u.mage_level.to_string(), badge, 0.12 * S, 0xffffff, 900, px1);
+        }
         if u.relics > 0 {
             p = art::relic(p, (at.0 - 0.26 * S, at.1 + 0.12 * S), 0.11 * S, px1);
         }
-        if my_turn && u.owner == s.seat && u.ready {
-            p = circle(p, (at.0 + 0.24 * S, at.1 - 0.24 * S), 0.08 * S)
-                .fill_color(hex(palette::GOLD))
-                .fill()
-                .stroke_color(hex(palette::INK))
-                .line_width(1.5 * px1)
-                .stroke();
-        }
-        if s.mode == Mode::Unit(u.id) {
-            p = circle(p, at, 0.38 * S).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
-        }
-    }
-    if let Mode::Robber(r) = s.mode
-        && let Some(r) = g.robber(r)
-    {
-        p = circle(p, piece_pos(g, r.tile), 0.38 * S).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
-    }
-    // A robber waiting to be placed: a faint one on every tile it may go.
-    for o in s.opts {
-        if let (Spot::Tile(t), Then::Send(Action::PlaceRobber { .. })) = (o.spot, &o.then) {
-            let at = piece_pos(g, t);
-            if on_screen(s, at, 0.7 * S) {
-                p = art::bandit(p.global_alpha(0.45), at, 0.22 * S, 1.6 * px1).global_alpha(1.0);
+        if my_turn && u.owner == s.seat && u.ready() {
+            for k in 0..u.ap {
+                p = circle(p, (at.0 + (0.24 - k as f32 * 0.14) * S, at.1 - 0.24 * S), 0.075 * S)
+                    .fill_color(hex(palette::GOLD))
+                    .fill()
+                    .stroke_color(hex(palette::INK))
+                    .line_width(1.4 * px1)
+                    .stroke();
             }
+        }
+        if matches!(s.mode, Mode::Unit(id) | Mode::MageSpell(id, _) if id == u.id) {
+            p = circle(p, at, 0.38 * S).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
         }
     }
 
@@ -1291,6 +1425,10 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             AnimKind::ItemHeist { tile } => item_heist(p, g, *tile, t, px1),
             AnimKind::ItemFade { tile } => item_fade(p, g, *tile, t, px1),
             AnimKind::BanditGlint { tile } => bandit_glint(p, g, *tile, t, px1),
+            AnimKind::RelicDeliver { from_tile, to_vertex, color, .. } => {
+                relic_deliver_anim(p, g, *from_tile, *to_vertex, *color, t, px1)
+            }
+            AnimKind::TowerShot { from, to, color } => tower_shot_anim(p, g, *from, *to, *color, t, px1),
             AnimKind::Jelly { .. }
             | AnimKind::TileRumble { .. }
             | AnimKind::WindfallWave
@@ -1345,8 +1483,10 @@ fn tile_art(mut p: Painter, g: &Game, t: TileId, px1: f32, detail: bool) -> Pain
     p = poly(p, &hex_points(c, S * 0.9)).stroke_color(hexa(0xffffff, 0.2)).line_width(2.0 * px1).stroke();
     p = poly(p, &outline).stroke_color(hex(palette::shade(base, 0.6))).line_width(1.5 * px1).stroke();
     let robbed = g.robber_at(t).is_some();
-    if !barren {
-        p = token(p, (c.0, c.1 - 0.08 * S), tile.number, robbed, px1);
+    if !barren && tile.rich {
+        // Warm crimson border rim + centered red "2×" hot-tile medallion.
+        p = poly(p, &hex_points(c, S * 0.91)).stroke_color(hexa(0xd93829, 0.68)).line_width(2.6 * px1).stroke();
+        p = art::rich_badge(p, c, 0.22 * S, 1.5 * px1);
     }
     if robbed {
         p = poly(p, &outline).fill_color(hexa(0x000000, 0.25)).fill();
@@ -2054,7 +2194,7 @@ fn swap_juggle(
     let pb = tile_pos(g, b);
     let ta = (pa.0, pa.1 - 0.08 * S);
     let tb = (pb.0, pb.1 - 0.08 * S);
-    let (_, deep, glow) = art::spell_colors(Spell::Swap);
+    let (_, deep, glow) = (0xf0dcff, 0x7a3fb8, 0xc99cff);
     let fly = ease_in_out(phase(t, 0.06, 0.82));
     let dx = tb.0 - ta.0;
     let dy = tb.1 - ta.1;
@@ -2640,7 +2780,7 @@ fn enchanted_tile(mut p: Painter, g: &Game, e: &Enchantment, tile: TileId, now: 
     let t = ((now / 1000.0) % 10_000.0) as f32;
     let seed = tile.0 as u32 * 37;
     let outline = hex_points(c, S * 0.96);
-    let (fill, deep, glow) = art::spell_colors(e.spell);
+    let (fill, _deep, glow) = art::spell_colors(e.spell);
     let pulse = 0.5 + 0.5 * (t * 2.4).sin();
     p = poly(p.save(), &outline).clip();
     match e.spell {
@@ -2677,30 +2817,11 @@ fn enchanted_tile(mut p: Painter, g: &Game, e: &Enchantment, tile: TileId, now: 
             p = rising_motes(p, c, t, seed, 0xffe066);
             p = twinkles(p, c, t, seed, 0xffffff);
         }
-        Spell::Swap => {
-            p = poly(p, &outline).fill_color(hexa(glow, 0.2 + 0.1 * pulse)).fill();
-            // Two arrows chasing each other round the number.
-            p = p.stroke_color(hex(deep)).fill_color(hex(deep)).line_width(4.0 * px1);
-            for k in 0..2 {
-                let start = t * 1.2 + k as f32 * PI;
-                let end = start + PI * 0.7;
-                let r = 0.6 * S;
-                p = p.begin_path().arc(c.0, c.1, r, start, end).stroke();
-                let tip = (c.0 + end.cos() * r, c.1 + end.sin() * r);
-                let back = end - 0.3;
-                let (o, i) = (r + 0.12 * S, r - 0.12 * S);
-                p = poly(
-                    p,
-                    &[tip, (c.0 + back.cos() * o, c.1 + back.sin() * o), (c.0 + back.cos() * i, c.1 + back.sin() * i)],
-                )
-                .fill();
-            }
-        }
         Spell::Ward => {
             p = poly(p, &outline).fill_color(hexa(glow, 0.22 + 0.14 * pulse)).fill();
             p = twinkles(p, c, t, seed, 0xffffff);
         }
-        Spell::Lure | Spell::Windfall | Spell::Luck => {}
+        _ => {}
     }
     p = p.restore();
     // A bright rim in the spell's glow, lined in white.
@@ -2708,33 +2829,113 @@ fn enchanted_tile(mut p: Painter, g: &Game, e: &Enchantment, tile: TileId, now: 
         p = poly(p, &outline).stroke_color(hex(glow)).line_width(5.0 * px1).stroke();
     }
     p = poly(p, &hex_points(c, S * 0.92)).stroke_color(hexa(0xffffff, 0.9)).line_width(2.5 * px1).stroke();
-    // The number stays readable above the spell; a structure's tile has none.
-    if g.structure_at(tile).is_some() {
-        return p;
+    if !g.board.tile(tile).barren && g.board.tile(tile).rich {
+        p = art::rich_badge(p, c, 0.22 * S, 1.5 * px1);
     }
-    let number = g.board.tile(tile).number;
-    token(p, (c.0, c.1 - 0.08 * S), number, g.robber_at(tile).is_some(), px1)
+    p
 }
 
-/// The tile a cast Luck favours until the next roll: a green shimmer and a
-/// clover seal on its upper left.
-fn lucky_tile(mut p: Painter, g: &Game, tile: TileId, now: f64, px1: f32) -> Painter {
-    let c = tile_pos(g, tile);
-    let t = ((now / 1000.0) % 10_000.0) as f32;
-    let outline = hex_points(c, S * 0.96);
-    let (_, _, glow) = art::spell_colors(Spell::Luck);
-    let pulse = 0.5 + 0.5 * (t * 2.4).sin();
-    p = poly(p.save(), &outline).clip();
-    p = poly(p, &outline).fill_color(hexa(glow, 0.2 + 0.15 * pulse)).fill();
-    p = twinkles(p, c, t, tile.0 as u32 * 37, 0xffffff);
-    p = p.restore();
-    p = poly(p, &outline).stroke_color(hex(glow)).line_width(5.0 * px1).stroke();
-    p = poly(p, &hex_points(c, S * 0.92)).stroke_color(hexa(0xffffff, 0.9)).line_width(2.5 * px1).stroke();
-    p = token(p, (c.0, c.1 - 0.08 * S), g.board.tile(tile).number, g.robber_at(tile).is_some(), px1);
-    p = p.save().translate(c.0 - 0.5 * S, c.1 - 0.5 * S).scale(px1, px1);
-    p = art::shadow(p, 0.45, 6.0, 2.0);
-    p = art::spell_emblem(p, Spell::Luck, (0.0, 0.0), 11.0, 1.5);
-    art::no_shadow(p).restore()
+/// Relic banking animation: a glowing relic chalice lifts from the unit's tile,
+/// arcs smoothly into the friendly building corner with a golden sparkle trail,
+/// and bursts on arrival as permanent VP is awarded!
+fn relic_deliver_anim(
+    mut p: Painter,
+    g: &Game,
+    from_tile: TileId,
+    to_vertex: VertexId,
+    color: u32,
+    t: f32,
+    px1: f32,
+) -> Painter {
+    let start = piece_pos(g, from_tile);
+    let end = vertex_pos(g, to_vertex);
+    let fly = ease_in_out(phase(t, 0.05, 0.72));
+    let mid = lerp(start, end, 0.5);
+    let ctrl = (mid.0, mid.1 - 0.85 * S);
+    let quad = |u: f32| {
+        let v = 1.0 - u;
+        (v * v * start.0 + 2.0 * v * u * ctrl.0 + u * u * end.0, v * v * start.1 + 2.0 * v * u * ctrl.1 + u * u * end.1)
+    };
+    let pos = quad(fly);
+    // Golden comet trail along the arc.
+    if fly > 0.02 && t < 0.82 {
+        let tail = (fly - 0.35).max(0.0);
+        for i in 0..8 {
+            let u0 = tail + (fly - tail) * (i as f32 / 8.0);
+            let u1 = tail + (fly - tail) * ((i + 1) as f32 / 8.0);
+            let frac = (i + 1) as f32 / 8.0;
+            let (q0, q1) = (quad(u0), quad(u1));
+            p = p
+                .begin_path()
+                .move_to(q0.0, q0.1)
+                .line_to(q1.0, q1.1)
+                .stroke_color(hexa(palette::GOLD, 0.85 * frac * (1.0 - phase(t, 0.65, 0.82))))
+                .line_width((3.5 * frac + 1.0) * px1)
+                .stroke();
+        }
+    }
+    // Flying relic chalice with radiant halo.
+    if t < 0.75 {
+        let scale = 1.0 + 0.35 * (PI * fly).sin();
+        p = circle(p, pos, 0.28 * S * scale).fill_color(hexa(palette::GOLD, 0.38)).fill();
+        p = art::relic(p, pos, 0.24 * S * scale, 1.8 * px1);
+    }
+    // Radiant golden burst on arrival at the building!
+    let impact = phase(t, 0.68, 1.0);
+    if impact > 0.0 {
+        let e = ease_out(impact);
+        let a = 1.0 - impact;
+        p = circle(p, end, (0.18 + 0.75 * e) * S)
+            .stroke_color(hexa(palette::GOLD, a))
+            .line_width((5.0 * a + 1.2) * px1)
+            .stroke();
+        p = circle(p, end, (0.1 + 0.48 * e) * S)
+            .stroke_color(hexa(color, 0.85 * a))
+            .line_width((3.0 * a + 1.0) * px1)
+            .stroke();
+        for k in 0..8u32 {
+            let ang = k as f32 * TAU / 8.0 + impact * 1.4;
+            let r = (0.2 + 0.62 * e) * S;
+            p = art::sparkle(p, (end.0 + r * ang.cos(), end.1 + r * ang.sin()), 0.12 * S * a)
+                .fill_color(hexa(if k % 2 == 0 { 0xffffff } else { palette::GOLD }, a))
+                .fill();
+        }
+    }
+    p
+}
+
+/// Defense Tower arrow/bolt streaking from `from` to an adjacent enemy on `to`.
+fn tower_shot_anim(mut p: Painter, g: &Game, from: TileId, to: TileId, color: u32, t: f32, px1: f32) -> Painter {
+    let a = (tile_pos(g, from).0, tile_pos(g, from).1 - 0.25 * S);
+    let b = piece_pos(g, to);
+    let fly = ease_out(phase(t, 0.0, 0.68));
+    let head = lerp(a, b, fly);
+    let tail = lerp(a, b, (fly - 0.35).max(0.0));
+    if t < 0.75 {
+        p = p
+            .begin_path()
+            .move_to(tail.0, tail.1)
+            .line_to(head.0, head.1)
+            .stroke_color(hex(palette::GOLD))
+            .line_width(4.0 * px1)
+            .stroke()
+            .begin_path()
+            .move_to(tail.0, tail.1)
+            .line_to(head.0, head.1)
+            .stroke_color(hex(0xffffff))
+            .line_width(1.6 * px1)
+            .stroke();
+        p = circle(p, head, 0.08 * S).fill_color(hex(color)).fill();
+    }
+    let hit = phase(t, 0.62, 1.0);
+    if hit > 0.0 {
+        let a_ = 1.0 - hit;
+        p = circle(p, b, (0.1 + 0.42 * ease_out(hit)) * S)
+            .stroke_color(hexa(palette::DANGER, a_))
+            .line_width((3.5 * a_ + 1.0) * px1)
+            .stroke();
+    }
+    p
 }
 
 /// Slowly turning rays of light from a tile's centre.
@@ -2750,6 +2951,91 @@ fn light_rays(mut p: Painter, c: (f32, f32), t: f32, color: u32, alpha: f32) -> 
         .fill_color(hexa(color, alpha))
         .fill();
     }
+    p.restore()
+}
+
+/// Subtle magical smoke curling gently along the 6 edges of a hot ("2×") tile.
+fn rich_tile_smoke(mut p: Painter, c: (f32, f32), seed: u32, now: f64, px1: f32) -> Painter {
+    let t = (now / 1000.0) as f32;
+    let outer = hex_points(c, S * 0.96);
+    let rim = hex_points(c, S * 0.92);
+    let pulse = (t * 1.4 + hash01(seed * 17) * TAU).sin() * 0.5 + 0.5;
+
+    p = poly(p.save(), &outer).clip();
+    // Soft crimson/ember breathing rim glow along the tile edge.
+    p = poly(p, &rim)
+        .stroke_color(hexa(0xd93829, 0.16 + 0.12 * pulse))
+        .line_width(5.5 * px1)
+        .stroke();
+
+    // Wispy magical smoke puffs curling inward and upward from each hex edge.
+    let smoke_colors = [0xe85a4f, 0xb83b68, 0xff9e80];
+    for edge in 0..6 {
+        let a = outer[edge];
+        let b = outer[(edge + 1) % 6];
+        let angle = (b.1 - a.1).atan2(b.0 - a.0);
+        // Unit inward normal pointing toward the tile center.
+        let mid = lerp(a, b, 0.5);
+        let dx = c.0 - mid.0;
+        let dy = c.1 - mid.1;
+        let len = (dx * dx + dy * dy).max(1.0);
+        let (nx, ny) = (dx / len, dy / len);
+        // Edge tangent for gentle sideways curl.
+        let (tx, ty) = (-ny, nx);
+
+        for k in 0..3 {
+            let idx = seed * 31 + edge as u32 * 7 + k as u32 * 13;
+            let speed = 0.16 + 0.08 * hash01(idx + 1);
+            let u = (t * speed + (k as f32 + 0.2 + 0.5 * hash01(idx + 2)) / 3.0) % 1.0;
+            let fade = (u * PI).sin().powi(2);
+            let along = (k as f32 + 0.2 + 0.5 * hash01(idx + 3)) / 3.0;
+            let base = lerp(a, b, along);
+            let curl = (u * TAU + hash01(idx + 4) * TAU).sin() * 0.05 * S;
+            let drift_in = (0.04 + 0.15 * u) * S;
+            let lift = -0.08 * u * S;
+            let pos = (
+                base.0 + nx * drift_in + tx * curl,
+                base.1 + ny * drift_in + ty * curl + lift,
+            );
+            let rx = (0.12 + 0.09 * u) * S;
+            let ry = (0.075 + 0.06 * u) * S;
+            let col = smoke_colors[(edge + k) % smoke_colors.len()];
+            // Subtle dark-plum smoke shadow so wisps read cleanly on bright terrain.
+            p = art::ellipse(p, pos, rx * 1.35, ry * 1.35, angle)
+                .fill_color(hexa(0x6e1432, 0.14 * fade))
+                .fill();
+            p = art::ellipse(p, pos, rx, ry, angle)
+                .fill_color(hexa(col, 0.24 * fade))
+                .fill();
+            // Softer outer halo puff for a smoky feathered edge.
+            p = art::ellipse(p, pos, rx * 1.55, ry * 1.55, angle)
+                .fill_color(hexa(col, 0.09 * fade))
+                .fill();
+        }
+    }
+
+    // A few tiny ember motes drifting lazily near the rim.
+    for i in 0..6 {
+        let idx = seed * 47 + i * 19;
+        let a = outer[i as usize];
+        let b = outer[(i as usize + 1) % 6];
+        let u = (t * (0.22 + 0.09 * hash01(idx + 5)) + hash01(idx + 6)) % 1.0;
+        let fade = (u * PI).sin();
+        let base = lerp(a, b, 0.2 + 0.6 * hash01(idx + 7));
+        let mid = lerp(a, b, 0.5);
+        let dx = c.0 - mid.0;
+        let dy = c.1 - mid.1;
+        let len = (dx * dx + dy * dy).max(1.0);
+        let (nx, ny) = (dx / len, dy / len);
+        let pos = (
+            base.0 + nx * (0.07 + 0.14 * u) * S + (u * 5.0 + i as f32).sin() * 0.03 * S,
+            base.1 + ny * (0.07 + 0.14 * u) * S - 0.10 * u * S,
+        );
+        p = circle(p, pos, (0.022 + 0.01 * (1.0 - u)) * S)
+            .fill_color(hexa(0xffc994, 0.42 * fade))
+            .fill();
+    }
+
     p.restore()
 }
 
@@ -2818,8 +3104,7 @@ fn spell_seal(p: Painter, g: &Game, e: &Enchantment, tile: TileId, px1: f32) -> 
     p = art::shadow(p, 0.45, 6.0, 2.0);
     p = art::spell_emblem(p, e.spell, (0.0, 0.0), 11.0, 1.5);
     p = art::no_shadow(p);
-    // Rolls left, or a ward's rounds.
-    let left = e.last_round.map_or(e.charges, |last| (last + 1).saturating_sub(g.round));
+    let left = (e.last_round + 1).saturating_sub(g.round);
     p = count_badge(p, (10.0, 4.0), left, deep, 1.0);
     p.restore()
 }
@@ -3180,6 +3465,10 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                 app.inspect.set(None);
                 app.confirm_attack.set(Some(action));
             }
+            Tap::Raid(unit, vertex) => {
+                app.inspect.set(None);
+                app.raid_picker.set(Some((unit, vertex)));
+            }
             Tap::Inspect(i) => {
                 if !matches!(
                     app.mode.get_untracked(),
@@ -3258,7 +3547,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         app.view.with(|v| {
             let v = v.as_ref()?;
             let g = v.game.as_ref()?;
-            let tiles: Vec<(u8, u8)> = g.board.tiles.iter().map(|t| (t.resource as u8, t.number)).collect();
+            let tiles: Vec<(u8, bool, bool)> = g.board.tiles.iter().map(|t| (t.resource as u8, t.rich, t.barren)).collect();
             let structures: Vec<u16> = g.structures.iter().map(|s| s.tile.0).collect();
             let robbers: Vec<u16> = g.robbers.iter().map(|r| r.tile.0).collect();
             Some((v.code.clone(), tiles, structures, robbers))
