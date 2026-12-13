@@ -7,6 +7,8 @@ use crate::{
 };
 
 pub const STARTING_RESOURCES: Resources = res(2, 2, 2, 1);
+/// Number of Villagers each player begins the match with when setup completes.
+pub const STARTING_VILLAGERS: usize = 2;
 
 /// How many rich (double-yield) tiles appear per 19 non-barren tiles; rich
 /// tiles never sit side by side.

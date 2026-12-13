@@ -112,6 +112,9 @@ fn round_one_harvests_all_adjacent_tiles_immediately_after_setup() {
         }
     }
     expected_p0.mana += balance::BASE_MANA_INCOME;
+    expected_p0.food = expected_p0
+        .food
+        .saturating_sub(balance::STARTING_VILLAGERS as u32 * balance::unit_upkeep(UnitKind::Villager).food);
     assert_eq!(g.players[0].resources, expected_p0);
     assert!(
         g.players[0].resources.total() > balance::STARTING_RESOURCES.total(),

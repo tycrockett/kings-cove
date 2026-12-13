@@ -56,10 +56,18 @@ fn setup_runs_in_snake_order_and_round_one_harvests_immediately() {
     assert_eq!(g.phase, Phase::Playing);
     assert_eq!(g.round, 1);
     assert_eq!(g.current, P0);
+    // Each player starts with two Villagers spawned on setup completion.
+    for p in [P0, P1] {
+        let villagers: Vec<_> =
+            g.units.iter().filter(|u| u.owner == p && u.kind == UnitKind::Villager).collect();
+        assert_eq!(villagers.len(), balance::STARTING_VILLAGERS);
+        assert!(villagers.iter().all(|u| u.ready() == (p == P0)));
+    }
     // Round 1 harvests immediately on P0's turn start; P1 waits until P1's Turn 1.
     assert!(g.players[0].resources.total() > balance::STARTING_RESOURCES.total());
     assert_eq!(g.players[1].resources, balance::STARTING_RESOURCES);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+    assert!(g.units.iter().filter(|u| u.owner == P1).all(|u| u.ready()), "P1's starting villagers ready on Turn 1");
     assert!(g.players[1].resources.total() > balance::STARTING_RESOURCES.total(), "P1 harvests on Turn 1");
     let before = g.players[0].resources.total();
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
@@ -98,6 +106,7 @@ fn town_and_castle_unlock_tile_buildings_locally_and_rings_boost_production_only
     let (mut g, mut rng) = started_game(5);
     g.players[0].resources = balance::res(30, 30, 30, 30);
     g.robbers.clear();
+    g.units.clear();
     let town_v = g
         .buildings
         .iter()
@@ -117,7 +126,12 @@ fn town_and_castle_unlock_tile_buildings_locally_and_rings_boost_production_only
         .board
         .castle_influence_tiles(town_v)
         .into_iter()
-        .find(|&t| t != adj_tile && !g.board.tile(t).barren && g.tile_building(t).is_none())
+        .find(|&t| {
+            t != adj_tile
+                && !g.board.tile(t).barren
+                && g.tile_building(t).is_none()
+                && g.unit_at(t).is_none_or(|u| u.owner == P0)
+        })
         .unwrap();
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Arcanum, tile: castle_outer }, &mut rng).unwrap();
     assert_eq!(g.tile_building(castle_outer).unwrap().kind, TileBuildingKind::Arcanum);

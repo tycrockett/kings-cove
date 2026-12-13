@@ -538,7 +538,7 @@ pub fn rulebook() -> Vec<Section> {
             None,
             None,
             vec![
-                format!("Setup: place a Town + Road, then an Outpost + Road. Everyone starts with {start}."),
+                format!("Setup: place a Town + Road, then an Outpost + Road. Everyone starts with {start} and {} Villagers.", balance::STARTING_VILLAGERS),
                 format!(
                     "Deterministic harvesting starts on Round 1: every settlement harvests adjacent unblocked resource tiles (Outpost {}, Town {}, Castle {}; {}× on Rich tiles for Towns/Castles; +{} per settlement on Production Rings; {}× under Bounty). Open Plains (~{}% of tiles) yield no resource but host Armories, Archery Ranges, Arcanums, and Siegeworks.",
                     balance::OUTPOST_YIELD,

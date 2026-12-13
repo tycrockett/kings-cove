@@ -1721,11 +1721,67 @@ impl Game {
             self.phase = Phase::Setup { step: next, placing: SetupPlacing::Building };
             self.current = order[next];
         } else {
+            self.spawn_starting_villagers();
             self.top_up_items(0, rng);
             self.phase = Phase::Playing;
             self.round = 1;
             let first = self.active_players().into_iter().next().unwrap_or(PlayerId(0));
             self.begin_turn(first, rng);
+        }
+    }
+
+    fn spawn_starting_villagers(&mut self) {
+        let players = self.active_players();
+        for player in players {
+            let town_v = self
+                .buildings
+                .iter()
+                .enumerate()
+                .find_map(|(i, b)| {
+                    b.filter(|b| b.owner == player && matches!(b.kind, BuildingKind::Town | BuildingKind::City))
+                        .map(|_| VertexId(i as u16))
+                });
+            let outpost_v = self
+                .buildings
+                .iter()
+                .enumerate()
+                .find_map(|(i, b)| b.filter(|b| b.owner == player && b.kind == BuildingKind::Outpost).map(|_| VertexId(i as u16)));
+
+            let town_tiles: Vec<TileId> = town_v.map(|v| self.board.vertex(v).tiles.clone()).unwrap_or_default();
+            let outpost_tiles: Vec<TileId> = outpost_v.map(|v| self.board.vertex(v).tiles.clone()).unwrap_or_default();
+            let all_tiles: Vec<TileId> = self.board.tile_ids().collect();
+
+            for i in 0..balance::STARTING_VILLAGERS {
+                let mut candidates: Vec<TileId> = Vec::new();
+                if i % 2 == 0 {
+                    candidates.extend_from_slice(&town_tiles);
+                    candidates.extend_from_slice(&outpost_tiles);
+                } else {
+                    candidates.extend_from_slice(&outpost_tiles);
+                    candidates.extend_from_slice(&town_tiles);
+                }
+                candidates.extend_from_slice(&all_tiles);
+
+                let pick = candidates
+                    .iter()
+                    .copied()
+                    .find(|&t| !self.occupied(t) && self.structure_at(t).is_none() && self.item_at(t).is_none())
+                    .or_else(|| candidates.iter().copied().find(|&t| !self.occupied(t) && self.item_at(t).is_none()))
+                    .or_else(|| {
+                        candidates
+                            .iter()
+                            .copied()
+                            .find(|&t| self.can_stack_unit_on(player, None, t) && self.structure_at(t).is_none())
+                    })
+                    .or_else(|| candidates.iter().copied().find(|&t| self.can_stack_unit_on(player, None, t)));
+
+                if let Some(tile) = pick {
+                    let id = UnitId(self.next_id());
+                    let mut unit = Unit::new(id, player, UnitKind::Villager, tile);
+                    unit.recruit_origin = town_v.map(RecruitOrigin::Settlement);
+                    self.units.push(unit);
+                }
+            }
         }
     }
 

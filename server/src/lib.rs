@@ -1148,13 +1148,23 @@ mod tests {
             let game = store.view(&me.code, &me.token).unwrap().game.unwrap();
             assert_eq!((game.phase, game.current), (Phase::Playing, PlayerId(0)));
             assert!(game.has_city(PlayerId(0)));
-            for (p, expected) in [(PlayerId(0), 3), (PlayerId(1), 2)] {
+            for (p, expected) in [(PlayerId(0), 4), (PlayerId(1), 3)] {
                 let units: Vec<_> = game.units.iter().filter(|u| u.owner == p).collect();
                 assert_eq!(units.len(), expected, "seed {seed}");
                 assert!(units.iter().all(|u| u.ready() == (p == PlayerId(0))));
             }
-            let mine = game.units.iter().find(|u| u.owner == PlayerId(0)).unwrap().tile;
-            let theirs = game.units.iter().find(|u| u.owner == PlayerId(1)).unwrap().tile;
+            let mine = game
+                .units
+                .iter()
+                .find(|u| u.owner == PlayerId(0) && u.kind == kings_cove_engine::UnitKind::Knight)
+                .unwrap()
+                .tile;
+            let theirs = game
+                .units
+                .iter()
+                .find(|u| u.owner == PlayerId(1) && u.kind == kings_cove_engine::UnitKind::Knight)
+                .unwrap()
+                .tile;
             assert!(game.board.are_adjacent(mine, theirs), "seed {seed}: a rival knight to attack");
 
             let passed = store.act(&me.code, &me.token, Action::EndTurn).unwrap().game.unwrap();

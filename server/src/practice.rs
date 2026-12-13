@@ -71,22 +71,44 @@ pub fn game(name: &str, rng: &mut Rng) -> Game {
     }
 
     let tiles = home_tiles(&g, me);
-    deploy(&mut g, me, UnitKind::Knight, armory_tile.map(RecruitOrigin::TileBuilding), &tiles, rng);
-    let tiles = home_tiles(&g, me);
-    deploy(&mut g, me, UnitKind::Mage, None, &tiles, rng);
-    let tiles = home_tiles(&g, me);
-    deploy(&mut g, me, UnitKind::Villager, castle_v.map(RecruitOrigin::Settlement), &tiles, rng);
-
-    let rival_town = g
-        .buildings
+    let knight_tiles: Vec<TileId> = tiles
         .iter()
-        .position(|b| b.is_some_and(|b| b.owner == rival && b.kind.is_settlement()))
-        .map(|i| VertexId(i as u16));
-    let facing = g.units.first().map(|u| free_tiles(&g, &g.board.tile(u.tile).neighbors)).unwrap_or_default();
+        .copied()
+        .filter(|&t| {
+            g.board
+                .tile(t)
+                .neighbors
+                .iter()
+                .any(|&nb| g.can_stack_unit_on(rival, None, nb) && g.item_at(nb).is_none())
+        })
+        .collect();
+    deploy(
+        &mut g,
+        me,
+        UnitKind::Knight,
+        armory_tile.map(RecruitOrigin::TileBuilding),
+        if knight_tiles.is_empty() { &tiles } else { &knight_tiles },
+        rng,
+    );
+    let my_knight_tile = g.units.iter().find(|u| u.owner == me && u.kind == UnitKind::Knight).map(|u| u.tile);
+    let facing = my_knight_tile
+        .map(|t| {
+            let nbs = &g.board.tile(t).neighbors;
+            let open = free_tiles(&g, nbs);
+            if !open.is_empty() {
+                open
+            } else {
+                nbs.iter()
+                    .copied()
+                    .filter(|&nb| g.can_stack_unit_on(rival, None, nb) && g.item_at(nb).is_none())
+                    .collect()
+            }
+        })
+        .unwrap_or_default();
     let tiles = if !facing.is_empty() { facing } else { home_tiles(&g, rival) };
     deploy(&mut g, rival, UnitKind::Knight, None, &tiles, rng);
-    let tiles = home_tiles(&g, rival);
-    deploy(&mut g, rival, UnitKind::Villager, rival_town.map(RecruitOrigin::Settlement), &tiles, rng);
+    let tiles = home_tiles(&g, me);
+    deploy(&mut g, me, UnitKind::Mage, None, &tiles, rng);
     g
 }
 
