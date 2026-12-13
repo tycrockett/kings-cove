@@ -226,7 +226,7 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
   - **Arcanum:** `2` Mages (`ARCANUM_MAGE_CAPACITY`)
   - **Siegeworks:** `2` Battering Rams (`SIEGEWORKS_RAM_CAPACITY`)
 - **Spawning cadence & Respawn Cooldown:**
-  - Every active, unpaused spawner below capacity produces **1 unit** at the end of each owner turn (deterministic tile priority: empty unwarded → stackable unwarded → any stackable tile). Spawned units start ready on the owner's next turn.
+  - Every active, unpaused spawner below capacity produces **1 unit** at the end of each owner turn. Special spawner buildings stack spawned units directly onto their own tile (up to `MAX_UNITS_PER_TILE = 3`), spilling out to an adjacent tile only if the building's tile is full or blocked. Spawned units start ready on the owner's next turn.
   - **1-turn Respawn Cooldown:** When a unit dies, its owner plays **one full turn down that slot** before a replacement spawns at the end of that turn (`spawn_cooldown` is set to `1` if the unit died during its own owner's turn; `0` if it died on an opponent's turn so the owner plays their upcoming turn down 1 unit and respawns at its end).
 - **Originating-building association & Anti-Exploit Orphan Adoption:**
   - Each spawned unit stores `recruit_origin` pointing to its originating building (`Settlement(VertexId)` or `TileBuilding(TileId)`). Units move freely across the map with zero proximity restrictions.

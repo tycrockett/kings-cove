@@ -378,6 +378,48 @@ fn adjacent_enemies_do_not_block_spawning_or_cooldown_ticks() {
 }
 
 #[test]
+fn tile_building_auto_spawns_onto_own_tile_up_to_stack_limit_then_spills_to_neighbor() {
+    let mut g = custom_game(2);
+    g.set_season(kings_cove_engine::Season::Summer, 100);
+    g.robbers_quiet_until = 99;
+    let mut rng = Rng::new(14);
+    let center = center_tile(&g);
+    let v_p0 = g.board.tile(center).vertices[0];
+    let v_p1 = g.board.vertices.iter().map(|v| v.id).find(|&v| !g.board.tile(center).vertices.contains(&v)).unwrap();
+    place_building(&mut g, v_p0, P0, BuildingKind::Town);
+    place_building(&mut g, v_p1, P1, BuildingKind::Town);
+    place_tile_building(&mut g, center, P0, TileBuildingKind::Armory, None);
+
+    // Spawn 2 Knights over 2 turns: both stack right on the Armory's own tile (`center`)!
+    for expected in 1..=2 {
+        g.players[0].resources = balance::res(20, 20, 20, 20);
+        g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+        let knights_on_armory = g
+            .units_at(center)
+            .filter(|u| u.owner == P0 && u.kind == UnitKind::Knight)
+            .count();
+        assert_eq!(knights_on_armory, expected, "Knight #{expected} should stack directly on Armory tile");
+        g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+        g.items.clear();
+    }
+
+    // Put a 3rd friendly unit (Villager) on `center` so the Armory's tile is full (3/3 stack).
+    spawn_unit(&mut g, P0, UnitKind::Villager, center, 0);
+    assert_eq!(g.tile_unit_count(center), balance::MAX_UNITS_PER_TILE);
+
+    // 3rd Knight from the Armory spills out onto an adjacent tile!
+    g.players[0].resources = balance::res(20, 20, 20, 20);
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+    let spilled = g
+        .units
+        .iter()
+        .find(|u| u.owner == P0 && u.kind == UnitKind::Knight && u.tile != center)
+        .expect("3rd Knight should spill to a neighbor when Armory tile is full");
+    assert!(g.board.are_adjacent(center, spilled.tile));
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(center)).unwrap().occupied, 3);
+}
+
+#[test]
 fn auto_spawn_triggers_enemy_ward_and_neutral_structure_capture() {
     let mut g = custom_game(2);
     g.set_season(kings_cove_engine::Season::Summer, 100);

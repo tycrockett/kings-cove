@@ -174,38 +174,47 @@ impl Game {
     }
 
     /// Deterministic spawn tile choice for an auto-spawning building.
+    ///
+    /// Special spawner buildings (`TileBuilding`) always spawn on their own tile
+    /// while it has room (< `MAX_UNITS_PER_TILE`, no enemy/robber/item, unwarded),
+    /// spilling out to an adjacent tile only when the building's tile is full or blocked.
     fn auto_spawn_tile(&self, owner: PlayerId, source: RecruitSource) -> Option<TileId> {
-        let mut candidates: Vec<TileId> = match source {
+        match source {
             RecruitSource::Settlement(v) => {
                 if v.index() >= self.board.vertices.len() {
                     return None;
                 }
-                let mut tiles = self.board.vertex(v).tiles.clone();
-                tiles.sort();
-                tiles.dedup();
-                tiles
+                let mut candidates = self.board.vertex(v).tiles.clone();
+                candidates.sort();
+                candidates.dedup();
+                candidates.retain(|&t| self.can_stack_unit_on(owner, None, t) && self.item_at(t).is_none());
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|&t| !self.warded_against(t, owner) && self.tile_unit_count(t) == 0)
+                    .or_else(|| candidates.iter().copied().find(|&t| !self.warded_against(t, owner)))
+                    .or_else(|| candidates.first().copied())
             }
             RecruitSource::TileBuilding(tb_tile) => {
                 if tb_tile.index() >= self.board.tiles.len() {
                     return None;
                 }
+                let tb_valid = self.can_stack_unit_on(owner, None, tb_tile) && self.item_at(tb_tile).is_none();
+                if tb_valid && !self.warded_against(tb_tile, owner) {
+                    return Some(tb_tile);
+                }
                 let mut nbs = self.board.tile(tb_tile).neighbors.clone();
                 nbs.sort();
                 nbs.dedup();
-                let mut tiles = Vec::with_capacity(1 + nbs.len());
-                tiles.push(tb_tile);
-                tiles.extend(nbs);
-                tiles
+                nbs.retain(|&t| self.can_stack_unit_on(owner, None, t) && self.item_at(t).is_none());
+                nbs.iter()
+                    .copied()
+                    .find(|&t| !self.warded_against(t, owner) && self.tile_unit_count(t) == 0)
+                    .or_else(|| nbs.iter().copied().find(|&t| !self.warded_against(t, owner)))
+                    .or_else(|| tb_valid.then_some(tb_tile))
+                    .or_else(|| nbs.first().copied())
             }
-        };
-        candidates.retain(|&t| self.can_stack_unit_on(owner, None, t) && self.item_at(t).is_none());
-        // Prefer completely empty unwarded tiles, then stackable unwarded tiles, then any stackable tile.
-        candidates
-            .iter()
-            .copied()
-            .find(|&t| !self.warded_against(t, owner) && self.tile_unit_count(t) == 0)
-            .or_else(|| candidates.iter().copied().find(|&t| !self.warded_against(t, owner)))
-            .or_else(|| candidates.first().copied())
+        }
     }
 
     /// Runs end-of-turn automatic unit spawning for `owner`'s active
