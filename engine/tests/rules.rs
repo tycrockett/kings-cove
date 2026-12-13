@@ -198,6 +198,7 @@ fn combat_has_no_retaliation_and_orphaned_roads_remain() {
     let t1 = g.board.tile(t0).neighbors[0];
     let mut knight = Unit::new(UnitId(1), P0, UnitKind::Knight, t0);
     knight.ap = 1;
+    knight.action_ready = true;
     let enemy = Unit::new(UnitId(2), P1, UnitKind::Knight, t1);
     g.units.push(knight);
     g.units.push(enemy);
@@ -214,6 +215,7 @@ fn combat_has_no_retaliation_and_orphaned_roads_remain() {
     g.roads[e0.index()] = Some(Road { owner: P1, hp: 1 });
     g.roads[e1.index()] = Some(Road { owner: P1, hp: balance::ROAD_HP });
     g.units[0].ap = 1;
+    g.units[0].action_ready = true;
     g.units[0].attacked_this_turn = false;
     g.apply(P0, Action::Attack { unit: UnitId(1), target: Target::Road(e0) }, &mut rng).unwrap();
     assert!(g.road(e0).is_none());
@@ -238,6 +240,7 @@ fn ram_destroys_castle_and_eliminates_final_settlement_for_conquest_win() {
     g.buildings[v_last_town.index()] = Some(town);
     let mut ram = Unit::new(UnitId(1), P0, UnitKind::BatteringRam, t0);
     ram.ap = 1;
+    ram.action_ready = true;
     g.units.push(ram);
 
     // Destroying P1's castle gives +1 XP and triggers Final Stand (+2 HP -> 4 HP) on v_last_town!
@@ -248,10 +251,12 @@ fn ram_destroys_castle_and_eliminates_final_settlement_for_conquest_win() {
 
     // Final Stand reduces Ram's 3 dmg by 1 -> 2 dmg/hit: two hits destroy it and win LastSurvivor!
     g.units[0].ap = 1;
+    g.units[0].action_ready = true;
     g.units[0].attacked_this_turn = false;
     g.apply(P0, Action::Attack { unit: UnitId(1), target: Target::Building(v_last_town) }, &mut rng).unwrap();
     assert_eq!(g.building(v_last_town).unwrap().hp, 2);
     g.units[0].ap = 1;
+    g.units[0].action_ready = true;
     g.units[0].attacked_this_turn = false;
     g.apply(P0, Action::Attack { unit: UnitId(1), target: Target::Building(v_last_town) }, &mut rng).unwrap();
     assert!(g.building(v_last_town).is_none());
@@ -273,10 +278,12 @@ fn villager_repairs_damaged_friendly_building() {
     g.buildings[v0.index()] = Some(b);
     let mut vil = Unit::new(UnitId(1), P0, UnitKind::Villager, t0);
     vil.ap = 1;
+    vil.action_ready = true;
     g.units.push(vil);
     g.apply(P0, Action::Repair { unit: UnitId(1), target: RepairTarget::Building(v0) }, &mut rng).unwrap();
     assert_eq!(g.building(v0).unwrap().hp, 3);
-    assert_eq!(g.unit(UnitId(1)).unwrap().ap, 0);
+    assert!(!g.unit(UnitId(1)).unwrap().action_ready);
+    assert_eq!(g.unit(UnitId(1)).unwrap().ap, 1);
 }
 
 #[test]
@@ -294,6 +301,7 @@ fn player_xp_upgrades_mage_tree_and_summons_use_mana_and_skip_items() {
     let t2 = g.board.tile(t0).neighbors[1];
     let mut mage = Unit::new(UnitId(1), P0, UnitKind::Mage, t0);
     mage.ap = 2;
+    mage.action_ready = true;
     g.units.push(mage);
 
     g.apply(P0, Action::UpgradeMage { unit: UnitId(1), branch: Some(MageBranch::Summoner) }, &mut rng).unwrap();
@@ -303,7 +311,8 @@ fn player_xp_upgrades_mage_tree_and_summons_use_mana_and_skip_items() {
         .unwrap();
     let wolf_id = g.unit_at(t1).unwrap().id;
     assert_eq!(g.unit(wolf_id).unwrap().kind, UnitKind::Wolf);
-    assert_eq!(g.unit(UnitId(1)).unwrap().ap, 1);
+    assert!(!g.unit(UnitId(1)).unwrap().action_ready);
+    assert_eq!(g.unit(UnitId(1)).unwrap().ap, 2);
 
     // Wolf skips items!
     g.items.push(Item { tile: t2, kind: Some(ItemKind::IronOre), revealed: false, count: 1, last_round: 10 });
@@ -314,6 +323,7 @@ fn player_xp_upgrades_mage_tree_and_summons_use_mana_and_skip_items() {
 
     // Next turn (no round cooldown!): casting SummonGiant replaces the old Wolf!
     g.units[0].ap = 2;
+    g.units[0].action_ready = true;
     g.units[0].cast_this_turn = false;
     g.apply(P0, Action::CastMageSpell { unit: UnitId(1), spell: Spell::SummonGiant, target: MageSpellTarget::Tile(t1) }, &mut rng)
         .unwrap();
@@ -394,6 +404,7 @@ fn trading_bank_market_blockade_and_forfeit_work() {
 
     let mut k = Unit::new(UnitId(50), P0, UnitKind::Knight, TileId(0));
     k.ap = 1;
+    k.action_ready = true;
     g.units.push(k);
     g.apply(P0, Action::LayBlockade { unit: UnitId(50) }, &mut rng).unwrap();
     assert_eq!(g.unit(UnitId(50)).unwrap().blockade, Some(Blockade::Holding));

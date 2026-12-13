@@ -124,6 +124,7 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
     let mage_tile = g.board.tile(center).neighbors[0];
     let mut mage = Unit::new(UnitId(1), P0, UnitKind::Mage, mage_tile);
     mage.ap = mage.kind.max_ap();
+    mage.action_ready = true;
     g.units.push(mage);
     g.players[0].xp = balance::MAGE_LV2_XP;
 
@@ -140,6 +141,7 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
     let enemy_tile = g.board.tile(center).neighbors[1];
     let mut knight = Unit::new(UnitId(2), P0, UnitKind::Knight, knight_tile);
     knight.ap = 1;
+    knight.action_ready = true;
     let enemy = Unit::new(UnitId(3), P1, UnitKind::Villager, enemy_tile);
     g.units.push(knight);
     g.units.push(enemy);
@@ -438,6 +440,7 @@ fn action_economy_impact_previews_construction_recruitment_summons_rings_and_tra
     let mage_tile = g.board.tile(center).neighbors[0];
     let mut mage = Unit::new(UnitId(50), P0, UnitKind::Mage, mage_tile);
     mage.ap = 2;
+    mage.action_ready = true;
     mage.mage_level = 3;
     mage.mage_branch = Some(MageBranch::Summoner);
     g.units.push(mage);
@@ -478,6 +481,7 @@ fn action_economy_impact_previews_construction_recruitment_summons_rings_and_tra
     // 8. LayBlockade on a tile touching own buildings shows negative production impact.
     let mut knight = Unit::new(UnitId(60), P0, UnitKind::Knight, center);
     knight.ap = 1;
+    knight.action_ready = true;
     g.units.push(knight);
     let kuc = g.unit_context(P0, UnitId(60)).unwrap();
     assert!(kuc.can_lay_blockade);

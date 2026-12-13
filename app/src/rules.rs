@@ -84,8 +84,8 @@ pub fn spell_summary(spell: Spell) -> String {
         Spell::Ward => format!("Creates a 7-tile ward dealing {} dmg to enemy units & bandits for {} rounds.", balance::WARD_DAMAGE, balance::WARD_ROUNDS),
         Spell::Bolt => format!("Deals {} dmg to an adjacent enemy unit or bandit.", balance::BOLT_DAMAGE),
         Spell::Shatter => format!("Deals {} dmg to an adjacent enemy unit, bandit, building, road, or special building.", balance::SHATTER_DAMAGE),
-        Spell::SummonWolf => format!("Summons a Wolf ({} HP, {} AP, {} upkeep).", balance::WOLF_HP, balance::WOLF_AP, balance::unit_upkeep(UnitKind::Wolf)),
-        Spell::SummonGiant => format!("Summons a Giant ({} HP, {} AP, {} upkeep).", balance::GIANT_HP, balance::GIANT_AP, balance::unit_upkeep(UnitKind::Giant)),
+        Spell::SummonWolf => format!("Summons a Wolf ({} HP, {} MP, {} upkeep).", balance::WOLF_HP, balance::WOLF_AP, balance::unit_upkeep(UnitKind::Wolf)),
+        Spell::SummonGiant => format!("Summons a Giant ({} HP, {} MP, {} upkeep).", balance::GIANT_HP, balance::GIANT_AP, balance::unit_upkeep(UnitKind::Giant)),
     }
 }
 
@@ -94,7 +94,7 @@ pub fn spell_rules(spell: Spell) -> Vec<String> {
     let scope = if spell.is_global() {
         format!("Global spell · {cost} Mana (or free with a matching Scroll).")
     } else {
-        format!("Mage spell · {cost} Mana + 1 AP (max 1 spell per Mage per turn).")
+        format!("Mage spell · {cost} Mana + 1 Action (max 1 spell per Mage per turn).")
     };
     let mut lines = vec![scope, spell_summary(spell)];
     if spell.duration_rounds().is_some() {
@@ -139,7 +139,7 @@ pub fn branch_summary(branch: MageBranch) -> String {
             balance::spell_mana_cost(Spell::Shatter),
         ),
         MageBranch::Summoner => format!(
-            "Lv 2: Wolf ({} HP, {} AP, {}M) → Lv 3: Giant ({} HP, {} AP, {}M)",
+            "Lv 2: Wolf ({} HP, {} MP, {}M) → Lv 3: Giant ({} HP, {} MP, {}M)",
             balance::WOLF_HP,
             balance::WOLF_AP,
             balance::spell_mana_cost(Spell::SummonWolf),
@@ -175,7 +175,7 @@ pub fn blocker_text(blocker: &BlockerReason) -> String {
         BlockerReason::TileOccupied => "Tile is occupied".to_owned(),
         BlockerReason::SettlementTooClose => "Too close to another town/castle".to_owned(),
         BlockerReason::NotConnected => "Connect to your roads".to_owned(),
-        BlockerReason::UnitExhausted => "0 AP remaining".to_owned(),
+        BlockerReason::UnitExhausted => "No action remaining".to_owned(),
         BlockerReason::AlreadyAttackedThisTurn => "Already attacked this turn".to_owned(),
         BlockerReason::AlreadyCastThisTurn => "Already cast this turn".to_owned(),
         BlockerReason::NotEnoughXp { need, have } => format!("Need {need} XP (have {have})"),
@@ -320,7 +320,7 @@ pub fn item_rule(kind: ItemKind) -> String {
         ItemKind::ManaCrystal => format!("Immediately grants +{} Mana.", balance::MANA_CRYSTAL_FIND),
         ItemKind::Scroll => "Grants one free (0 Mana) cast of a random global spell.".to_owned(),
         ItemKind::Recruit => {
-            format!("Spawns a free Villager (0 AP) nearby (or refunds {} if no free tile).", balance::VILLAGER_RECRUIT_COST)
+            format!("Spawns a free Villager (resting) nearby (or refunds {} if no free tile).", balance::VILLAGER_RECRUIT_COST)
         }
         ItemKind::Trap => format!("Deals {} damage to the discovering unit.", balance::TRAP_DAMAGE),
         ItemKind::Hoard => format!("Grants {}, and spawns a bandit on an adjacent tile.", balance::HOARD_FIND),
@@ -617,9 +617,9 @@ pub fn rulebook() -> Vec<Section> {
             Some(Glyph::Unit(UnitKind::Knight)),
             None,
             vec![
-                "Recruit units directly from your Towns/Castles (Villagers) and active Armory/Archery Range/Arcanum/Siegeworks (max 1/building/turn, spawns with 0 AP). Each building has local unit capacity; units travel freely and free their slot on death. Units may attack at most once per turn (1 AP) and can spend remaining AP to move.".to_owned(),
+                "Recruit units directly from your Towns/Castles (Villagers) and active Armory/Archery Range/Arcanum/Siegeworks (max 1/building/turn, spawns resting). Each building has local unit capacity; units travel freely and free their slot on death. Each turn, every unit gets Movement (MP) plus 1 separate Action (Attack, Cast Spell, Repair, or Blockade) that can be used before, between, or after moving.".to_owned(),
                 format!(
-                    "• Villager ({}, {} HP, {} AP, {} upkeep): civilian explorer, holds structures, repairs (+{} HP).",
+                    "• Villager ({}, {} HP, {} MP, {} upkeep): civilian explorer, holds structures, repairs (+{} HP).",
                     balance::VILLAGER_RECRUIT_COST,
                     balance::VILLAGER_HP,
                     balance::VILLAGER_AP,
@@ -627,7 +627,7 @@ pub fn rulebook() -> Vec<Section> {
                     balance::REPAIR_AMOUNT,
                 ),
                 format!(
-                    "• Knight ({}, {} HP, {} AP, {} upkeep): {} dmg vs units/light structures, {} vs settlements; can blockade.",
+                    "• Knight ({}, {} HP, {} MP, {} upkeep): {} dmg vs units/light structures, {} vs settlements; can blockade.",
                     balance::KNIGHT_RECRUIT_COST,
                     balance::KNIGHT_HP,
                     balance::KNIGHT_AP,
@@ -636,7 +636,7 @@ pub fn rulebook() -> Vec<Section> {
                     balance::combat_damage(UnitKind::Knight, CombatTargetClass::Settlement),
                 ),
                 format!(
-                    "• Archer ({}, {} HP, {} AP, range {}, {} upkeep): {} dmg vs units/bandits, {} vs structures & settlements from up to {} tiles away.",
+                    "• Archer ({}, {} HP, {} MP, range {}, {} upkeep): {} dmg vs units/bandits, {} vs structures & settlements from up to {} tiles away.",
                     balance::ARCHER_RECRUIT_COST,
                     balance::ARCHER_HP,
                     balance::ARCHER_AP,
@@ -647,7 +647,7 @@ pub fn rulebook() -> Vec<Section> {
                     balance::ARCHER_ATTACK_RANGE,
                 ),
                 format!(
-                    "• Battering Ram ({}, {} HP, {} AP, {} upkeep): {} dmg vs units, {} vs structures & settlements.",
+                    "• Battering Ram ({}, {} HP, {} MP, {} upkeep): {} dmg vs units, {} vs structures & settlements.",
                     balance::RAM_RECRUIT_COST,
                     balance::RAM_HP,
                     balance::RAM_AP,
@@ -656,7 +656,7 @@ pub fn rulebook() -> Vec<Section> {
                     balance::combat_damage(UnitKind::BatteringRam, CombatTargetClass::Settlement),
                 ),
                 format!(
-                    "• Mage ({}, {} HP, {} AP, {} upkeep): casts Mana spells and spends player XP ({} / {} XP) to unlock Warden, Battlemage, or Summoner trees.",
+                    "• Mage ({}, {} HP, {} MP, {} upkeep): casts Mana spells and spends player XP ({} / {} XP) to unlock Warden, Battlemage, or Summoner trees.",
                     balance::MAGE_RECRUIT_COST,
                     balance::MAGE_HP,
                     balance::MAGE_AP,

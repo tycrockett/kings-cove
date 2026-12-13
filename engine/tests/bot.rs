@@ -77,6 +77,7 @@ fn knights_face_to_face() -> Game {
     for (id, owner, tile) in [(1, P0, centre), (2, P1, next)] {
         let mut unit = Unit::new(UnitId(id), owner, UnitKind::Knight, tile);
         unit.ap = UnitKind::Knight.max_ap();
+        unit.action_ready = true;
         g.units.push(unit);
     }
     g

@@ -226,9 +226,11 @@ fn spell_flair_combat_blockade_construction_and_market_trade_render_cleanly() {
     let m1 = UnitId(203);
     let mut u1 = Unit::new(k1, PlayerId(0), UnitKind::Knight, tile_a);
     u1.ap = 1;
+    u1.action_ready = true;
     let u2 = Unit::new(k2, PlayerId(1), UnitKind::Knight, neighbor);
     let mut mage = Unit::new(m1, PlayerId(0), UnitKind::Mage, tile_b);
     mage.ap = 2;
+    mage.action_ready = true;
     game.units.extend([u1, u2, mage]);
     game.tile_buildings[tile_b.index()] = Some(TileBuilding {
         owner: PlayerId(0),

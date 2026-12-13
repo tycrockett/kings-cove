@@ -154,6 +154,7 @@ fn deploy(
     unit.recruit_origin = recruit_origin;
     if g.current == owner {
         unit.ap = g.unit_max_ap(kind);
+        unit.action_ready = true;
     }
     g.units.push(unit);
 }

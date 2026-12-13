@@ -57,22 +57,23 @@ pub const fn unit_recruit_cost(kind: UnitKind) -> Option<Resources> {
 // Maximum number of friendly units allowed to stand on or pass through the same tile.
 pub const MAX_UNITS_PER_TILE: usize = 3;
 
-// Unit stats: hit points, action points per turn, and attack range (GAME_DESIGN.md §10.2).
+// Unit stats: hit points, movement points per turn, and attack range (GAME_DESIGN.md §10.2).
+// Every unit also receives 1 separate Action per turn (Attack, Cast Spell, Repair, or Blockade).
 pub const VILLAGER_HP: u32 = 2;
-pub const VILLAGER_AP: u32 = 2;
-pub const KNIGHT_HP: u32 = 4;
-pub const KNIGHT_AP: u32 = 3;
+pub const VILLAGER_AP: u32 = 3;
+pub const KNIGHT_HP: u32 = 5;
+pub const KNIGHT_AP: u32 = 2;
 pub const ARCHER_HP: u32 = 2;
-pub const ARCHER_AP: u32 = KNIGHT_AP;
+pub const ARCHER_AP: u32 = 3;
 pub const ARCHER_ATTACK_RANGE: u32 = 2;
 pub const MAGE_HP: u32 = 2;
-pub const MAGE_AP: u32 = 3;
-pub const RAM_HP: u32 = 5;
-pub const RAM_AP: u32 = 2;
+pub const MAGE_AP: u32 = 2;
+pub const RAM_HP: u32 = 7;
+pub const RAM_AP: u32 = 1;
 pub const WOLF_HP: u32 = 1;
-pub const WOLF_AP: u32 = 4;
+pub const WOLF_AP: u32 = 3;
 pub const GIANT_HP: u32 = 6;
-pub const GIANT_AP: u32 = 2;
+pub const GIANT_AP: u32 = 1;
 
 /// Centralized deterministic combat effectiveness matrix (GAME_DESIGN.md §5.2).
 pub const fn combat_damage(attacker: UnitKind, target: CombatTargetClass) -> u32 {

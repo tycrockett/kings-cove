@@ -40,13 +40,18 @@ impl Game {
         b.kind.max_hp() + bonus
     }
 
-    pub(super) fn ready_unit(&self, player: PlayerId, id: UnitId) -> Result<&Unit, RuleError> {
+    pub(super) fn owned_unit(&self, player: PlayerId, id: UnitId) -> Result<&Unit, RuleError> {
         self.require_turn(player)?;
         let unit = self.unit(id).ok_or(RuleError::NoSuchUnit)?;
         if unit.owner != player {
             return Err(RuleError::NotYourUnit);
         }
-        if unit.ap == 0 {
+        Ok(unit)
+    }
+
+    pub(super) fn ready_unit(&self, player: PlayerId, id: UnitId) -> Result<&Unit, RuleError> {
+        let unit = self.owned_unit(player, id)?;
+        if !unit.action_ready {
             return Err(RuleError::UnitExhausted);
         }
         Ok(unit)
@@ -454,7 +459,7 @@ impl Game {
     pub(super) fn repair(&mut self, player: PlayerId, unit: UnitId, target: RepairTarget) -> Result<(), RuleError> {
         self.can_repair(player, unit, target)?;
         let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
-        u.ap = 0;
+        u.action_ready = false;
         u.move_anchor = None;
         let hp = match target {
             RepairTarget::Building(v) => {
@@ -580,9 +585,15 @@ impl Game {
     }
 
     pub fn can_attack(&self, player: PlayerId, id: UnitId, target: Target) -> Result<(), RuleError> {
-        let attacker = self.free_unit(player, id)?;
+        let attacker = self.owned_unit(player, id)?;
+        if attacker.blockade.is_some() {
+            return Err(RuleError::Blockading);
+        }
         if attacker.attacked_this_turn {
             return Err(RuleError::AlreadyAttackedThisTurn);
+        }
+        if !attacker.action_ready {
+            return Err(RuleError::UnitExhausted);
         }
         self.validate_attack_geometry(attacker, target).map(|_| ())
     }
@@ -620,29 +631,35 @@ impl Game {
 
     pub fn combat_preview(&self, attacker: UnitId, target: Target) -> Result<CombatPreview, RuleError> {
         let unit = self.unit(attacker).ok_or(RuleError::NoSuchUnit)?;
-        if unit.ap == 0 {
-            return Err(RuleError::UnitExhausted);
-        }
         if unit.blockade.is_some() {
             return Err(RuleError::Blockading);
         }
         if unit.attacked_this_turn {
             return Err(RuleError::AlreadyAttackedThisTurn);
         }
+        if !unit.action_ready {
+            return Err(RuleError::UnitExhausted);
+        }
         self.validate_attack_geometry(unit, target).map(|r| r.preview)
     }
 
     pub(super) fn attack(&mut self, player: PlayerId, id: UnitId, target: Target) -> Result<(), RuleError> {
         let (attacker_tile, resolved) = {
-            let attacker = self.free_unit(player, id)?;
+            let attacker = self.owned_unit(player, id)?;
+            if attacker.blockade.is_some() {
+                return Err(RuleError::Blockading);
+            }
             if attacker.attacked_this_turn {
                 return Err(RuleError::AlreadyAttackedThisTurn);
+            }
+            if !attacker.action_ready {
+                return Err(RuleError::UnitExhausted);
             }
             let resolved = self.validate_attack_geometry(attacker, target)?;
             (attacker.tile, resolved)
         };
         if let Some(u) = self.units.iter_mut().find(|u| u.id == id) {
-            u.ap = u.ap.saturating_sub(1);
+            u.action_ready = false;
             u.attacked_this_turn = true;
             u.move_anchor = None;
         }

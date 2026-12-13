@@ -60,6 +60,7 @@ fn spawn_unit(g: &mut Game, owner: PlayerId, kind: UnitKind, tile: TileId) -> Un
     g.next_piece_id += 1;
     let mut u = Unit::new(id, owner, kind, tile);
     u.ap = g.unit_max_ap(kind);
+    u.action_ready = true;
     g.units.push(u);
     id
 }
@@ -309,15 +310,16 @@ fn summer_autumn_and_winter_modifiers_apply_accurately() {
     g.players[0].resources = balance::res(20, 20, 20, 20);
     finish_round(&mut g, &mut rng);
     assert_eq!(g.season.active_event, None);
-    assert_eq!(g.unit_max_ap(UnitKind::Knight), 4);
-    assert_eq!(g.unit_max_ap(UnitKind::Mage), 4);
-    assert_eq!(g.unit_max_ap(UnitKind::Villager), 3);
-    assert_eq!(g.unit_max_ap(UnitKind::BatteringRam), 3);
-    assert_eq!(g.unit_max_ap(UnitKind::Wolf), 5);
-    assert_eq!(g.unit_max_ap(UnitKind::Giant), 3);
-    assert_eq!(g.unit(knight).unwrap().ap, 4);
-    assert_eq!(g.unit(mage).unwrap().ap, 4);
-    assert_eq!(g.unit(villager).unwrap().ap, 3);
+    assert_eq!(g.unit_max_ap(UnitKind::Knight), 3);
+    assert_eq!(g.unit_max_ap(UnitKind::Archer), 4);
+    assert_eq!(g.unit_max_ap(UnitKind::Mage), 3);
+    assert_eq!(g.unit_max_ap(UnitKind::Villager), 4);
+    assert_eq!(g.unit_max_ap(UnitKind::BatteringRam), 2);
+    assert_eq!(g.unit_max_ap(UnitKind::Wolf), 4);
+    assert_eq!(g.unit_max_ap(UnitKind::Giant), 2);
+    assert_eq!(g.unit(knight).unwrap().ap, 3);
+    assert_eq!(g.unit(mage).unwrap().ap, 3);
+    assert_eq!(g.unit(villager).unwrap().ap, 4);
     // Military food upkeep -25%: Knight 1 -> 1 (min 1), Mage 2 -> 1 Food; Villager stays 1 Food.
     assert_eq!(g.unit_upkeep_effective(UnitKind::Knight).food, 1);
     assert_eq!(g.unit_upkeep_effective(UnitKind::Mage).food, 1);
@@ -332,12 +334,13 @@ fn summer_autumn_and_winter_modifiers_apply_accurately() {
     assert_eq!(g.tile_yield_for(P0, wood_tile, BuildingKind::Town), 3); // 2 * 1.25 = 2.5 -> 3
     assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::City), 4); // 3 * 1.25 = 3.75 -> 4
     assert_eq!(g.tile_yield_for(P0, wood_tile, BuildingKind::City), 4); // 3 * 1.25 = 3.75 -> 4
-    assert_eq!(g.unit_max_ap(UnitKind::Knight), 3);
-    assert_eq!(g.unit_max_ap(UnitKind::Mage), 3);
-    assert_eq!(g.unit_max_ap(UnitKind::Villager), 2);
-    assert_eq!(g.unit_max_ap(UnitKind::BatteringRam), 2);
-    assert_eq!(g.unit_max_ap(UnitKind::Wolf), 4);
-    assert_eq!(g.unit_max_ap(UnitKind::Giant), 2);
+    assert_eq!(g.unit_max_ap(UnitKind::Knight), 2);
+    assert_eq!(g.unit_max_ap(UnitKind::Archer), 3);
+    assert_eq!(g.unit_max_ap(UnitKind::Mage), 2);
+    assert_eq!(g.unit_max_ap(UnitKind::Villager), 3);
+    assert_eq!(g.unit_max_ap(UnitKind::BatteringRam), 1);
+    assert_eq!(g.unit_max_ap(UnitKind::Wolf), 3);
+    assert_eq!(g.unit_max_ap(UnitKind::Giant), 1);
 
     // ----- Winter: Food -60%, Food consumption +50%, Unit movement -1 (min 1) -----
     g.set_season(Season::Winter, 2);
@@ -349,16 +352,17 @@ fn summer_autumn_and_winter_modifiers_apply_accurately() {
     assert_eq!(g.unit_upkeep_effective(UnitKind::Mage).food, 3); // 2 * 1.5 = 3
     assert_eq!(g.unit_upkeep_effective(UnitKind::Villager).food, 2); // 1 * 1.5 = 1.5 -> 2
     // Movement -1 applies across the whole roster (never below MIN_UNIT_MOVEMENT = 1):
-    // Knight/Mage 3 -> 2, Wolf 4 -> 3, Villager/Ram/Giant 2 -> 1.
-    assert_eq!(g.unit_max_ap(UnitKind::Mage), 2);
-    assert_eq!(g.unit_max_ap(UnitKind::Wolf), 3);
-    assert_eq!(g.unit_max_ap(UnitKind::Knight), 2);
-    assert_eq!(g.unit_max_ap(UnitKind::Villager), 1);
+    // Villager/Archer/Wolf 3 -> 2, Knight/Mage 2 -> 1, Ram/Giant 1 -> 1.
+    assert_eq!(g.unit_max_ap(UnitKind::Mage), 1);
+    assert_eq!(g.unit_max_ap(UnitKind::Wolf), 2);
+    assert_eq!(g.unit_max_ap(UnitKind::Archer), 2);
+    assert_eq!(g.unit_max_ap(UnitKind::Knight), 1);
+    assert_eq!(g.unit_max_ap(UnitKind::Villager), 2);
     assert_eq!(g.unit_max_ap(UnitKind::BatteringRam), 1);
     assert_eq!(g.unit_max_ap(UnitKind::Giant), 1);
-    assert_eq!(g.unit(mage).unwrap().ap, 2);
-    assert_eq!(g.unit(knight).unwrap().ap, 2);
-    assert_eq!(g.unit(villager).unwrap().ap, 1);
+    assert_eq!(g.unit(mage).unwrap().ap, 1);
+    assert_eq!(g.unit(knight).unwrap().ap, 1);
+    assert_eq!(g.unit(villager).unwrap().ap, 2);
 }
 
 #[test]

@@ -1797,7 +1797,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             p = text_at(p, badge_txt, (at.0, by + 0.4 * px1), 9.5 * px1, 0xffffff, 800, px1);
         }
         if tb.hp < tb.kind.max_hp() {
-            p = art::hp_pips(p, (at.0, at.1 + 1.15 * tb_u), tb.hp, tb.kind.max_hp(), 0.065 * S);
+            p = art::hp_bar(p, (at.0, at.1 + 1.15 * tb_u), tb.hp, tb.kind.max_hp(), 0.44 * S, 0.085 * S);
         }
     }
 
@@ -1823,7 +1823,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             }
             p = art::road(p, lerp(a, b, 0.17), lerp(a, b, 0.83), palette::player(road.owner), 0.2 * S);
             if road.hp < balance::ROAD_HP {
-                p = art::hp_pips(p, mid, road.hp, balance::ROAD_HP, 0.06 * S);
+                p = art::hp_bar(p, mid, road.hp, balance::ROAD_HP, 0.34 * S, 0.075 * S);
             }
         }
     }
@@ -1875,7 +1875,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             }
             let max_hp = g.building_max_hp(v);
             if b.hp < max_hp {
-                p = art::hp_pips(p, (at.0, at.1 + 0.28 * S), b.hp, max_hp, 0.055 * S);
+                p = art::hp_bar(p, (at.0, at.1 + 0.28 * S), b.hp, max_hp, 0.40 * S, 0.08 * S);
             }
             // Final Stand defensive shield indicator on a player's last remaining settlement.
             if g.is_final_settlement(v) {
@@ -1965,7 +1965,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         if on_screen(s, at, 0.7 * S) {
             p = art::bandit(p, at, 0.22 * S, 1.6 * px1);
             if r.hp < balance::ROBBER_HP {
-                p = art::hp_pips(p, (at.0, at.1 + 0.28 * S), r.hp, balance::ROBBER_HP, 0.055 * S);
+                p = art::hp_bar(p, (at.0, at.1 + 0.28 * S), r.hp, balance::ROBBER_HP, 0.36 * S, 0.08 * S);
             }
         }
     }
@@ -1986,9 +1986,9 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             }
         }
         p = art::unit_piece(p, at, u.kind, palette::player(u.owner), 0.25 * scale * S, 2.0 * px1);
-        // Compact HP pips beneath every unit (always visible for multi-HP or damaged units).
+        // Minimal HP progress bar beneath multi-HP units.
         if u.kind.max_hp() > 1 {
-            p = art::hp_pips(p, (at.0, at.1 + 0.30 * scale * S), u.hp, u.kind.max_hp(), 0.052 * scale * S);
+            p = art::hp_bar(p, (at.0, at.1 + 0.30 * scale * S), u.hp, u.kind.max_hp(), 0.36 * scale * S, 0.078 * scale * S);
         }
         if u.kind == UnitKind::Mage && u.mage_level > 1 {
             let badge = (at.0 - 0.26 * scale * S, at.1 - 0.24 * scale * S);
@@ -2012,15 +2012,40 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             p = text_at(p, "-1", (deg.0, deg.1 + 0.01 * scale * S), 0.105 * scale * S, 0xffffff, 900, px1);
         }
         if my_turn && u.owner == s.seat && u.ready() {
-            let step = (if u.ap > 3 { 0.12 } else { 0.14 }) * scale;
-            let start = (0.24 * scale).max((u.ap as f32 - 1.0) * step * 0.5);
-            for k in 0..u.ap {
-                p = circle(p, (at.0 + (start - k as f32 * step) * S, at.1 - 0.24 * scale * S), 0.075 * scale * S)
-                    .fill_color(hex(palette::GOLD))
+            let show_action = u.action_ready
+                && u.blockade.is_none()
+                && (u.kind.attack_range() > 0
+                    || u.kind == UnitKind::Mage
+                    || !g.repair_targets(s.seat, u.id).is_empty());
+            let total = u.ap + u32::from(show_action);
+            if total > 0 {
+                let step = (if total > 3 { 0.12 } else { 0.14 }) * scale;
+                let start = (0.24 * scale).max((total as f32 - 1.0) * step * 0.5);
+                let py = at.1 - 0.24 * scale * S;
+                let mut slot = 0u32;
+                if show_action {
+                    let px_ = at.0 + (start - slot as f32 * step) * S;
+                    let dr = 0.085 * scale * S;
+                    p = poly(
+                        p,
+                        &[(px_, py - dr), (px_ + dr, py), (px_, py + dr), (px_ - dr, py)],
+                    )
+                    .fill_color(hex(0xf97316))
                     .fill()
                     .stroke_color(hex(palette::INK))
                     .line_width(1.4 * px1)
                     .stroke();
+                    slot += 1;
+                }
+                for _ in 0..u.ap {
+                    p = circle(p, (at.0 + (start - slot as f32 * step) * S, py), 0.075 * scale * S)
+                        .fill_color(hex(palette::GOLD))
+                        .fill()
+                        .stroke_color(hex(palette::INK))
+                        .line_width(1.4 * px1)
+                        .stroke();
+                    slot += 1;
+                }
             }
         }
         if matches!(
@@ -4510,6 +4535,7 @@ mod tests {
         let enemy_id = UnitId(101);
         let mut ram = kings_cove_engine::Unit::new(ram_id, PlayerId(0), UnitKind::BatteringRam, center);
         ram.ap = 1;
+        ram.action_ready = true;
         g.units.push(ram);
         g.units.push(kings_cove_engine::Unit::new(enemy_id, PlayerId(1), UnitKind::Knight, nb));
         g.tile_buildings[nb.index()] = Some(TileBuilding::new(PlayerId(1), TileBuildingKind::Armory));
@@ -4569,6 +4595,7 @@ mod tests {
         let ram_id = UnitId(200);
         let mut ram = kings_cove_engine::Unit::new(ram_id, PlayerId(0), UnitKind::BatteringRam, center);
         ram.ap = 1;
+        ram.action_ready = true;
         g.units.push(ram);
         g.tile_buildings[nb.index()] = Some(TileBuilding::new(PlayerId(1), TileBuildingKind::Armory));
 

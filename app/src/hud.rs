@@ -893,7 +893,15 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                     }
                     None => {
                         let deg = if ctx.unit.equipment_degraded { " · Degraded (-1 dmg)" } else { "" };
-                        let atk = if ctx.unit.attacked_this_turn { " · Attacked" } else { "" };
+                        let act = if ctx.unit.attacked_this_turn {
+                            " · Attacked"
+                        } else if ctx.unit.cast_this_turn {
+                            " · Cast"
+                        } else if !ctx.unit.action_ready {
+                            " · Acted"
+                        } else {
+                            " · Action ready"
+                        };
                         let mut hints = Vec::new();
                         if !ctx.move_targets.is_empty() {
                             hints.push("Gold: move");
@@ -906,7 +914,7 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                         }
                         let tail = if hints.is_empty() { "Select an action below".to_owned() } else { hints.join(" · ") };
                         format!(
-                            "{} ({}/{} HP · {} AP{deg}{atk}) · {tail}",
+                            "{} ({}/{} HP · {} MP{deg}{act}) · {tail}",
                             rules::unit_title(ctx.unit.kind),
                             ctx.unit.hp,
                             ctx.max_hp,
@@ -3082,7 +3090,7 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                 };
                 let hint = if ctx.unit.ap == 0 && !ctx.move_targets.is_empty() {
                     format!("Tap glowing tile to reposition · {upkeep_txt}")
-                } else if ctx.unit.ap == 0 {
+                } else if !ctx.has_remaining_actions {
                     format!("Resting · {upkeep_txt}")
                 } else if held {
                     format!("Holding · {upkeep_txt}")
@@ -3090,6 +3098,8 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                     format!("Already attacked · Tap glowing tile to move · {upkeep_txt}")
                 } else if ctx.unit.attacked_this_turn {
                     format!("Already attacked · {upkeep_txt}")
+                } else if !ctx.unit.action_ready && !ctx.move_targets.is_empty() {
+                    format!("Action used · Tap glowing tile to move · {upkeep_txt}")
                 } else if !ctx.move_targets.is_empty() {
                     format!("Tap glowing tile to move · {upkeep_txt}")
                 } else {
@@ -3729,13 +3739,12 @@ fn units_tray_bar(app: AppState, vertical: bool) -> View {
                 .collect();
 
             entries.sort_by_key(|(u, can_act, can_select, held)| {
-                let has_ap = u.ap > 0;
+                let has_moves = u.ap > 0;
                 (
-                    !(has_ap && *can_act && !*held),
                     !(*can_act && !*held),
                     !(*can_act && *held),
                     !*can_select,
-                    !has_ap,
+                    !has_moves,
                     std::cmp::Reverse(u.ap),
                     unit_kind_order(u.kind),
                     u.id.0,
@@ -3746,13 +3755,13 @@ fn units_tray_bar(app: AppState, vertical: bool) -> View {
             for (u, can_act, can_select, held) in entries {
                 let unit_id = u.id;
                 let tile = u.tile;
-                let dimmed = u.ap == 0 || held;
+                let dimmed = !can_act || held;
                 let sub = if held {
-                    format!("Holding · {} AP", u.ap)
+                    format!("Holding · {} MP", u.ap)
                 } else if u.kind == UnitKind::Mage {
-                    format!("Lv {} · {} AP", u.mage_level, u.ap)
+                    format!("Lv {} · {} MP", u.mage_level, u.ap)
                 } else {
-                    format!("{} AP · {} HP", u.ap, u.hp)
+                    format!("{} MP · {} HP", u.ap, u.hp)
                 };
                 let sub_col = if can_act && !dimmed { palette::GO } else { palette::MUTED };
                 let card = action_card(

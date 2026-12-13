@@ -591,7 +591,11 @@ pub struct Unit {
     pub kind: UnitKind,
     pub tile: TileId,
     pub hp: u32,
+    /// Movement points remaining this turn.
     pub ap: u32,
+    /// Whether the unit still has its 1 per-turn Action (Attack, Cast Spell, Repair, or Blockade).
+    #[serde(default)]
+    pub action_ready: bool,
     #[serde(default)]
     pub blockade: Option<Blockade>,
     #[serde(default)]
@@ -614,7 +618,7 @@ pub struct Unit {
 
 impl Unit {
     pub fn ready(&self) -> bool {
-        self.ap > 0
+        self.ap > 0 || self.action_ready
     }
 
     pub fn new(id: UnitId, owner: PlayerId, kind: UnitKind, tile: TileId) -> Unit {
@@ -625,6 +629,7 @@ impl Unit {
             tile,
             hp: kind.max_hp(),
             ap: 0,
+            action_ready: false,
             blockade: None,
             mage_branch: None,
             mage_level: if kind == UnitKind::Mage { 1 } else { 0 },
@@ -1562,6 +1567,7 @@ impl Game {
                 let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
                 u.blockade = Some(Blockade::Holding);
                 u.ap = 0;
+                u.action_ready = false;
                 u.move_anchor = None;
                 let tile = u.tile;
                 self.log(Event::BlockadeLaid { player, unit, tile });
@@ -1573,6 +1579,7 @@ impl Game {
                 let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
                 u.blockade = Some(Blockade::Lifting { free_after });
                 u.ap = 0;
+                u.action_ready = false;
                 u.move_anchor = None;
                 let tile = u.tile;
                 self.log(Event::BlockadeLifting { player, unit, tile, free_after });
@@ -1818,6 +1825,7 @@ impl Game {
         let mods = self.seasonal_modifiers();
         for unit in self.units.iter_mut().filter(|u| u.owner == player) {
             unit.ap = mods.apply_unit_movement(unit.kind.max_ap());
+            unit.action_ready = true;
             unit.attacked_this_turn = false;
             unit.cast_this_turn = false;
             unit.equipment_degraded = false;

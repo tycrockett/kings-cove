@@ -561,6 +561,7 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
     let tile = game.board.tiles[0].id;
     let mut mage = Unit::new(UnitId(1), PlayerId(0), UnitKind::Mage, tile);
     mage.ap = UnitKind::Mage.max_ap();
+    mage.action_ready = true;
     game.units.push(mage);
     game.players[0].resources.mana = 3;
     let view = MatchView {
@@ -634,7 +635,7 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
     let nodes = app.screen().layout_nodes();
     by_text(&nodes, "Back");
     by_text(&nodes, "Mage");
-    by_text(&nodes, "Lv 1 · 3 AP");
+    by_text(&nodes, "Lv 1 · 2 MP");
     assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Build")));
 
     // Tapping the Mage chip selects it inline and shows contextual Mage actions (no cooldowns, Mana costs).
@@ -650,7 +651,7 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
     // Deselecting a unit opened from Units via Back returns to the Units drawer;
     // pressing Back again returns to the 3-card root bar.
     app.press("Back").unwrap();
-    app.wait_for("Lv 1 · 3 AP").unwrap();
+    app.wait_for("Lv 1 · 2 MP").unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
     by_text(&nodes, "Back");
@@ -728,15 +729,15 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
         );
     }
 
-    // Open Units drawer and check ordering: ready Knight (1 AP) -> ready Villager (1 AP) -> 0-AP Knight -> 0-AP Villager.
+    // Open Units drawer and check ordering: ready Knight (1 MP) -> ready Villager (1 MP) -> 0-MP Knight -> 0-MP Villager.
     app.press("Units").unwrap();
-    app.wait_for("0 AP · 4 HP").unwrap();
+    app.wait_for("0 MP · 5 HP").unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
-    let ready_k = by_text(&nodes, "1 AP · 4 HP");
-    let ready_v = by_text(&nodes, "1 AP · 2 HP");
-    let tired_k = by_text(&nodes, "0 AP · 4 HP");
-    let tired_v = by_text(&nodes, "0 AP · 2 HP");
+    let ready_k = by_text(&nodes, "1 MP · 5 HP");
+    let ready_v = by_text(&nodes, "1 MP · 2 HP");
+    let tired_k = by_text(&nodes, "0 MP · 5 HP");
+    let tired_v = by_text(&nodes, "0 MP · 2 HP");
     assert!(
         ready_k.bounds.origin.x.0 < ready_v.bounds.origin.x.0
             && ready_v.bounds.origin.x.0 < tired_k.bounds.origin.x.0
@@ -748,10 +749,10 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
         tired_v.bounds.origin.x.0
     );
 
-    // 0-AP unit cards are dimmed and disabled (non-pressable), while ready units remain bright and pressable.
+    // 0-MP unit cards are dimmed and disabled (non-pressable), while ready units remain bright and pressable.
     assert!(
-        app.press("0 AP · 4 HP").is_err(),
-        "dimmed 0-AP unit card should not be pressable"
+        app.press("0 MP · 5 HP").is_err(),
+        "dimmed 0-MP unit card should not be pressable"
     );
 
     // Pressing Back from the Units drawer returns directly to the 3-card root.
@@ -763,39 +764,39 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
     by_text(&nodes, "Spells");
     by_text(&nodes, "Units");
 
-    // Holding a ready unit decrements the ready count, moves it after ready units (before 0-AP),
+    // Holding a ready unit decrements the ready count, moves it after ready units (before 0-MP),
     // keeps it selectable, and lets the player Resume it.
     app.press("Units").unwrap();
-    app.wait_for("1 AP · 4 HP").unwrap();
-    app.press("1 AP · 4 HP").unwrap();
+    app.wait_for("1 MP · 5 HP").unwrap();
+    app.press("1 MP · 5 HP").unwrap();
     app.wait_for("Hold").unwrap();
     app.press("Hold").unwrap();
     app.wait_for("1 ready").unwrap();
     app.settle();
 
     app.press("Units").unwrap();
-    app.wait_for("Holding · 1 AP").unwrap();
+    app.wait_for("Holding · 1 MP").unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
-    let ready_v = by_text(&nodes, "1 AP · 2 HP");
-    let held_k = by_text(&nodes, "Holding · 1 AP");
-    let tired_k = by_text(&nodes, "0 AP · 4 HP");
+    let ready_v = by_text(&nodes, "1 MP · 2 HP");
+    let held_k = by_text(&nodes, "Holding · 1 MP");
+    let tired_k = by_text(&nodes, "0 MP · 5 HP");
     assert!(
         ready_v.bounds.origin.x.0 < held_k.bounds.origin.x.0
             && held_k.bounds.origin.x.0 < tired_k.bounds.origin.x.0,
-        "held unit must sit between ready and 0-AP units: ready_v={} held_k={} tired_k={}",
+        "held unit must sit between ready and 0-MP units: ready_v={} held_k={} tired_k={}",
         ready_v.bounds.origin.x.0,
         held_k.bounds.origin.x.0,
         tired_k.bounds.origin.x.0
     );
 
     // Selecting the held unit shows Resume, which restores it to the ready count.
-    app.press("Holding · 1 AP").unwrap();
+    app.press("Holding · 1 MP").unwrap();
     app.wait_for("Resume").unwrap();
     app.press("Resume").unwrap();
     app.wait_for("Hold").unwrap();
     app.press("Back").unwrap();
-    app.wait_for("1 AP · 4 HP").unwrap();
+    app.wait_for("1 MP · 5 HP").unwrap();
     app.press("Back").unwrap();
     app.wait_for("2 ready").unwrap();
 }
@@ -1012,18 +1013,18 @@ fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
     app3.settle();
 
     app3.press("Units").unwrap();
-    app3.wait_for("1 AP · 2 HP").unwrap();
+    app3.wait_for("1 MP · 2 HP").unwrap();
     app3.settle();
 
     app3.press_at("board", Point { x: Points(20.0), y: Points(200.0) }).unwrap();
     app3.settle();
     assert!(
-        app3.screen().texts().contains(&"1 AP · 2 HP"),
+        app3.screen().texts().contains(&"1 MP · 2 HP"),
         "tapping water must not close Units menu: {:?}",
         app3.screen().texts()
     );
 
-    // Select the Villager on the board while Units is open, then move it to spend its last AP.
+    // Select the Villager on the board while Units is open, then move it to spend its last MP.
     let (cx, cy) = after_outpost2.board.tile_center(center);
     let (ux, uy) = lattice(cx, cy);
     let unit_pt = world_to_screen(&app3, &after_outpost2, (ux, uy + 0.44 * S));
@@ -1034,11 +1035,11 @@ fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
     let (tx, ty) = after_outpost2.board.tile_center(move_target);
     let move_pt = world_to_screen(&app3, &after_outpost2, lattice(tx, ty));
     app3.press_at("board", move_pt).unwrap();
-    app3.wait_for("0 AP · 2 HP").unwrap();
+    app3.wait_for("0 MP · 2 HP").unwrap();
     app3.settle();
 
     let texts = app3.screen().texts();
     assert!(texts.contains(&"Villager"), "Units menu must stay open after moving unit on map: {texts:?}");
-    assert!(texts.contains(&"0 AP · 2 HP"), "Villager must have spent its AP and returned to Units drawer: {texts:?}");
+    assert!(texts.contains(&"0 MP · 2 HP"), "Villager must have spent its MP and returned to Units drawer: {texts:?}");
     assert!(!texts.contains(&"Spells"), "moving unit must not revert Units menu to root: {texts:?}");
 }

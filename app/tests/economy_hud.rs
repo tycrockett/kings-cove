@@ -328,6 +328,7 @@ fn actions_show_economic_impact_and_allow_intentional_deficit() {
     // BOTH must display cost, upkeep change, net before -> after, and remain ENABLED!
     let mut mage = Unit::new(UnitId(10), PlayerId(0), UnitKind::Mage, center);
     mage.ap = 2;
+    mage.action_ready = true;
     mage.mage_level = 3;
     mage.mage_branch = Some(MageBranch::Summoner);
     game.units.push(mage);

@@ -44,6 +44,7 @@ fn place_unit(g: &mut Game, owner: PlayerId, kind: UnitKind, tile: TileId) -> Un
     g.next_piece_id += 1;
     let mut unit = Unit::new(id, owner, kind, tile);
     unit.ap = kind.max_ap();
+    unit.action_ready = true;
     g.units.push(unit);
     id
 }
@@ -75,6 +76,7 @@ fn destroy_building_with_ram(g: &mut Game, attacker: PlayerId, target_v: VertexI
     while g.building(target_v).is_some() {
         let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
         u.ap = UnitKind::BatteringRam.max_ap();
+        u.action_ready = true;
         u.attacked_this_turn = false;
         g.apply(attacker, Action::Attack { unit: ram, target: Target::Building(target_v) }, rng)
             .expect("ram attack destroys building");

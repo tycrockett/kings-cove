@@ -552,15 +552,15 @@ fn upgrade_mages(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
 }
 
 fn command_units(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
-    let ids: Vec<crate::UnitId> = g.units.iter().filter(|u| u.owner == player && u.ap > 0).map(|u| u.id).collect();
+    let ids: Vec<crate::UnitId> = g.units.iter().filter(|u| u.owner == player && u.ready()).map(|u| u.id).collect();
     for id in ids {
-        // Loop up to 6 iterations so Summer-boosted units (e.g. 5-AP Wolf) can spend all AP.
+        // Loop up to 6 iterations so Summer-boosted units (e.g. 4-MP Wolf + 1 Action) can finish all orders.
         for _ in 0..6 {
             if g.winner().is_some() {
                 return;
             }
             let Some(unit) = g.unit(id).cloned() else { break };
-            if unit.ap == 0 {
+            if !unit.ready() {
                 break;
             }
             let stakes = Stakes::new(g, player, style);
@@ -584,7 +584,8 @@ fn structure_bonus(kind: Option<StructureKind>) -> i64 {
 fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Action> {
     match unit.blockade {
         Some(Blockade::Holding) => {
-            return (stakes.harm(g, unit.tile) < BLOCKADE_MIN).then_some(Action::LiftBlockade { unit: unit.id });
+            return (unit.action_ready && stakes.harm(g, unit.tile) < BLOCKADE_MIN)
+                .then_some(Action::LiftBlockade { unit: unit.id });
         }
         Some(Blockade::Lifting { .. }) => return None,
         None => {}
@@ -599,6 +600,7 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
 
     // Mage: try casting a spell first if ready.
     if unit.kind == UnitKind::Mage
+        && unit.action_ready
         && !unit.cast_this_turn
         && let Some(action) = best_mage_spell(g, stakes, unit)
     {
@@ -682,24 +684,30 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         return None;
     }
 
-    let stay = if unit.kind.can_blockade() { stakes.harm(g, unit.tile) } else { 0 };
-    let routes = routes(g, unit.owner, unit.id, unit.tile);
-    let spent_so_far = unit.move_anchor.map_or(0, |a| a.ap_at_origin.saturating_sub(unit.ap));
-    let walk = goals(g, stakes, unit)
-        .into_iter()
-        .filter_map(|(t, bonus)| {
-            let (dist, step) = routes[t.index()]?;
-            // Ensure each bot move strictly spends AP (never oscillates within an anchor bubble).
-            let step_cost = g.move_distance(unit.owner, unit.id, step).ok()?;
-            (step_cost > spent_so_far).then_some((bonus - STEP_COST * i64::from(dist), step))
-        })
-        .max_by_key(|&(score, _)| score)
-        .filter(|&(score, _)| score > 0);
+    let stay = if unit.kind.can_blockade() && unit.action_ready { stakes.harm(g, unit.tile) } else { 0 };
+    let walk = if unit.ap > 0 {
+        let routes = routes(g, unit.owner, unit.id, unit.tile);
+        let spent_so_far = unit.move_anchor.map_or(0, |a| a.ap_at_origin.saturating_sub(unit.ap));
+        goals(g, stakes, unit)
+            .into_iter()
+            .filter_map(|(t, bonus)| {
+                let (dist, step) = routes[t.index()]?;
+                // Ensure each bot move strictly spends MP (never oscillates within an anchor bubble).
+                let step_cost = g.move_distance(unit.owner, unit.id, step).ok()?;
+                (step_cost > spent_so_far).then_some((bonus - STEP_COST * i64::from(dist), step))
+            })
+            .max_by_key(|&(score, _)| score)
+            .filter(|&(score, _)| score > 0)
+    } else {
+        None
+    };
     match walk {
-        Some((score, _)) if unit.kind.can_blockade() && stay >= BLOCKADE_MIN && stay >= score => {
+        Some((score, _)) if unit.kind.can_blockade() && unit.action_ready && stay >= BLOCKADE_MIN && stay >= score => {
             Some(Action::LayBlockade { unit: unit.id })
         }
-        None if unit.kind.can_blockade() && stay >= BLOCKADE_MIN => Some(Action::LayBlockade { unit: unit.id }),
+        None if unit.kind.can_blockade() && unit.action_ready && stay >= BLOCKADE_MIN => {
+            Some(Action::LayBlockade { unit: unit.id })
+        }
         Some((_, to)) => Some(Action::MoveUnit { unit: unit.id, to }),
         None => None,
     }

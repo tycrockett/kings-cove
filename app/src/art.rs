@@ -1816,30 +1816,38 @@ pub fn tile_building(
     }
 }
 
-/// Compact HP pips row centered at `(cx, cy)`.
-pub fn hp_pips(mut p: Painter, (cx, cy): (f32, f32), hp: u32, max_hp: u32, r: f32) -> Painter {
+/// Compact, minimal HP progress bar centered at `(cx, cy)`.
+pub fn hp_bar(p: Painter, (cx, cy): (f32, f32), hp: u32, max_hp: u32, w: f32, h: f32) -> Painter {
     if max_hp == 0 {
         return p;
     }
-    let gap = r * 2.55;
-    let total_w = gap * (max_hp.saturating_sub(1) as f32);
-    let x0 = cx - total_w * 0.5;
-    for i in 0..max_hp {
-        let px_ = x0 + i as f32 * gap;
-        let filled = i < hp;
-        let fill = if filled {
-            if hp == 1 && max_hp > 1 { 0xd93829 } else { 0x34c759 }
+    let r = h * 0.5;
+    let stroke = (h * 0.22).max(0.7);
+    let mut p = rrect(p, (cx, cy), w, h, r)
+        .fill_color(hex(0x231e18))
+        .fill();
+    let frac = (hp.min(max_hp) as f32) / (max_hp as f32);
+    if hp > 0 && frac > 0.0 {
+        let pad = (h * 0.14).max(0.4);
+        let inner_h = (h - pad * 2.0).max(1.0);
+        let inner_max_w = (w - pad * 2.0).max(inner_h);
+        let fill_w = (inner_max_w * frac).max(inner_h.min(inner_max_w));
+        let fill_x = (cx - inner_max_w * 0.5) + fill_w * 0.5;
+        let fill_col = if (hp == 1 && max_hp > 1) || frac <= 0.30 {
+            0xd93829
+        } else if frac <= 0.60 {
+            0xf59e0b
         } else {
-            0x2a251e
+            0x34c759
         };
-        p = circle(p, (px_, cy), r)
-            .fill_color(hex(fill))
-            .fill()
-            .stroke_color(hex(0x16120c))
-            .line_width((r * 0.35).max(0.7))
-            .stroke();
+        p = rrect(p, (fill_x, cy), fill_w, inner_h, inner_h * 0.5)
+            .fill_color(hex(fill_col))
+            .fill();
     }
-    p
+    rrect(p, (cx, cy), w, h, r)
+        .stroke_color(hex(0x16120c))
+        .line_width(stroke)
+        .stroke()
 }
 
 /// Rich ("2×") tile indicator badge: emerald/jade medallion with "2×".

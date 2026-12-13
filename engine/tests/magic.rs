@@ -39,6 +39,7 @@ fn spawn_unit(g: &mut Game, owner: PlayerId, kind: UnitKind, tile: TileId) -> Un
     g.next_piece_id += 1;
     let mut u = Unit::new(id, owner, kind, tile);
     u.ap = kind.max_ap();
+    u.action_ready = true;
     g.units.push(u);
     id
 }
@@ -445,9 +446,10 @@ fn mage_frost_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown(
     assert_eq!(g.players[P0.index()].resources.mana, 18);
     assert_eq!(
         g.unit(mage1).unwrap().ap,
-        balance::MAGE_AP - 1,
-        "casting costs 1 AP, leaving remaining AP to move"
+        balance::MAGE_AP,
+        "casting consumes the per-turn Action without spending movement points"
     );
+    assert!(!g.unit(mage1).unwrap().action_ready);
     assert!(g.unit(mage1).unwrap().cast_this_turn);
     assert_eq!(g.enchantment_at(adj).unwrap().spell, Spell::Frost);
     assert_eq!(g.enchantment_at(adj).unwrap().last_round, 1 + balance::FROST_ROUNDS - 1);
@@ -544,6 +546,7 @@ fn warden_mend_heals_units_buildings_final_stand_and_roads_and_ward_strikes_zone
 
     // 2) Mend Final Stand building above base max HP up to building_max_hp(v_home)!
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     let mut final_stand_town = Building::new(P0, BuildingKind::Town);
     final_stand_town.final_stand_granted = true;
@@ -567,6 +570,7 @@ fn warden_mend_heals_units_buildings_final_stand_and_roads_and_ward_strikes_zone
 
     // Undamaged Final Stand building now returns NotDamaged.
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     assert_eq!(
         g.can_cast_mage_spell(P0, mage, Spell::Mend, MageSpellTarget::Building(v_home)),
@@ -587,6 +591,7 @@ fn warden_mend_heals_units_buildings_final_stand_and_roads_and_ward_strikes_zone
     damaged_armory.hp = 1;
     g.tile_buildings[center.index()] = Some(damaged_armory);
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     g.apply(
         P0,
@@ -600,6 +605,7 @@ fn warden_mend_heals_units_buildings_final_stand_and_roads_and_ward_strikes_zone
     let enemy_knight = spawn_unit(&mut g, P1, UnitKind::Knight, adj_enemy);
     let robber = spawn_robber(&mut g, adj_robber);
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     let mana_before_ward = g.players[P0.index()].resources.mana;
 
@@ -694,6 +700,7 @@ fn battlemage_bolt_and_shatter_hit_units_roads_buildings_and_final_settlement() 
 
     // 1b) Bolt (2M) kills adjacent robber (2 HP -> 0).
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     g.apply(
         P0,
@@ -706,6 +713,7 @@ fn battlemage_bolt_and_shatter_hit_units_roads_buildings_and_final_settlement() 
 
     // 2) Shatter (4M) on enemy tile building (4 -> 1).
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     g.apply(
         P0,
@@ -718,6 +726,7 @@ fn battlemage_bolt_and_shatter_hit_units_roads_buildings_and_final_settlement() 
 
     // 3) Shatter (4M) on enemy road (2 HP -> destroyed).
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     g.apply(
         P0,
@@ -730,6 +739,7 @@ fn battlemage_bolt_and_shatter_hit_units_roads_buildings_and_final_settlement() 
     // 4) Shatter (4M) on P1's SOLE remaining building (NO LastSettlementProtected!).
     // Final Stand reduces 3-dmg Shatter by 1 -> 2 dmg (leaving 1 HP), and a second Shatter destroys it & eliminates P1!
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     assert_eq!(
         g.can_cast_mage_spell(P0, mage, Spell::Shatter, MageSpellTarget::Building(v_enemy_sole)),
@@ -748,6 +758,7 @@ fn battlemage_bolt_and_shatter_hit_units_roads_buildings_and_final_settlement() 
     );
 
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     let seq = g.event_seq;
     g.apply(
@@ -809,6 +820,7 @@ fn summoner_wolf_giant_max_one_replacement_and_ward_interaction() {
 
     // Can stack up to MAX_UNITS_PER_TILE (3) friendly units on t1, then a 4th is rejected as TileOccupied.
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     assert_eq!(
         g.can_cast_mage_spell(P0, mage, Spell::SummonGiant, MageSpellTarget::Tile(t1)),
@@ -860,6 +872,7 @@ fn summoner_wolf_giant_max_one_replacement_and_ward_interaction() {
         last_round: 5,
     });
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     let seq = g.event_seq;
     g.apply(

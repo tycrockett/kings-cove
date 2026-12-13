@@ -193,6 +193,7 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
     // Alice has a Battering Ram on tile_a (3 dmg vs Outpost = instant destroy).
     let mut ram = Unit::new(UnitId(10), p0, UnitKind::BatteringRam, tile_a);
     ram.ap = 5;
+    ram.action_ready = true;
     g.units.push(ram);
     // Give Alice and Cara buildings so nobody is accidentally eliminated.
     g.buildings[far.vertices[0].index()] = Some(Building::new(p0, BuildingKind::Town));
@@ -216,13 +217,18 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
     {
         let u = g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap();
         u.ap = 5;
+        u.action_ready = true;
         u.attacked_this_turn = false;
     }
     g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v1) }, &mut rng).unwrap();
     assert_eq!(g.building(v0).unwrap().hp, balance::OUTPOST_HP, "one-time Final Stand bonus cannot be farmed");
 
     // Step 4: Attack v0 under Final Stand: Ram 3 raw dmg -> reduced by 1 -> 2 dmg (leaves 1 HP), 2nd hit eliminates Bob!
-    g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap().attacked_this_turn = false;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap();
+        u.action_ready = true;
+        u.attacked_this_turn = false;
+    }
     let preview = g.combat_preview(UnitId(10), Target::Building(v0)).unwrap();
     assert_eq!(preview.damage, 2);
     assert_eq!(preview.final_stand_reduction, 1);
@@ -231,7 +237,11 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
     g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v0) }, &mut rng).unwrap();
     assert_eq!(g.building(v0).unwrap().hp, 1);
 
-    g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap().attacked_this_turn = false;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap();
+        u.action_ready = true;
+        u.attacked_this_turn = false;
+    }
     let kill_preview = g.combat_preview(UnitId(10), Target::Building(v0)).unwrap();
     assert_eq!(kill_preview.eliminates_player, Some(p1));
     g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v0) }, &mut rng).unwrap();
@@ -254,10 +264,13 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
     let cara_t = far.id;
     let mut ram2 = Unit::new(UnitId(11), p0, UnitKind::BatteringRam, cara_t);
     ram2.ap = 10;
+    ram2.action_ready = true;
     g.units.push(ram2);
     // Cara has 1 Town (5 HP), Final Stand gives -1 dmg -> Ram deals 2 dmg/hit -> 3 hits kills!
     for _ in 0..3 {
-        g.units.iter_mut().find(|u| u.id == UnitId(11)).unwrap().attacked_this_turn = false;
+        let u = g.units.iter_mut().find(|u| u.id == UnitId(11)).unwrap();
+        u.action_ready = true;
+        u.attacked_this_turn = false;
         g.apply(p0, Action::Attack { unit: UnitId(11), target: Target::Building(cara_v) }, &mut rng).unwrap();
     }
     assert_eq!(g.phase, Phase::Finished { winner: p0, reason: VictoryReason::LastSurvivor });
@@ -415,6 +428,7 @@ fn mage_shatter_on_own_tile_building_and_mage_death_dismisses_summon() {
     bm.mage_level = 3;
     bm.mage_branch = Some(MageBranch::Battlemage);
     bm.ap = 2;
+    bm.action_ready = true;
     g.units.push(bm);
     g.tile_buildings[t0.index()] = Some(TileBuilding::new(p1, TileBuildingKind::Market));
 
@@ -431,6 +445,7 @@ fn mage_shatter_on_own_tile_building_and_mage_death_dismisses_summon() {
     let mut knight = Unit::new(UnitId(4), p0, UnitKind::Knight, t0);
     knight.tile = g.board.tile(t1).neighbors.iter().copied().find(|&t| t != t0 && t != t2).unwrap();
     knight.ap = 1;
+    knight.action_ready = true;
     g.units.extend([summoner, wolf, knight]);
 
     g.apply(p0, Action::Attack { unit: UnitId(4), target: Target::Unit(UnitId(2)) }, &mut rng).unwrap();

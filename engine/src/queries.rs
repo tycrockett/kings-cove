@@ -694,10 +694,10 @@ impl Game {
                         None
                     } else if let Err(err) = self.require_turn(viewer) {
                         Some(self.blocker_for(viewer, err, Some(&cost)))
-                    } else if unit.ap == 0 {
-                        Some(BlockerReason::UnitExhausted)
                     } else if unit.cast_this_turn {
                         Some(BlockerReason::AlreadyCastThisTurn)
+                    } else if !unit.action_ready {
+                        Some(BlockerReason::UnitExhausted)
                     } else if let Err(err) = self.require_funds(viewer, &cost) {
                         Some(self.blocker_for(viewer, err, Some(&cost)))
                     } else {

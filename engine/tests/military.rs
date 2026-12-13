@@ -45,6 +45,7 @@ fn spawn_unit(g: &mut Game, owner: PlayerId, kind: UnitKind, tile: TileId, ap: u
     g.next_piece_id += 1;
     let mut u = Unit::new(id, owner, kind, tile);
     u.ap = ap;
+    u.action_ready = ap > 0;
     g.units.push(u);
     id
 }
@@ -103,10 +104,11 @@ fn assert_preview_matches_attack(g: &mut Game, player: PlayerId, attacker_id: Un
     let mut rng = Rng::new(7);
     g.apply(player, Action::Attack { unit: attacker_id, target }, &mut rng).expect("attack must succeed");
 
-    // No retaliation: attacker HP unchanged, AP decreased by exactly 1.
+    // No retaliation: attacker HP and MP unchanged, per-turn Action consumed.
     let attacker_after = g.unit(attacker_id).expect("attacker survives with no retaliation");
     assert_eq!(attacker_after.hp, attacker_hp_before, "combat must have zero retaliation");
-    assert_eq!(attacker_after.ap, attacker_ap_before - 1, "attack must cost exactly 1 AP");
+    assert_eq!(attacker_after.ap, attacker_ap_before, "attack must not consume movement points");
+    assert!(!attacker_after.action_ready, "attack must consume the unit's per-turn Action");
 
     // Target HP / destruction matches preview.
     let hp_after = target_hp(g, target);
@@ -585,7 +587,11 @@ fn combat_matrix_in_play_for_all_units_and_targets_with_preview_parity() {
         ];
 
         for (target, class) in targets {
-            g.units.iter_mut().find(|u| u.id == attacker).unwrap().attacked_this_turn = false;
+            {
+                let u = g.units.iter_mut().find(|u| u.id == attacker).unwrap();
+                u.action_ready = true;
+                u.attacked_this_turn = false;
+            }
             let expected_dmg = balance::combat_damage(kind, class);
             if expected_dmg == 0 {
                 assert_eq!(g.can_attack(P0, attacker, target), Err(RuleError::InvalidTarget));
@@ -603,12 +609,20 @@ fn combat_matrix_in_play_for_all_units_and_targets_with_preview_parity() {
 
 #[test]
 fn unit_ap_spread_and_single_attack_per_turn_with_hit_and_run() {
-    assert_eq!(balance::VILLAGER_AP, 2);
-    assert_eq!(balance::KNIGHT_AP, 3);
-    assert_eq!(balance::MAGE_AP, 3);
-    assert_eq!(balance::RAM_AP, 2);
-    assert_eq!(balance::WOLF_AP, 4);
-    assert_eq!(balance::GIANT_AP, 2);
+    assert_eq!(balance::VILLAGER_HP, 2);
+    assert_eq!(balance::VILLAGER_AP, 3);
+    assert_eq!(balance::KNIGHT_HP, 5);
+    assert_eq!(balance::KNIGHT_AP, 2);
+    assert_eq!(balance::ARCHER_HP, 2);
+    assert_eq!(balance::ARCHER_AP, 3);
+    assert_eq!(balance::MAGE_HP, 2);
+    assert_eq!(balance::MAGE_AP, 2);
+    assert_eq!(balance::RAM_HP, 7);
+    assert_eq!(balance::RAM_AP, 1);
+    assert_eq!(balance::WOLF_HP, 1);
+    assert_eq!(balance::WOLF_AP, 3);
+    assert_eq!(balance::GIANT_HP, 6);
+    assert_eq!(balance::GIANT_AP, 1);
 
     let mut g = custom_game(2);
     let mut rng = Rng::new(23);
@@ -620,23 +634,25 @@ fn unit_ap_spread_and_single_attack_per_turn_with_hit_and_run() {
     let wolf = spawn_unit(&mut g, P0, UnitKind::Wolf, nbs[2], UnitKind::Wolf.max_ap());
     let enemy = spawn_unit(&mut g, P1, UnitKind::Knight, target_tile, UnitKind::Knight.max_ap());
 
-    // Knight (3 AP) attacks once (costs 1 AP), cannot attack a second time, and can still spend remaining 2 AP moving.
-    assert_eq!(g.unit(knight).unwrap().ap, 3);
+    // Knight (2 MP + 1 Action) attacks once (0 MP spent), cannot attack a second time, and keeps all 2 MP to move.
+    assert_eq!(g.unit(knight).unwrap().ap, 2);
+    assert!(g.unit(knight).unwrap().action_ready);
     assert_preview_matches_attack(&mut g, P0, knight, Target::Unit(enemy));
     assert_eq!(g.unit(knight).unwrap().ap, 2);
+    assert!(!g.unit(knight).unwrap().action_ready);
     assert!(g.unit(knight).unwrap().attacked_this_turn);
     assert_eq!(g.can_attack(P0, knight, Target::Unit(enemy)), Err(RuleError::AlreadyAttackedThisTurn));
     assert_eq!(g.combat_preview(knight, Target::Unit(enemy)), Err(RuleError::AlreadyAttackedThisTurn));
     assert!(g.attack_targets(P0, knight).is_empty());
 
-    // Remaining AP can still be spent on hit-and-run movement.
+    // Remaining movement points can still be spent on hit-and-run retreat.
     g.apply(P0, Action::MoveUnit { unit: knight, to: retreat_tile }, &mut rng).unwrap();
     assert_eq!(g.unit(knight).unwrap().tile, retreat_tile);
     assert_eq!(g.unit(knight).unwrap().ap, 1);
 
-    // Wolf (4 AP) steps into `center` (adjacent to both `nbs[2]` and `target_tile`), attacks once, cannot attack again, and retreats with remaining AP.
+    // Wolf (3 MP + 1 Action) steps into `center` (2 MP left), attacks once (still 2 MP left), and retreats.
     g.apply(P0, Action::MoveUnit { unit: wolf, to: center }, &mut rng).unwrap();
-    assert_eq!(g.unit(wolf).unwrap().ap, 3);
+    assert_eq!(g.unit(wolf).unwrap().ap, 2);
     assert_preview_matches_attack(&mut g, P0, wolf, Target::Unit(enemy));
     assert_eq!(g.unit(wolf).unwrap().ap, 2);
     assert_eq!(g.can_attack(P0, wolf, Target::Unit(enemy)), Err(RuleError::AlreadyAttackedThisTurn));
@@ -645,15 +661,33 @@ fn unit_ap_spread_and_single_attack_per_turn_with_hit_and_run() {
     g.apply(P0, Action::MoveUnit { unit: wolf, to: wolf_retreat }, &mut rng).unwrap();
     assert_eq!(g.unit(wolf).unwrap().ap, 1);
 
-    // Passing a full round resets `attacked_this_turn` and restores full AP.
+    // Passing a full round resets `attacked_this_turn`, restores `action_ready`, and restores full MP.
     g.players[0].resources = balance::res_mana(20, 20, 20, 20, 20);
     g.players[1].resources = balance::res_mana(20, 20, 20, 20, 20);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     assert!(!g.unit(knight).unwrap().attacked_this_turn);
+    assert!(g.unit(knight).unwrap().action_ready);
     assert_eq!(g.unit(knight).unwrap().ap, g.unit_max_ap(UnitKind::Knight));
     assert!(!g.unit(wolf).unwrap().attacked_this_turn);
+    assert!(g.unit(wolf).unwrap().action_ready);
     assert_eq!(g.unit(wolf).unwrap().ap, g.unit_max_ap(UnitKind::Wolf));
+
+    // A Knight can spend ALL 2 MP moving and STILL attack on the same turn!
+    let far_start = g
+        .board
+        .tile(retreat_tile)
+        .neighbors
+        .iter()
+        .copied()
+        .find(|&t| g.board.tile_hex_distance(center, t) == 2 && !g.occupied(t))
+        .expect("dist-2 tile from center");
+    let charger = spawn_unit(&mut g, P0, UnitKind::Knight, far_start, UnitKind::Knight.max_ap());
+    g.apply(P0, Action::MoveUnit { unit: charger, to: center }, &mut rng).unwrap();
+    assert_eq!(g.unit(charger).unwrap().ap, 0, "charger spent all 2 MP");
+    assert!(g.unit(charger).unwrap().action_ready, "action stays ready at 0 MP");
+    assert_preview_matches_attack(&mut g, P0, charger, Target::Unit(enemy));
+    assert!(g.unit(enemy).is_none(), "2-dmg strike finishes 2-HP enemy after full 2-tile march");
 }
 
 #[test]
@@ -748,7 +782,11 @@ fn can_attack_tile_building_or_occupying_enemy_unit_independently() {
     assert_eq!(g.unit(defender).unwrap().hp, balance::KNIGHT_HP);
 
     // And on the next turn the ram can attack the enemy unit on the same tile.
-    g.units.iter_mut().find(|u| u.id == attacker).unwrap().attacked_this_turn = false;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == attacker).unwrap();
+        u.action_ready = true;
+        u.attacked_this_turn = false;
+    }
     assert_preview_matches_attack(&mut g, P0, attacker, Target::Unit(defender));
     assert_eq!(g.unit(defender).unwrap().hp, balance::KNIGHT_HP - 1);
 }
@@ -783,16 +821,18 @@ fn combat_preview_and_can_attack_agree_on_all_error_cases() {
     assert_eq!(g.can_attack(P0, knight, Target::Unit(near_enemy)), Err(RuleError::Blockading));
     assert_eq!(g.combat_preview(knight, Target::Unit(near_enemy)), Err(RuleError::Blockading));
 
-    // Exhausted knight cannot attack.
+    // Exhausted knight (action not ready, e.g. newly spawned) cannot attack.
     let u = g.units.iter_mut().find(|u| u.id == knight).unwrap();
     u.blockade = None;
     u.ap = 0;
+    u.action_ready = false;
     assert_eq!(g.can_attack(P0, knight, Target::Unit(near_enemy)), Err(RuleError::UnitExhausted));
     assert_eq!(g.combat_preview(knight, Target::Unit(near_enemy)), Err(RuleError::UnitExhausted));
 
-    // Unit that already attacked this turn cannot attack again even with AP remaining.
+    // Unit that already attacked this turn cannot attack again even with MP remaining.
     let u = g.units.iter_mut().find(|u| u.id == knight).unwrap();
     u.ap = 2;
+    u.action_ready = false;
     u.attacked_this_turn = true;
     assert_eq!(g.can_attack(P0, knight, Target::Unit(near_enemy)), Err(RuleError::AlreadyAttackedThisTurn));
     assert_eq!(g.combat_preview(knight, Target::Unit(near_enemy)), Err(RuleError::AlreadyAttackedThisTurn));
@@ -847,14 +887,22 @@ fn final_stand_activates_once_reduces_damage_min_one_and_is_destructible_with_ze
     assert!(!g.is_final_settlement(v_p1_town));
     let hp_before_retrigger = g.building(v_p1_town).unwrap().hp;
     let seq2 = g.event_seq;
-    g.units.iter_mut().find(|u| u.id == ram).unwrap().attacked_this_turn = false;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
+        u.action_ready = true;
+        u.attacked_this_turn = false;
+    }
     assert_preview_matches_attack(&mut g, P0, ram, Target::Building(v_p1_extra));
     assert_eq!(g.building(v_p1_town).unwrap().hp, hp_before_retrigger, "Final Stand +2 HP is one-time only");
     assert!(!events_since(&g, seq2).iter().any(|e| matches!(e, Event::FinalStandActivated { .. })));
 
     // Final Stand damage reduction:
     // 1) Ram (raw 3) vs Final Stand Town -> 3 - 1 = 2 dmg (final_stand_reduction == 1).
-    g.units.iter_mut().find(|u| u.id == ram).unwrap().attacked_this_turn = false;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
+        u.action_ready = true;
+        u.attacked_this_turn = false;
+    }
     let p_ram = g.combat_preview(ram, Target::Building(v_p1_town)).unwrap();
     assert_eq!(p_ram.damage, 2);
     assert_eq!(p_ram.final_stand_reduction, 1);
@@ -874,6 +922,7 @@ fn final_stand_activates_once_reduces_damage_min_one_and_is_destructible_with_ze
     {
         let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
         u.equipment_degraded = true;
+        u.action_ready = true;
         u.attacked_this_turn = false;
     }
     let p_deg_ram = g.combat_preview(ram, Target::Building(v_p1_town)).unwrap();
@@ -887,13 +936,18 @@ fn final_stand_activates_once_reduces_damage_min_one_and_is_destructible_with_ze
     {
         let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
         u.equipment_degraded = false;
+        u.action_ready = true;
         u.attacked_this_turn = false;
     }
     assert_preview_matches_attack(&mut g, P0, ram, Target::Building(v_p1_town));
     assert_eq!(g.building(v_p1_town).unwrap().hp, 1);
 
     // Lethal hit previews `eliminates_player: Some(P1)` and triggers LastSurvivor win in 2-player game.
-    g.units.iter_mut().find(|u| u.id == ram).unwrap().attacked_this_turn = false;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
+        u.action_ready = true;
+        u.attacked_this_turn = false;
+    }
     let lethal = g.combat_preview(ram, Target::Building(v_p1_town)).unwrap();
     assert!(lethal.destroys_target);
     assert_eq!(lethal.eliminates_player, Some(P1));
@@ -1013,13 +1067,15 @@ fn villager_repair_caps_at_final_stand_max_hp_and_repairs_roads_and_tile_buildin
     assert!(g.repair_targets(P0, villager).contains(&RepairTarget::Building(v_p0)));
     g.apply(P0, Action::Repair { unit: villager, target: RepairTarget::Building(v_p0) }, &mut rng).unwrap();
     assert_eq!(g.building(v_p0).unwrap().hp, 7);
-    g.units.iter_mut().find(|u| u.id == villager).unwrap().ap = 1;
+    assert!(!g.unit(villager).unwrap().action_ready);
+    assert_eq!(g.unit(villager).unwrap().ap, 1);
+    g.units.iter_mut().find(|u| u.id == villager).unwrap().action_ready = true;
     assert_eq!(g.can_repair(P0, villager, RepairTarget::Building(v_p0)), Err(RuleError::NotDamaged));
 
     // Villager repairs Road and TileBuilding.
     g.apply(P0, Action::Repair { unit: villager, target: RepairTarget::Road(e_p0) }, &mut rng).unwrap();
     assert_eq!(g.road(e_p0).unwrap().hp, balance::ROAD_HP);
-    g.units.iter_mut().find(|u| u.id == villager).unwrap().ap = 1;
+    g.units.iter_mut().find(|u| u.id == villager).unwrap().action_ready = true;
     g.apply(P0, Action::Repair { unit: villager, target: RepairTarget::TileBuilding(center) }, &mut rng).unwrap();
     assert_eq!(g.tile_building(center).unwrap().hp, 3);
 }
@@ -1103,7 +1159,11 @@ fn knight_blockade_lifecycle_and_mage_death_dismisses_summon() {
     g.units.iter_mut().find(|u| u.id == wolf).unwrap().summoner = Some(mage);
 
     g.current = P0;
-    g.units.iter_mut().find(|u| u.id == knight).unwrap().ap = 1;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == knight).unwrap();
+        u.ap = 1;
+        u.action_ready = true;
+    }
     let seq = g.event_seq;
     assert_preview_matches_attack(&mut g, P0, knight, Target::Unit(mage));
     assert!(g.unit(mage).is_none());
@@ -1555,6 +1615,7 @@ fn destroyed_building_leaves_units_alive_and_prevents_same_and_cross_tile_rebuil
     {
         let u = g.units.iter_mut().find(|u| u.id == ram).unwrap();
         u.ap = 1;
+        u.action_ready = true;
         u.attacked_this_turn = false;
     }
     g.current = P1;
@@ -1835,23 +1896,25 @@ fn archer_recruits_from_archery_range_matches_knight_speed_and_attacks_up_to_two
     g.phase = Phase::Playing;
     g.round = 2;
     g.current = P0;
-    // Verify speed matches Knight in both Spring (base 3 AP) and Summer (+1 AP -> 4 AP).
-    assert_eq!(g.unit_max_ap(UnitKind::Archer), g.unit_max_ap(UnitKind::Knight));
+    // Verify Archer is faster than Knight in both Spring (3 MP vs 2 MP) and Summer (4 MP vs 3 MP).
+    assert_eq!(g.unit_max_ap(UnitKind::Archer), 3);
+    assert_eq!(g.unit_max_ap(UnitKind::Knight), 2);
     g.set_season(kings_cove_engine::Season::Summer, 100);
-    assert_eq!(g.unit_max_ap(UnitKind::Archer), g.unit_max_ap(UnitKind::Knight));
+    assert_eq!(g.unit_max_ap(UnitKind::Archer), 4);
+    assert_eq!(g.unit_max_ap(UnitKind::Knight), 3);
     for t in &mut g.board.tiles {
         t.barren = false;
         t.plains = false;
     }
     let mut rng = Rng::new(91);
 
-    // Speed equals Knight across base stats and seasonal modifiers.
-    assert_eq!(UnitKind::Archer.max_ap(), UnitKind::Knight.max_ap());
-    assert_eq!(balance::ARCHER_AP, balance::KNIGHT_AP);
-    assert_eq!(g.unit_max_ap(UnitKind::Archer), g.unit_max_ap(UnitKind::Knight));
+    // Archer is a fragile 3-MP ranged skirmisher vs Knight's 5-HP 2-MP frontline profile.
+    assert_eq!(UnitKind::Archer.max_ap(), 3);
+    assert_eq!(UnitKind::Knight.max_ap(), 2);
     assert_eq!(UnitKind::Archer.attack_range(), 2);
     assert_eq!(UnitKind::Knight.attack_range(), 1);
     assert_eq!(UnitKind::Archer.max_hp(), 2);
+    assert_eq!(UnitKind::Knight.max_hp(), 5);
 
     let center = g.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;
     let v_town = g.board.tile(center).vertices[0];
@@ -1922,8 +1985,12 @@ fn archer_recruits_from_archery_range_matches_knight_speed_and_attacks_up_to_two
         .unwrap();
     g.roads[e_ranged_road.index()] = Some(Road { owner: P1, hp: balance::ROAD_HP });
 
-    // Ready the Archer with plenty of AP to test each target class cleanly.
-    g.units.iter_mut().find(|u| u.id == archer).unwrap().ap = 10;
+    // Ready the Archer with plenty of MP + Action to test each target class cleanly.
+    {
+        let u = g.units.iter_mut().find(|u| u.id == archer).unwrap();
+        u.ap = 10;
+        u.action_ready = true;
+    }
 
     let targets = g.attack_targets(P0, archer);
     assert!(targets.contains(&Target::Unit(enemy_d1)), "unit at distance 1 must be in range");
@@ -1944,13 +2011,21 @@ fn archer_recruits_from_archery_range_matches_knight_speed_and_attacks_up_to_two
     assert_preview_matches_attack(&mut g, P0, archer, Target::Unit(enemy_d2));
     assert_eq!(g.unit(enemy_d2).unwrap().hp, balance::KNIGHT_HP - 2);
 
-    g.units.iter_mut().find(|u| u.id == archer).unwrap().attacked_this_turn = false;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == archer).unwrap();
+        u.action_ready = true;
+        u.attacked_this_turn = false;
+    }
     let p_town = g.combat_preview(archer, Target::Building(v_ranged_town)).unwrap();
     assert_eq!(p_town.damage, 1);
     assert_preview_matches_attack(&mut g, P0, archer, Target::Building(v_ranged_town));
     assert_eq!(g.building(v_ranged_town).unwrap().hp, balance::TOWN_HP - 1);
 
-    g.units.iter_mut().find(|u| u.id == archer).unwrap().attacked_this_turn = false;
+    {
+        let u = g.units.iter_mut().find(|u| u.id == archer).unwrap();
+        u.action_ready = true;
+        u.attacked_this_turn = false;
+    }
     let p_tb = g.combat_preview(archer, Target::TileBuilding(dist2_c)).unwrap();
     assert_eq!(p_tb.damage, 1);
     assert_preview_matches_attack(&mut g, P0, archer, Target::TileBuilding(dist2_c));
@@ -2053,17 +2128,18 @@ fn multi_tile_movement_origin_anchor_refund_and_locks() {
     assert_eq!(g.unit(villager).unwrap().ap, 2);
     assert_eq!(g.unit(villager).unwrap().move_anchor, None);
 
-    // 4. Attacking locks in the move (no refund of pre-attack movement or attack AP).
-    let knight = spawn_unit(&mut g, P0, UnitKind::Knight, origin, 3);
+    // 4. Attacking locks in the move (no refund of pre-attack movement), without consuming movement points.
+    let knight = spawn_unit(&mut g, P0, UnitKind::Knight, origin, 2);
     let enemy_tile = nbs[2];
-    let enemy = spawn_unit(&mut g, P1, UnitKind::Knight, enemy_tile, 3);
+    let enemy = spawn_unit(&mut g, P1, UnitKind::Knight, enemy_tile, 2);
     g.apply(P0, Action::MoveUnit { unit: knight, to: nbs[1] }, &mut rng).unwrap();
-    assert_eq!(g.unit(knight).unwrap().ap, 2);
+    assert_eq!(g.unit(knight).unwrap().ap, 1);
     assert!(g.unit(knight).unwrap().move_anchor.is_some());
     g.apply(P0, Action::Attack { unit: knight, target: Target::Unit(enemy) }, &mut rng).unwrap();
     assert_eq!(g.unit(knight).unwrap().ap, 1);
+    assert!(!g.unit(knight).unwrap().action_ready);
     assert_eq!(g.unit(knight).unwrap().move_anchor, None, "attack must lock in prior movement");
-    // Moving back to `origin` now spends the remaining 1 AP instead of refunding!
+    // Moving back to `origin` now spends the remaining 1 MP instead of refunding!
     g.apply(P0, Action::MoveUnit { unit: knight, to: origin }, &mut rng).unwrap();
     assert_eq!(g.unit(knight).unwrap().ap, 0);
 

@@ -275,7 +275,10 @@ impl Game {
         if !spell.is_mage() {
             return Err(RuleError::SpellNotKnown);
         }
-        let unit = self.free_unit(player, id)?;
+        let unit = self.owned_unit(player, id)?;
+        if unit.blockade.is_some() {
+            return Err(RuleError::Blockading);
+        }
         if unit.kind != UnitKind::Mage {
             return Err(RuleError::InvalidTarget);
         }
@@ -284,6 +287,9 @@ impl Game {
         }
         if unit.cast_this_turn {
             return Err(RuleError::AlreadyCastThisTurn);
+        }
+        if !unit.action_ready {
+            return Err(RuleError::UnitExhausted);
         }
         self.require_funds(player, &balance::mana(balance::spell_mana_cost(spell)))?;
 
@@ -412,7 +418,7 @@ impl Game {
         self.can_cast_mage_spell(player, unit, spell, target)?;
         self.pay(player, &balance::mana(balance::spell_mana_cost(spell)));
         let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
-        u.ap -= 1;
+        u.action_ready = false;
         u.cast_this_turn = true;
         u.move_anchor = None;
         self.log(Event::MageSpellCast { player, unit, spell, target });
