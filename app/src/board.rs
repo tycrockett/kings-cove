@@ -44,8 +44,10 @@ const MIN_TILE_PT: f32 = 18.0;
 const MIN_SCALE: f32 = MIN_TILE_PT / S;
 /// How far the board's layers reach past each side of the viewport, as a
 /// fraction of its size. A pan or pinch moves the layers as drawn, and
-/// draws them again only once they no longer cover the view.
-const OVERSCAN: f32 = 0.25;
+/// draws them again only once they no longer cover the view. Kept modest so
+/// high-DPI mobile GPUs (e.g. iOS Safari 3× Retina) stay well within canvas
+/// backing-store limits.
+const OVERSCAN: f32 = 0.12;
 /// The most a pinch stretches the layers as drawn before they are drawn
 /// again, sharp, at the new zoom.
 const MAX_STRETCH: f32 = 1.5;
@@ -64,17 +66,25 @@ fn lattice(x: i32, y: i32) -> (f32, f32) {
 }
 
 pub fn tile_pos(g: &Game, t: TileId) -> (f32, f32) {
+    if t.index() >= g.board.tiles.len() {
+        return (0.0, 0.0);
+    }
     let (x, y) = g.board.tile_center(t);
     lattice(x, y)
 }
 
 pub fn vertex_pos(g: &Game, v: VertexId) -> (f32, f32) {
-    let v = g.board.vertex(v);
+    let Some(v) = g.board.vertices.get(v.index()) else {
+        return (0.0, 0.0);
+    };
     lattice(v.x, v.y)
 }
 
 pub fn edge_ends(g: &Game, e: EdgeId) -> ((f32, f32), (f32, f32)) {
-    let [a, b] = g.board.edge(e).vertices;
+    let Some(edge) = g.board.edges.get(e.index()) else {
+        return ((0.0, 0.0), (0.0, 0.0));
+    };
+    let [a, b] = edge.vertices;
     (vertex_pos(g, a), vertex_pos(g, b))
 }
 
@@ -217,6 +227,9 @@ impl Camera {
 
     /// Zooms by `factor` keeping the screen point `(sx, sy)` still.
     pub fn zoom(&mut self, factor: f32, sx: f32, sy: f32) {
+        if !factor.is_finite() || factor <= 0.0 || !sx.is_finite() || !sy.is_finite() {
+            return;
+        }
         let next = (self.scale * factor).clamp((self.fit * 0.6).max(MIN_SCALE), self.fit * 4.0);
         let f = next / self.scale;
         self.x = sx - (sx - self.x) * f;
@@ -1137,6 +1150,9 @@ pub struct Scene<'a> {
     pub now: f64,
     pub spectating: bool,
     pub theme: palette::SeasonTheme,
+    /// Optional precomputed buildable-territory perimeter loops so `draw_spells`
+    /// does not rebuild hex boundary topology on every animation frame.
+    pub perimeter: Option<&'a [Vec<(f32, f32)>]>,
 }
 
 impl<'a> Scene<'a> {
@@ -1156,8 +1172,16 @@ impl<'a> Scene<'a> {
             now: 0.0,
             spectating: false,
             theme,
+            perimeter: None,
         }
     }
+}
+
+/// Converts a wall-clock millisecond timestamp into bounded animation seconds
+/// so casting to `f32` keeps sub-millisecond precision instead of quantizing
+/// to 128-second ULPs around `1.8e9`.
+fn anim_secs(now_ms: f64) -> f32 {
+    (now_ms.rem_euclid(600_000.0) / 1000.0) as f32
 }
 
 /// Tiles smaller on screen than this radius (points) draw simpler scenery.
@@ -1252,7 +1276,7 @@ pub fn draw_spells(s: &Scene) -> Painter {
             p = windfall_under_wave(p, g, a.t(s.now), px1);
         }
     }
-    let seen = |t: TileId| on_screen(s, tile_pos(g, t), S);
+    let seen = |t: TileId| t.index() < g.board.tiles.len() && on_screen(s, tile_pos(g, t), S);
     for t in jelly_tiles(s.anims).into_iter().filter(|&t| seen(t)) {
         let jelly = s.anims.iter().filter(|a| a.running(s.now)).find_map(|a| match a.kind {
             AnimKind::Jelly { tile, mood } if tile == t => Some((a.t(s.now), mood)),
@@ -1433,11 +1457,15 @@ fn stroke_perimeter_stripes(
         segs.push((a, b, total, len));
         total += len;
     }
-    if total <= 1e-4 {
+    if !total.is_finite() || total <= 1e-4 {
         return p;
     }
     let count = (total / period).round().max(1.0);
-    let step = total / count;
+    if !count.is_finite() {
+        return p;
+    }
+    let count = (count as usize).min(2048);
+    let step = total / count as f32;
     let dash_len = dash.min(step * 0.65);
     let phase = offset.rem_euclid(step);
 
@@ -1453,16 +1481,21 @@ fn stroke_perimeter_stripes(
     };
 
     p = p.begin_path();
-    for k in 0..count as usize {
-        let s0 = (k as f32 * step + phase).rem_euclid(total);
+    for k in 0..count {
+        let mut s0 = (k as f32 * step + phase).rem_euclid(total);
+        if s0 >= total {
+            s0 = 0.0;
+        }
         let s1 = s0 + dash_len;
         let (mut seg_i, p0) = sample(s0);
         p = p.move_to(p0.0, p0.1);
         let mut cursor = s0;
         let mut remaining = dash_len;
-        while remaining > 1e-4 {
+        let mut iters = 0usize;
+        while remaining > 1e-4 && iters < n + 2 {
+            iters += 1;
             let (_, b, start, len) = segs[seg_i];
-            let dist_to_end = (start + len) - cursor;
+            let dist_to_end = ((start + len) - cursor).max(0.0);
             if remaining < dist_to_end - 1e-4 {
                 let (_, end_pt) = sample(s1);
                 p = p.line_to(end_pt.0, end_pt.1);
@@ -1485,8 +1518,19 @@ fn draw_buildable_regions(mut p: Painter, s: &Scene, px1: f32) -> Painter {
         return p;
     }
     let g = s.game;
-    let tiles = buildable_tiles(g, s.seat);
-    if tiles.is_empty() {
+    let computed_loops;
+    let loops: &[Vec<(f32, f32)>] = match s.perimeter {
+        Some(cached) => cached,
+        None => {
+            let tiles = buildable_tiles(g, s.seat);
+            if tiles.is_empty() {
+                return p;
+            }
+            computed_loops = region_perimeter_loops(g, &tiles, 0.025 * S);
+            &computed_loops
+        }
+    };
+    if loops.is_empty() {
         return p;
     }
     let active_turn = g.is_active(s.seat);
@@ -1504,11 +1548,10 @@ fn draw_buildable_regions(mut p: Painter, s: &Scene, px1: f32) -> Painter {
     } else {
         palette::lighten(col, 0.58)
     };
-    let offset = if active_turn { (s.now / 1000.0) as f32 * 0.26 * S } else { 0.0 };
+    let offset = if active_turn { anim_secs(s.now) * 0.26 * S } else { 0.0 };
     // Sit right on the outer rim of the territory hexes so the region boundary
     // wraps cleanly outside inner Rich ("2×") / Shrine / action tile rings.
-    let loops = region_perimeter_loops(g, &tiles, 0.025 * S);
-    for pts in &loops {
+    for pts in loops {
         if !pts.iter().any(|&pt| on_screen(s, pt, S)) {
             continue;
         }
@@ -1751,7 +1794,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 let p = art::shrine(p, at, u, mark, px1);
                 // Living shrine flame flicker halo when not seized by a bandit.
                 if g.robber_at(st.tile).is_none() {
-                    let flick = 0.5 + 0.5 * ((s.now / 210.0) as f32 + st.tile.0 as f32 * 1.7).sin();
+                    let flick = 0.5 + 0.5 * (anim_secs(s.now) * (1000.0 / 210.0) + st.tile.0 as f32 * 1.7).sin();
                     circle(p, (at.0, at.1 - 0.08 * u), u * (0.42 + 0.14 * flick))
                         .fill_color(hexa(mark, 0.16 + 0.12 * flick))
                         .fill()
@@ -1884,7 +1927,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             // Gentle animated wind glint on castle pennants.
             if b.kind == BuildingKind::City {
                 let bu = 0.155 * S;
-                let wave = ((s.now / 280.0) as f32 + i as f32 * 0.9).sin() * 0.14 * bu;
+                let wave = (anim_secs(s.now) * (1000.0 / 280.0) + i as f32 * 0.9).sin() * 0.14 * bu;
                 p = poly(
                     p,
                     &[
@@ -3560,7 +3603,7 @@ fn rich_badge_pos(g: &Game, t: TileId) -> ((f32, f32), f32) {
 /// Subtle emerald/jade shimmer motes drifting inside a Rich ("2×") tile,
 /// keeping the hex border free for territory outlines.
 fn rich_tile_smoke(mut p: Painter, c: (f32, f32), seed: u32, now: f64, _px1: f32) -> Painter {
-    let t = (now / 1000.0) as f32;
+    let t = anim_secs(now);
     let outer = hex_points(c, S * 0.94);
 
     p = poly(p.save(), &outer).clip();
@@ -3897,7 +3940,7 @@ fn draw_seasonal_atmosphere(
         return p;
     };
     let span = 4.6 * S;
-    let t = (now / 1000.0) as f32;
+    let t = anim_secs(now);
     for i in 0..count {
         let seed = i * 73 + 11;
         let bx = (hash01(seed) - 0.5) * 2.0 * span;
@@ -4050,13 +4093,14 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     let fly = move || {
         land();
         let (Some(from), Some(to)) = (cam.get_untracked(), goal()) else { return };
-        let start = now_ms();
+        let start = nsh_core::time::now();
         moving.update(|m| m.flight = true);
         let task = owner.run(|| {
             spawn(async move {
                 loop {
                     next_frame().await;
-                    let k = ((now_ms() - start) / FLY_MS).min(1.0) as f32;
+                    let elapsed = nsh_core::time::now().saturating_duration_since(start).as_secs_f64() * 1000.0;
+                    let k = (elapsed / FLY_MS).clamp(0.0, 1.0) as f32;
                     cam.set(Some(if k < 1.0 { from.toward(to, ease_in_out_sine(k)) } else { to }));
                     if k >= 1.0 {
                         moving.update(|m| m.flight = false);
@@ -4159,9 +4203,9 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         };
         now.sort_unstable_by_key(|p| p.0);
         if e.phase == TouchPhase::Start {
-            moving.update(|m| m.touch = true);
+            moving.update(|m| m.touch = !now.is_empty());
             land();
-        } else if ended && now.is_empty() {
+        } else if (ended && now.is_empty()) || now.is_empty() {
             moving.update(|m| m.touch = false);
         }
         gesture.with(|gs| {
@@ -4212,6 +4256,30 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             Some((v.code.clone(), g.season.current, tiles, structures, robbers, tile_buildings))
         })
     });
+    // Quantize season crossfade updates for the heavy `ground` canvas (~10 FPS
+    // instead of 60 FPS) so mobile GPUs don't repaint full terrain 108 times in 1.8s.
+    let season_ground_tick = computed(move || {
+        let Some((_, _, start)) = app.season_transition.get() else {
+            return None;
+        };
+        let elapsed = (app.clock.get() - start).max(0.0);
+        Some((elapsed / 100.0).floor() as u32)
+    });
+    // Precompute buildable-territory perimeter loops only when `view` changes,
+    // not on every animation tick of `spells`.
+    let perimeter_loops = computed(move || {
+        if app.is_spectating() {
+            return Vec::new();
+        }
+        app.view
+            .with(|v| {
+                let v = v.as_ref()?;
+                let g = v.game.as_ref()?;
+                let tiles = buildable_tiles(g, v.seat);
+                Some(region_perimeter_loops(g, &tiles, 0.025 * S))
+            })
+            .unwrap_or_default()
+    });
     // Three layers, each redrawn only for what it shows. The ground (most of
     // the drawing) follows only terrain/token/robber/season state and the camera;
     // the spells layer the shimmer of spells and wobbling tiles; the pieces
@@ -4219,8 +4287,8 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     let ground = canvas(move || {
         let (w, h) = size.get();
         ground_key.with(|_| ());
-        let transitioning = app.season_transition.get().is_some();
-        let now = if transitioning { app.clock.get() } else { app.clock.get_untracked() };
+        let step = season_ground_tick.get();
+        let now = if step.is_some() { app.clock.get_untracked() } else { app.clock.get_untracked() };
         jelly.with(|skip| {
             app.view
                 .with_untracked(|v| {
@@ -4244,28 +4312,31 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let spectating = app.is_spectating();
         let wobbling = jelly.with(|j| !j.is_empty());
         let transitioning = app.season_transition.get().is_some();
-        app.anims.with(|anims| {
-            let has_wave = anims.iter().any(|a| matches!(a.kind, AnimKind::WindfallWave));
-            app.view
-                .with(|v| {
-                    let v = v.as_ref()?;
-                    let g = v.game.as_ref()?;
-                    let has_territory =
-                        !spectating && g.is_active(v.seat) && !g.tile_building_zone(v.seat).is_empty();
-                    let has_weather = matches!(g.season.current, Season::Spring | Season::Autumn | Season::Winter);
-                    let animating = wobbling || has_wave || transitioning || g.spells_on_board() || has_territory || has_weather;
-                    let now = if animating { app.clock.get() } else { app.clock.get_untracked() };
-                    let theme = app.current_season_theme(g.season.current, now);
-                    Some(draw_spells(&Scene {
-                        anims,
-                        now,
-                        mode,
-                        spectating,
-                        theme,
-                        ..Scene::bare(g, v.seat, drawn.get()?, size)
-                    }))
-                })
-                .unwrap_or_default()
+        perimeter_loops.with(|perimeter| {
+            app.anims.with(|anims| {
+                let has_wave = anims.iter().any(|a| matches!(a.kind, AnimKind::WindfallWave));
+                app.view
+                    .with(|v| {
+                        let v = v.as_ref()?;
+                        let g = v.game.as_ref()?;
+                        let has_territory = !spectating && g.is_active(v.seat) && !perimeter.is_empty();
+                        let has_weather = matches!(g.season.current, Season::Spring | Season::Autumn | Season::Winter);
+                        let animating =
+                            wobbling || has_wave || transitioning || g.spells_on_board() || has_territory || has_weather;
+                        let now = if animating { app.clock.get() } else { app.clock.get_untracked() };
+                        let theme = app.current_season_theme(g.season.current, now);
+                        Some(draw_spells(&Scene {
+                            anims,
+                            now,
+                            mode,
+                            spectating,
+                            theme,
+                            perimeter: Some(perimeter),
+                            ..Scene::bare(g, v.seat, drawn.get()?, size)
+                        }))
+                    })
+                    .unwrap_or_default()
+            })
         })
     })
     .absolute()
@@ -4335,13 +4406,24 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         })
         .on_touch(on_touch)
         .on_press(move |e: &PressEvent| {
-            let was_gesture = gesture.with(|gs| gs.travelled > 8.0 || gs.multi);
+            // Recover from any dropped `touchend` (common on iOS Safari edge swipes)
+            // and reset gesture state so a touch pan never swallows subsequent mouse clicks.
+            moving.update(|m| m.touch = false);
+            let was_gesture = gesture.with(|gs| {
+                let g = gs.travelled > 8.0 || gs.multi;
+                gs.travelled = 0.0;
+                gs.multi = false;
+                g
+            });
             if !was_gesture {
                 tap(e.position.x.0, e.position.y.0);
             }
         })
         .on_wheel(move |e: &WheelEvent| {
-            moving.update(|m| m.wheel = true);
+            moving.update(|m| {
+                m.touch = false;
+                m.wheel = true;
+            });
             land();
             if let Some(t) = wheel_settle.replace(None) {
                 t.cancel();
@@ -4364,7 +4446,10 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             });
         })
         .on_pinch(move |e: &PinchEvent| {
-            moving.update(|m| m.pinch = e.phase != PinchPhase::End);
+            moving.update(|m| {
+                m.touch = false;
+                m.pinch = e.phase != PinchPhase::End;
+            });
             land();
             let (sx, sy) = (e.position.x.0, e.position.y.0);
             cam.update(|c| {
@@ -4673,5 +4758,41 @@ mod tests {
         }
         let opts = options(&g, PlayerId(0), Mode::Unit(u1));
         assert!(opts.iter().any(|o| matches!(o.spot, Spot::Tile(t) if t == center)));
+    }
+
+    #[test]
+    fn anim_secs_keeps_submillisecond_precision_at_current_epoch() {
+        let base = 1_797_152_057_000.0_f64;
+        let a = anim_secs(base);
+        let b = anim_secs(base + 16.0);
+        assert!((b - a - 0.016).abs() < 1e-4, "expected ~16ms step, got {}", b - a);
+    }
+
+    #[test]
+    fn camera_zoom_and_board_lookups_ignore_invalid_inputs() {
+        let g = playing_game();
+        let mut cam = Camera::fit(&g, (0.0, 0.0, 400.0, 800.0));
+        let before = cam;
+        cam.zoom(f32::NAN, 100.0, 100.0);
+        cam.zoom(f32::INFINITY, 100.0, 100.0);
+        cam.zoom(-1.0, 100.0, 100.0);
+        cam.zoom(1.2, f32::NAN, 100.0);
+        assert_eq!(cam, before);
+
+        // Out-of-bounds board IDs return safe origin instead of panicking.
+        assert_eq!(tile_pos(&g, TileId(9999)), (0.0, 0.0));
+        assert_eq!(vertex_pos(&g, VertexId(9999)), (0.0, 0.0));
+        assert_eq!(edge_ends(&g, EdgeId(9999)), ((0.0, 0.0), (0.0, 0.0)));
+
+        // Non-finite polygon coordinates do not hang `stroke_perimeter_stripes`.
+        let _ = stroke_perimeter_stripes(
+            Painter::new(),
+            &[(0.0, 0.0), (f32::INFINITY, 0.0), (0.0, 10.0)],
+            20.0,
+            8.0,
+            0.0,
+            hex(0xffffff),
+            2.0,
+        );
     }
 }

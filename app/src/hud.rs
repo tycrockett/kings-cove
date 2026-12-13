@@ -1646,6 +1646,8 @@ fn dock_drag_handler(app: AppState, dragged: Rc<Cell<bool>>) -> impl Fn(&TouchEv
                         sound::play(Cue::Tap, 0.35, 1.0);
                         haptic(Haptic::Impact(HapticImpact::Medium));
                     }
+                } else if app.dock_drag.get_untracked().is_some() {
+                    app.dock_drag.set(None);
                 }
             }
             TouchPhase::Cancel => {
@@ -1689,71 +1691,79 @@ fn history_panel(app: AppState, bottom_docked: bool) -> impl IntoElement {
 fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
     let dragged = Rc::new(Cell::new(false));
     let bottom_docked = !side.is_side();
-    view().pointer_events(PointerEvents::BoxNone).child(history_panel(app, bottom_docked)).child(dynamic(move || {
-        let dragged = Rc::clone(&dragged);
-        let inspect = app.inspect.get();
-        app.view.with(|v| {
-            let mv = v.as_ref()?;
-            let g = mv.game.as_ref()?;
-            let seat = mv.seat;
-            let ask = match inspect {
-                Some(i) => Some(inspect_text(g, seat, &mv.players, i)),
-                None => prompt(app, g, seat, &mv.players),
-            };
-            let last = g.events.iter().rev().find_map(|e| describe(&mv.players, &e.event));
-            let (last_size, last_color) = if ask.is_some() { (11.0, 0xbdb7aa) } else { (12.5, 0xffffff) };
-            let content = view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    view()
-                        .flex_1()
-                        .gap(px(2.0))
-                        .child(ask.map(|a| bold(a, 13.5, if g.is_active(seat) { 0xffe7a3 } else { 0xffffff })))
-                        .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1))),
-                )
-                .child(
+    let has_game = computed(move || app.view.with(|v| v.as_ref().is_some_and(|v| v.game.is_some())));
+    // Keep the outer bar (and its touch/drag handler) stable across `app.view`
+    // updates so incoming polls or opponent moves never orphan an active dock drag.
+    let bar = when(has_game, move || {
+        let content = dynamic(move || {
+            let inspect = app.inspect.get();
+            app.view.with(|v| {
+                let mv = v.as_ref()?;
+                let g = mv.game.as_ref()?;
+                let seat = mv.seat;
+                let ask = match inspect {
+                    Some(i) => Some(inspect_text(g, seat, &mv.players, i)),
+                    None => prompt(app, g, seat, &mv.players),
+                };
+                let last = g.events.iter().rev().find_map(|e| describe(&mv.players, &e.event));
+                let (last_size, last_color) = if ask.is_some() { (11.0, 0xbdb7aa) } else { (12.5, 0xffffff) };
+                Some(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap(px(4.0))
-                        .child(buildings_icon(15.0, palette::player(seat)))
-                        .child(bold(g.player_corner_buildings(seat).to_string(), 15.0, 0xffffff)),
-                );
-            let bar = view()
-                .gap(px(5.0))
-                .px(px(14.0))
-                .pb(px(8.0))
-                .bg(hexa(0x000000, 0.62))
-                .active(|s| s.opacity(0.85))
-                .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.strip = f.size.height.0));
-            Some(if bottom_docked {
-                let grip = view().self_center().w(px(36.0)).h(px(3.5)).rounded(px(2.0)).bg(hexa(0xffffff, 0.38));
-                let dragged_press = Rc::clone(&dragged);
-                bar.pt(px(5.0))
-                    .rounded_tl(px(22.0))
-                    .rounded_tr(px(22.0))
-                    .on_touch(dock_drag_handler(app, dragged))
-                    .on_press(move || {
-                        if !dragged_press.replace(false) {
-                            app.economy_resource.set(None);
-                            app.history_open.update(|o| *o = !*o);
-                        }
-                    })
-                    .child(grip)
-                    .child(content)
-            } else {
-                bar.pt(px(8.0))
-                    .rounded(px(18.0))
-                    .on_press(move || {
+                        .gap(px(8.0))
+                        .child(
+                            view()
+                                .flex_1()
+                                .gap(px(2.0))
+                                .child(ask.map(|a| bold(a, 13.5, if g.is_active(seat) { 0xffe7a3 } else { 0xffffff })))
+                                .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1))),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(buildings_icon(15.0, palette::player(seat)))
+                                .child(bold(g.player_corner_buildings(seat).to_string(), 15.0, 0xffffff)),
+                        ),
+                )
+            })
+        });
+        let bar = view()
+            .gap(px(5.0))
+            .px(px(14.0))
+            .pb(px(8.0))
+            .bg(hexa(0x000000, 0.62))
+            .active(|s| s.opacity(0.85))
+            .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.strip = f.size.height.0));
+        if bottom_docked {
+            let grip = view().self_center().w(px(36.0)).h(px(3.5)).rounded(px(2.0)).bg(hexa(0xffffff, 0.38));
+            let dragged_touch = Rc::clone(&dragged);
+            let dragged_press = Rc::clone(&dragged);
+            bar.pt(px(5.0))
+                .rounded_tl(px(22.0))
+                .rounded_tr(px(22.0))
+                .on_touch(dock_drag_handler(app, dragged_touch))
+                .on_press(move || {
+                    if !dragged_press.replace(false) {
                         app.economy_resource.set(None);
                         app.history_open.update(|o| *o = !*o);
-                    })
-                    .child(content)
-            })
-        })
-    }))
+                    }
+                })
+                .child(grip)
+                .child(content)
+        } else {
+            bar.pt(px(8.0))
+                .rounded(px(18.0))
+                .on_press(move || {
+                    app.economy_resource.set(None);
+                    app.history_open.update(|o| *o = !*o);
+                })
+                .child(content)
+        }
+    });
+    view().pointer_events(PointerEvents::BoxNone).child(history_panel(app, bottom_docked)).child(bar)
 }
 
 // ----- Compact Resource HUD (Stockpiles + Net Income + Lightweight Contextual Breakdown) -----
@@ -2211,19 +2221,27 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
     let vertical = side.is_side();
     let shown = stored(None::<Resources>);
     let preview_sig = computed(move || active_economy_preview(app));
+    // Memoize the displayed economy numbers so unrelated `app.view` updates
+    // (unit moves, selections, opponent turns) do not recreate the 5 resource `<canvas>` icons.
+    let inv_state = computed(move || {
+        app.view.with(|v| {
+            let mv = v.as_ref()?;
+            let g = mv.game.as_ref()?;
+            let summary = g.hud_summary(mv.seat);
+            Some((
+                summary.economy.stockpile,
+                summary.economy.storage_capacity,
+                summary.economy.mana_capacity,
+                summary.economy.net_income,
+                summary.show_mana,
+            ))
+        })
+    });
 
     let resource_block = dynamic(move || {
         let selected_res = app.economy_resource.get();
         let preview = preview_sig.get();
-        let summary = app.view.with(|v| {
-            let mv = v.as_ref()?;
-            let g = mv.game.as_ref()?;
-            Some(g.hud_summary(mv.seat))
-        })?;
-        let mine = summary.economy.stockpile;
-        let storage_cap = summary.economy.storage_capacity;
-        let mana_cap = summary.economy.mana_capacity;
-        let net = summary.economy.net_income;
+        let (mine, storage_cap, mana_cap, net, show_mana) = inv_state.get()?;
         let before = shown.replace(Some(mine));
         let delay = (app.gains_at.get() - now_ms()).max(0.0) as f32;
 
@@ -2403,7 +2421,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
                 .gap(px(10.0))
                 .child(make_chip(Resource::Food))
                 .child(make_chip(Resource::Iron));
-            let mana_section = summary.show_mana.then(|| {
+            let mana_section = show_mana.then(|| {
                 view()
                     .gap(px(5.0))
                     .child(view().w_full().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
@@ -2412,7 +2430,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
             view().gap(px(6.0)).child(row1).child(row2).child(mana_section)
         } else {
             let mut items: Vec<View> = Resource::TRADEABLE.into_iter().map(make_chip).collect();
-            if summary.show_mana {
+            if show_mana {
                 items.push(view().w(px(1.0)).h(px(22.0)).bg(hexa(palette::INK, 0.14)));
                 items.push(make_chip(Resource::Mana));
             }
@@ -2422,15 +2440,19 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
         Some(bar)
     });
 
-    let trade_chip = dynamic(move || {
-        let trading = app.trade_open.get();
-        let (seat, trade_enabled, has_recurring) = app.view.with(|v| {
+    let trade_state = computed(move || {
+        app.view.with(|v| {
             let v = v.as_ref()?;
             let g = v.game.as_ref()?;
             let ok = g.is_active(v.seat) && matches!(g.phase, Phase::Playing) && g.trade.is_none();
             let has_rec = g.recurring_trades.iter().any(|rt| rt.party_a == v.seat || rt.party_b == v.seat);
             Some((v.seat, ok || has_rec, has_rec))
-        })?;
+        })
+    });
+
+    let trade_chip = dynamic(move || {
+        let trading = app.trade_open.get();
+        let (seat, trade_enabled, has_recurring) = trade_state.get()?;
         let trade = view()
             .items_center()
             .justify_center()
@@ -4162,38 +4184,61 @@ fn side_action_bar(app: AppState, side: DockSide) -> impl IntoElement {
 }
 
 fn bottom(app: AppState) -> impl IntoElement {
+    let spectating = computed(move || app.is_spectating());
     let active = computed(move || {
-        !app.is_spectating()
+        !spectating.get()
             && app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| g.is_active(v.seat)))).unwrap_or(false)
     });
     let dock = dynamic(move || {
-        if app.is_spectating() {
-            let (title, can_next, is_host) = app.view.with(|v| {
-                let Some(mv) = v.as_ref() else {
-                    return ("Spectating".to_owned(), false, false);
-                };
-                let out = mv.game.as_ref().is_some_and(|g| g.is_inactive_player(mv.seat));
-                let Some(tv) = mv.tournament.as_ref() else {
-                    return (
-                        if out { "Eliminated · Spectating".to_owned() } else { "Spectating".to_owned() },
-                        false,
-                        false,
-                    );
-                };
-                let pod_label = tv
-                    .watching_pod
-                    .and_then(|id| tv.rounds.iter().flat_map(|r| &r.pods).find(|p| p.id == id))
-                    .map(|p| p.label.clone())
-                    .unwrap_or_else(|| "Map".to_owned());
-                let title = if out && !tv.spectating {
-                    format!("Out · {pod_label}")
-                } else {
-                    format!("Spectating · {pod_label}")
-                };
-                (title, tv.can_start_next_round, tv.my_seat == tv.host)
-            });
+        if spectating.get() {
             let side_border = move || px(if window().width.0 > MENU_WIDTH { 2.0 } else { 0.0 });
-            let busy = app.busy.get();
+            let spectating_body = dynamic(move || {
+                let (title, can_next, is_host, is_tournament) = app.view.with(|v| {
+                    let Some(mv) = v.as_ref() else {
+                        return ("Spectating".to_owned(), false, false, false);
+                    };
+                    let out = mv.game.as_ref().is_some_and(|g| g.is_inactive_player(mv.seat));
+                    let Some(tv) = mv.tournament.as_ref() else {
+                        return (
+                            if out { "Eliminated · Spectating".to_owned() } else { "Spectating".to_owned() },
+                            false,
+                            false,
+                            false,
+                        );
+                    };
+                    let pod_label = tv
+                        .watching_pod
+                        .and_then(|id| tv.rounds.iter().flat_map(|r| &r.pods).find(|p| p.id == id))
+                        .map(|p| p.label.clone())
+                        .unwrap_or_else(|| "Map".to_owned());
+                    let title = if out && !tv.spectating {
+                        format!("Out · {pod_label}")
+                    } else {
+                        format!("Spectating · {pod_label}")
+                    };
+                    (title, tv.can_start_next_round, tv.my_seat == tv.host, true)
+                });
+                let busy = app.busy.get();
+                Some(
+                    view()
+                        .gap(px(8.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(bold(title, 14.0, palette::INK).flex_1())
+                                .child(is_tournament.then(|| {
+                                    pill("Bracket", palette::GO, 0xffffff, true, move || app.open_bracket())
+                                }))
+                                .child(menu_button(app, false)),
+                        )
+                        .child((can_next && is_host).then(|| {
+                            pill("Start next round", palette::GO, 0xffffff, !busy, move || app.next_round())
+                        })),
+                )
+            });
             return Some(
                 view()
                     .absolute()
@@ -4224,25 +4269,7 @@ fn bottom(app: AppState) -> impl IntoElement {
                                     .pb_safe_area_plus(px(10.0))
                                     .gap(px(8.0))
                                     .on_layout(move |f: &Bounds<Points>| update_hud(app, |h| h.dock = f.size.height.0))
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(px(8.0))
-                                            .child(bold(title, 14.0, palette::INK).flex_1())
-                                            .child(app.is_tournament().then(|| {
-                                                pill("Bracket", palette::GO, 0xffffff, true, move || {
-                                                    app.open_bracket()
-                                                })
-                                            }))
-                                            .child(menu_button(app, false)),
-                                    )
-                                    .child((can_next && is_host).then(|| {
-                                        pill("Start next round", palette::GO, 0xffffff, !busy, move || {
-                                            app.next_round()
-                                        })
-                                    })),
+                                    .child(spectating_body),
                             ),
                     ),
             );
@@ -4654,16 +4681,29 @@ fn turn_glow(app: AppState) -> impl IntoElement {
 /// The game screen: the board, the turn frame, the compact board-first HUD, and
 /// on-demand overlays (no blocking confirmation modals or mandatory turn briefings).
 pub fn game_screen(app: AppState) -> impl IntoElement {
+    let was_background = stored(false);
     effect(move || {
-        if lifecycle() != nsh_core::platform::Lifecycle::Background {
-            untracked(move || app.resume_clock());
+        let state = lifecycle();
+        if state == nsh_core::platform::Lifecycle::Background {
+            was_background.replace(true);
+        } else {
+            let returned = was_background.replace(false);
+            untracked(move || {
+                app.resume_clock();
+                if returned {
+                    app.on_foreground();
+                }
+            });
         }
     });
     effect(move || {
         let on = app.music_on.get() && lifecycle() != nsh_core::platform::Lifecycle::Background;
         untracked(move || app.play_music(on));
     });
-    cleanup(move || app.play_music(false));
+    cleanup(move || {
+        app.play_music(false);
+        app.dock_drag.set(None);
+    });
     // Leave a selection only when it no longer has valid targets (or turn ended).
     effect(move || {
         let mode = untracked(move || app.mode.get());

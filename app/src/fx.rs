@@ -570,36 +570,41 @@ fn bank_coin(mut p: Painter, ms: f32, dur: f32, layout: FxLayout, resource: Reso
     p.restore()
 }
 
-/// The layer itself: redraws while the clock ticks for an effect.
+/// The layer itself: mounted only while an effect is active (freeing its
+/// full-screen canvas backing store on mobile GPUs when idle), redrawing
+/// while the clock ticks.
 pub fn fx_layer(app: AppState) -> impl IntoElement {
-    let size = signal((0.0_f32, 0.0_f32));
-    canvas(move || {
-        let list = app.fx.get();
-        if list.is_empty() {
-            return Painter::new();
-        }
-        let sz = size.get();
-        let side = app.dock_side.get();
-        let hud = app.hud.get();
-        let left_inset = if side == DockSide::Left { hud.side_w } else { 0.0 };
-        let right_inset = if side == DockSide::Right { hud.side_w } else { 0.0 };
-        let bottom_inset = if side == DockSide::Bottom { hud.dock + hud.strip } else { hud.strip };
-        let spells_pos = app.spots.with(|s| s.screen_center(Anchor::Spells));
-        let trade_pos = app.spots.with(|s| s.screen_center(Anchor::Trade));
-        let layout = FxLayout {
-            size: sz,
-            top: safe_area().top.0,
-            hud_top: hud.top,
-            left_inset,
-            right_inset,
-            bottom_inset,
-            spells_pos,
-            trade_pos,
-        };
-        draw(&list, app.clock.get(), layout)
+    let has_fx = computed(move || app.fx.with(|list| !list.is_empty()));
+    when(has_fx, move || {
+        let size = signal((0.0_f32, 0.0_f32));
+        canvas(move || {
+            let list = app.fx.get();
+            if list.is_empty() {
+                return Painter::new();
+            }
+            let sz = size.get();
+            let side = app.dock_side.get();
+            let hud = app.hud.get();
+            let left_inset = if side == DockSide::Left { hud.side_w } else { 0.0 };
+            let right_inset = if side == DockSide::Right { hud.side_w } else { 0.0 };
+            let bottom_inset = if side == DockSide::Bottom { hud.dock + hud.strip } else { hud.strip };
+            let spells_pos = app.spots.with(|s| s.screen_center(Anchor::Spells));
+            let trade_pos = app.spots.with(|s| s.screen_center(Anchor::Trade));
+            let layout = FxLayout {
+                size: sz,
+                top: safe_area().top.0,
+                hud_top: hud.top,
+                left_inset,
+                right_inset,
+                bottom_inset,
+                spells_pos,
+                trade_pos,
+            };
+            draw(&list, app.clock.get(), layout)
+        })
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::None)
+        .on_layout(move |frame: &Bounds<Points>| size.set((frame.size.width.0, frame.size.height.0)))
     })
-    .absolute()
-    .inset_0()
-    .pointer_events(PointerEvents::None)
-    .on_layout(move |frame: &Bounds<Points>| size.set((frame.size.width.0, frame.size.height.0)))
 }

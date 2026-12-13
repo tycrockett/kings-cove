@@ -92,9 +92,11 @@ pub fn bracket_screen(app: AppState) -> impl IntoElement {
 
                     let banner_card = tv.champion.is_none().then(|| {
                         let mut c = card().gap(px(10.0));
+                        let cur_round_name =
+                            tv.rounds.get(tv.current_round).map_or("Current round", |r| r.name.as_str());
                         if tv.can_start_next_round {
                             c = c.border_2().border_color(hex(palette::GO)).child(bold(
-                                format!("{} complete!", tv.rounds[tv.current_round].name),
+                                format!("{cur_round_name} complete!"),
                                 16.0,
                                 palette::INK,
                             ));
@@ -141,9 +143,8 @@ pub fn bracket_screen(app: AppState) -> impl IntoElement {
                                 )
                             } else {
                                 format!(
-                                    "{live_count} map{} live in {} · tap any map to spectate",
+                                    "{live_count} map{} live in {cur_round_name} · tap any map to spectate",
                                     if live_count == 1 { "" } else { "s" },
-                                    tv.rounds[tv.current_round].name
                                 )
                             };
                             c = c.child(label(status, 13.5, palette::INK));

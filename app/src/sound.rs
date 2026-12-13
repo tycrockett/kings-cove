@@ -98,6 +98,25 @@ pub async fn load() {
     }
 }
 
+/// Resets `BarsState::Loading` back to `BarsState::Unloaded` if the music task
+/// is cancelled (e.g. when Safari backgrounds) before all bars finish loading.
+struct LoadingGuard {
+    active: bool,
+}
+
+impl Drop for LoadingGuard {
+    fn drop(&mut self) {
+        if self.active {
+            BANK.with(|b| {
+                let mut b = b.borrow_mut();
+                if b.bars_state == BarsState::Loading {
+                    b.bars_state = BarsState::Unloaded;
+                }
+            });
+        }
+    }
+}
+
 /// Synthesizes and loads the music bars once on demand.
 async fn ensure_bars() -> Option<Vec<Sound>> {
     loop {
@@ -117,8 +136,10 @@ async fn ensure_bars() -> Option<Vec<Sound>> {
             Ok(bars) => return bars,
             Err(false) => timer(Duration::from_millis(100)).await,
             Err(true) => {
+                let mut guard = LoadingGuard { active: true };
                 if !audio_available().await {
                     BANK.with(|b| b.borrow_mut().bars_state = BarsState::Unavailable);
+                    guard.active = false;
                     return None;
                 }
                 let mut band = synth::Band::new();
@@ -129,8 +150,13 @@ async fn ensure_bars() -> Option<Vec<Sound>> {
                         Err(e) => {
                             log::warn!("music bar {i} did not load: {}", e.message);
                             BANK.with(|b| b.borrow_mut().bars_state = BarsState::Unavailable);
+                            guard.active = false;
                             return None;
                         }
+                    }
+                    // Yield between bars so mobile Safari stays responsive during synthesis.
+                    if i + 1 < synth::BARS {
+                        timer(Duration::from_millis(16)).await;
                     }
                 }
                 BANK.with(|b| {
@@ -138,6 +164,7 @@ async fn ensure_bars() -> Option<Vec<Sound>> {
                     b.bars = bars.clone();
                     b.bars_state = BarsState::Ready;
                 });
+                guard.active = false;
                 return Some(bars);
             }
         }
@@ -187,7 +214,7 @@ pub fn play_in(delay: f64, cue: Cue, volume: f32, rate: f32) {
     if !on {
         return;
     }
-    if delay < 1.0 {
+    if !delay.is_finite() || delay < 1.0 {
         play(cue, volume, rate);
         return;
     }

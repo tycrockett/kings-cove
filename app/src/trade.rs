@@ -180,7 +180,10 @@ fn trade_cells(
                         .active(|s| s.opacity(0.6).scale(0.96))
                         .on_press(move || {
                             sound::play(Cue::Tap, 0.25, 0.9);
-                            side.update(|s| *s.get_mut(r) -= 1);
+                            side.update(|s| {
+                                let cur = s.get(r);
+                                *s.get_mut(r) = cur.saturating_sub(1);
+                            });
                         })
                         .child(bold("−", 14.0, palette::INK))
                 } else {

@@ -2,7 +2,12 @@
 //! is doing on the board, and the animations events start. The server is
 //! the only authority; the client sends actions and shows what comes back.
 
-use std::time::Duration;
+use std::{
+    future::Future,
+    pin::Pin,
+    task::{Context as TaskContext, Poll},
+    time::Duration,
+};
 
 use kings_cove_engine::{
     Action, ActionEconomyImpact, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, RecruitSource, Resource,
@@ -44,9 +49,16 @@ const YIELD_MS: f64 = 100.0;
 /// The clock's period while something animates: every display frame, up to
 /// 60 a second (a 120 Hz screen gets every other one).
 const FRAME_MS: u64 = 16;
-/// Its period while only spells shimmer on the board: 30 frames a second
-/// keep the shimmer smooth while working a phone half as hard.
-const SHIMMER_MS: u64 = 33;
+/// Its period while only ambient effects shimmer on the board: ~15 frames a
+/// second keeps slow shimmer, snow and territory stripes smooth while cutting
+/// mobile GPU canvas repaints in half (crucial on iPhone Safari 3× Retina).
+const SHIMMER_MS: u64 = 66;
+/// Client-side timeout for long-poll requests (`POLL_SECONDS` + slack) so a
+/// suspended/dropped iOS Safari socket can never hang the poll loop forever.
+const POLL_TIMEOUT: Duration = Duration::from_secs(kings_cove_protocol::POLL_SECONDS + 15);
+/// Client-side timeout for normal API requests (`/action`, `/create`, etc.)
+/// so a dead mobile socket can never leave `busy` or `action_in_flight` stuck.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a reaction stays in the middle of the screen.
 const REACTION_SHOW_MS: u64 = 2600;
 /// How long a roll's "+x" badges stay on the player's resource cards.
@@ -537,7 +549,11 @@ pub struct AppState {
     last_watching_pod: Stored<Option<u32>>,
     last_tournament_round: Stored<Option<usize>>,
     last_seq: Stored<Option<u64>>,
+    /// Bumped on `leave()` / `enter()` so in-flight actions and handoffs from a
+    /// previous session are ignored without being broken by `poll()` restarts.
+    session_generation: Stored<u64>,
     poll_generation: Stored<u64>,
+    poll_task: Stored<Option<Spawned<()>>>,
     /// The interval ticking `clock`, with its period (ms).
     ticker: Stored<Option<(u64, Spawned<()>)>>,
     /// The app's own scope: requests, polls and timers live as long as the
@@ -644,7 +660,9 @@ impl AppState {
             last_watching_pod: stored(None),
             last_tournament_round: stored(None),
             last_seq: stored(None),
+            session_generation: stored(0),
             poll_generation: stored(0),
+            poll_task: stored(None),
             ticker: stored(None),
             root: Owner::current(),
         };
@@ -1388,12 +1406,12 @@ impl AppState {
         };
         self.handoff.set(HandoffState::Loading);
         let (this, base) = (*self, self.base());
-        let generation = self.poll_generation.get();
+        let generation = self.session_generation.get();
         let body = SessionRequest { code: s.code, token: s.token };
         self.root.run(|| {
             spawn(async move {
                 let result = post::<_, Handoff>(&base, "/handoff", &body).await;
-                if this.poll_generation.get() != generation {
+                if this.session_generation.get() != generation {
                     return;
                 }
                 match result {
@@ -1458,6 +1476,7 @@ impl AppState {
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.focus.set(None);
+        self.dock_drag.set(None);
         self.economy_resource.set(None);
         self.economy_preview.set(None);
         self.dismiss_briefing();
@@ -1553,9 +1572,29 @@ impl AppState {
     /// on the server; the host can end it.
     pub fn leave(&self) {
         Storage::remove_item(SESSION_KEY);
+        self.session_generation.with(|g| *g += 1);
         self.poll_generation.with(|g| *g += 1);
+        self.stop_poll();
+        self.stop_clock();
         self.session.set(None);
         self.reset_match_state();
+    }
+
+    fn stop_poll(&self) {
+        if let Some(task) = self.poll_task.replace(None) {
+            task.cancel();
+        }
+    }
+
+    /// Called when the app returns from the background (e.g., unlocking iPhone
+    /// or switching back to Safari): restarts the long-poll so a TCP/HTTP2
+    /// socket silently killed by the OS recovers immediately.
+    pub fn on_foreground(&self) {
+        if self.session.with_untracked(Option::is_some)
+            && !self.view.with_untracked(|v| v.as_ref().is_some_and(|v| v.ended))
+        {
+            self.poll();
+        }
     }
 
     fn reset_match_state(&self) {
@@ -1570,6 +1609,7 @@ impl AppState {
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.focus.set(None);
+        self.dock_drag.set(None);
         self.economy_resource.set(None);
         self.economy_preview.set(None);
         self.dismiss_briefing();
@@ -1625,6 +1665,7 @@ impl AppState {
     }
 
     fn enter(&self, session: Session) {
+        self.session_generation.with(|g| *g += 1);
         self.reset_match_state();
         let _ = Storage::set_item(SESSION_KEY, serde_json::to_string(&session).expect("json"));
         self.session.set(Some(session));
@@ -1821,7 +1862,7 @@ impl AppState {
         };
         self.action_in_flight.replace(true);
         let (this, base) = (*self, self.base());
-        let generation = self.poll_generation.get();
+        let generation = self.session_generation.get();
         self.root.run(|| {
             spawn(async move {
                 let result = match next {
@@ -1834,7 +1875,7 @@ impl AppState {
                         post::<_, MatchView>(&base, "/undo", &body).await
                     }
                 };
-                if this.poll_generation.get() != generation {
+                if this.session_generation.get() != generation {
                     return;
                 }
                 this.action_in_flight.replace(false);
@@ -2032,12 +2073,13 @@ impl AppState {
 
     /// Long-polls the server for every new version of the match.
     fn poll(&self) {
+        self.stop_poll();
         let generation = self.poll_generation.with(|g| {
             *g += 1;
             *g
         });
         let this = *self;
-        self.root.run(|| {
+        let task = self.root.run(|| {
             spawn(async move {
                 loop {
                     if this.poll_generation.get() != generation {
@@ -2057,25 +2099,28 @@ impl AppState {
                             }
                         })
                     });
-                    let since = if same_watch {
-                        this.server_view.with(|v| v.as_ref().map_or(0, |v| v.version))
-                    } else {
-                        0
-                    };
+                    let prev_version = this.server_view.with(|v| v.as_ref().map_or(0, |v| v.version));
+                    let since = if same_watch { prev_version } else { 0 };
                     let url = match watch {
                         Some(id) => {
                             format!("{}/poll?code={}&token={}&since={since}&watch={id}", this.base(), s.code, s.token)
                         }
                         None => format!("{}/poll?code={}&token={}&since={since}", this.base(), s.code, s.token),
                     };
-                    match get::<MatchView>(&url).await {
+                    match get_poll::<MatchView>(&url).await {
                         Ok(view) if this.poll_generation.get() == generation => {
                             this.connected.set(true);
                             let ended = view.ended;
+                            let unchanged = !same_watch && prev_version > 0 && view.version <= prev_version;
                             this.receive(view);
                             // Nothing more will change in an ended match.
                             if ended {
                                 return;
+                            }
+                            // Guard against tight polling if a requested `watch` pod
+                            // does not match the server's returned `watching_pod`.
+                            if unchanged {
+                                timer(Duration::from_millis(500)).await;
                             }
                         }
                         Ok(_) => return,
@@ -2097,6 +2142,7 @@ impl AppState {
                 }
             })
         });
+        self.poll_task.replace(Some(task));
     }
 
     /// Takes a view from the server if it is newer than ours (or switches the
@@ -2163,6 +2209,22 @@ impl AppState {
         }
         if let Some(game) = &view.game {
             let previous = self.game();
+            // Clear board-indexed UI state if the map geometry changed (e.g. advancing
+            // tournament rounds onto a different-sized board without changing `watching_pod`).
+            let board_changed = previous.as_ref().is_some_and(|p| {
+                p.board.tiles.len() != game.board.tiles.len()
+                    || p.board.vertices.len() != game.board.vertices.len()
+                    || p.board.edges.len() != game.board.edges.len()
+            });
+            if board_changed {
+                self.last_seq.replace(None);
+                self.anims.set(Vec::new());
+                self.fx.set(Vec::new());
+                self.fx_cursor.replace(0.0);
+                self.mode.set(Mode::Idle);
+                self.inspect.set(None);
+                self.focus.set(None);
+            }
             self.follow_trade(previous.as_ref(), game);
             let latest = game.event_seq;
             match self.last_seq.get() {
@@ -2974,7 +3036,7 @@ impl AppState {
             }
         };
         let delay = show_at - now_ms();
-        if delay < 1.0 {
+        if !delay.is_finite() || delay < 1.0 {
             show();
         } else {
             self.root.run(|| set_timeout(Duration::from_secs_f64(delay / 1000.0), show));
@@ -3110,10 +3172,33 @@ impl AppState {
     }
 }
 
+struct TimeoutFetch {
+    fetch: nsh_core::element::Fetch,
+    deadline: nsh_core::element::Delay,
+}
+
+impl Future for TimeoutFetch {
+    type Output = Result<HttpResponse, String>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        if let Poll::Ready(res) = Pin::new(&mut self.fetch).poll(cx) {
+            return Poll::Ready(res);
+        }
+        if Pin::new(&mut self.deadline).poll(cx).is_ready() {
+            return Poll::Ready(Err("Request timed out".to_owned()));
+        }
+        Poll::Pending
+    }
+}
+
+async fn fetch_timeout(request: impl Into<HttpRequest>, timeout: Duration) -> Result<HttpResponse, String> {
+    TimeoutFetch { fetch: fetch(request), deadline: timer(timeout) }.await
+}
+
 async fn post<B: Serialize, R: DeserializeOwned>(base: &str, path: &str, body: &B) -> Result<R, String> {
     let request = HttpRequest::post(format!("{base}{path}"), serde_json::to_vec(body).map_err(|e| e.to_string())?)
         .header("Content-Type", "application/json");
-    decode(fetch(request).await.map_err(|_| "Cannot reach the server".to_owned())?)
+    decode(fetch_timeout(request, REQUEST_TIMEOUT).await.map_err(|_| "Cannot reach the server".to_owned())?)
 }
 
 async fn post_auth<B: Serialize, R: DeserializeOwned>(
@@ -3126,18 +3211,18 @@ async fn post_auth<B: Serialize, R: DeserializeOwned>(
     let request = HttpRequest::post(format!("{base}{path}"), bytes)
         .header("Content-Type", "application/json")
         .header("Authorization", format!("Bearer {token}"));
-    let resp = fetch(request).await.map_err(|_| (0, "Cannot reach the server".to_owned()))?;
+    let resp = fetch_timeout(request, REQUEST_TIMEOUT).await.map_err(|_| (0, "Cannot reach the server".to_owned()))?;
     decode_status(resp)
 }
 
 async fn get_auth<R: DeserializeOwned>(base: &str, path: &str, token: &str) -> Result<R, (u16, String)> {
     let request = HttpRequest::get(format!("{base}{path}")).header("Authorization", format!("Bearer {token}"));
-    let resp = fetch(request).await.map_err(|_| (0, "Cannot reach the server".to_owned()))?;
+    let resp = fetch_timeout(request, REQUEST_TIMEOUT).await.map_err(|_| (0, "Cannot reach the server".to_owned()))?;
     decode_status(resp)
 }
 
-async fn get<R: DeserializeOwned>(url: &str) -> Result<R, String> {
-    decode(fetch(url.to_owned()).await?)
+async fn get_poll<R: DeserializeOwned>(url: &str) -> Result<R, String> {
+    decode(fetch_timeout(url.to_owned(), POLL_TIMEOUT).await?)
 }
 
 fn decode<R: DeserializeOwned>(response: HttpResponse) -> Result<R, String> {
