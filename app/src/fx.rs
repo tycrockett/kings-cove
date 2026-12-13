@@ -37,8 +37,6 @@ pub enum FxKind {
     ManaRefill { amount: u32 },
     /// Snappy golden coin & resource glint popping over the Trade button on a bank trade.
     BankCoin { resource: Resource },
-    /// Celebratory medallion when a unit delivers carried relic(s) to a friendly building.
-    RelicBanked { count: u32, player_name: String, player_color: u32, mine: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,8 +66,6 @@ pub const MANA_REFILL_MS: f64 = 1650.0;
 pub const MANA_LANDED_MS: f64 = 1520.0;
 /// Snappy bank trade coin glint.
 pub const BANK_COIN_MS: f64 = 560.0;
-/// Celebratory relic delivery banner.
-pub const RELIC_BANKED_MS: f64 = 1850.0;
 
 /// Screen geometry for screen-wide FX overlays.
 #[derive(Copy, Clone, Debug, Default)]
@@ -109,9 +105,6 @@ pub fn draw(list: &[Fx], now: f64, layout: FxLayout) -> Painter {
             }
             FxKind::ManaRefill { amount } => mana_refill(p, ms, fx.dur as f32, layout, *amount),
             FxKind::BankCoin { resource } => bank_coin(p, ms, fx.dur as f32, layout, *resource),
-            FxKind::RelicBanked { count, player_name, player_color, mine } => {
-                relic_banked(p, ms, fx.dur as f32, layout, *count, player_name, *player_color, *mine)
-            }
         };
     }
     p
@@ -223,7 +216,7 @@ fn item_reveal(
     kind: ItemKind,
     gained: &Resources,
     scroll: Option<Spell>,
-    count: u32,
+    _count: u32,
     player_name: &str,
     player_color: u32,
     mine: bool,
@@ -258,7 +251,6 @@ fn item_reveal(
             (deep, glow)
         }
         ItemKind::Recruit => (player_color, palette::GOLD),
-        ItemKind::Relic => (palette::GOLD, 0xffe88c),
         ItemKind::Trap => (palette::DANGER, 0xff766b),
         ItemKind::Hoard => (palette::GOLD, 0xffd966),
     };
@@ -339,19 +331,6 @@ fn item_reveal(
             p = art::unit_piece(p, (0.0, 2.0), UnitKind::Villager, player_color, 44.0, 2.6);
             p = p.restore();
         }
-        ItemKind::Relic => {
-            p = art::relic(p, (0.0, 4.0 + bob * 0.7), 44.0, 2.2);
-            let vp_pop = ease_out_back(phase(ms, 260.0, 580.0)).max(0.01);
-            p = p.save().translate(44.0, -38.0).scale(vp_pop, vp_pop);
-            p = art::star(p, (0.0, 0.0), 22.0)
-                .fill_color(hex(palette::GOLD))
-                .fill()
-                .stroke_color(hex(0x8a5a10))
-                .line_width(2.0)
-                .stroke();
-            p = text_at(p, &format!("+{}", count * balance::RELIC_POINTS), (0.0, 1.0), 13.0, palette::INK, 900, 1.0);
-            p = p.restore();
-        }
         ItemKind::Trap => {
             let snap = ease_in(phase(ms, 140.0, 310.0));
             p = art::bear_trap(p, (0.0, 2.0), 46.0, snap, 2.2);
@@ -400,10 +379,6 @@ fn item_reveal(
                 format!("+{gained} (no free tile)")
             }
         }
-        ItemKind::Relic => format!(
-            "Deliver home for +{} VP",
-            count * balance::RELIC_POINTS
-        ),
         ItemKind::Trap => format!("-{} HP!", balance::TRAP_DAMAGE),
     };
     let subtitle = if mine { detail } else { format!("{player_name} · {detail}") };
@@ -592,86 +567,6 @@ fn bank_coin(mut p: Painter, ms: f32, dur: f32, layout: FxLayout, resource: Reso
             .fill_color(hexa(if k % 2 == 0 { palette::GOLD } else { 0xffffff }, alpha))
             .fill();
     }
-    p.restore()
-}
-
-/// Celebratory golden medallion when a unit delivers a Relic to a building for permanent VP.
-#[allow(clippy::too_many_arguments)]
-fn relic_banked(
-    mut p: Painter,
-    ms: f32,
-    dur: f32,
-    layout: FxLayout,
-    count: u32,
-    player_name: &str,
-    player_color: u32,
-    mine: bool,
-) -> Painter {
-    let (cx, cy) = layout.map_center();
-    let enter = ease_out_back(phase(ms, 0.0, 420.0)).max(0.01);
-    let fade = 1.0 - phase(ms, dur - 360.0, dur);
-    if fade <= 0.01 {
-        return p;
-    }
-    p = p.save().global_alpha(fade);
-    // Rotating golden sunbeams behind the relic medallion.
-    p = p.save().translate(cx, cy - 10.0).rotate(ms / 1000.0 * 0.9);
-    for i in 0..12 {
-        let a = i as f32 * TAU / 12.0;
-        let reach = 110.0 * enter;
-        p = art::poly(
-            p,
-            &[
-                (0.0, 0.0),
-                (reach * (a - 0.1).cos(), reach * (a - 0.1).sin()),
-                (reach * (a + 0.1).cos(), reach * (a + 0.1).sin()),
-            ],
-        )
-        .fill_color(hexa(palette::GOLD, 0.34))
-        .fill();
-    }
-    p = p.restore();
-
-    // Glowing golden medallion + relic art.
-    p = p.save().translate(cx, cy - 10.0).scale(enter, enter);
-    p = art::shadow(p, 0.45, 18.0, 6.0);
-    p = art::circle(p, (0.0, 0.0), 54.0)
-        .fill_style(art::vgrad(-54.0, 54.0, 0xfff8d6, 0xe8b423))
-        .fill()
-        .stroke_color(hex(player_color))
-        .line_width(4.5)
-        .stroke();
-    p = art::no_shadow(p);
-    p = art::relic(p, (0.0, 2.0), 34.0, 2.2);
-    p = p.restore();
-
-    // Floating sparkles around the medallion.
-    for k in 0..8u32 {
-        let ang = k as f32 * TAU / 8.0 + ms / 700.0;
-        let r = 58.0 + (ms / 180.0 + k as f32).sin() * 10.0;
-        p = art::sparkle(p, (cx + r * ang.cos(), cy - 10.0 + r * ang.sin()), 7.0 * fade)
-            .fill_color(hexa(if k % 2 == 0 { 0xffffff } else { palette::GOLD }, 0.95))
-            .fill();
-    }
-
-    // Caption pill.
-    let vp = count * balance::RELIC_POINTS;
-    let label = if mine {
-        format!("Relic Delivered! +{vp} VP")
-    } else {
-        format!("{player_name} banked a Relic! +{vp} VP")
-    };
-    p = p.save().translate(cx, cy + 68.0).scale(enter, enter);
-    p = art::shadow(p, 0.55, 8.0, 2.0);
-    p = art::rrect(p, (0.0, 0.0), 260.0, 36.0, 18.0)
-        .fill_style(art::vgrad(-18.0, 18.0, palette::lighten(player_color, 0.15), palette::shade(player_color, 0.8)))
-        .fill()
-        .stroke_color(hex(palette::GOLD))
-        .line_width(2.2)
-        .stroke();
-    p = art::no_shadow(p);
-    p = text_at(p, &label, (0.0, 1.0), 16.5, palette::ink_on(player_color), 800, 1.0);
-    p = p.restore();
     p.restore()
 }
 

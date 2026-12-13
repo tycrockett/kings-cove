@@ -106,16 +106,8 @@ pub(crate) fn glyph_icon(g: Glyph, color: u32, w: f32, h: f32) -> impl IntoEleme
     canvas(move || art::glyph(Painter::new(), g, color, w, h)).w(px(w)).h(px(h))
 }
 
-pub(crate) fn star_icon(s: f32) -> impl IntoElement {
-    canvas(move || {
-        art::star(Painter::new(), (s / 2.0, s / 2.0 + 0.5), s / 2.0)
-            .fill_color(hex(palette::GOLD))
-            .fill()
-            .stroke_color(hex(0x8a5a10))
-            .line_width(1.0)
-            .stroke()
-    })
-    .size(px(s))
+pub(crate) fn buildings_icon(s: f32, color: u32) -> impl IntoElement {
+    glyph_icon(Glyph::Building(BuildingKind::City), color, s * 1.15, s)
 }
 
 /// Two stacked cards: a hand of resources.
@@ -540,17 +532,6 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
         }
         Event::ItemVanished { .. } => "An item vanished".to_owned(),
         Event::ItemStolen { .. } => "A bandit took an item".to_owned(),
-        Event::RelicDropped { player, count, .. } => {
-            format!("{}'s fallen unit dropped {count} relic{}", n(*player), if *count == 1 { "" } else { "s" })
-        }
-        Event::RelicBanked { player, count, .. } => {
-            format!(
-                "{} delivered {count} relic{} (+{} VP)!",
-                n(*player),
-                if *count == 1 { "" } else { "s" },
-                count * balance::RELIC_POINTS
-            )
-        }
         Event::SpellFaded { spell, .. } => format!("The {} faded", spell.name()),
         Event::RobberRelocated { player, .. } => format!("{} lured a bandit", n(*player)),
         Event::RobberWandered { .. } => "A bandit wandered".to_owned(),
@@ -614,8 +595,7 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
             Some(a) => format!("{} eliminated {}!", n(*a), n(*player)),
             None => format!("{} was eliminated!", n(*player)),
         },
-        Event::Won { player, points, reason } => match reason {
-            VictoryReason::VictoryPoints => format!("{} wins with {points} points!", n(*player)),
+        Event::Won { player, reason } => match reason {
             VictoryReason::LastSurvivor => format!("{} wins by conquest!", n(*player)),
         },
     })
@@ -645,7 +625,7 @@ fn avatar(id: PlayerId, name: &str, size: f32, active: bool) -> View {
 struct Waiting {
     id: PlayerId,
     name: String,
-    points: u32,
+    buildings: u32,
 }
 
 fn turn_queue(app: AppState) -> impl IntoElement {
@@ -656,7 +636,7 @@ fn turn_queue(app: AppState) -> impl IntoElement {
             (1..n)
                 .map(|k| &g.players[(g.current.index() + k) % n])
                 .filter(|p| !p.forfeited && !p.eliminated)
-                .map(|p| Waiting { id: p.id, name: p.name.clone(), points: g.points(p.id) })
+                .map(|p| Waiting { id: p.id, name: p.name.clone(), buildings: g.player_corner_buildings(p.id) })
                 .collect()
         })
     });
@@ -672,11 +652,12 @@ fn turn_queue(app: AppState) -> impl IntoElement {
     let card = |w: ReadSignal<Waiting>| {
         dynamic(move || {
             let w = w.get();
-            let points = view().flex_row().items_center().gap(px(2.0)).child(star_icon(10.0)).child(bold(
-                w.points.to_string(),
-                10.0,
-                0xffffff,
-            ));
+            let buildings = view()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .child(buildings_icon(11.0, palette::player(w.id)))
+                .child(bold(w.buildings.to_string(), 10.0, 0xffffff));
             Some(
                 view()
                     .items_center()
@@ -687,7 +668,7 @@ fn turn_queue(app: AppState) -> impl IntoElement {
                     .rounded(px(12.0))
                     .bg(hexa(0x000000, 0.45))
                     .child(avatar(w.id, &w.name, 24.0, false))
-                    .child(points),
+                    .child(buildings),
             )
         })
     };
@@ -715,12 +696,27 @@ fn turn_queue(app: AppState) -> impl IntoElement {
 fn player_chip(g: &Game, p: &kings_cove_engine::Player, me: bool, active: bool) -> View {
     let out = p.forfeited || p.eliminated;
     let show_mana = g.hud_summary(p.id).show_mana;
+    let bld = g.player_corner_buildings(p.id);
+    let bld_badge = if p.eliminated {
+        view()
+            .px(px(5.0))
+            .py(px(1.0))
+            .rounded(px(6.0))
+            .bg(hex(palette::DANGER))
+            .child(bold("Eliminated", 9.5, 0xffffff))
+    } else {
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(3.0))
+            .child(buildings_icon(12.0, palette::player(p.id)))
+            .child(bold(bld.to_string(), 11.0, palette::INK))
+    };
     let stats = view()
         .flex_row()
         .items_center()
         .gap(px(3.0))
-        .child(star_icon(12.0))
-        .child(bold(g.points(p.id).to_string(), 11.0, palette::INK))
+        .child(bld_badge)
         .child(view().w(px(3.0)))
         .child(cards_icon(12.0))
         .child(bold((p.resources.total() - p.resources.mana).to_string(), 11.0, palette::MUTED))
@@ -844,7 +840,6 @@ fn players_bar(app: AppState) -> impl IntoElement {
 fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<String> {
     Some(match g.phase {
         Phase::Finished { winner, reason } => match reason {
-            VictoryReason::VictoryPoints => format!("{} wins!", rules::player_name(names, winner)),
             VictoryReason::LastSurvivor => format!("{} wins by conquest!", rules::player_name(names, winner)),
         },
         Phase::Setup { step, placing } if g.current == seat => match placing {
@@ -955,11 +950,6 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                 );
             }
             if let Some(u) = ctx.unit_id.and_then(|id| g.unit(id)) {
-                let relics = match u.relics {
-                    0 => String::new(),
-                    1 => " carrying a relic".to_owned(),
-                    k => format!(" carrying {k} relics"),
-                };
                 let blockade = match u.blockade {
                     None => String::new(),
                     Some(Blockade::Holding) => " blockading".to_owned(),
@@ -968,7 +958,7 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                 let lv = if u.kind == UnitKind::Mage { format!(" Lv {}", u.mage_level) } else { String::new() };
                 let deg = if u.equipment_degraded { " [degraded]" } else { "" };
                 s += &format!(
-                    " · {}'s {}{lv} ({}/{} HP){relics}{blockade}{deg}{}",
+                    " · {}'s {}{lv} ({}/{} HP){blockade}{deg}{}",
                     n(u.owner),
                     u.kind.name(),
                     u.hp,
@@ -1017,12 +1007,11 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                         .map(|c| format!(" · {}", rules::capacity_label(c)))
                         .unwrap_or_default();
                     format!(
-                        "{}'s {} ({}/{} HP) · {} VP · {}/tile{mana}{cap}{stand}",
+                        "{}'s {} ({}/{} HP) · {}/tile{mana}{cap}{stand}",
                         n(b.owner),
                         b.kind.name(),
                         b.hp,
                         ctx.max_hp,
-                        b.kind.points(),
                         b.kind.yield_per_tile()
                     )
                 }
@@ -1554,16 +1543,15 @@ fn top(app: AppState) -> impl IntoElement {
                 .items_end()
                 .gap(px(4.0))
                 .child(dynamic(move || {
-                    let (round, goal) =
-                        app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| (g.round, g.victory_points))))?;
+                    let round = app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref().map(|g| g.round)))?;
                     let online = app.connected.get();
                     Some(bold(
                         if !online {
                             "reconnecting…".to_owned()
                         } else if round == 0 {
-                            format!("SETUP · TO {goal}")
+                            "SETUP".to_owned()
                         } else {
-                            format!("ROUND {round} · TO {goal}")
+                            format!("ROUND {round}")
                         },
                         10.0,
                         if online { 0xe7dfcb } else { palette::GOLD },
@@ -1714,11 +1702,14 @@ fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
                         .child(ask.map(|a| bold(a, 13.5, if g.is_active(seat) { 0xffe7a3 } else { 0xffffff })))
                         .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1))),
                 )
-                .child(view().flex_row().items_center().gap(px(4.0)).child(star_icon(15.0)).child(bold(
-                    g.points(seat).to_string(),
-                    15.0,
-                    0xffffff,
-                )));
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(buildings_icon(15.0, palette::player(seat)))
+                        .child(bold(g.player_corner_buildings(seat).to_string(), 15.0, 0xffffff)),
+                );
             let bar = view()
                 .gap(px(5.0))
                 .px(px(14.0))
@@ -2479,11 +2470,12 @@ fn unit_chip_title(kind: UnitKind) -> &'static str {
 fn unit_kind_order(kind: UnitKind) -> u8 {
     match kind {
         UnitKind::Knight => 0,
-        UnitKind::Mage => 1,
-        UnitKind::BatteringRam => 2,
-        UnitKind::Giant => 3,
-        UnitKind::Wolf => 4,
-        UnitKind::Villager => 5,
+        UnitKind::Archer => 1,
+        UnitKind::Mage => 2,
+        UnitKind::BatteringRam => 3,
+        UnitKind::Giant => 4,
+        UnitKind::Wolf => 5,
+        UnitKind::Villager => 6,
     }
 }
 
@@ -3780,8 +3772,6 @@ fn units_tray_bar(app: AppState, vertical: bool) -> View {
                     format!("Holding · {} AP", u.ap)
                 } else if u.kind == UnitKind::Mage {
                     format!("Lv {} · {} AP", u.mage_level, u.ap)
-                } else if u.relics > 0 {
-                    format!("{} AP · Relic", u.ap)
                 } else {
                     format!("{} AP · {} HP", u.ap, u.hp)
                 };

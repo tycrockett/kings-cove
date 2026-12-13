@@ -222,7 +222,6 @@ pub fn cue_for(event: &Event) -> Option<(Cue, f32, f32)> {
         | Event::MageUpgraded { .. }
         | Event::ManaGenerated { .. } => (Cue::Magic, 0.55, 1.0),
         Event::ItemFound { kind: ItemKind::Trap, .. } => (Cue::Omen, 0.7, 1.0),
-        Event::RelicBanked { .. } => (Cue::Fanfare, 0.55, 1.25),
         Event::ItemFound { .. } | Event::StructureTaken { .. } => (Cue::Item, 0.6, 1.0),
         Event::RobberRelocated { .. } | Event::RobberSpawned { .. } => (Cue::Omen, 0.6, 1.0),
         Event::Traded { .. }

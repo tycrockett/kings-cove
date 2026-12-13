@@ -38,23 +38,6 @@ pub fn ease_out_back(t: f32) -> f32 {
     1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
 }
 
-/// Falls and bounces to rest.
-pub fn ease_out_bounce(t: f32) -> f32 {
-    let (n, d) = (7.5625, 2.75);
-    if t < 1.0 / d {
-        n * t * t
-    } else if t < 2.0 / d {
-        let t = t - 1.5 / d;
-        n * t * t + 0.75
-    } else if t < 2.5 / d {
-        let t = t - 2.25 / d;
-        n * t * t + 0.9375
-    } else {
-        let t = t - 2.625 / d;
-        n * t * t + 0.984375
-    }
-}
-
 /// `t` through the window `from..to`, clamped to 0..=1.
 pub fn phase(t: f32, from: f32, to: f32) -> f32 {
     ((t - from) / (to - from)).clamp(0.0, 1.0)
@@ -668,6 +651,12 @@ pub fn tile_building_snow(
         }
         TileBuildingKind::Armory => {
             poly(p, &[at(-0.92, -0.68), at(0.92, -0.68), at(0.76, -1.02), at(-0.76, -1.02)])
+                .fill_color(cap)
+                .fill()
+                .stroke()
+        }
+        TileBuildingKind::ArcheryRange => {
+            poly(p, &[at(-1.02, -0.58), at(0.45, -0.58), at(0.32, -0.96), at(-0.92, -0.96)])
                 .fill_color(cap)
                 .fill()
                 .stroke()
@@ -1403,20 +1392,6 @@ pub fn chest(p: Painter, (x, y): (f32, f32), u: f32, line: f32) -> Painter {
         .stroke()
 }
 
-/// A golden chalice set with a ruby: a relic.
-pub fn relic(p: Painter, (x, y): (f32, f32), u: f32, line: f32) -> Painter {
-    let gold = vgrad(y - u, y + u, 0xffe58a, 0xb7791f);
-    let at = |dx: f32, dy: f32| (x + dx * u, y + dy * u);
-    let cup = [at(-0.7, -0.9), at(0.7, -0.9), at(0.5, -0.25), at(0.15, 0.0), at(-0.15, 0.0), at(-0.5, -0.25)];
-    let stem = [at(-0.12, 0.0), at(0.12, 0.0), at(0.12, 0.5), at(-0.12, 0.5)];
-    let base = [at(-0.5, 0.8), at(0.5, 0.8), at(0.25, 0.5), at(-0.25, 0.5)];
-    let mut p = ground_shadow(p, (x, y + 0.85 * u), 0.7 * u).stroke_color(hex(palette::INK)).line_width(line);
-    for shape in [&cup[..], &stem[..], &base[..]] {
-        p = poly(p, shape).fill_style(gold.clone()).fill().stroke();
-    }
-    circle(p, at(0.0, -0.55), 0.16 * u).fill_color(hex(0xd8342c)).fill()
-}
-
 /// A little stone temple, its flame `flame`: a shrine. `u` is about a
 /// third of its height.
 pub fn shrine(p: Painter, (x, y): (f32, f32), u: f32, flame: u32, line: f32) -> Painter {
@@ -1527,6 +1502,57 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
     let ink = hex(palette::INK);
     match kind {
         UnitKind::Knight => knight(p, (x, y), color, r, line),
+        UnitKind::Archer => {
+            // Hooded ranger cloak + curved wooden longbow with taut bowstring & nocked arrow.
+            let p = ground_shadow(p, at(0.0, 0.96), r * 0.98);
+            let cloak = [at(-0.72, 0.9), at(-0.46, -0.18), at(0.28, -0.18), at(0.5, 0.9)];
+            let p = poly(p, &cloak)
+                .fill_style(vgrad(y - 0.2 * r, y + 0.92 * r, palette::lighten(color, 0.12), palette::shade(color, 0.68)))
+                .fill()
+                .stroke_color(ink)
+                .line_width(line)
+                .stroke();
+            // Face + ranger hood.
+            let p = circle(p, at(-0.08, -0.4), r * 0.32).fill_color(hex(0xf3d2b3)).fill().stroke();
+            let p = poly(
+                p,
+                &[at(-0.46, -0.22), at(-0.42, -0.74), at(-0.02, -1.02), at(0.3, -0.62), at(-0.06, -0.56)],
+            )
+            .fill_color(hex(color))
+            .fill()
+            .stroke();
+            // Curved wooden bow arc on the right.
+            let p = p
+                .stroke_color(hex(0x7c4a1d))
+                .line_width((line * 1.65).max(2.0))
+                .begin_path()
+                .move_to(x + 0.32 * r, y - 0.82 * r)
+                .quadratic_curve_to(point(px(x + 1.05 * r), px(y)), point(px(x + 0.32 * r), px(y + 0.82 * r)))
+                .stroke();
+            // Taut bowstring.
+            let p = p
+                .stroke_color(hex(0xf8fafc))
+                .line_width((line * 0.65).max(0.9))
+                .begin_path()
+                .move_to(x + 0.32 * r, y - 0.82 * r)
+                .line_to(x + 0.12 * r, y)
+                .line_to(x + 0.32 * r, y + 0.82 * r)
+                .stroke();
+            // Nocked arrow shaft + steel arrowhead.
+            let p = p
+                .stroke_color(hex(0x4b3219))
+                .line_width((line * 1.1).max(1.3))
+                .begin_path()
+                .move_to(x + 0.08 * r, y)
+                .line_to(x + 0.98 * r, y)
+                .stroke();
+            poly(p, &[at(0.84, -0.18), at(1.16, 0.0), at(0.84, 0.18)])
+                .fill_color(hex(0xe2e8f0))
+                .fill()
+                .stroke_color(ink)
+                .line_width((line * 0.7).max(0.8))
+                .stroke()
+        }
         UnitKind::Villager => {
             // Simple tunic + straw/cloth hat + tool silhouette.
             let p = ground_shadow(p, at(0.0, 0.95), r * 0.95);
@@ -1731,6 +1757,39 @@ pub fn tile_building(
                 .line_to(x - 0.42 * u, y + 0.6 * u)
                 .stroke();
             p
+        }
+        TileBuildingKind::ArcheryRange => {
+            // Timber firing shelter on left + classic bullseye target on wooden easel on right.
+            let p = rrect(p, at(-0.34, 0.25), 1.25 * u, 1.15 * u, 0.08 * u)
+                .fill_style(vgrad(y - 0.35 * u, y + 0.9 * u, 0xb87d43, 0x73441b))
+                .fill()
+                .stroke();
+            let p = poly(p, &[at(-1.12, -0.3), at(0.48, -0.3), at(0.32, -0.95), at(-0.96, -0.95)])
+                .fill_color(hex(accent))
+                .fill()
+                .stroke();
+            // Target tripod legs on right.
+            let p = p
+                .stroke_color(hex(0x5c381a))
+                .line_width((line * 1.2).max(1.3))
+                .begin_path()
+                .move_to(x + 0.56 * u, y + 0.2 * u)
+                .line_to(x + 0.32 * u, y + 0.95 * u)
+                .move_to(x + 0.56 * u, y + 0.2 * u)
+                .line_to(x + 0.82 * u, y + 0.95 * u)
+                .stroke();
+            // Concentric archery bullseye target (white / red / gold).
+            let tc = at(0.58, 0.16);
+            let p = circle(p, tc, 0.54 * u)
+                .fill_color(hex(0xfffaf0))
+                .fill()
+                .stroke_color(ink)
+                .line_width(line)
+                .stroke();
+            let p = circle(p, tc, 0.35 * u).fill_color(hex(0xd93b30)).fill();
+            circle(p, tc, 0.16 * u)
+                .fill_color(hex(if active { palette::GOLD } else { 0x9b927d }))
+                .fill()
         }
         TileBuildingKind::Arcanum => {
             // Arcane spire + glowing violet crystal.

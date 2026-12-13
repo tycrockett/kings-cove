@@ -23,6 +23,7 @@ pub fn tile_building_title(kind: TileBuildingKind) -> &'static str {
     match kind {
         TileBuildingKind::Market => "Market",
         TileBuildingKind::Armory => "Armory",
+        TileBuildingKind::ArcheryRange => "Archery Range",
         TileBuildingKind::Tower => "Defense Tower",
         TileBuildingKind::Arcanum => "Arcanum",
         TileBuildingKind::Siegeworks => "Siegeworks",
@@ -33,6 +34,7 @@ pub fn unit_title(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Villager => "Villager",
         UnitKind::Knight => "Knight",
+        UnitKind::Archer => "Archer",
         UnitKind::Mage => "Mage",
         UnitKind::BatteringRam => "Battering Ram",
         UnitKind::Wolf => "Wolf",
@@ -44,6 +46,7 @@ pub fn unit_plural(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Villager => "Villagers",
         UnitKind::Knight => "Knights",
+        UnitKind::Archer => "Archers",
         UnitKind::Mage => "Mages",
         UnitKind::BatteringRam => "Battering Rams",
         UnitKind::Wolf => "Wolves",
@@ -306,7 +309,6 @@ pub fn item_title(kind: ItemKind) -> &'static str {
         ItemKind::ManaCrystal => "Mana crystal",
         ItemKind::Scroll => "Spell scroll",
         ItemKind::Recruit => "Recruit",
-        ItemKind::Relic => "Relic",
         ItemKind::Trap => "Trap",
         ItemKind::Hoard => "Bandit's hoard",
     }
@@ -321,16 +323,12 @@ pub fn item_rule(kind: ItemKind) -> String {
         ItemKind::Recruit => {
             format!("Spawns a free Villager (0 AP) nearby (or refunds {} if no free tile).", balance::VILLAGER_RECRUIT_COST)
         }
-        ItemKind::Relic => format!(
-            "Carried by the unit. Deliver next to any of your buildings for +{} permanent VP. Drops if the carrier falls.",
-            balance::RELIC_POINTS
-        ),
         ItemKind::Trap => format!("Deals {} damage to the discovering unit.", balance::TRAP_DAMAGE),
         ItemKind::Hoard => format!("Grants {}, and spawns a bandit on an adjacent tile.", balance::HOARD_FIND),
     }
 }
 
-pub fn item_found(kind: ItemKind, count: u32, gained: &Resources, scroll: Option<Spell>) -> String {
+pub fn item_found(kind: ItemKind, _count: u32, gained: &Resources, scroll: Option<Spell>) -> String {
     match kind {
         ItemKind::IronOre | ItemKind::Supplies | ItemKind::Hoard => format!("{}: +{gained}", item_title(kind)),
         ItemKind::ManaCrystal => format!("Mana crystal: +{} Mana", balance::MANA_CRYSTAL_FIND),
@@ -342,7 +340,6 @@ pub fn item_found(kind: ItemKind, count: u32, gained: &Resources, scroll: Option
                 format!("Recruit: +{gained}")
             }
         }
-        ItemKind::Relic => format!("Relic picked up! Bring home for +{} VP", count * balance::RELIC_POINTS),
         ItemKind::Trap => format!("A trap! Took {} damage", balance::TRAP_DAMAGE),
     }
 }
@@ -357,7 +354,7 @@ pub fn structure_title(kind: StructureKind) -> &'static str {
 
 pub fn structure_gain(kind: StructureKind) -> String {
     match kind {
-        StructureKind::Shrine => format!("+{} VP", balance::SHRINE_POINTS),
+        StructureKind::Shrine => format!("+{} mana/turn", balance::SHRINE_YIELD),
         StructureKind::Mine => format!("+{} iron or stone/turn", balance::MINE_YIELD),
         StructureKind::LumberMill => format!("+{} wood/turn", balance::MILL_YIELD),
     }
@@ -365,7 +362,7 @@ pub fn structure_gain(kind: StructureKind) -> String {
 
 pub fn structure_rule(kind: StructureKind) -> String {
     match kind {
-        StructureKind::Shrine => format!("Worth {} VP while your unit stands on it.", balance::SHRINE_POINTS),
+        StructureKind::Shrine => format!("Pays the holder {} mana at turn start.", balance::SHRINE_YIELD),
         StructureKind::Mine => format!("Pays the holder {} iron or stone at turn start.", balance::MINE_YIELD),
         StructureKind::LumberMill => format!("Pays the holder {} wood at turn start.", balance::MILL_YIELD),
     }
@@ -524,15 +521,7 @@ pub struct Section {
     pub lines: Vec<String>,
 }
 
-pub fn goals_text() -> String {
-    let goals: Vec<String> = balance::VICTORY_POINT_GOALS.iter().map(u32::to_string).collect();
-    match goals.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
-        _ => goals.join(""),
-    }
-}
-
-pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
+pub fn rulebook() -> Vec<Section> {
     let page = |title: &str, glyph, cost, lines: Vec<String>| Section { title: title.to_owned(), glyph, cost, lines };
     let start = balance::STARTING_RESOURCES;
     let mut pages = vec![
@@ -541,17 +530,8 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
             Some(Glyph::Building(BuildingKind::City)),
             None,
             vec![
-                match goal {
-                    Some(goal) => format!("Win by reaching {goal} Victory Points, or by being the Last Survivor standing."),
-                    None => format!("Win by reaching the match's VP goal ({}), or by being the Last Survivor standing.", goals_text()),
-                },
-                format!(
-                    "Towns: {} VP · Castles: {} VP · Held Shrines: {} VP · Delivered Relics: {} VP.",
-                    balance::TOWN_POINTS,
-                    balance::CITY_POINTS,
-                    balance::SHRINE_POINTS,
-                    balance::RELIC_POINTS,
-                ),
+                "Win by conquest: destroy every opponent's Outposts, Towns, and Castles until you are the last kingdom standing.".to_owned(),
+                "When a player loses their final corner building, they are eliminated and all of their remaining units, roads, and special buildings fall.".to_owned(),
             ],
         ),
         page(
@@ -561,7 +541,7 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
             vec![
                 format!("Setup: place a Town + Road, then an Outpost + Road. Everyone starts with {start}."),
                 format!(
-                    "Deterministic harvesting starts on Round 1: every settlement harvests adjacent unblocked resource tiles (Outpost {}, Town {}, Castle {}; {}× on Rich tiles for Towns/Castles; +{} per settlement on Production Rings; {}× under Bounty). Open Plains (~{}% of tiles) yield no resource but host Armories, Towers, Arcanums, and Siegeworks.",
+                    "Deterministic harvesting starts on Round 1: every settlement harvests adjacent unblocked resource tiles (Outpost {}, Town {}, Castle {}; {}× on Rich tiles for Towns/Castles; +{} per settlement on Production Rings; {}× under Bounty). Open Plains (~{}% of tiles) yield no resource but host Armories, Archery Ranges, Towers, Arcanums, and Siegeworks.",
                     balance::OUTPOST_YIELD,
                     balance::TOWN_YIELD,
                     balance::CITY_YIELD,
@@ -599,9 +579,9 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
             None,
             vec![
                 format!("Road ({}): {} HP. Connects your expansion across tile edges.", balance::ROAD_COST, balance::ROAD_HP),
-                format!("Outpost ({}): {} HP, 0 VP, {} yield/tile, no local influence.", balance::OUTPOST_COST, balance::OUTPOST_HP, balance::OUTPOST_YIELD),
-                format!("Town ({}): {} HP, {} VP, {} yield/tile, 3-tile local influence (unlocks Market, Armory, Tower), recruits up to {} Villagers.", balance::TOWN_UPGRADE_COST, balance::TOWN_HP, balance::TOWN_POINTS, balance::TOWN_YIELD, balance::TOWN_VILLAGER_CAPACITY),
-                format!("Castle ({}): {} HP, {} VP, {} yield/tile, 6-tile local influence (adds Arcanum & Siegeworks), +{} Mana cap, recruits up to {} Villagers.", balance::CITY_UPGRADE_COST, balance::CITY_HP, balance::CITY_POINTS, balance::CITY_YIELD, balance::CASTLE_MANA_CAPACITY, balance::CASTLE_VILLAGER_CAPACITY),
+                format!("Outpost ({}): {} HP, {} yield/tile, no local influence.", balance::OUTPOST_COST, balance::OUTPOST_HP, balance::OUTPOST_YIELD),
+                format!("Town ({}): {} HP, {} yield/tile, 3-tile local influence (unlocks Market, Armory, Archery Range, Tower), recruits up to {} Villagers.", balance::TOWN_UPGRADE_COST, balance::TOWN_HP, balance::TOWN_YIELD, balance::TOWN_VILLAGER_CAPACITY),
+                format!("Castle ({}): {} HP, {} yield/tile, 6-tile local influence (adds Arcanum & Siegeworks), +{} Mana cap, recruits up to {} Villagers.", balance::CITY_UPGRADE_COST, balance::CITY_HP, balance::CITY_YIELD, balance::CASTLE_MANA_CAPACITY, balance::CASTLE_VILLAGER_CAPACITY),
                 format!("Production Ring: 6 owned roads + 6 owned corner buildings around a tile add +{} yield per adjacent settlement.", balance::RING_PRODUCTION_BONUS),
                 "If a supporting Town/Castle falls and leaves a special building outside influence, it stays on the board as Inactive (0 upkeep) until influence is restored.".to_owned(),
             ],
@@ -618,6 +598,7 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
                     let role = match k {
                         TileBuildingKind::Market => format!("Tap tile to sell its resource {}:1 & unlocks recurring trades", balance::MARKET_TRADE_RATE),
                         TileBuildingKind::Armory => format!("Recruits up to {} Knights ({})", balance::ARMORY_KNIGHT_CAPACITY, balance::KNIGHT_RECRUIT_COST),
+                        TileBuildingKind::ArcheryRange => format!("Recruits up to {} Archers ({})", balance::ARCHERY_RANGE_ARCHER_CAPACITY, balance::ARCHER_RECRUIT_COST),
                         TileBuildingKind::Tower => format!("Auto-fires {} dmg at adjacent enemies & bandits on turn start", balance::TOWER_DAMAGE),
                         TileBuildingKind::Arcanum => format!("Recruits up to {} Mages ({})", balance::ARCANUM_MAGE_CAPACITY, balance::MAGE_RECRUIT_COST),
                         TileBuildingKind::Siegeworks => format!("Recruits up to {} Battering Rams ({})", balance::SIEGEWORKS_RAM_CAPACITY, balance::RAM_RECRUIT_COST),
@@ -638,9 +619,9 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
             Some(Glyph::Unit(UnitKind::Knight)),
             None,
             vec![
-                "Recruit units directly from your Towns/Castles (Villagers) and active Armory/Arcanum/Siegeworks (max 1/building/turn, spawns with 0 AP). Each building has local unit capacity; units travel freely and free their slot on death. Units may attack at most once per turn (1 AP) and can spend remaining AP to move.".to_owned(),
+                "Recruit units directly from your Towns/Castles (Villagers) and active Armory/Archery Range/Arcanum/Siegeworks (max 1/building/turn, spawns with 0 AP). Each building has local unit capacity; units travel freely and free their slot on death. Units may attack at most once per turn (1 AP) and can spend remaining AP to move.".to_owned(),
                 format!(
-                    "• Villager ({}, {} HP, {} AP, {} upkeep): civilian explorer, banks Relics, holds structures, repairs (+{} HP).",
+                    "• Villager ({}, {} HP, {} AP, {} upkeep): civilian explorer, holds structures, repairs (+{} HP).",
                     balance::VILLAGER_RECRUIT_COST,
                     balance::VILLAGER_HP,
                     balance::VILLAGER_AP,
@@ -655,6 +636,17 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
                     balance::unit_upkeep(UnitKind::Knight),
                     balance::combat_damage(UnitKind::Knight, CombatTargetClass::UnitOrRobber),
                     balance::combat_damage(UnitKind::Knight, CombatTargetClass::Settlement),
+                ),
+                format!(
+                    "• Archer ({}, {} HP, {} AP, range {}, {} upkeep): {} dmg vs units/bandits, {} vs structures & settlements from up to {} tiles away.",
+                    balance::ARCHER_RECRUIT_COST,
+                    balance::ARCHER_HP,
+                    balance::ARCHER_AP,
+                    balance::ARCHER_ATTACK_RANGE,
+                    balance::unit_upkeep(UnitKind::Archer),
+                    balance::combat_damage(UnitKind::Archer, CombatTargetClass::UnitOrRobber),
+                    balance::combat_damage(UnitKind::Archer, CombatTargetClass::Settlement),
+                    balance::ARCHER_ATTACK_RANGE,
                 ),
                 format!(
                     "• Battering Ram ({}, {} HP, {} AP, {} upkeep): {} dmg vs units, {} vs structures & settlements.",
@@ -708,7 +700,7 @@ pub fn rulebook(goal: Option<u32>) -> Vec<Section> {
         balance::XP_PER_ACTION,
     )];
     items.extend(ItemKind::ALL.into_iter().map(|kind| format!("• {}: {}", item_title(kind), item_rule(kind))));
-    pages.push(page("Items & Relics", Some(Glyph::Chest), None, items));
+    pages.push(page("Exploration Items", Some(Glyph::Chest), None, items));
 
     let mut structs = vec![
         "Barren structure tiles serve whichever player has a unit standing on them, and draw wandering bandits while empty.".to_owned(),

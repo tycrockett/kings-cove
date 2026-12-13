@@ -2601,39 +2601,6 @@ impl AppState {
                     let kind = AnimKind::Float { at: board::tile_pos(after, tile), color, label: label.to_owned() };
                     anims.push(Anim { start: harvest + lag(&wave, tile) + delay, dur: 1300.0, kind });
                 }
-                Event::RelicBanked { player, tile, vertex, count, .. } => {
-                    let start = last_unit_move
-                        .filter(|(t, _)| *t == tile)
-                        .map_or(cursor, |(_, landed)| landed.max(cursor));
-                    let color = palette::player(player);
-                    anims.push(Anim {
-                        start,
-                        dur: board::RELIC_DELIVER_MS,
-                        kind: AnimKind::RelicDeliver { from_tile: tile, to_vertex: vertex, count, color },
-                    });
-                    anims.push(Anim {
-                        start: start + board::RELIC_DELIVER_MS * 0.65,
-                        dur: 1400.0,
-                        kind: AnimKind::Points {
-                            at: board::vertex_pos(after, vertex),
-                            amount: count * kings_cove_engine::balance::RELIC_POINTS,
-                        },
-                    });
-                    effects.push(Fx {
-                        start: start + 180.0,
-                        dur: fx::RELIC_BANKED_MS,
-                        kind: FxKind::RelicBanked {
-                            count,
-                            player_name: name(player),
-                            player_color: color,
-                            mine: is_mine(player),
-                        },
-                    });
-                    cues.push((start + 120.0, (Cue::Fanfare, 0.55, 1.25)));
-                    if !own {
-                        cursor = cursor.max(start + board::RELIC_DELIVER_MS);
-                    }
-                }
                 Event::TowerFired { player, from, to, damage } => {
                     let start = cursor.max(harvest);
                     anims.push(Anim {
@@ -2653,27 +2620,48 @@ impl AppState {
                     cues.push((start, (Cue::Omen, 0.45, 1.35)));
                     cursor = start + 260.0;
                 }
-                Event::UnitAttacked { attacker, from, to, damage, .. } => {
-                    let defender_color = before.and_then(|b| b.unit_at(to)).map(|u| palette::player(u.owner));
-                    anims.push(Anim {
-                        start: cursor,
-                        dur: board::CLASH_MS,
-                        kind: AnimKind::Clash {
-                            from,
-                            to,
-                            attacker_color: palette::player(attacker),
-                            defender_color,
-                        },
-                    });
-                    anims.push(Anim {
-                        start: cursor + 220.0,
-                        dur: 1100.0,
-                        kind: AnimKind::Float {
-                            at: board::piece_pos(after, to),
-                            color: palette::DANGER,
-                            label: format!("-{damage} HP"),
-                        },
-                    });
+                Event::UnitAttacked { attacker, unit, from, to, damage } => {
+                    let is_ranged = after
+                        .unit(unit)
+                        .or_else(|| before.and_then(|b| b.unit(unit)))
+                        .is_some_and(|u| u.kind.attack_range() > 1);
+                    if is_ranged {
+                        anims.push(Anim {
+                            start: cursor,
+                            dur: board::TOWER_SHOT_MS,
+                            kind: AnimKind::TowerShot { from, to, color: palette::player(attacker) },
+                        });
+                        anims.push(Anim {
+                            start: cursor + board::TOWER_SHOT_MS * 0.65,
+                            dur: 1100.0,
+                            kind: AnimKind::Float {
+                                at: board::piece_pos(after, to),
+                                color: palette::DANGER,
+                                label: format!("-{damage} HP"),
+                            },
+                        });
+                    } else {
+                        let defender_color = before.and_then(|b| b.unit_at(to)).map(|u| palette::player(u.owner));
+                        anims.push(Anim {
+                            start: cursor,
+                            dur: board::CLASH_MS,
+                            kind: AnimKind::Clash {
+                                from,
+                                to,
+                                attacker_color: palette::player(attacker),
+                                defender_color,
+                            },
+                        });
+                        anims.push(Anim {
+                            start: cursor + 220.0,
+                            dur: 1100.0,
+                            kind: AnimKind::Float {
+                                at: board::piece_pos(after, to),
+                                color: palette::DANGER,
+                                label: format!("-{damage} HP"),
+                            },
+                        });
+                    }
                     if let Some(cue) = sound::cue_for(event) {
                         cues.push((cursor + 160.0, cue));
                     }
@@ -2715,7 +2703,13 @@ impl AppState {
                         StructureKind::Mine => {
                             anims.push(Anim { start: cursor, dur: board::MINE_SPARK_MS, kind: AnimKind::MineSpark { tile } });
                         }
-                        StructureKind::Shrine => {}
+                        StructureKind::Shrine => {
+                            anims.push(Anim {
+                                start: cursor,
+                                dur: board::SHRINE_FLARE_MS,
+                                kind: AnimKind::ShrineFlare { tile, color, snuffed: false },
+                            });
+                        }
                     }
                     if mine {
                         cues.push((cursor, (Cue::Harvest, 0.5, 1.1)));

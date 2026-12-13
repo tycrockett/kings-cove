@@ -648,11 +648,9 @@ fn match_summary(v: &MatchView) -> String {
             format!("{} islands{structures}", cfg.map_shape.label().to_lowercase())
         };
         return format!(
-            "Tournament ({}–{} players) · Qualifiers {} VP · Final {} VP · auto-sized maps · {style}",
+            "Tournament ({}–{} players) · Conquest · auto-sized maps · {style}",
             tourney::MIN_PLAYERS,
             tourney::MAX_PLAYERS,
-            cfg.qualifier_victory_points,
-            cfg.final_victory_points,
         );
     }
     if v.random {
@@ -670,8 +668,7 @@ fn match_summary(v: &MatchView) -> String {
             })
             .collect();
     format!(
-        "Share it: 2–4 players · first to {} victory points · {} {} island ({tiles} tiles){structures}",
-        s.victory_points,
+        "Share it: 2–4 players · destroy all enemy buildings to win · {} {} island ({tiles} tiles){structures}",
         s.map_size.label().to_lowercase(),
         s.map_shape.label().to_lowercase(),
     )
@@ -809,22 +806,6 @@ fn lobby(app: AppState) -> impl IntoElement {
                             let mut box_ = view()
                                 .gap(px(10.0))
                                 .child(choice(
-                                    "Qualifier victory points",
-                                    &balance::VICTORY_POINT_GOALS,
-                                    cfg.qualifier_victory_points,
-                                    idle,
-                                    |goal| goal.to_string(),
-                                    move |goal| app.configure(|c| c.qualifier_victory_points = Some(goal)),
-                                ))
-                                .child(choice(
-                                    "Final victory points",
-                                    &balance::VICTORY_POINT_GOALS,
-                                    cfg.final_victory_points,
-                                    idle,
-                                    |goal| goal.to_string(),
-                                    move |goal| app.configure(|c| c.final_victory_points = Some(goal)),
-                                ))
-                                .child(choice(
                                     "Map shape & structures",
                                     &[false, true],
                                     cfg.random,
@@ -886,14 +867,6 @@ fn lobby(app: AppState) -> impl IntoElement {
                             return settings;
                         }
                         settings
-                            .child(choice(
-                                "Victory points",
-                                &balance::VICTORY_POINT_GOALS,
-                                s.victory_points,
-                                idle,
-                                |goal| goal.to_string(),
-                                move |goal| app.configure(|c| c.victory_points = Some(goal)),
-                            ))
                             .child(choice(
                                 "Island size",
                                 &MapSize::ALL,

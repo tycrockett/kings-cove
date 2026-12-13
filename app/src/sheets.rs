@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     art::{self, Glyph},
-    hud::{MENU_WIDTH, bold, cost_row, glyph_icon, label, panel, pill, sound_settings, star_icon},
+    hud::{MENU_WIDTH, bold, buildings_icon, cost_row, glyph_icon, label, panel, pill, sound_settings},
     palette::{self, hex, hexa},
     rules,
     sound::{self, Cue},
@@ -341,8 +341,7 @@ pub fn rulebook(app: AppState) -> impl IntoElement {
     when(app.rules_open, move || {
         let pages = dynamic(move || {
             let color = app.seat().map_or(palette::PLAYERS[0], palette::player);
-            let goal = app.view.with(|v| v.as_ref().map(|v| v.settings.victory_points).filter(|&g| g > 0));
-            let pages: Vec<View> = rules::rulebook(goal)
+            let pages: Vec<View> = rules::rulebook()
                 .into_iter()
                 .map(|s| {
                     let lines: Vec<Text> = s.lines.into_iter().map(|l| label(l, 13.5, palette::INK)).collect();
@@ -424,13 +423,35 @@ pub fn winner(app: AppState) -> impl IntoElement {
                 let tournament = view_.tournament.as_ref();
                 let is_champion = tournament.and_then(|t| t.champion).is_some();
                 let reason_text = match reason {
-                    VictoryReason::VictoryPoints => format!("Victory by points ({} VP)", g.points(w)),
                     VictoryReason::LastSurvivor => "Victory by Conquest — Last Survivor!".to_owned(),
                 };
                 let scores: Vec<View> = g
                     .players
                     .iter()
                     .map(|p| {
+                        let bld = g.player_corner_buildings(p.id);
+                        let status = if p.eliminated {
+                            view()
+                                .px(px(6.0))
+                                .py(px(1.5))
+                                .rounded(px(8.0))
+                                .bg(hex(palette::DANGER))
+                                .child(bold("Eliminated", 10.5, 0xffffff))
+                        } else if p.forfeited {
+                            view()
+                                .px(px(6.0))
+                                .py(px(1.5))
+                                .rounded(px(8.0))
+                                .bg(hex(palette::PAPER_DIM))
+                                .child(bold("Forfeited", 10.5, palette::MUTED))
+                        } else {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(3.0))
+                                .child(buildings_icon(14.0, palette::player(p.id)))
+                                .child(bold(bld.to_string(), 13.0, palette::INK))
+                        };
                         view()
                             .flex_row()
                             .items_center()
@@ -444,8 +465,7 @@ pub fn winner(app: AppState) -> impl IntoElement {
                                     .border_color(hex(palette::INK)),
                             )
                             .child(bold(p.name.clone(), 13.0, palette::INK))
-                            .child(star_icon(13.0))
-                            .child(bold(g.points(p.id).to_string(), 13.0, palette::INK))
+                            .child(status)
                     })
                     .collect();
                 let headline = match (tournament.is_some(), is_champion, me) {

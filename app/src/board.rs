@@ -18,7 +18,7 @@ use nsh_core::{
 
 use crate::{
     art::{
-        self, circle, ease_in_out, ease_in_out_sine, ease_out, ease_out_back, ease_out_bounce, hash01, hex_points, lerp,
+        self, circle, ease_in_out, ease_in_out_sine, ease_out, ease_out_back, hash01, hex_points, lerp,
         phase, poly, text_at,
     },
     palette::{self, hex, hexa},
@@ -615,8 +615,6 @@ pub enum AnimKind {
     /// Collected resources: a badge with the amount rising from the tile,
     /// `slot` of `of` badges side by side.
     Gain { tile: TileId, resource: Resource, amount: u32, color: u32, mine: bool, slot: u32, of: u32 },
-    /// Victory points gained, rising from a building.
-    Points { at: (f32, f32), amount: u32 },
     /// A label rising and fading.
     Float { at: (f32, f32), color: u32, label: String },
     /// A ring swelling out with sparks: something built or placed.
@@ -648,8 +646,6 @@ pub enum AnimKind {
     Clash { from: TileId, to: TileId, attacker_color: u32, defender_color: Option<u32> },
     /// Blockade palisade stakes popping up in a domino ring or sinking into dust.
     BlockadeAnim { tile: TileId, color: u32, raising: bool },
-    /// Dropped relic chalice arcing up and bouncing twice onto the tile.
-    RelicBounce { tile: TileId },
     /// Lumber mill saw blade spinning with flying woodchips on payout.
     MillSpin { tile: TileId },
     /// Mine pickaxe sparks flashing inside the tunnel mouth on payout.
@@ -664,8 +660,6 @@ pub enum AnimKind {
     ItemHeist { tile: TileId },
     /// Unclaimed chest dissolving upward into drifting golden fireflies.
     ItemFade { tile: TileId },
-    /// Relic flying from a unit into an adjacent friendly building to bank VP.
-    RelicDeliver { from_tile: TileId, to_vertex: VertexId, count: u32, color: u32 },
     /// Active Defense Tower firing a bolt at an adjacent enemy or bandit.
     TowerShot { from: TileId, to: TileId, color: u32 },
 }
@@ -709,7 +703,6 @@ pub const LURE_HOOK_MS: f64 = 800.0;
 pub const WARD_ZAP_MS: f64 = 650.0;
 pub const CLASH_MS: f64 = 780.0;
 pub const BLOCKADE_ANIM_MS: f64 = 680.0;
-pub const RELIC_BOUNCE_MS: f64 = 820.0;
 pub const MILL_SPIN_MS: f64 = 900.0;
 pub const MINE_SPARK_MS: f64 = 850.0;
 pub const SHRINE_FLARE_MS: f64 = 950.0;
@@ -717,7 +710,6 @@ pub const ROAD_BUILD_MS: f64 = 340.0;
 pub const BUILD_DROP_MS: f64 = 520.0;
 pub const ITEM_HEIST_MS: f64 = 850.0;
 pub const ITEM_FADE_MS: f64 = 950.0;
-pub const RELIC_DELIVER_MS: f64 = 900.0;
 pub const TOWER_SHOT_MS: f64 = 480.0;
 
 /// Nearest non-barren tile producing `resource` to `from` (preferring another
@@ -744,21 +736,12 @@ pub fn nearest_resource_tile(g: &Game, from: TileId, resource: Resource) -> Opti
 pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
     let a = |dur, kind| Anim { start, dur, kind };
     let color = palette::player;
-    let points = |vertex: VertexId, amount: u32| {
-        let (x, y) = vertex_pos(g, vertex);
-        a(1500.0, AnimKind::Points { at: (x, y - 0.3 * S), amount })
-    };
     match *event {
         Event::Built { player, vertex, kind } => {
-            let mut v = vec![a(BUILD_DROP_MS, AnimKind::BuildDrop { vertex, kind, color: color(player) })];
-            if kind.points() > 0 {
-                v.push(points(vertex, kind.points()));
-            }
-            v
+            vec![a(BUILD_DROP_MS, AnimKind::BuildDrop { vertex, kind, color: color(player) })]
         }
         Event::Upgraded { player, vertex, to } => vec![
             a(BUILD_DROP_MS, AnimKind::BuildDrop { vertex, kind: to, color: color(player) }),
-            points(vertex, 1),
         ],
         Event::BuiltRoad { player, edge } => {
             let [va, vb] = g.board.edge(edge).vertices;
@@ -1044,10 +1027,6 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             a(ITEM_HEIST_MS, AnimKind::ItemHeist { tile }),
             a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: 0x2b2b2e, label: "Stolen by a bandit!".to_owned() }),
         ],
-        Event::RelicDropped { tile, .. } => vec![
-            a(RELIC_BOUNCE_MS, AnimKind::RelicBounce { tile }),
-            a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: palette::GOLD, label: "Relic dropped".to_owned() }),
-        ],
         Event::BlockadeLaid { player, tile, .. } => vec![
             a(BLOCKADE_ANIM_MS, AnimKind::BlockadeAnim { tile, color: color(player), raising: true }),
             a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: color(player), label: "Blockade!".to_owned() }),
@@ -1070,13 +1049,8 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             if kind == StructureKind::Shrine {
                 v.push(a(SHRINE_FLARE_MS, AnimKind::ShrineFlare { tile, color: color(player), snuffed: false }));
             }
-            v.push(match kind {
-                StructureKind::Shrine => later(1500.0, AnimKind::Points { at, amount: balance::SHRINE_POINTS }),
-                _ => {
-                    let label = format!("{} taken!", crate::rules::structure_title(kind));
-                    later(1300.0, AnimKind::Float { at, color: color(player), label })
-                }
-            });
+            let label = format!("{} taken!", crate::rules::structure_title(kind));
+            v.push(later(1300.0, AnimKind::Float { at, color: color(player), label }));
             v
         }
         Event::StructureSeized { tile, kind, .. } => {
@@ -1896,23 +1870,14 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         }
     }
 
-    // Items waiting for a unit: a chest, or a relic everyone saw drop,
-    // with the rounds it has left.
+    // Items waiting for a unit, with the rounds left before they vanish.
     for item in &g.items {
-        if item.kind == Some(ItemKind::Relic)
-            && s.anims.iter().any(|a| a.now_or_pending(s.now) && matches!(a.kind, AnimKind::RelicBounce { tile } if tile == item.tile))
-        {
-            continue;
-        }
         let at = piece_pos(g, item.tile);
         if !on_screen(s, at, 0.8 * S) {
             continue;
         }
         let u = (0.25 * S).max(5.0 * px1);
-        p = match item.kind {
-            Some(ItemKind::Relic) => art::relic(p, at, 0.88 * u, 1.6 * px1),
-            _ => art::chest(p, at, u, 1.6 * px1),
-        };
+        p = art::chest(p, at, u, 1.6 * px1);
         let left = (item.last_round + 1).saturating_sub(g.round);
         p = count_badge(p, (at.0 + 1.05 * u + 4.0 * px1, at.1 - 0.55 * u - 3.0 * px1), left, palette::INK, px1);
     }
@@ -1973,9 +1938,6 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 .line_width(1.2 * px1)
                 .stroke();
             p = text_at(p, &u.mage_level.to_string(), badge, 0.12 * S, 0xffffff, 900, px1);
-        }
-        if u.relics > 0 {
-            p = art::relic(p, (at.0 - 0.26 * S, at.1 + 0.12 * S), 0.11 * S, px1);
         }
         // EquipmentDegraded indicator (-1 combat damage) on units whose Iron upkeep went unpaid.
         if u.equipment_degraded {
@@ -2052,12 +2014,6 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 let p = p.global_alpha(1.0 - phase(t, 0.75, 1.0));
                 gain_badge(p, (x, y), *resource, *amount, *color, *mine, px1 * k * pop, px1).global_alpha(1.0)
             }
-            AnimKind::Points { at, amount } => {
-                let y = at.1 - ease_out(t) * 56.0 * px1;
-                let pop = ease_out_back(phase(t, 0.0, 0.2)).max(0.05);
-                let p = p.global_alpha(1.0 - phase(t, 0.75, 1.0));
-                points_badge(p, (at.0, y), *amount, px1 * pop, px1).global_alpha(1.0)
-            }
             AnimKind::Float { at, color, label } => {
                 let y = at.1 - ease_out(t) * 44.0 * px1;
                 let p = p.global_alpha(1.0 - phase(t, 0.7, 1.0));
@@ -2107,15 +2063,11 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 clash_anim(p, g, *from, *to, *attacker_color, *defender_color, t, px1)
             }
             AnimKind::BlockadeAnim { tile, color, raising } => blockade_anim(p, g, *tile, *color, *raising, t, px1),
-            AnimKind::RelicBounce { tile } => relic_bounce(p, g, *tile, t, px1),
             AnimKind::MillSpin { tile } => mill_spin(p, g, *tile, t, px1),
             AnimKind::MineSpark { tile } => mine_spark(p, g, *tile, t, px1),
             AnimKind::ShrineFlare { tile, color, snuffed } => shrine_flare(p, g, *tile, *color, *snuffed, t, px1),
             AnimKind::ItemHeist { tile } => item_heist(p, g, *tile, t, px1),
             AnimKind::ItemFade { tile } => item_fade(p, g, *tile, t, px1),
-            AnimKind::RelicDeliver { from_tile, to_vertex, color, .. } => {
-                relic_deliver_anim(p, g, *from_tile, *to_vertex, *color, t, px1)
-            }
             AnimKind::TowerShot { from, to, color } => tower_shot_anim(p, g, *from, *to, *color, t, px1),
             AnimKind::Jelly { .. }
             | AnimKind::TileRumble { .. }
@@ -3141,26 +3093,6 @@ fn blockade_anim(mut p: Painter, g: &Game, tile: TileId, color: u32, raising: bo
     p
 }
 
-/// Dropped relic chalice arcing up and bouncing twice onto the tile with a metallic glint.
-fn relic_bounce(mut p: Painter, g: &Game, tile: TileId, t: f32, px1: f32) -> Painter {
-    let at = piece_pos(g, tile);
-    let u = (0.25 * S).max(5.0 * px1);
-    let lift = (1.0 - ease_out_bounce(t)) * 0.85 * S;
-    let rot = (1.0 - ease_out(t)) * 0.75;
-    let pos = (at.0, at.1 - lift);
-    p = p.save().translate(pos.0, pos.1).rotate(rot).translate(-pos.0, -pos.1);
-    p = art::relic(p, pos, 0.88 * u, 1.6 * px1);
-    p = p.restore();
-    // Metallic glint on bounce.
-    let glint = (PI * phase(t, 0.35, 0.88)).sin();
-    if glint > 0.05 {
-        p = art::sparkle(p, (pos.0 + 0.14 * S, pos.1 - 0.14 * S), 0.18 * S * glint)
-            .fill_color(hexa(0xffffff, glint))
-            .fill();
-    }
-    p
-}
-
 /// Lumber mill saw blade spinning rapidly with flying woodchips on payout.
 fn mill_spin(mut p: Painter, g: &Game, tile: TileId, t: f32, px1: f32) -> Painter {
     let at = structure_pos(g, tile);
@@ -3474,75 +3406,6 @@ fn enchanted_tile(mut p: Painter, g: &Game, e: &Enchantment, tile: TileId, now: 
     if g.board.tile(tile).is_productive() && g.board.tile(tile).rich {
         let (pos, r) = rich_badge_pos(g, tile);
         p = art::rich_badge(p, pos, r, 1.5 * px1);
-    }
-    p
-}
-
-/// Relic banking animation: a glowing relic chalice lifts from the unit's tile,
-/// arcs smoothly into the friendly building corner with a golden sparkle trail,
-/// and bursts on arrival as permanent VP is awarded!
-fn relic_deliver_anim(
-    mut p: Painter,
-    g: &Game,
-    from_tile: TileId,
-    to_vertex: VertexId,
-    color: u32,
-    t: f32,
-    px1: f32,
-) -> Painter {
-    let start = piece_pos(g, from_tile);
-    let end = vertex_pos(g, to_vertex);
-    let fly = ease_in_out(phase(t, 0.05, 0.72));
-    let mid = lerp(start, end, 0.5);
-    let ctrl = (mid.0, mid.1 - 0.85 * S);
-    let quad = |u: f32| {
-        let v = 1.0 - u;
-        (v * v * start.0 + 2.0 * v * u * ctrl.0 + u * u * end.0, v * v * start.1 + 2.0 * v * u * ctrl.1 + u * u * end.1)
-    };
-    let pos = quad(fly);
-    // Golden comet trail along the arc.
-    if fly > 0.02 && t < 0.82 {
-        let tail = (fly - 0.35).max(0.0);
-        for i in 0..8 {
-            let u0 = tail + (fly - tail) * (i as f32 / 8.0);
-            let u1 = tail + (fly - tail) * ((i + 1) as f32 / 8.0);
-            let frac = (i + 1) as f32 / 8.0;
-            let (q0, q1) = (quad(u0), quad(u1));
-            p = p
-                .begin_path()
-                .move_to(q0.0, q0.1)
-                .line_to(q1.0, q1.1)
-                .stroke_color(hexa(palette::GOLD, 0.85 * frac * (1.0 - phase(t, 0.65, 0.82))))
-                .line_width((3.5 * frac + 1.0) * px1)
-                .stroke();
-        }
-    }
-    // Flying relic chalice with radiant halo.
-    if t < 0.75 {
-        let scale = 1.0 + 0.35 * (PI * fly).sin();
-        p = circle(p, pos, 0.28 * S * scale).fill_color(hexa(palette::GOLD, 0.38)).fill();
-        p = art::relic(p, pos, 0.24 * S * scale, 1.8 * px1);
-    }
-    // Radiant golden burst on arrival at the building!
-    let impact = phase(t, 0.68, 1.0);
-    if impact > 0.0 {
-        let e = ease_out(impact);
-        let a = 1.0 - impact;
-        p = circle(p, end, (0.18 + 0.75 * e) * S)
-            .stroke_color(hexa(palette::GOLD, a))
-            .line_width((5.0 * a + 1.2) * px1)
-            .stroke();
-        p = circle(p, end, (0.1 + 0.48 * e) * S)
-            .stroke_color(hexa(color, 0.85 * a))
-            .line_width((3.0 * a + 1.0) * px1)
-            .stroke();
-        for k in 0..8u32 {
-            let ang = k as f32 * TAU / 8.0 + impact * 1.4;
-            let r = (0.2 + 0.62 * e) * S;
-            p = art::sparkle(p, (end.0 + r * ang.cos(), end.1 + r * ang.sin()), 0.12 * S * a)
-                .fill_color(hexa(if k % 2 == 0 { 0xffffff } else { palette::GOLD }, a))
-                .fill();
-        }
     }
     p
 }
@@ -3988,18 +3851,6 @@ fn gain_badge(
     p = art::rrect(p, (-23.0, 0.0), 38.0, 38.0, 11.0).fill_color(hex(0xfffaf0)).fill();
     p = art::resource_icon(p, r, (-23.0, 0.0), 32.0, 1.2);
     p = text_at(p, &format!("+{amount}"), (19.0, 1.0), 28.0, palette::ink_on(color), 900, px1 / unit);
-    p.restore()
-}
-
-/// `+amount ★` in gold: victory points.
-fn points_badge(p: Painter, (x, y): (f32, f32), amount: u32, unit: f32, px1: f32) -> Painter {
-    let mut p = p.save().translate(x, y).scale(unit, unit);
-    p = art::shadow(p, 0.4, 10.0, 4.0);
-    p = art::rrect(p, (0.0, 0.0), 84.0, 40.0, 20.0).fill_style(art::vgrad(-20.0, 20.0, 0xffe08a, 0xe0a72e)).fill();
-    p = art::no_shadow(p);
-    p = art::rrect(p, (0.0, 0.0), 84.0, 40.0, 20.0).stroke_color(hex(0x8a5a10)).line_width(2.0).stroke();
-    p = art::star(p, (-20.0, 0.0), 13.0).fill_color(hex(0xffffff)).fill().stroke_color(hex(0x8a5a10)).stroke();
-    p = text_at(p, &format!("+{amount}"), (14.0, 1.0), 22.0, 0x5a3a08, 900, px1 / unit);
     p.restore()
 }
 

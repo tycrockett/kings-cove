@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 use crate::{
     art::Glyph,
     card,
-    hud::{self, bold, glyph_icon, label, pill, star_icon},
+    hud::{self, bold, buildings_icon, glyph_icon, label, pill},
     palette::{self, hex, hexa},
     sheets,
     state::{AppState, Menu},
@@ -223,7 +223,7 @@ fn pod_card(
         PodStatus::Finished => ("DONE", palette::INK, 0xffffff),
         PodStatus::Upcoming => ("UPCOMING", palette::PAPER_DIM, palette::MUTED),
     };
-    let meta = pod.settings.map(|s| format!("{} · {} VP", s.map_size.short_label(), s.victory_points));
+    let meta = pod.settings.map(|s| format!("{} · {}", s.map_size.short_label(), s.map_shape.label()));
 
     let rows: Vec<View> = if pod.players.is_empty() {
         vec![label("Waiting for previous round winners…", 12.5, palette::MUTED)]
@@ -244,17 +244,34 @@ fn pod_card(
                 if p.bot.is_some() {
                     suffix.push_str(" · bot");
                 }
-                if p.forfeited {
+                if p.eliminated {
+                    suffix.push_str(" · eliminated");
+                } else if p.forfeited {
                     suffix.push_str(" · forfeited");
                 } else if p.winner {
                     suffix.push_str(" · winner");
                 }
-                let name_color = if p.forfeited {
+                let name_color = if p.eliminated || p.forfeited {
                     palette::MUTED
                 } else if p.winner {
                     palette::GO
                 } else {
                     palette::INK
+                };
+                let right_badge = if p.eliminated {
+                    view()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(8.0))
+                        .bg(hex(palette::DANGER))
+                        .child(bold("Eliminated", 10.5, 0xffffff))
+                } else {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(3.0))
+                        .child(buildings_icon(13.0, color))
+                        .child(bold(p.buildings.to_string(), 13.0, palette::INK))
                 };
                 view()
                     .flex_row()
@@ -281,14 +298,7 @@ fn pod_card(
                                     .number_of_lines(1),
                             ),
                     )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(3.0))
-                            .child(star_icon(12.0))
-                            .child(bold(p.points.to_string(), 13.0, palette::INK)),
-                    )
+                    .child(right_badge)
             })
             .collect()
     };
@@ -297,14 +307,14 @@ fn pod_card(
     let action_btn = match pod.status {
         PodStatus::Upcoming => None,
         PodStatus::Playing if is_mine => {
-            let forfeited = pod.players.iter().find(|p| p.seat == my_seat).is_some_and(|p| p.forfeited);
+            let out = pod.players.iter().find(|p| p.seat == my_seat).is_some_and(|p| p.forfeited || p.eliminated);
             Some(pill(
-                if forfeited { "Spectate" } else { "Play" },
-                if forfeited { 0x2f6db5 } else { palette::GO },
+                if out { "Spectate" } else { "Play" },
+                if out { 0x2f6db5 } else { palette::GO },
                 0xffffff,
                 true,
                 move || {
-                    if forfeited {
+                    if out {
                         app.watch(Some(pod_id));
                     } else {
                         app.watch(None);
