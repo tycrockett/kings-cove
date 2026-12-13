@@ -1,25 +1,23 @@
 //! A computer player, for seats the server plays. In setup it takes the
 //! corners touching rich tiles and varied resources. On its turns it commands
-//! its villagers, knights, mages, rams and summons, builds corner & specialist
-//! tile buildings (trading with players or the bank), recruits villagers,
-//! casts global spells and ends the turn. It never reads what a hidden item is.
+//! its villagers, knights, mages, rams and summons to expand, contest
+//! structures, and besiege enemy outposts, towns and castles until only one
+//! kingdom survives. It never reads what a hidden item is.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, Answer, Blockade, BuildingKind, EdgeId, Event, Game, ItemKind, MageBranch, MageSpellTarget, Phase,
-    PlayerId, Resource, Resources, Rng, RuleError, SetupPlacing, Spell, StructureKind, Target, TileBuildingKind,
-    TileId, Unit, UnitKind, VertexId, balance,
+    Action, Answer, Blockade, BuildingKind, EdgeId, Event, Game, MageBranch, MageSpellTarget, Phase, PlayerId,
+    Resource, Resources, Rng, RuleError, SetupPlacing, Spell, StructureKind, Target, TileBuildingKind, TileId, Unit,
+    UnitKind, VertexId, balance,
 };
 
 const UPGRADE_BONUS: u32 = 3;
 const NEW_RESOURCE_BONUS: u32 = 2;
-const ITEM_BONUS: i64 = 12;
-const RELIC_BONUS: i64 = 30;
-const BANK_RELIC_BONUS: i64 = 60;
+const ITEM_BONUS: i64 = 14;
 const WARD_UNIT: i64 = 6;
-const STEP_COST: i64 = 3;
-const BLOCKADE_MIN: i64 = 8;
+const STEP_COST: i64 = 2;
+const BLOCKADE_MIN: i64 = 36;
 const PAID_SPELL_MIN: i64 = 12;
 const WINDFALL_PER_RESOURCE: i64 = 4;
 
@@ -44,20 +42,26 @@ impl Style {
         }
     }
 
-    fn opposes_points(self, g: &Game, mine: u32, theirs: u32) -> bool {
+    fn opposes(self, g: &Game, other: PlayerId) -> bool {
         match self {
-            Style::Friendly => theirs + 1 >= g.victory_points,
-            Style::Balanced => theirs > mine || theirs + 3 >= g.victory_points,
+            Style::Friendly => g.player_corner_buildings(other) > 0,
+            Style::Balanced => g.player_corner_buildings(other) > 0 || g.round >= 2,
             Style::Ruthless => true,
         }
     }
 
-    fn rival_weight(self, g: &Game, mine: u32, theirs: u32) -> i64 {
-        if !self.opposes_points(g, mine, theirs) {
+    fn rival_weight(self, g: &Game, other: PlayerId) -> i64 {
+        if !self.opposes(g, other) {
             return 0;
         }
-        let weight = 1 + i64::from(theirs);
-        if self == Style::Ruthless { 2 * weight } else { weight }
+        let strength = i64::from(player_strength(g, other));
+        let finisher_bonus = if g.player_corner_buildings(other) == 1 { 4 } else { 0 };
+        let weight = 2 + strength + finisher_bonus;
+        match self {
+            Style::Friendly => weight,
+            Style::Balanced => weight + 2,
+            Style::Ruthless => 2 * weight,
+        }
     }
 
     fn own_weight(self) -> i64 {
@@ -76,20 +80,28 @@ impl Style {
         if g.is_inactive_player(other) {
             return false;
         }
-        let theirs = g.points(other);
-        let cutoff = match self {
-            Style::Friendly => 1,
-            Style::Balanced => 2,
-            Style::Ruthless => 3,
-        };
-        theirs + cutoff < g.victory_points && (self != Style::Ruthless || theirs <= g.points(me))
+        let mine = player_strength(g, me);
+        let theirs = player_strength(g, other);
+        match self {
+            Style::Friendly => true,
+            Style::Balanced => theirs <= mine + 4,
+            Style::Ruthless => theirs <= mine,
+        }
     }
 
-    fn desired_units(self) -> u32 {
+    fn desired_civilians(self) -> u32 {
         match self {
             Style::Friendly => 2,
-            Style::Balanced => 2,
-            Style::Ruthless => 3,
+            Style::Balanced => 1,
+            Style::Ruthless => 1,
+        }
+    }
+
+    fn desired_military(self) -> u32 {
+        match self {
+            Style::Friendly => 4,
+            Style::Balanced => 6,
+            Style::Ruthless => 8,
         }
     }
 
@@ -100,6 +112,26 @@ impl Style {
             Style::Ruthless => MageBranch::Battlemage,
         }
     }
+}
+
+fn building_tier_weight(kind: BuildingKind) -> u32 {
+    match kind {
+        BuildingKind::Outpost => 1,
+        BuildingKind::Town => 2,
+        BuildingKind::City => 4,
+    }
+}
+
+fn player_strength(g: &Game, player: PlayerId) -> u32 {
+    let buildings: u32 = g
+        .buildings
+        .iter()
+        .flatten()
+        .filter(|b| b.owner == player)
+        .map(|b| building_tier_weight(b.kind))
+        .sum();
+    let military = g.units.iter().filter(|u| u.owner == player && u.kind.is_military()).count() as u32;
+    buildings + military * 2
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -244,6 +276,11 @@ fn turn(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Result<T
     }
     upgrade_mages(g, player, style, rng);
     command_units(g, player, style, rng);
+    if g.winner().is_some() {
+        return Ok(Turn::Over);
+    }
+    // Train military units before spending surplus on roads/expansion so armies stay active.
+    recruit_military(g, player, style, rng);
     loop {
         if g.winner().is_some() {
             return Ok(Turn::Over);
@@ -254,7 +291,8 @@ fn turn(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Result<T
             Step::Stuck => break,
         }
     }
-    recruit(g, player, style, rng);
+    recruit_military(g, player, style, rng);
+    recruit_civilians(g, player, style, rng);
     cast_global_spell(g, player, style, rng);
     if g.winner().is_none() {
         g.apply(player, Action::EndTurn, rng)?;
@@ -269,17 +307,27 @@ struct Stakes {
 
 impl Stakes {
     fn new(g: &Game, me: PlayerId, style: Style) -> Stakes {
-        let mine = g.points(me);
+        let focus = g
+            .players
+            .iter()
+            .filter(|p| p.id != me && !p.forfeited && !p.eliminated && g.player_corner_buildings(p.id) > 0)
+            .min_by_key(|p| {
+                let count = g.player_corner_buildings(p.id);
+                let hp: u32 = g.buildings.iter().flatten().filter(|b| b.owner == p.id).map(|b| b.hp).sum();
+                (count, hp, p.id)
+            })
+            .map(|p| p.id);
         let weights = g
             .players
             .iter()
             .map(|p| {
                 if p.id == me {
                     -style.own_weight()
-                } else if p.forfeited {
+                } else if p.forfeited || p.eliminated {
                     0
                 } else {
-                    style.rival_weight(g, mine, g.points(p.id))
+                    let base = style.rival_weight(g, p.id);
+                    if base > 0 && focus == Some(p.id) { base + 8 } else { base }
                 }
             })
             .collect();
@@ -378,6 +426,39 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
         best(&spots, |&v| corner_value(g, &touched, v))
     };
     let mut plans = Vec::new();
+    let has_armory =
+        g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == TileBuildingKind::Armory);
+    let has_siegeworks =
+        g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == TileBuildingKind::Siegeworks);
+
+    // Prioritize first Armory or Siegeworks early so every bot develops real siege capability.
+    if !has_armory {
+        let spots: Vec<TileId> = g
+            .tile_building_zone_for(player, TileBuildingKind::Armory)
+            .into_iter()
+            .filter(|&t| open(g.can_build_tile_building(player, TileBuildingKind::Armory, t)))
+            .collect();
+        if let Some(&tile) = spots.first() {
+            plans.push((
+                Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile },
+                g.tile_building_cost(TileBuildingKind::Armory),
+            ));
+        }
+    }
+    if !has_siegeworks {
+        let spots: Vec<TileId> = g
+            .tile_building_zone_for(player, TileBuildingKind::Siegeworks)
+            .into_iter()
+            .filter(|&t| open(g.can_build_tile_building(player, TileBuildingKind::Siegeworks, t)))
+            .collect();
+        if let Some(&tile) = spots.first() {
+            plans.push((
+                Action::BuildTileBuilding { kind: TileBuildingKind::Siegeworks, tile },
+                g.tile_building_cost(TileBuildingKind::Siegeworks),
+            ));
+        }
+    }
+
     if let Some(v) = upgrade(BuildingKind::City) {
         let cost = g.upgrade_cost(BuildingKind::Town).map(|(_, c)| c).unwrap_or(balance::CITY_UPGRADE_COST);
         plans.push((Action::UpgradeCity(v), cost));
@@ -386,59 +467,76 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
         let cost = g.upgrade_cost(BuildingKind::Outpost).map(|(_, c)| c).unwrap_or(balance::TOWN_UPGRADE_COST);
         plans.push((Action::UpgradeTown(v), cost));
     }
-    // Consider building specialist tile buildings where locally unlocked (including Market).
+
+    // Build remaining specialist tile buildings where locally unlocked.
     let want_kinds: &[TileBuildingKind] = match style {
         Style::Friendly => &[
             TileBuildingKind::Market,
-            TileBuildingKind::Tower,
-            TileBuildingKind::Arcanum,
+            TileBuildingKind::ArcheryRange,
             TileBuildingKind::Armory,
+            TileBuildingKind::Siegeworks,
+            TileBuildingKind::Arcanum,
+            TileBuildingKind::Tower,
         ],
         Style::Balanced => &[
-            TileBuildingKind::Market,
             TileBuildingKind::Armory,
+            TileBuildingKind::ArcheryRange,
+            TileBuildingKind::Siegeworks,
+            TileBuildingKind::Market,
             TileBuildingKind::Arcanum,
             TileBuildingKind::Tower,
         ],
         Style::Ruthless => &[
-            TileBuildingKind::Armory,
-            TileBuildingKind::Market,
             TileBuildingKind::Siegeworks,
+            TileBuildingKind::Armory,
+            TileBuildingKind::ArcheryRange,
             TileBuildingKind::Arcanum,
+            TileBuildingKind::Market,
         ],
     };
     for &kind in want_kinds {
-        let has_kind = g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == kind);
-        if !has_kind {
+        let count = g.tile_buildings.iter().flatten().filter(|tb| tb.owner == player && tb.kind == kind).count();
+        let target = match kind {
+            TileBuildingKind::Armory | TileBuildingKind::Siegeworks => 2,
+            _ => 1,
+        };
+        if count < target {
             let spots: Vec<TileId> = g
                 .tile_building_zone_for(player, kind)
                 .into_iter()
                 .filter(|&t| open(g.can_build_tile_building(player, kind, t)))
                 .collect();
             if let Some(&tile) = spots.first() {
-                plans.push((Action::BuildTileBuilding { kind, tile }, g.tile_building_cost(kind)));
-                break;
+                let action = Action::BuildTileBuilding { kind, tile };
+                if !plans.iter().any(|(a, _)| a == &action) {
+                    plans.push((action, g.tile_building_cost(kind)));
+                    break;
+                }
             }
         }
     }
-    let outposts: Vec<VertexId> = corners.iter().copied().filter(|&v| open(g.can_build_outpost(player, v))).collect();
-    match best(&outposts, |&v| spot_value(g, &touched, v)) {
-        Some(v) => plans.push((Action::BuildOutpost(v), g.outpost_cost())),
-        None => {
-            let best_road = g
-                .board
-                .edges
-                .iter()
-                .map(|e| e.id)
-                .filter(|&e| open(g.can_build_road(player, e)))
-                .filter_map(|e| {
-                    let score = road_value(g, player, &touched, e);
-                    (score > 0).then_some((e, score))
-                })
-                .reduce(|a, b| if b.1 > a.1 { b } else { a })
-                .map(|(e, _)| e);
-            if let Some(e) = best_road {
-                plans.push((Action::BuildRoad(e), g.road_cost()));
+    // Cap endless expansion so surplus economy funds armies & siege engines instead of infinite outposts.
+    let max_buildings = if g.has_city(player) { 5 } else { 4 };
+    if g.player_corner_buildings(player) < max_buildings {
+        let outposts: Vec<VertexId> = corners.iter().copied().filter(|&v| open(g.can_build_outpost(player, v))).collect();
+        match best(&outposts, |&v| spot_value(g, &touched, v)) {
+            Some(v) => plans.push((Action::BuildOutpost(v), g.outpost_cost())),
+            None => {
+                let best_road = g
+                    .board
+                    .edges
+                    .iter()
+                    .map(|e| e.id)
+                    .filter(|&e| open(g.can_build_road(player, e)))
+                    .filter_map(|e| {
+                        let score = road_value(g, player, &touched, e);
+                        (score > 0).then_some((e, score))
+                    })
+                    .reduce(|a, b| if b.1 > a.1 { b } else { a })
+                    .map(|(e, _)| e);
+                if let Some(e) = best_road {
+                    plans.push((Action::BuildRoad(e), g.road_cost()));
+                }
             }
         }
     }
@@ -478,7 +576,7 @@ fn command_units(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
 
 fn structure_bonus(kind: Option<StructureKind>) -> i64 {
     match kind {
-        Some(StructureKind::Shrine) => 40,
+        Some(StructureKind::Shrine) => 28,
         Some(StructureKind::Mine) => 30,
         Some(StructureKind::LumberMill) => 25,
         None => 0,
@@ -509,31 +607,49 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         return Some(action);
     }
 
-    // Hold a structure tile unless carrying a relic to deliver.
-    if unit.relics == 0 && g.structure_at(unit.tile).is_some() {
+    // Civilians (and Mages holding a Shrine) camp on captured neutral structures for passive income.
+    if g.structure_at(unit.tile).is_some()
+        && (unit.kind == UnitKind::Villager
+            || (unit.kind == UnitKind::Mage && g.structure_at(unit.tile) == Some(StructureKind::Shrine)))
+    {
         return None;
     }
 
-    // Evaluate combat attacks.
+    // Evaluate combat attacks using authoritative combat previews.
     let attack_value = |target: Target| -> i64 {
+        let preview = g.combat_preview(unit.id, target).ok();
         match target {
             Target::Robber(r) => {
-                g.robber(r).map_or(0, |r| stakes.own(g, r.tile) + structure_bonus(g.structure_at(r.tile)) + 2)
+                g.robber(r).map_or(0, |r| stakes.own(g, r.tile) + structure_bonus(g.structure_at(r.tile)) + 4)
             }
             Target::Unit(u) => {
                 let Some(enemy) = g.unit(u) else { return 0 };
                 let weight = stakes.weights[enemy.owner.index()];
                 let blocks_me = if enemy.blockade.is_some() { stakes.own(g, enemy.tile) } else { 0 };
                 let holds = i64::from(g.structure_at(enemy.tile).is_some());
-                let hunted = weight > 0 && (enemy.relics > 0 || holds > 0 || style == Style::Ruthless);
-                blocks_me + if hunted { weight * (2 + (i64::from(enemy.relics) + holds) * 5) } else { 0 }
+                let threat = if enemy.kind.is_military() { 3 } else { 1 };
+                let kill_bonus = if preview.as_ref().is_some_and(|p| p.destroys_target) { 18 } else { 0 };
+                let hunted = weight > 0 && (enemy.kind.is_military() || holds > 0 || style == Style::Ruthless);
+                blocks_me + if hunted { weight * (threat + holds * 4) + kill_bonus } else { 0 }
             }
             Target::Building(v) => g.building(v).map_or(0, |b| {
                 let w = stakes.weights[b.owner.index()];
-                w * (1 + i64::from(b.kind.points()) * 4)
+                if w <= 0 {
+                    return 0;
+                }
+                let dmg = preview.as_ref().map_or(1, |p| i64::from(p.damage));
+                let destroy_bonus = if preview.as_ref().is_some_and(|p| p.destroys_target) { 90 } else { 0 };
+                let elim_bonus = if preview.as_ref().is_some_and(|p| p.eliminates_player.is_some()) { 400 } else { 0 };
+                let tier = i64::from(building_tier_weight(b.kind));
+                let low_hp = i64::from(b.kind.max_hp().saturating_sub(b.hp)) * 4;
+                w * (4 + tier * 2) * dmg + destroy_bonus + elim_bonus + low_hp
+            }),
+            Target::TileBuilding(t) => g.tile_building(t).map_or(0, |tb| {
+                let w = stakes.weights[tb.owner.index()];
+                let destroy_bonus = if preview.as_ref().is_some_and(|p| p.destroys_target) { 25 } else { 0 };
+                w * 5 + destroy_bonus
             }),
             Target::Road(e) => g.road(e).map_or(0, |r| stakes.weights[r.owner.index()]),
-            Target::TileBuilding(t) => g.tile_building(t).map_or(0, |tb| stakes.weights[tb.owner.index()] * 3),
         }
     };
     let targets = g.attack_targets(stakes.me, unit.id);
@@ -546,6 +662,26 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         .reduce(|a, b| if b.1 > a.1 { b } else { a })
     {
         return Some(Action::Attack { unit: unit.id, target });
+    }
+
+    // Hold siege position after striking an enemy corner building in range so the unit hits it again next turn.
+    let range = unit.kind.attack_range();
+    if unit.attacked_this_turn
+        && range > 0
+        && g.buildings.iter().enumerate().any(|(v_idx, slot)| {
+            slot.is_some_and(|b| {
+                b.owner != stakes.me
+                    && stakes.weights[b.owner.index()] > 0
+                    && unit.kind.building_damage(b.kind) > 0
+                    && g.board
+                        .vertex(VertexId(v_idx as u16))
+                        .tiles
+                        .iter()
+                        .any(|&t| g.board.tile_hex_distance(unit.tile, t) < range)
+            })
+        })
+    {
+        return None;
     }
 
     let stay = if unit.kind.can_blockade() { stakes.harm(g, unit.tile) } else { 0 };
@@ -585,23 +721,25 @@ fn best_mage_spell(g: &Game, stakes: &Stakes, unit: &Unit) -> Option<Action> {
                 (Spell::Ward, MageSpellTarget::Tile(t)) => ward_value(g, stakes, t),
                 (Spell::Bolt | Spell::Shatter, MageSpellTarget::Tile(t)) => {
                     let bandit = g.robber_at(t).map_or(0, |_| stakes.own(g, t) + structure_bonus(g.structure_at(t)) + 4);
-                    let enemy = g.unit_at(t).filter(|u| u.owner != stakes.me).map_or(0, |u| stakes.weights[u.owner.index()] * 4);
-                    let tb = g.tile_building(t).filter(|tb| tb.owner != stakes.me).map_or(0, |tb| stakes.weights[tb.owner.index()] * 3);
+                    let enemy = g.unit_at(t).filter(|u| u.owner != stakes.me).map_or(0, |u| stakes.weights[u.owner.index()] * 5);
+                    let tb = g.tile_building(t).filter(|tb| tb.owner != stakes.me).map_or(0, |tb| stakes.weights[tb.owner.index()] * 4);
                     bandit + enemy + tb
                 }
-                (Spell::Shatter, MageSpellTarget::Building(v)) => {
-                    g.building(v).map_or(0, |b| stakes.weights[b.owner.index()] * (2 + i64::from(b.kind.points()) * 3))
-                }
+                (Spell::Shatter, MageSpellTarget::Building(v)) => g.building(v).map_or(0, |b| {
+                    let w = stakes.weights[b.owner.index()];
+                    let elim = if g.player_corner_buildings(b.owner) == 1 && b.hp <= balance::SHATTER_DAMAGE { 200 } else { 0 };
+                    w * (4 + i64::from(building_tier_weight(b.kind)) * 3) + elim
+                }),
                 (Spell::Shatter, MageSpellTarget::Road(e)) => {
                     g.road(e).map_or(0, |r| stakes.weights[r.owner.index()] * 2)
                 }
                 (Spell::SummonWolf, MageSpellTarget::Tile(_)) => {
                     let already = g.units.iter().any(|u| u.summoner == Some(unit.id));
-                    if already { 0 } else { 14 }
+                    if already { 0 } else { 18 }
                 }
                 (Spell::SummonGiant, MageSpellTarget::Tile(_)) => {
                     let has_giant = g.units.iter().any(|u| u.summoner == Some(unit.id) && u.kind == UnitKind::Giant);
-                    if has_giant { 0 } else { 25 }
+                    if has_giant { 0 } else { 32 }
                 }
                 _ => 0,
             };
@@ -613,27 +751,104 @@ fn best_mage_spell(g: &Game, stakes: &Stakes, unit: &Unit) -> Option<Action> {
 
 fn goals(g: &Game, stakes: &Stakes, unit: &Unit) -> Vec<(TileId, i64)> {
     let mut list = Vec::new();
-    // If carrying a relic, head straight to a tile adjacent to own building to bank it.
-    if unit.relics > 0 {
-        for v in &g.board.vertices {
-            if g.building(v.id).is_some_and(|b| b.owner == stakes.me) {
-                for &t in &v.tiles {
-                    if !g.occupied(t) {
-                        list.push((t, BANK_RELIC_BONUS * i64::from(unit.relics)));
+    if unit.kind.can_collect_items() {
+        for i in &g.items {
+            list.push((i.tile, ITEM_BONUS));
+        }
+    }
+    // Villagers and Mages seek unoccupied neutral structures.
+    if unit.kind == UnitKind::Villager || unit.kind == UnitKind::Mage {
+        for s in &g.structures {
+            if !g.occupied(s.tile) {
+                list.push((s.tile, structure_bonus(Some(s.kind))));
+            }
+        }
+    }
+    // Military units and Battlemages march toward enemy corner buildings (Outposts, Towns, Castles) to conquer them!
+    let is_shatter_mage = unit.kind == UnitKind::Mage && unit.knows_spell(Spell::Shatter);
+    for (v_idx, slot) in g.buildings.iter().enumerate() {
+        let Some(b) = slot else { continue };
+        if b.owner == stakes.me {
+            continue;
+        }
+        let w = stakes.weights[b.owner.index()];
+        if w <= 0 {
+            continue;
+        }
+        let dmg = if is_shatter_mage { balance::SHATTER_DAMAGE } else { unit.kind.building_damage(b.kind) };
+        if dmg == 0 {
+            continue;
+        }
+        let v = VertexId(v_idx as u16);
+        let final_bonus = if g.player_corner_buildings(b.owner) == 1 { 50 } else { 0 };
+        let siege_bonus = i64::from(dmg) * 18;
+        let wounded_bonus = i64::from(b.kind.max_hp().saturating_sub(b.hp)) * 8;
+        let bonus = 80 + siege_bonus + final_bonus + wounded_bonus + w * 3;
+        let mut any_open = false;
+        let unit_range = unit.kind.attack_range();
+        for &t in &g.board.vertex(v).tiles {
+            if !g.occupied(t) {
+                list.push((t, bonus));
+                any_open = true;
+            }
+            // Ranged units (Archers) can also fire from tiles 1 step outside the building's adjacent tiles.
+            if unit_range > 1 {
+                for &n in &g.board.tile(t).neighbors {
+                    if !g.occupied(n) {
+                        list.push((n, bonus + 4));
+                        any_open = true;
+                    }
+                }
+            }
+        }
+        // If all adjacent siege tiles are currently occupied, march to staging tiles one ring out.
+        if !any_open {
+            for &t in &g.board.vertex(v).tiles {
+                for &n in &g.board.tile(t).neighbors {
+                    if !g.occupied(n) {
+                        list.push((n, bonus - 16));
                     }
                 }
             }
         }
     }
-    if unit.kind.can_collect_items() {
-        for i in &g.items {
-            let relic = i.revealed && i.kind == Some(ItemKind::Relic);
-            list.push((i.tile, if relic { RELIC_BONUS * i64::from(i.count) } else { ITEM_BONUS }));
+    // Combat units also pursue enemy units and enemy special buildings.
+    if unit.kind.unit_damage() > 0 {
+        let range = unit.kind.attack_range();
+        for enemy in &g.units {
+            if enemy.owner == stakes.me {
+                continue;
+            }
+            let w = stakes.weights[enemy.owner.index()];
+            if w <= 0 {
+                continue;
+            }
+            let worth = 28 + w * 2 + if enemy.kind.is_military() { 14 } else { 0 };
+            for t in g.board.tiles_in_range(enemy.tile, range) {
+                if !g.occupied(t) {
+                    let ranged_pref = if range > 1 && g.board.tile_hex_distance(enemy.tile, t) == range { 6 } else { 0 };
+                    list.push((t, worth + ranged_pref));
+                }
+            }
         }
     }
-    for s in &g.structures {
-        if !g.occupied(s.tile) {
-            list.push((s.tile, structure_bonus(Some(s.kind))));
+    if unit.kind.tile_building_damage() > 0 {
+        for (t_idx, slot) in g.tile_buildings.iter().enumerate() {
+            let Some(tb) = slot else { continue };
+            if tb.owner == stakes.me {
+                continue;
+            }
+            let w = stakes.weights[tb.owner.index()];
+            if w <= 0 {
+                continue;
+            }
+            let tile = TileId(t_idx as u16);
+            let worth = 35 + w * 2;
+            for &n in &g.board.tile(tile).neighbors {
+                if !g.occupied(n) {
+                    list.push((n, worth));
+                }
+            }
         }
     }
     if unit.kind.can_blockade() {
@@ -681,51 +896,85 @@ fn routes(g: &Game, owner: PlayerId, from: TileId) -> Vec<Option<(u32, TileId)>>
     routes
 }
 
-fn recruit(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
-    let on_board = g.units.iter().filter(|u| u.owner == player && !u.kind.is_summon()).count() as u32;
-    let wanted = style.desired_units();
-    if on_board >= wanted {
-        return;
-    }
+fn sustainable_unit(g: &Game, player: PlayerId, kind: UnitKind) -> bool {
     let proj = g.economy_projection(player);
     let mods = g.seasonal_modifiers();
-    let sustainable = |kind: UnitKind| -> bool {
-        let up = mods.apply_unit_upkeep(balance::unit_upkeep(kind), kind.is_military());
-        Resource::ALL.iter().all(|&r| {
-            let need = up.get(r) as i32;
-            need == 0 || proj.net_income.get(r) >= need || proj.projected_stockpile.get(r) >= up.get(r) * 2
-        })
-    };
-    // Prefer direct military recruitment from active special buildings, then Villagers from settlements.
-    for idx in 0..g.tile_buildings.len() {
-        let Some(tb) = g.tile_buildings[idx] else { continue };
-        if tb.owner != player || tb.inactive.is_some() {
-            continue;
-        }
-        let Some(kind) = tb.kind.recruits() else { continue };
-        if !sustainable(kind) {
-            continue;
-        }
-        let source = crate::RecruitSource::TileBuilding(TileId(idx as u16));
-        if let Some(tile) = g.recruit_tiles(player, kind, source).into_iter().find(|&t| !g.warded_against(t, player)) {
-            if g.apply(player, Action::Recruit { kind, source, tile }, rng).is_ok() {
+    let up = mods.apply_unit_upkeep(balance::unit_upkeep(kind), kind.is_military());
+    Resource::ALL.iter().all(|&r| {
+        let need = up.get(r) as i32;
+        need == 0 || proj.net_income.get(r) >= need || proj.projected_stockpile.get(r) >= up.get(r) * 2
+    })
+}
+
+fn recruit_military(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
+    let wanted = style.desired_military();
+    // Prefer Siegeworks (Battering Rams) first, then Armory (Knights), Archery Range (Archers), then Arcanum (Mages).
+    let order = [
+        TileBuildingKind::Siegeworks,
+        TileBuildingKind::Armory,
+        TileBuildingKind::ArcheryRange,
+        TileBuildingKind::Arcanum,
+    ];
+    for target_tb in order {
+        for idx in 0..g.tile_buildings.len() {
+            let military_count =
+                g.units.iter().filter(|u| u.owner == player && u.kind.is_military() && !u.kind.is_summon()).count() as u32;
+            if military_count >= wanted {
                 return;
+            }
+            let Some(tb) = g.tile_buildings[idx] else { continue };
+            if tb.owner != player || tb.kind != target_tb || tb.inactive.is_some() || tb.recruited_this_turn {
+                continue;
+            }
+            let Some(kind) = tb.kind.recruits() else { continue };
+            if !sustainable_unit(g, player, kind) {
+                continue;
+            }
+            let source = crate::RecruitSource::TileBuilding(TileId(idx as u16));
+            if g.building_capacity(source).is_some_and(|c| c.is_full()) {
+                continue;
+            }
+            // Bank/Market trade toward recruitment cost if needed.
+            let Some(cost) = balance::unit_recruit_cost(kind) else { continue };
+            for _ in 0..2 {
+                let have = g.players[player.index()].resources;
+                if have.covers(&cost) {
+                    break;
+                }
+                let Some((give, get)) = g.bank_step(player, &have, &cost) else { break };
+                let trade = match g.market_tile_for(player, give) {
+                    Some(tile) => Action::TradeAtMarket { tile, get },
+                    None => Action::TradeWithBank { give, get },
+                };
+                if g.apply(player, trade, rng).is_err() {
+                    break;
+                }
+            }
+            if let Some(tile) =
+                g.recruit_tiles(player, kind, source).into_iter().find(|&t| !g.warded_against(t, player))
+            {
+                let _ = g.apply(player, Action::Recruit { kind, source, tile }, rng);
             }
         }
     }
-    if sustainable(UnitKind::Villager) {
-        for idx in 0..g.buildings.len() {
-            let Some(b) = g.buildings[idx] else { continue };
-            if b.owner != player || !b.kind.is_settlement() {
-                continue;
-            }
-            let source = crate::RecruitSource::Settlement(VertexId(idx as u16));
-            if let Some(tile) =
-                g.recruit_tiles(player, UnitKind::Villager, source).into_iter().find(|&t| !g.warded_against(t, player))
-            {
-                if g.apply(player, Action::Recruit { kind: UnitKind::Villager, source, tile }, rng).is_ok() {
-                    return;
-                }
+}
+
+fn recruit_civilians(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
+    let civilians = g.units.iter().filter(|u| u.owner == player && u.kind == UnitKind::Villager).count() as u32;
+    if civilians >= style.desired_civilians() || !sustainable_unit(g, player, UnitKind::Villager) {
+        return;
+    }
+    for idx in 0..g.buildings.len() {
+        let Some(b) = g.buildings[idx] else { continue };
+        if b.owner != player || !b.kind.is_settlement() {
+            continue;
+        }
+        let source = crate::RecruitSource::Settlement(VertexId(idx as u16));
+        if let Some(tile) =
+            g.recruit_tiles(player, UnitKind::Villager, source).into_iter().find(|&t| !g.warded_against(t, player))
+        {
+            if g.apply(player, Action::Recruit { kind: UnitKind::Villager, source, tile }, rng).is_ok() {
+                return;
             }
         }
     }
@@ -782,7 +1031,7 @@ fn ward_value(g: &Game, stakes: &Stakes, t: TileId) -> i64 {
             let unit = g.unit_at(z).filter(|u| u.owner != stakes.me).map_or(0, |u| {
                 let weight = stakes.weights[u.owner.index()];
                 let holds = i64::from(g.structure_at(z).is_some());
-                weight * WARD_UNIT * (1 + i64::from(u.relics) + holds)
+                weight * WARD_UNIT * (1 + holds)
             });
             bandit + unit
         })

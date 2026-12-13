@@ -183,7 +183,7 @@ impl Game {
         // Passive mana generation (flat +1/turn, capped at mana_capacity).
         self.generate_mana(player);
 
-        // Held neutral structures (Mines and Lumber Mills), sorted deterministically by TileId.
+        // Held neutral structures (Shrines, Mines, and Lumber Mills), sorted deterministically by TileId.
         let mut held: Vec<Structure> = self
             .structures
             .iter()
@@ -193,7 +193,7 @@ impl Game {
         held.sort_by_key(|s| s.tile);
         for Structure { kind, tile } in held {
             let (resource, amount) = match kind {
-                StructureKind::Shrine => continue,
+                StructureKind::Shrine => (Resource::Mana, balance::SHRINE_YIELD),
                 StructureKind::Mine => {
                     (rng.pick(&[Resource::Iron, Resource::Stone]).expect("two ores"), balance::MINE_YIELD)
                 }
@@ -495,7 +495,15 @@ impl Game {
         held.sort_by_key(|s| s.tile);
         for Structure { kind, tile } in held {
             match kind {
-                StructureKind::Shrine => {}
+                StructureKind::Shrine => {
+                    *production.total.get_mut(Resource::Mana) += balance::SHRINE_YIELD;
+                    production.structures.push(StructureIncomeProjection {
+                        tile,
+                        kind,
+                        resource: Some(Resource::Mana),
+                        amount: balance::SHRINE_YIELD,
+                    });
+                }
                 StructureKind::Mine => {
                     production.structures.push(StructureIncomeProjection {
                         tile,

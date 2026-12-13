@@ -63,6 +63,7 @@ pub const fn unit_upkeep(kind: UnitKind) -> Resources {
     match kind {
         UnitKind::Villager => res(0, 0, 1, 0),
         UnitKind::Knight => res(0, 0, 1, 1),
+        UnitKind::Archer => res(1, 0, 1, 0),
         UnitKind::Mage => res(0, 0, 2, 0),
         UnitKind::BatteringRam => res(2, 0, 0, 1),
         UnitKind::Wolf => mana(1),
@@ -76,6 +77,7 @@ pub const fn tile_building_upkeep(kind: TileBuildingKind) -> Resources {
         TileBuildingKind::Market => Resources::ZERO,
         TileBuildingKind::Tower => res(0, 1, 0, 0),
         TileBuildingKind::Armory => res(0, 0, 0, 1),
+        TileBuildingKind::ArcheryRange => res(1, 0, 0, 0),
         TileBuildingKind::Arcanum => res(0, 0, 1, 0),
         TileBuildingKind::Siegeworks => res(1, 0, 0, 0),
     }

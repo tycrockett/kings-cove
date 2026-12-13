@@ -42,23 +42,15 @@ const fn classic_bank_rate() -> u32 {
 /// One corner building, upgraded in place: Outpost → Town → City (Castle).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum BuildingKind {
-    /// Produces 1 per adjacent tile, 0 VP, no special building influence.
+    /// Produces 1 per adjacent tile, no special building influence.
     Outpost,
-    /// Produces 2 per adjacent tile, 1 VP, 3-tile local influence, recruits Villagers.
+    /// Produces 2 per adjacent tile, 3-tile local influence, recruits Villagers.
     Town,
-    /// Produces 3 per adjacent tile, 2 VP, 6-tile local influence, generates Mana.
+    /// Produces 3 per adjacent tile, 6-tile local influence, increases Mana capacity.
     City,
 }
 
 impl BuildingKind {
-    pub fn points(self) -> u32 {
-        match self {
-            BuildingKind::Outpost => 0,
-            BuildingKind::Town => balance::TOWN_POINTS,
-            BuildingKind::City => balance::CITY_POINTS,
-        }
-    }
-
     pub fn yield_per_tile(self) -> u32 {
         match self {
             BuildingKind::Outpost => balance::OUTPOST_YIELD,
@@ -143,6 +135,8 @@ pub enum TileBuildingKind {
     Market,
     /// Town-tier: directly recruits Knights.
     Armory,
+    /// Town-tier: directly recruits Archers.
+    ArcheryRange,
     /// Town-tier: automatically damages adjacent enemy units and bandits at turn start.
     Tower,
     /// Castle-tier: directly recruits Mages.
@@ -152,9 +146,10 @@ pub enum TileBuildingKind {
 }
 
 impl TileBuildingKind {
-    pub const ALL: [TileBuildingKind; 5] = [
+    pub const ALL: [TileBuildingKind; 6] = [
         TileBuildingKind::Market,
         TileBuildingKind::Armory,
+        TileBuildingKind::ArcheryRange,
         TileBuildingKind::Tower,
         TileBuildingKind::Arcanum,
         TileBuildingKind::Siegeworks,
@@ -164,6 +159,7 @@ impl TileBuildingKind {
         match self {
             TileBuildingKind::Market => balance::MARKET_COST,
             TileBuildingKind::Armory => balance::ARMORY_COST,
+            TileBuildingKind::ArcheryRange => balance::ARCHERY_RANGE_COST,
             TileBuildingKind::Tower => balance::TOWER_COST,
             TileBuildingKind::Arcanum => balance::ARCANUM_COST,
             TileBuildingKind::Siegeworks => balance::SIEGEWORKS_COST,
@@ -176,7 +172,10 @@ impl TileBuildingKind {
 
     pub fn required_tier(self) -> BuildingKind {
         match self {
-            TileBuildingKind::Market | TileBuildingKind::Armory | TileBuildingKind::Tower => BuildingKind::Town,
+            TileBuildingKind::Market
+            | TileBuildingKind::Armory
+            | TileBuildingKind::ArcheryRange
+            | TileBuildingKind::Tower => BuildingKind::Town,
             TileBuildingKind::Arcanum | TileBuildingKind::Siegeworks => BuildingKind::City,
         }
     }
@@ -185,6 +184,7 @@ impl TileBuildingKind {
     pub fn recruits(self) -> Option<UnitKind> {
         match self {
             TileBuildingKind::Armory => Some(UnitKind::Knight),
+            TileBuildingKind::ArcheryRange => Some(UnitKind::Archer),
             TileBuildingKind::Arcanum => Some(UnitKind::Mage),
             TileBuildingKind::Siegeworks => Some(UnitKind::BatteringRam),
             TileBuildingKind::Market | TileBuildingKind::Tower => None,
@@ -195,6 +195,7 @@ impl TileBuildingKind {
         match self {
             TileBuildingKind::Market => "market",
             TileBuildingKind::Armory => "armory",
+            TileBuildingKind::ArcheryRange => "archery range",
             TileBuildingKind::Tower => "tower",
             TileBuildingKind::Arcanum => "arcanum",
             TileBuildingKind::Siegeworks => "siegeworks",
@@ -235,10 +236,12 @@ impl TileBuilding {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnitKind {
-    /// Independent civilian unit: explores, banks relics, holds structures, repairs.
+    /// Independent civilian unit: explores, holds structures, repairs.
     Villager,
     /// Frontline combatant and tile blockader (recruited from Armory).
     Knight,
+    /// Fast ranged skirmisher able to attack up to 2 tiles away (recruited from Archery Range).
+    Archer,
     /// Mobile arcane specialist with XP branches (recruited from Arcanum).
     Mage,
     /// Heavy siege engine (recruited from Siegeworks).
@@ -254,6 +257,7 @@ impl UnitKind {
         match self {
             UnitKind::Villager => balance::VILLAGER_HP,
             UnitKind::Knight => balance::KNIGHT_HP,
+            UnitKind::Archer => balance::ARCHER_HP,
             UnitKind::Mage => balance::MAGE_HP,
             UnitKind::BatteringRam => balance::RAM_HP,
             UnitKind::Wolf => balance::WOLF_HP,
@@ -265,10 +269,20 @@ impl UnitKind {
         match self {
             UnitKind::Villager => balance::VILLAGER_AP,
             UnitKind::Knight => balance::KNIGHT_AP,
+            UnitKind::Archer => balance::ARCHER_AP,
             UnitKind::Mage => balance::MAGE_AP,
             UnitKind::BatteringRam => balance::RAM_AP,
             UnitKind::Wolf => balance::WOLF_AP,
             UnitKind::Giant => balance::GIANT_AP,
+        }
+    }
+
+    /// Maximum attack range in hex tiles (`0` for non-attacking units, `1` for melee, `2` for Archers).
+    pub fn attack_range(self) -> u32 {
+        match self {
+            UnitKind::Villager | UnitKind::Mage => 0,
+            UnitKind::Archer => balance::ARCHER_ATTACK_RANGE,
+            UnitKind::Knight | UnitKind::BatteringRam | UnitKind::Wolf | UnitKind::Giant => 1,
         }
     }
 
@@ -318,6 +332,7 @@ impl UnitKind {
         match self {
             UnitKind::Villager => "villager",
             UnitKind::Knight => "knight",
+            UnitKind::Archer => "archer",
             UnitKind::Mage => "mage",
             UnitKind::BatteringRam => "battering ram",
             UnitKind::Wolf => "wolf",
@@ -522,19 +537,17 @@ pub enum ItemKind {
     ManaCrystal,
     Scroll,
     Recruit,
-    Relic,
     Trap,
     Hoard,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 8] = [
+    pub const ALL: [ItemKind; 7] = [
         ItemKind::IronOre,
         ItemKind::Supplies,
         ItemKind::ManaCrystal,
         ItemKind::Scroll,
         ItemKind::Recruit,
-        ItemKind::Relic,
         ItemKind::Trap,
         ItemKind::Hoard,
     ];
@@ -546,7 +559,6 @@ impl ItemKind {
             ItemKind::ManaCrystal => "mana crystal",
             ItemKind::Scroll => "spell scroll",
             ItemKind::Recruit => "recruit",
-            ItemKind::Relic => "relic",
             ItemKind::Trap => "trap",
             ItemKind::Hoard => "bandit's hoard",
         }
@@ -580,8 +592,6 @@ pub struct Unit {
     pub hp: u32,
     pub ap: u32,
     #[serde(default)]
-    pub relics: u32,
-    #[serde(default)]
     pub blockade: Option<Blockade>,
     #[serde(default)]
     pub mage_branch: Option<MageBranch>,
@@ -612,7 +622,6 @@ impl Unit {
             tile,
             hp: kind.max_hp(),
             ap: 0,
-            relics: 0,
             blockade: None,
             mage_branch: None,
             mage_level: if kind == UnitKind::Mage { 1 } else { 0 },
@@ -671,8 +680,6 @@ pub struct Player {
     pub resources: Resources,
     #[serde(default)]
     pub xp: u32,
-    #[serde(default)]
-    pub banked_relics: u32,
     #[serde(default)]
     pub scrolls: Vec<Spell>,
     #[serde(default)]
@@ -963,8 +970,6 @@ pub enum Event {
     ItemFound { player: PlayerId, tile: TileId, kind: ItemKind, count: u32, gained: Resources, scroll: Option<Spell> },
     ItemVanished { tile: TileId },
     ItemStolen { tile: TileId },
-    RelicDropped { player: PlayerId, tile: TileId, count: u32 },
-    RelicBanked { player: PlayerId, unit: UnitId, tile: TileId, vertex: VertexId, count: u32 },
     BlockadeLaid { player: PlayerId, unit: UnitId, tile: TileId },
     BlockadeLifting { player: PlayerId, unit: UnitId, tile: TileId, free_after: u32 },
     BlockadeEnded { player: PlayerId, unit: UnitId, tile: TileId },
@@ -1047,7 +1052,6 @@ pub enum Event {
     PlayerEliminated { player: PlayerId, by: Option<PlayerId> },
     Won {
         player: PlayerId,
-        points: u32,
         #[serde(default)]
         reason: VictoryReason,
     },
@@ -1138,8 +1142,6 @@ pub struct Game {
     pub items: Vec<Item>,
     #[serde(default)]
     pub structures: Vec<Structure>,
-    #[serde(default = "balance::classic_goal")]
-    pub victory_points: u32,
     pub trade: Option<TradeOffer>,
     #[serde(default)]
     pub recurring_trades: Vec<RecurringTrade>,
@@ -1158,7 +1160,6 @@ impl Game {
     pub fn new(names: &[String], settings: &Settings, rng: &mut Rng) -> Game {
         let board = Board::layout(settings.map_size, settings.map_shape, rng);
         let mut game = Game::with_board(names, board);
-        game.victory_points = settings.victory_points;
         let tiles = game.board.tiles.len();
         let mut kinds = Vec::new();
         kinds.extend(std::iter::repeat_n(StructureKind::Shrine, settings.shrines.count(tiles)));
@@ -1186,7 +1187,6 @@ impl Game {
                 name: name.clone(),
                 resources: balance::STARTING_RESOURCES,
                 xp: 0,
-                banked_relics: 0,
                 scrolls: Vec::new(),
                 forfeited: false,
                 eliminated: false,
@@ -1212,7 +1212,6 @@ impl Game {
             enchantments: Vec::new(),
             items: Vec::new(),
             structures: Vec::new(),
-            victory_points: balance::DEFAULT_VICTORY_POINTS,
             trade: None,
             recurring_trades: Vec::new(),
             pending_recurring_trade: None,
@@ -1355,19 +1354,6 @@ impl Game {
         self.wards_over(tile).any(|e| e.caster != player)
     }
 
-    /// Victory points: Towns (1), Castles (2), held Shrines (2), delivered Relics (1).
-    pub fn points(&self, player: PlayerId) -> u32 {
-        let buildings: u32 =
-            self.buildings.iter().flatten().filter(|b| b.owner == player).map(|b| b.kind.points()).sum();
-        let shrines = self
-            .structures
-            .iter()
-            .filter(|s| s.kind == StructureKind::Shrine && self.unit_at(s.tile).is_some_and(|u| u.owner == player))
-            .count() as u32;
-        let p = &self.players[player.index()];
-        buildings + shrines * balance::SHRINE_POINTS + p.banked_relics * balance::RELIC_POINTS
-    }
-
     pub fn total_settlements(&self) -> u32 {
         self.buildings.iter().flatten().filter(|b| b.kind.is_settlement()).count() as u32
     }
@@ -1497,7 +1483,6 @@ impl Game {
                 self.pay(player, &cost);
                 self.roads[e.index()] = Some(Road { owner: player, hp: balance::ROAD_HP });
                 self.log(Event::BuiltRoad { player, edge: e });
-                self.check_victory(player);
                 Ok(())
             }
             Action::BuildOutpost(v) => self.build_outpost(player, v),
@@ -1525,7 +1510,6 @@ impl Game {
                 }
                 self.pick_up(player, unit, to, rng);
                 if self.unit(unit).is_some() {
-                    self.try_bank_relics(unit);
                     self.arrived(player, unit, to);
                 }
                 Ok(())
@@ -1624,11 +1608,10 @@ impl Game {
         let survivors = self.active_players();
         if survivors.len() == 1 {
             let winner = survivors[0];
-            let points = self.points(winner);
             self.phase = Phase::Finished { winner, reason: VictoryReason::LastSurvivor };
             self.trade = None;
             self.pending_recurring_trade = None;
-            self.log(Event::Won { player: winner, points, reason: VictoryReason::LastSurvivor });
+            self.log(Event::Won { player: winner, reason: VictoryReason::LastSurvivor });
             true
         } else {
             false
@@ -1769,19 +1752,6 @@ impl Game {
         self.players[player.index()].xp += amount;
         let total = self.players[player.index()].xp;
         self.log(Event::XpGained { player, amount, total });
-    }
-
-    pub(super) fn check_victory(&mut self, player: PlayerId) {
-        if matches!(self.phase, Phase::Finished { .. }) || self.is_inactive_player(player) {
-            return;
-        }
-        let points = self.points(player);
-        if points >= self.victory_points {
-            self.phase = Phase::Finished { winner: player, reason: VictoryReason::VictoryPoints };
-            self.trade = None;
-            self.pending_recurring_trade = None;
-            self.log(Event::Won { player, points, reason: VictoryReason::VictoryPoints });
-        }
     }
 
     pub(super) fn pay(&mut self, player: PlayerId, cost: &Resources) {

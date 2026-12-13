@@ -35,7 +35,7 @@ King's Cove has **five** economic resources `[CONFIRMED]`:
 | **Stone** | Material | Quarry tiles, Mines | Yes / Yes |
 | **Food** | Material | Farmland tiles | Yes / Yes |
 | **Iron** | Material | Mountain tiles, Mines | Yes / Yes |
-| **Mana** | Arcane | Turn regen (`+1/turn` up to capacity: base `3`, `+3` per Castle), Mana Crystals | No / No `[EDGE-CASE #1]` |
+| **Mana** | Arcane | Turn regen (`+1/turn` up to capacity: base `3`, `+3` per Castle), Held Shrines (`+1/turn`), Mana Crystals | No / No `[EDGE-CASE #1]` |
 
 - All player stockpiles are non-negative integers (`u32`). Stockpiles **never** go negative `[CONFIRMED]`.
 - **Resource deficits** (`production < consumption`) are permitted while existing reserves can cover the shortfall `[CONFIRMED]`.
@@ -81,6 +81,7 @@ At the start of a player's turn, **every** corner settlement owned by that playe
 |---|---|---|
 | **Villager** | `1 Food` | **Starvation:** `-1 HP` (dies at `0 HP`) |
 | **Knight** | `1 Food, 1 Iron` | **Food short:** `-1 HP` starvation. **Iron short:** `EquipmentDegraded` (`-1` combat damage, min `1`, until funded next turn) |
+| **Archer** | `1 Food, 1 Wood` | **Food short:** `-1 HP` starvation. **Wood short:** `-1 HP` disrepair |
 | **Mage** | `1 Food` | **Starvation:** `-1 HP` (dies at `0 HP`) |
 | **Battering Ram** | `1 Wood, 1 Iron` | **Wood short:** `-1 HP` disrepair. **Iron short:** `EquipmentDegraded` (`-1` combat damage, min `1`, until funded next turn) |
 | **Wolf (Summon)** | `1 Mana` | **Mana collapse:** `-1 HP` (immediately dissipates since max HP is `1`) |
@@ -88,6 +89,7 @@ At the start of a player's turn, **every** corner settlement owned by that playe
 | **Market** | `0` (exempt) | Always funded while supported by influence |
 | **Defense Tower** | `1 Stone` | Temporarily **Inactive** (does not auto-fire this turn) |
 | **Armory** | `1 Iron` | Temporarily **Inactive** (cannot recruit Knights this turn) |
+| **Archery Range** | `1 Wood` | Temporarily **Inactive** (cannot recruit Archers this turn) |
 | **Arcanum** | `1 Food` | Temporarily **Inactive** (cannot recruit Mages this turn) |
 | **Siegeworks** | `1 Wood` | Temporarily **Inactive** (cannot recruit Battering Rams this turn) |
 
@@ -114,7 +116,7 @@ The engine exposes `Game::economy_projection(player)` computing for the player's
 - Per-resource **gross production** broken down by source:
   - Settlement harvests (per tile & building, showing rich / ring / bounty modifiers and blocked status)
   - Castle mana generation
-  - Held neutral structures (Mine, Lumber Mill)
+  - Held neutral structures (Shrine, Mine, Lumber Mill)
 - Per-resource **recurring trade delta** (incoming and outgoing from active recurring trade agreements, noting agreements expected to skip).
 - Per-resource **gross upkeep consumption** broken down by active special buildings and units.
 - Per-resource **net income** (`i32`, signed).
@@ -142,8 +144,8 @@ A vertex `v = (vx, vy)` on the integer lattice `(2q + r, 3r)` has physical squar
 - Building unlocks are **strictly local** to the influenced tile, never kingdom-wide.
 - A player's local unlock tier on tile `T` is the highest tier among their settlements influencing `T`:
   - **No influence** → cannot build any special building on `T`.
-  - **Town influence** → unlocks `Market`, `Armory`, `Tower` on `T`.
-  - **Castle influence** → unlocks `Market`, `Armory`, `Tower`, `Arcanum`, `Siegeworks` on `T`.
+  - **Town influence** → unlocks `Market`, `Armory`, `ArcheryRange`, `Tower` on `T`.
+  - **Castle influence** → unlocks `Market`, `Armory`, `ArcheryRange`, `Tower`, `Arcanum`, `Siegeworks` on `T`.
 - **Overlapping influence** is permitted:
   - Multiple owned settlements overlapping `T` grant the highest tier (`Castle > Town`) and provide redundant support if one settlement falls.
   - Multiple players may simultaneously influence `T`.
@@ -156,7 +158,7 @@ A vertex `v = (vx, vy)` on the integer lattice `(2q + r, 3r)` has physical squar
 ### 3.3 Supporting Influence Loss & Restoration `[CONFIRMED]`
 
 - Every special building has a required support tier:
-  - `Market`, `Armory`, `Tower` → require at least one owned **Town or Castle** influencing its tile.
+  - `Market`, `Armory`, `ArcheryRange`, `Tower` → require at least one owned **Town or Castle** influencing its tile.
   - `Arcanum`, `Siegeworks` → require at least one owned **Castle** influencing its tile.
 - **On influence loss** (e.g., the supporting Town/Castle is destroyed and no other owned settlement of sufficient tier covers the tile):
   - The special building remains on the board (not destroyed) and immediately transitions to `Inactive(NoInfluence)`.
@@ -193,11 +195,11 @@ A vertex `v = (vx, vy)` on the integer lattice `(2q + r, 3r)` has physical squar
 
 ### 4.1 Corner Settlements `[CONFIRMED]`
 
-| Tier | VP | Harvest / Adj. Tile | Local Influence | Mana / Turn | Upkeep | Local Unlocks |
-|---|---:|---:|---|---:|---:|---|
-| **Outpost** | 0 | 1 | None | 0 | 0 | None (can upgrade to Town) |
-| **Town** | 1 | 2 | 3 adjacent tiles | 0 | 0 | Villager recruitment, Market, Armory, Defense Tower |
-| **Castle** | 2 | 3 | 6 nearby tiles | +3 cap | 0 | All Town unlocks + Arcanum, Siegeworks |
+| Tier | Harvest / Adj. Tile | Local Influence | Mana / Turn | Upkeep | Local Unlocks |
+|---|---:|---|---:|---:|---|
+| **Outpost** | 1 | None | 0 | 0 | None (can upgrade to Town) |
+| **Town** | 2 | 3 adjacent tiles | 0 | 0 | Villager recruitment, Market, Armory, Defense Tower |
+| **Castle** | 3 | 6 nearby tiles | +3 cap | 0 | All Town unlocks + Arcanum, Siegeworks |
 
 ### 4.2 Special Buildings (`TileBuildingKind`) `[CONFIRMED]`
 
@@ -207,6 +209,7 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 |---|---|---|---|
 | **Market** | Town | Grants 2:1 bank sell rate for underlying tile's resource (non-stacking) + unlocks recurring player trade agreements | `0` |
 | **Armory** | Town | Directly recruits **Knights** | `1 Iron` |
+| **Archery Range** | Town | Directly recruits **Archers** | `1 Wood` |
 | **Defense Tower** | Town | Automatically fires at adjacent enemy units & bandits at owner's turn start (no Villager garrisoning required) | `1 Stone` |
 | **Arcanum** | Castle | Directly recruits **Mages** | `1 Food` |
 | **Siegeworks** | Castle | Directly recruits **Battering Rams** | `1 Wood` |
@@ -218,10 +221,11 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 ### 5.1 Civilian Villagers & Direct Recruitment `[CONFIRMED]`
 
 - **Villagers are independent civilian units**, never prerequisites or fodder for military units or towers.
-  - Villagers can move, collect items, carry & bank relics, capture/hold neutral structures, and `Repair` adjacent damaged friendly buildings/roads/special buildings.
+  - Villagers can move, collect items, capture/hold neutral structures, and `Repair` adjacent damaged friendly buildings/roads/special buildings.
 - **Direct Recruitment (`Action::Recruit`)**:
   - **Villager** → recruited from any owned **Town or Castle** onto an adjacent unoccupied, item-free tile.
   - **Knight** → recruited from any active owned **Armory** onto the Armory's tile or an adjacent unoccupied, item-free tile.
+  - **Archer** → recruited from any active owned **Archery Range** onto the Archery Range's tile or an adjacent unoccupied, item-free tile.
   - **Mage** → recruited from any active owned **Arcanum** onto the Arcanum's tile or an adjacent unoccupied, item-free tile.
   - **Battering Ram** → recruited from any active owned **Siegeworks** onto the Siegeworks' tile or an adjacent unoccupied, item-free tile.
 - **Recruitment timing & cadence** `[CONFIRMED]` `[EDGE-CASE #9]`:
@@ -232,6 +236,7 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
     - **Town:** `2` Villagers (`TOWN_VILLAGER_CAPACITY`)
     - **Castle:** `4` Villagers (`CASTLE_VILLAGER_CAPACITY`)
     - **Armory:** `3` Knights (`ARMORY_KNIGHT_CAPACITY`)
+    - **Archery Range:** `3` Archers (`ARCHERY_RANGE_ARCHER_CAPACITY`)
     - **Arcanum:** `2` Mages (`ARCANUM_MAGE_CAPACITY`)
     - **Siegeworks:** `2` Battering Rams (`SIEGEWORKS_RAM_CAPACITY`)
   - **Originating-building association:** Each directly recruited unit stores `recruit_origin` pointing to its originating building (`Settlement(VertexId)` or `TileBuilding(TileId)`). Recruitment requires `occupied < max` at the selected building (`RuleError::BuildingCapacityFull` when exhausted).
@@ -262,6 +267,7 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 |---|---:|---:|---:|---:|---:|---|
 | **Villager** | 2 | 2 | — | — | — | Civilian explorer, relic carrier, repairer |
 | **Knight** | 4 | 3 | **2** | **2** | **1** | Frontline combatant & tile blockader |
+| **Archer** | 2 | 3 | **2** | **1** | **1** | Fast ranged skirmisher (attacks up to 2 tiles away) |
 | **Mage** | 2 | 3 | — *(spells)* | — *(spells)* | — *(spells)* | Mobile arcane specialist (XP upgrades) |
 | **Battering Ram** | 5 | 2 | **1** | **3** | **3** | Siege engine against structures & castles |
 | **Wolf** *(Summon)* | 1 | 4 | **1** | **1** | **0** | Fast flanker / bandit hunter (hit-and-run) |
@@ -278,14 +284,11 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
     - Because minimum damage is `1`, the final settlement is tough to crack yet **always destructible**.
 - **Player Elimination:**
   - When a player's last corner building is destroyed (0 Outposts, 0 Towns, 0 Castles remaining), that player is immediately **eliminated** (`Player.eliminated = true`):
-    - Any remaining units, roads, and special buildings of the eliminated player are cleared from the board (carried relics drop on the map as revealed items).
+    - Any remaining units, roads, and special buildings of the eliminated player are cleared from the board.
     - All pending or active recurring trade agreements involving the eliminated player are automatically cancelled.
     - Emits `Event::PlayerEliminated { player, by }`.
-- **Conquest VP Removed:**
-  - Destroying enemy Castles, Towns, Outposts, or special buildings grants **0 permanent VP** (`conquest_vp` and `CONQUEST_POINTS` removed).
-- **Victory Conditions (`VictoryReason`)**:
-  1. **`VictoryPoints`:** First active player to reach `game.victory_points` (`Town = 1`, `Castle = 2`, `Held Shrine = 2`, `Banked Relic = 1`).
-  2. **`LastSurvivor`:** Only one non-eliminated, non-forfeited player remains in the match (via conquest elimination and/or forfeit).
+- **Victory Condition (`VictoryReason::LastSurvivor`)**:
+  - **Conquest (Sole Victory Condition):** Destroy every opponent's Outposts, Towns, and Castles (or have them forfeit) until only one non-eliminated, non-forfeited player remains in the match. Victory Points (`VictoryReason::VictoryPoints`, `victory_points`, `TOWN_POINTS`, `CITY_POINTS`, `SHRINE_POINTS`, `RELIC_POINTS`) are completely removed.
 
 ---
 
@@ -367,15 +370,14 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 
 Retained mechanics:
 - **Replenishing hidden items** (`ITEMS_PER_PLAYER = 2`, `ITEM_ROUNDS = 2`, distance-weighted spawns).
-- **Relic delivery:** Carrying a Relic back to any tile adjacent to an owned corner building banks it for `+1` permanent VP; dying drops carried relics as revealed map items.
 - **Bandits (`Robber`):** Roam at round end, drawn toward unoccupied neutral structures, block tile production, steal items on landing, seize unoccupied structures.
-- **Capturable neutral structures:** `Shrine` (`+2 VP` while held), `Mine` (`+1 Iron` or `Stone` at turn start), `LumberMill` (`+1 Wood` at turn start).
+- **Capturable neutral structures:** `Shrine` (`+1 Mana` at turn start while held), `Mine` (`+1 Iron` or `Stone` at turn start), `LumberMill` (`+1 Wood` at turn start).
 
 **Updated Item Effects for Refactor Compatibility:**
 - `ItemKind::Recruit` — Since villager tokens are removed, spawns a free **Villager** (with `0 AP`) directly on the finder's tile if free, else a free neighbor of the finder, else a free tile adjacent to an owned settlement, else refunds `VILLAGER_RECRUIT_COST` in Food `[EDGE-CASE #15]`.
 - `ItemKind::ManaCrystal` — Immediately grants `+MANA_CRYSTAL_FIND` (`+3`) Mana (replaces cooldown reset).
 - `ItemKind::Scroll` — Grants 1 free cast of a random Global spell (`0 Mana`).
-- `IronOre`, `Supplies`, `Relic`, `Trap`, `Hoard` — Retained unchanged.
+- `IronOre`, `Supplies`, `Trap`, `Hoard` — Retained unchanged (`ItemKind::Relic` removed with Victory Points).
 
 ---
 
@@ -401,7 +403,7 @@ Executed atomically in this exact sequence:
 3. **Distributed Harvesting & Income** (runs on **every round including Round 1**):
    - Every owned corner building harvests all adjacent unblocked productive tiles (applying Rich, Production Ring, and Bounty modifiers) → emit `Event::Produced` / `Event::ProductionBlocked` / `Event::ProductionBlockaded` / `Event::ProductionStopped`.
    - Generate flat `+BASE_MANA_INCOME` Mana (capped at `BASE_MANA_CAPACITY + castles * CASTLE_MANA_CAPACITY`) → emit `Event::ManaGenerated` when `amount > 0`.
-   - Held neutral structures (`Mine`, `LumberMill`) pay income → emit `Event::StructurePaid`.
+   - Held neutral structures (`Shrine`, `Mine`, `LumberMill`) pay income → emit `Event::StructurePaid`.
 4. **Upkeep & Deficit Resolution** (deterministic priority order from Section 2.4):
    - Special buildings (influence-supported only, by `TileId`): pay upkeep or set `Inactive(Unfunded)` → emit `Event::UpkeepPaid` / `Event::TileBuildingStatusChanged`.
    - Mortal units (by `UnitId`): pay resource-specific upkeep or apply starvation (`-1 HP`) / degradation (`EquipmentDegraded`) → emit `Event::UpkeepPaid` / `Event::UnitUpkeepDeficit` / `Event::UnitDied`.
@@ -447,6 +449,7 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 | `CASTLE_UPGRADE_COST` | `3W, 6S, 5F, 5I` | Triples tile harvest + 6-tile influence + 3 Mana capacity (tuned in Phase 5) |
 | `MARKET_COST` | `3W, 3S, 2F` | Town-tier; 0 upkeep (tuned in Phase 5 so Market is a meaningful fork vs Outpost) |
 | `ARMORY_COST` | `2W, 3S, 2I` | Town-tier; 1 Iron upkeep (tuned in Phase 5) |
+| `ARCHERY_RANGE_COST` | `3W, 3S, 1I` | Town-tier; 1 Wood upkeep, recruits Archers (cap 3) |
 | `TOWER_COST` | `2W, 3S, 1I` | Town-tier; 1 Stone upkeep, `TOWER_DAMAGE = 1` (tuned in Phase 5) |
 | `ARCANUM_COST` | `3W, 3S, 2F, 2I` | Castle-tier; 1 Mana upkeep (tuned in Phase 5) |
 | `SIEGEWORKS_COST` | `4W, 3S, 2I` | Castle-tier; 1 Wood upkeep (tuned in Phase 5) |
@@ -456,6 +459,7 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 |---|---|---:|---:|---|---:|---:|---:|
 | **Villager** | `3F` | 2 | 2 | `1F` | 0 | 0 | 0 |
 | **Knight** | `3F, 2I` | 4 | 3 | `1F, 1I` | 2 | 2 | 1 |
+| **Archer** | `3W, 3F` | 2 | 3 | `1F, 1W` | 2 | 1 | 1 |
 | **Mage** | `3F, 2I, 2M` | 2 | 3 | `1F` | 0 *(spells)* | 0 *(spells)* | 0 *(spells)* |
 | **Battering Ram** | `3W, 2I` | 5 | 2 | `1W, 1I` | 1 | 3 | 3 |
 | **Wolf** | `2M` *(spell)* | 1 | 4 | `1M` | 1 | 1 | 0 |

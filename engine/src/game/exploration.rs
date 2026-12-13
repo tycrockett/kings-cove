@@ -1,5 +1,4 @@
-//! Exploration subsystem: replenishing items, relic delivery, bandits, and
-//! capturable neutral structures.
+//! Exploration subsystem: replenishing items, bandits, and capturable neutral structures.
 
 use std::collections::VecDeque;
 
@@ -67,11 +66,6 @@ impl Game {
                     gained.add(&balance::VILLAGER_RECRUIT_COST);
                 }
             }
-            ItemKind::Relic => {
-                if let Some(u) = self.units.iter_mut().find(|u| u.id == unit) {
-                    u.relics += item.count;
-                }
-            }
             ItemKind::Trap => {}
         }
 
@@ -110,30 +104,6 @@ impl Game {
         }
     }
 
-    /// If `unit_id` carries relics and stands on a tile touching one of its
-    /// owner's buildings (outpost, town or castle), bank them immediately.
-    pub(super) fn try_bank_relics(&mut self, unit_id: UnitId) {
-        let Some(u) = self.unit(unit_id) else { return };
-        if u.relics == 0 {
-            return;
-        }
-        let (owner, tile, count) = (u.owner, u.tile, u.relics);
-        let home = self
-            .board
-            .tile(tile)
-            .vertices
-            .iter()
-            .copied()
-            .find(|&v| self.building(v).is_some_and(|b| b.owner == owner));
-        let Some(vertex) = home else { return };
-        if let Some(u) = self.units.iter_mut().find(|u| u.id == unit_id) {
-            u.relics = 0;
-        }
-        self.players[owner.index()].banked_relics += count;
-        self.log(Event::RelicBanked { player: owner, unit: unit_id, tile, vertex, count });
-        self.check_victory(owner);
-    }
-
     pub(super) fn robber_landed(&mut self, tile: TileId) {
         let ward = self.wards_over(tile).next().map(|e| e.caster);
         if let Some(caster) = ward {
@@ -160,7 +130,6 @@ impl Game {
         if let Some(kind) = self.structure_at(tile).filter(|_| self.structure_holder(tile) == Some(player)) {
             self.log(Event::StructureTaken { player, unit, tile, kind });
         }
-        self.check_victory(player);
     }
 
     /// True if `tile` is a productive resource tile currently harvested by at least one player building.

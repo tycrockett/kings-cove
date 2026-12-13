@@ -23,14 +23,6 @@ use crate::{
     types::{Resource, Resources},
 };
 
-/// The victory points a match may be played to, chosen in the lobby.
-pub const VICTORY_POINT_GOALS: [u32; 7] = [5, 10, 15, 20, 30, 40, 50];
-pub const DEFAULT_VICTORY_POINTS: u32 = 20;
-/// Victory points of a town.
-pub const TOWN_POINTS: u32 = 1;
-/// Victory points of a city (castle).
-pub const CITY_POINTS: u32 = 2;
-
 pub const MIN_PLAYERS: usize = 2;
 pub const MAX_PLAYERS: usize = 4;
 
@@ -107,18 +99,6 @@ impl MapSize {
             _ => &[MapSize::Medium, MapSize::Large, MapSize::ExtraLarge],
         }
     }
-
-    /// The goals that suit the island, about one victory point for every
-    /// two to four tiles: random settings draw from these.
-    pub const fn fitting_goals(self) -> &'static [u32] {
-        match self {
-            MapSize::ExtraSmall => &[10],
-            MapSize::Small => &[10, 15],
-            MapSize::Medium => &[15, 20],
-            MapSize::Large => &[20, 30],
-            MapSize::ExtraLarge => &[30, 40],
-        }
-    }
 }
 
 /// The island's outline, chosen in the lobby. Either way it has the
@@ -183,18 +163,9 @@ const fn max(a: usize, b: usize) -> usize {
     if a > b { a } else { b }
 }
 
-/// The goal of games saved before goals could be chosen.
-pub const fn classic_goal() -> u32 {
-    10
-}
-
-/// What a match is played with: its goal, its island and the structures
-/// on it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a match is played with: its island and the structures on it.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
-    /// One of [`VICTORY_POINT_GOALS`].
-    #[serde(default = "classic_goal")]
-    pub victory_points: u32,
     #[serde(default)]
     pub map_size: MapSize,
     #[serde(default)]
@@ -207,27 +178,12 @@ pub struct Settings {
     pub mills: Amount,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Settings {
-            victory_points: DEFAULT_VICTORY_POINTS,
-            map_size: MapSize::default(),
-            map_shape: MapShape::default(),
-            shrines: Amount::Off,
-            mines: Amount::Off,
-            mills: Amount::Off,
-        }
-    }
-}
-
 impl Settings {
     /// Settings drawn for a match of `players`: an island that suits them,
-    /// a goal that suits the island, any shape and any number of each
-    /// structure.
+    /// any shape and any number of each structure.
     pub fn random(players: usize, rng: &mut Rng) -> Settings {
         let map_size = rng.pick(MapSize::for_players(players)).expect("sizes");
         Settings {
-            victory_points: rng.pick(map_size.fitting_goals()).expect("goals"),
             map_size,
             map_shape: rng.pick(&MapShape::ALL).expect("shapes"),
             shrines: rng.pick(&Amount::ALL).expect("amounts"),

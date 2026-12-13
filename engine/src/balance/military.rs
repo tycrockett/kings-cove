@@ -10,6 +10,7 @@ use crate::{
 // Direct recruitment costs (GAME_DESIGN.md §10.2).
 pub const VILLAGER_RECRUIT_COST: Resources = res(0, 0, 4, 0);
 pub const KNIGHT_RECRUIT_COST: Resources = res(0, 0, 4, 3);
+pub const ARCHER_RECRUIT_COST: Resources = res(3, 0, 3, 0);
 pub const MAGE_RECRUIT_COST: Resources = res_mana(0, 0, 4, 3, 2);
 pub const RAM_RECRUIT_COST: Resources = res(5, 0, 0, 3);
 
@@ -17,6 +18,7 @@ pub const RAM_RECRUIT_COST: Resources = res(5, 0, 0, 3);
 pub const TOWN_VILLAGER_CAPACITY: u32 = 2;
 pub const CASTLE_VILLAGER_CAPACITY: u32 = 4;
 pub const ARMORY_KNIGHT_CAPACITY: u32 = 3;
+pub const ARCHERY_RANGE_ARCHER_CAPACITY: u32 = 3;
 pub const ARCANUM_MAGE_CAPACITY: u32 = 2;
 pub const SIEGEWORKS_RAM_CAPACITY: u32 = 2;
 
@@ -33,6 +35,7 @@ pub const fn settlement_recruit_capacity(kind: BuildingKind) -> u32 {
 pub const fn tile_building_recruit_capacity(kind: TileBuildingKind) -> u32 {
     match kind {
         TileBuildingKind::Armory => ARMORY_KNIGHT_CAPACITY,
+        TileBuildingKind::ArcheryRange => ARCHERY_RANGE_ARCHER_CAPACITY,
         TileBuildingKind::Arcanum => ARCANUM_MAGE_CAPACITY,
         TileBuildingKind::Siegeworks => SIEGEWORKS_RAM_CAPACITY,
         TileBuildingKind::Market | TileBuildingKind::Tower => 0,
@@ -44,17 +47,21 @@ pub const fn unit_recruit_cost(kind: UnitKind) -> Option<Resources> {
     match kind {
         UnitKind::Villager => Some(VILLAGER_RECRUIT_COST),
         UnitKind::Knight => Some(KNIGHT_RECRUIT_COST),
+        UnitKind::Archer => Some(ARCHER_RECRUIT_COST),
         UnitKind::Mage => Some(MAGE_RECRUIT_COST),
         UnitKind::BatteringRam => Some(RAM_RECRUIT_COST),
         UnitKind::Wolf | UnitKind::Giant => None,
     }
 }
 
-// Unit stats: hit points and action points per turn (GAME_DESIGN.md §10.2).
+// Unit stats: hit points, action points per turn, and attack range (GAME_DESIGN.md §10.2).
 pub const VILLAGER_HP: u32 = 2;
 pub const VILLAGER_AP: u32 = 2;
 pub const KNIGHT_HP: u32 = 4;
 pub const KNIGHT_AP: u32 = 3;
+pub const ARCHER_HP: u32 = 2;
+pub const ARCHER_AP: u32 = KNIGHT_AP;
+pub const ARCHER_ATTACK_RANGE: u32 = 2;
 pub const MAGE_HP: u32 = 2;
 pub const MAGE_AP: u32 = 3;
 pub const RAM_HP: u32 = 5;
@@ -72,6 +79,9 @@ pub const fn combat_damage(attacker: UnitKind, target: CombatTargetClass) -> u32
         (UnitKind::Knight, CombatTargetClass::UnitOrRobber) => 2,
         (UnitKind::Knight, CombatTargetClass::LightStructure) => 2,
         (UnitKind::Knight, CombatTargetClass::Settlement) => 1,
+        (UnitKind::Archer, CombatTargetClass::UnitOrRobber) => 2,
+        (UnitKind::Archer, CombatTargetClass::LightStructure) => 1,
+        (UnitKind::Archer, CombatTargetClass::Settlement) => 1,
         (UnitKind::BatteringRam, CombatTargetClass::UnitOrRobber) => 1,
         (UnitKind::BatteringRam, CombatTargetClass::LightStructure) => 3,
         (UnitKind::BatteringRam, CombatTargetClass::Settlement) => 3,

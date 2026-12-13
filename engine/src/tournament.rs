@@ -9,17 +9,11 @@ use crate::{
 
 pub const MIN_PLAYERS: usize = 4;
 pub const MAX_PLAYERS: usize = 16;
-pub const DEFAULT_QUALIFIER_VP: u32 = 10;
-pub const DEFAULT_FINAL_VP: u32 = 20;
 
 /// Host-configurable settings for a tournament; map sizes scale automatically
 /// by player count and round.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TournamentConfig {
-    #[serde(default = "default_qualifier_vp")]
-    pub qualifier_victory_points: u32,
-    #[serde(default = "default_final_vp")]
-    pub final_victory_points: u32,
     #[serde(default)]
     pub map_shape: MapShape,
     #[serde(default)]
@@ -29,42 +23,18 @@ pub struct TournamentConfig {
     #[serde(default)]
     pub mills: Amount,
     /// When true, island shape and structures are drawn randomly per map,
-    /// while VP goals and auto-scaled map sizes still apply.
+    /// while auto-scaled map sizes still apply.
     #[serde(default)]
     pub random: bool,
-}
-
-const fn default_qualifier_vp() -> u32 {
-    DEFAULT_QUALIFIER_VP
-}
-
-const fn default_final_vp() -> u32 {
-    DEFAULT_FINAL_VP
-}
-
-impl Default for TournamentConfig {
-    fn default() -> Self {
-        TournamentConfig {
-            qualifier_victory_points: DEFAULT_QUALIFIER_VP,
-            final_victory_points: DEFAULT_FINAL_VP,
-            map_shape: MapShape::default(),
-            shrines: Amount::Off,
-            mines: Amount::Off,
-            mills: Amount::Off,
-            random: false,
-        }
-    }
 }
 
 impl TournamentConfig {
     /// Concrete match [`Settings`] for one pod of `players` players in a
     /// qualifier or final round.
     pub fn settings_for(&self, players: usize, is_final: bool, rng: &mut Rng) -> Settings {
-        let victory_points = if is_final { self.final_victory_points } else { self.qualifier_victory_points };
-        let map_size = auto_map_size(players, is_final, victory_points);
+        let map_size = auto_map_size(players, is_final);
         if self.random {
             Settings {
-                victory_points,
                 map_size,
                 map_shape: rng.pick(&MapShape::ALL).expect("shapes"),
                 shrines: rng.pick(&Amount::ALL).expect("amounts"),
@@ -73,7 +43,6 @@ impl TournamentConfig {
             }
         } else {
             Settings {
-                victory_points,
                 map_size,
                 map_shape: self.map_shape,
                 shrines: self.shrines,
@@ -84,31 +53,13 @@ impl TournamentConfig {
     }
 }
 
-/// Auto-sizes an island for `players` (2 or 3) in a qualifier or final round,
-/// scaling up when the host picks a higher victory-point goal so the board
-/// comfortably supports it.
-pub const fn auto_map_size(players: usize, is_final: bool, victory_points: u32) -> MapSize {
+/// Auto-sizes an island for `players` (2 or 3) in a qualifier or final round.
+pub const fn auto_map_size(players: usize, is_final: bool) -> MapSize {
     match (is_final, players) {
-        (false, 0..=2) => match victory_points {
-            0..=10 => MapSize::ExtraSmall,
-            11..=20 => MapSize::Small,
-            _ => MapSize::Medium,
-        },
-        (false, _) => match victory_points {
-            0..=15 => MapSize::Small,
-            16..=30 => MapSize::Medium,
-            _ => MapSize::Large,
-        },
-        (true, 0..=2) => match victory_points {
-            0..=15 => MapSize::Small,
-            16..=30 => MapSize::Medium,
-            _ => MapSize::Large,
-        },
-        (true, _) => match victory_points {
-            0..=20 => MapSize::Medium,
-            21..=40 => MapSize::Large,
-            _ => MapSize::ExtraLarge,
-        },
+        (false, 0..=2) => MapSize::ExtraSmall,
+        (false, _) => MapSize::Small,
+        (true, 0..=2) => MapSize::Small,
+        (true, _) => MapSize::Medium,
     }
 }
 
@@ -229,12 +180,9 @@ mod tests {
 
     #[test]
     fn map_sizes_scale_by_stage_and_players() {
-        assert_eq!(auto_map_size(2, false, 10), MapSize::ExtraSmall);
-        assert_eq!(auto_map_size(2, false, 15), MapSize::Small);
-        assert_eq!(auto_map_size(3, false, 10), MapSize::Small);
-        assert_eq!(auto_map_size(2, true, 15), MapSize::Small);
-        assert_eq!(auto_map_size(2, true, 20), MapSize::Medium);
-        assert_eq!(auto_map_size(3, true, 20), MapSize::Medium);
-        assert_eq!(auto_map_size(3, true, 30), MapSize::Large);
+        assert_eq!(auto_map_size(2, false), MapSize::ExtraSmall);
+        assert_eq!(auto_map_size(3, false), MapSize::Small);
+        assert_eq!(auto_map_size(2, true), MapSize::Small);
+        assert_eq!(auto_map_size(3, true), MapSize::Medium);
     }
 }

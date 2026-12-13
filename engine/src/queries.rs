@@ -173,8 +173,9 @@ pub struct PlayerHudSummary {
     pub can_propose_recurring_trade: bool,
     /// Authoritative signal for whether the active player still has meaningful actions before ending turn.
     pub has_meaningful_actions: bool,
-    pub points: u32,
-    pub victory_points: u32,
+    /// Total remaining corner buildings (Outposts + Towns + Castles) owned by `viewer`.
+    #[serde(default)]
+    pub buildings: u32,
     /// Active global seasonal modifiers (season + any active seasonal event).
     #[serde(default)]
     pub seasonal_modifiers: SeasonalModifiers,
@@ -287,8 +288,7 @@ impl Game {
             has_active_market,
             can_propose_recurring_trade,
             has_meaningful_actions,
-            points: self.points(viewer),
-            victory_points: self.victory_points,
+            buildings: self.player_corner_buildings(viewer),
             seasonal_modifiers,
             starvation_warning,
             winter_trades_remaining,

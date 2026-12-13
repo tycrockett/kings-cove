@@ -86,8 +86,9 @@ impl ResourceDelta {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VictoryReason {
+    /// All other players were eliminated (0 corner buildings remaining) or forfeited.
     #[default]
-    VictoryPoints,
+    #[serde(alias = "victory_points")]
     LastSurvivor,
 }
 

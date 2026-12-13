@@ -303,6 +303,31 @@ impl Board {
         self.tile(a).neighbors.contains(&b)
     }
 
+    /// Axial hex distance between two tiles (`0` for same tile, `1` for adjacent, `2` for two tiles away).
+    pub fn tile_hex_distance(&self, a: TileId, b: TileId) -> u32 {
+        let ta = self.tile(a);
+        let tb = self.tile(b);
+        let dq = ta.q - tb.q;
+        let dr = ta.r - tb.r;
+        let ds = dq + dr;
+        ((dq.abs() + dr.abs() + ds.abs()) / 2) as u32
+    }
+
+    /// All tiles within `1..=max_range` hex steps of `origin`, in ascending `TileId` order.
+    pub fn tiles_in_range(&self, origin: TileId, max_range: u32) -> Vec<TileId> {
+        if max_range == 0 {
+            return Vec::new();
+        }
+        self.tiles
+            .iter()
+            .filter(|t| {
+                let d = self.tile_hex_distance(origin, t.id);
+                d >= 1 && d <= max_range
+            })
+            .map(|t| t.id)
+            .collect()
+    }
+
     /// Lattice centre of a tile.
     pub fn tile_center(&self, id: TileId) -> (i32, i32) {
         let t = self.tile(id);

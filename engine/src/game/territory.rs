@@ -342,18 +342,6 @@ impl Game {
         }
         self.log(Event::Built { player, vertex: v, kind: BuildingKind::Outpost });
         self.reconcile_influence();
-        // Bank any relics carried by friendly units already standing adjacent to the new Outpost.
-        let adj_tiles: Vec<TileId> = self.board.vertex(v).tiles.clone();
-        let carriers: Vec<crate::types::UnitId> = self
-            .units
-            .iter()
-            .filter(|u| u.owner == player && u.relics > 0 && adj_tiles.contains(&u.tile))
-            .map(|u| u.id)
-            .collect();
-        for uid in carriers {
-            self.try_bank_relics(uid);
-        }
-        self.check_victory(player);
         Ok(())
     }
 
@@ -379,7 +367,6 @@ impl Game {
         self.adopt_orphaned_units(player, RecruitSource::Settlement(v));
         self.log(Event::Upgraded { player, vertex: v, to });
         self.reconcile_influence();
-        self.check_victory(player);
         Ok(())
     }
 }

@@ -6,8 +6,7 @@ use crate::{
     balance,
     contracts::{BuildingCapacity, CombatPreview, CombatTargetClass, RecruitOrigin, RecruitSource},
     game::{
-        Answer, Blockade, Event, Game, Item, ItemKind, RepairTarget, RuleError, Target, TileBuildingKind, Unit,
-        UnitKind,
+        Answer, Blockade, Event, Game, RepairTarget, RuleError, Target, TileBuildingKind, Unit, UnitKind,
     },
     types::{EdgeId, PlayerId, Resources, RobberId, TileId, UnitId, VertexId},
 };
@@ -414,13 +413,15 @@ impl Game {
     }
 
     fn validate_attack_geometry(&self, attacker: &Unit, target: Target) -> Result<ResolvedAttack, RuleError> {
+        let range = attacker.kind.attack_range();
         let (class, target_hp_before, final_stand, eliminates_owner) = match target {
             Target::Robber(rid) => {
                 if attacker.kind.unit_damage() == 0 {
                     return Err(RuleError::InvalidTarget);
                 }
                 let robber = self.robber(rid).ok_or(RuleError::NoSuchRobber)?;
-                if !self.board.are_adjacent(attacker.tile, robber.tile) {
+                let dist = self.board.tile_hex_distance(attacker.tile, robber.tile);
+                if dist == 0 || dist > range {
                     return Err(RuleError::NotAdjacent);
                 }
                 (CombatTargetClass::UnitOrRobber, robber.hp, false, None)
@@ -433,7 +434,8 @@ impl Game {
                 if other.owner == attacker.owner {
                     return Err(RuleError::InvalidTarget);
                 }
-                if !self.board.are_adjacent(attacker.tile, other.tile) {
+                let dist = self.board.tile_hex_distance(attacker.tile, other.tile);
+                if dist == 0 || dist > range {
                     return Err(RuleError::NotAdjacent);
                 }
                 (CombatTargetClass::UnitOrRobber, other.hp, false, None)
@@ -448,7 +450,9 @@ impl Game {
                 if b.owner == attacker.owner || attacker.kind.base_damage(class) == 0 {
                     return Err(RuleError::InvalidTarget);
                 }
-                if !self.board.vertex(v).tiles.contains(&attacker.tile) {
+                let in_range =
+                    self.board.vertex(v).tiles.iter().any(|&t| self.board.tile_hex_distance(attacker.tile, t) < range);
+                if !in_range {
                     return Err(RuleError::NotAdjacent);
                 }
                 let is_final = self.is_final_settlement(v);
@@ -459,7 +463,9 @@ impl Game {
                 if r.owner == attacker.owner || attacker.kind.road_damage() == 0 {
                     return Err(RuleError::InvalidTarget);
                 }
-                if !self.board.edge(e).tiles.contains(&attacker.tile) {
+                let in_range =
+                    self.board.edge(e).tiles.iter().any(|&t| self.board.tile_hex_distance(attacker.tile, t) < range);
+                if !in_range {
                     return Err(RuleError::NotAdjacent);
                 }
                 (CombatTargetClass::LightStructure, r.hp, false, None)
@@ -469,7 +475,7 @@ impl Game {
                 if tb.owner == attacker.owner || attacker.kind.tile_building_damage() == 0 {
                     return Err(RuleError::InvalidTarget);
                 }
-                if t != attacker.tile && !self.board.are_adjacent(attacker.tile, t) {
+                if self.board.tile_hex_distance(attacker.tile, t) > range {
                     return Err(RuleError::NotAdjacent);
                 }
                 (CombatTargetClass::LightStructure, tb.hp, false, None)
@@ -519,14 +525,30 @@ impl Game {
         let Some(unit) = self.unit(id) else {
             return Vec::new();
         };
-        let tile = self.board.tile(unit.tile);
-        let near = &tile.neighbors;
+        let range = unit.kind.attack_range();
+        if range == 0 {
+            return Vec::new();
+        }
+        let in_range = self.board.tiles_in_range(unit.tile, range);
         let mut candidates: Vec<Target> = Vec::new();
-        candidates.extend(self.robbers.iter().filter(|r| near.contains(&r.tile)).map(|r| Target::Robber(r.id)));
-        candidates.extend(self.units.iter().filter(|u| near.contains(&u.tile)).map(|u| Target::Unit(u.id)));
-        candidates.extend(tile.vertices.iter().copied().map(Target::Building));
-        candidates.extend(tile.edges.iter().copied().map(Target::Road));
-        candidates.extend(std::iter::once(unit.tile).chain(near.iter().copied()).map(Target::TileBuilding));
+        candidates.extend(self.robbers.iter().filter(|r| in_range.contains(&r.tile)).map(|r| Target::Robber(r.id)));
+        candidates.extend(self.units.iter().filter(|u| in_range.contains(&u.tile)).map(|u| Target::Unit(u.id)));
+        let mut vertices: Vec<VertexId> = Vec::new();
+        let mut edges: Vec<EdgeId> = Vec::new();
+        let reach_tiles =
+            std::iter::once(unit.tile).chain(self.board.tiles_in_range(unit.tile, range.saturating_sub(1)));
+        for t in reach_tiles {
+            let info = self.board.tile(t);
+            vertices.extend_from_slice(&info.vertices);
+            edges.extend_from_slice(&info.edges);
+        }
+        vertices.sort();
+        vertices.dedup();
+        edges.sort();
+        edges.dedup();
+        candidates.extend(vertices.into_iter().map(Target::Building));
+        candidates.extend(edges.into_iter().map(Target::Road));
+        candidates.extend(std::iter::once(unit.tile).chain(in_range).map(Target::TileBuilding));
         candidates.into_iter().filter(|&t| self.can_attack(player, id, t).is_ok()).collect()
     }
 
@@ -689,7 +711,6 @@ impl Game {
                 0 => self.eliminate_player(victim, Some(attacker)),
                 _ => {}
             }
-            self.check_victory(attacker);
         } else {
             self.buildings[v.index()] = Some(b);
         }
@@ -718,36 +739,15 @@ impl Game {
     }
 
     /// Eliminates `victim` after their last corner building is destroyed:
-    /// drops carried relics, clears remaining units/roads/tile buildings,
-    /// cancels trades, logs `PlayerEliminated`, and checks `LastSurvivor`.
+    /// clears remaining units/roads/tile buildings, cancels trades,
+    /// logs `PlayerEliminated`, and checks `LastSurvivor`.
     pub(super) fn eliminate_player(&mut self, victim: PlayerId, by: Option<PlayerId>) {
         if self.players[victim.index()].eliminated {
             return;
         }
         self.players[victim.index()].eliminated = true;
 
-        let mut removed_units = Vec::new();
-        let mut kept_units = Vec::new();
-        for unit in std::mem::take(&mut self.units) {
-            if unit.owner == victim {
-                removed_units.push(unit);
-            } else {
-                kept_units.push(unit);
-            }
-        }
-        self.units = kept_units;
-        for unit in removed_units {
-            if unit.relics > 0 {
-                self.items.push(Item {
-                    tile: unit.tile,
-                    kind: Some(ItemKind::Relic),
-                    revealed: true,
-                    count: unit.relics,
-                    last_round: self.round + balance::ITEM_ROUNDS,
-                });
-                self.log(Event::RelicDropped { player: victim, tile: unit.tile, count: unit.relics });
-            }
-        }
+        self.units.retain(|u| u.owner != victim);
 
         for slot in &mut self.roads {
             if slot.is_some_and(|r| r.owner == victim) {
@@ -813,16 +813,6 @@ impl Game {
         let Some(i) = self.units.iter().position(|u| u.id == id) else { return };
         let unit = self.units.remove(i);
         self.log(Event::UnitDied { player: unit.owner, unit: unit.id, tile: unit.tile, kind: unit.kind });
-        if unit.relics > 0 {
-            self.items.push(Item {
-                tile: unit.tile,
-                kind: Some(ItemKind::Relic),
-                revealed: true,
-                count: unit.relics,
-                last_round: self.round + balance::ITEM_ROUNDS,
-            });
-            self.log(Event::RelicDropped { player: unit.owner, tile: unit.tile, count: unit.relics });
-        }
         if unit.kind == UnitKind::Mage {
             self.dismiss_summons_of(unit.id);
         }
