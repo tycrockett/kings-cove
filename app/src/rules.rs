@@ -70,8 +70,6 @@ pub fn spawner_status_text(st: &SpawnerStatus) -> String {
         format!("Inactive ({}) · units -1 dmg", inactive_label(reason))
     } else if st.capacity.is_full() {
         format!("Full ({})", capacity_label(st.capacity))
-    } else if st.besieged {
-        "Besieged · spawning paused".to_owned()
     } else if st.spawn_cooldown > 0 {
         format!("Recovering · {} turn{} to spawn", st.spawn_cooldown + 1, if st.spawn_cooldown == 0 { "" } else { "s" })
     } else {
@@ -647,7 +645,7 @@ pub fn rulebook() -> Vec<Section> {
             Some(Glyph::Unit(UnitKind::Knight)),
             None,
             vec![
-                "Buildings automatically spawn 1 unit at the end of your turn up to their local cap (no recruitment cost; spawner buildings carry upkeep). Fallen units take 1 full turn to recover before respawning, and enemy military units or bandits adjacent to a spawner pause spawning. If a unit's spawner is Unfunded, Paused, out of influence, or destroyed, its units become Unsupplied (-1 dmg, min 1).".to_owned(),
+                "Buildings automatically spawn 1 unit at the end of your turn up to their local cap (no recruitment cost; spawner buildings carry upkeep). Fallen units take 1 full turn to recover before respawning. If a unit's spawner is Unfunded, Paused, out of influence, or destroyed, its units become Unsupplied (-1 dmg, min 1).".to_owned(),
                 format!(
                     "Kill Momentum & Veterancy: killing a Light unit or Bandit heals +{} HP (+{} XP); killing a Heavy unit or Mage heals +{} HP (+{} XP); Battering Rams heal +{} / +{} HP on destroying structures. Villagers & Scouts grant 0 heal/XP. Combat units auto-promote at {} XP (Lv 2) and {} XP (Lv 3).",
                     balance::KILL_HEAL_LIGHT,

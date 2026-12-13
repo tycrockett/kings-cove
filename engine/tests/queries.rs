@@ -109,7 +109,6 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
     assert!(up.available);
     let st = vc.spawner_status.expect("town reports villager spawner status");
     assert_eq!(st.capacity.max, balance::TOWN_VILLAGER_CAPACITY);
-    assert!(!st.besieged);
 
     // Vertex context on empty connected vertex: BuildOutpost available.
     let vc_empty = g.vertex_context(P0, v_empty);
@@ -482,7 +481,6 @@ fn contextual_queries_report_authoritative_local_capacity_and_spawner_status() {
     assert_eq!(vc0.building_capacity, Some(BuildingCapacity { unit_kind: UnitKind::Villager, occupied: 0, max: 1 }));
     let st_v = vc0.spawner_status.unwrap();
     assert_eq!(st_v.capacity, BuildingCapacity { unit_kind: UnitKind::Villager, occupied: 0, max: 1 });
-    assert!(!st_v.besieged);
 
     let tc0 = g.tile_context(P0, armory_tile);
     assert_eq!(

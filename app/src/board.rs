@@ -1847,20 +1847,6 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 .line_width(1.2 * px1)
                 .stroke();
             p = text_at(p, badge_txt, (at.0, by + 0.4 * px1), 9.5 * px1, 0xffffff, 800, px1);
-        } else if tb.kind.recruits().is_some()
-            && g.building_capacity(kings_cove_engine::RecruitSource::TileBuilding(tile)).is_some_and(|c| !c.is_full())
-            && g.is_spawner_besieged(tb.owner, kings_cove_engine::RecruitSource::TileBuilding(tile))
-        {
-            let badge_txt = "Besieged";
-            let by = at.1 - 1.25 * tb_u;
-            let bw = (badge_txt.chars().count() as f32 * 6.5 + 12.0) * px1;
-            p = art::rrect(p, (at.0, by), bw, 16.0 * px1, 8.0 * px1)
-                .fill_color(hex(palette::DANGER))
-                .fill()
-                .stroke_color(hex(0xffffff))
-                .line_width(1.2 * px1)
-                .stroke();
-            p = text_at(p, badge_txt, (at.0, by + 0.4 * px1), 9.5 * px1, 0xffffff, 800, px1);
         }
         if tb.hp < tb.kind.max_hp() {
             p = art::hp_bar(p, (at.0, at.1 + 1.15 * tb_u), tb.hp, tb.kind.max_hp(), 0.44 * S, 0.085 * S);

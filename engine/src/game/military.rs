@@ -173,29 +173,6 @@ impl Game {
         }
     }
 
-    /// True if an enemy military unit or bandit is on or adjacent to `source`,
-    /// interrupting end-of-turn auto-spawning and cooldown recovery.
-    pub fn is_spawner_besieged(&self, owner: PlayerId, source: RecruitSource) -> bool {
-        let threat_on = |t: TileId| {
-            self.robber_at(t).is_some()
-                || self.units_at(t).any(|u| u.owner != owner && u.kind.is_military())
-        };
-        match source {
-            RecruitSource::Settlement(v) => {
-                if v.index() >= self.board.vertices.len() {
-                    return false;
-                }
-                self.board.vertex(v).tiles.iter().copied().any(threat_on)
-            }
-            RecruitSource::TileBuilding(tile) => {
-                if tile.index() >= self.board.tiles.len() {
-                    return false;
-                }
-                threat_on(tile) || self.board.tile(tile).neighbors.iter().copied().any(threat_on)
-            }
-        }
-    }
-
     /// Deterministic spawn tile choice for an auto-spawning building.
     fn auto_spawn_tile(&self, owner: PlayerId, source: RecruitSource) -> Option<TileId> {
         let mut candidates: Vec<TileId> = match source {
@@ -231,7 +208,7 @@ impl Game {
             .or_else(|| candidates.first().copied())
     }
 
-    /// Runs end-of-turn automatic unit spawning for `owner`'s active, unbesieged
+    /// Runs end-of-turn automatic unit spawning for `owner`'s active
     /// settlements and military spawner buildings.
     pub(super) fn spawn_units_for_player(&mut self, owner: PlayerId) {
         if self.is_inactive_player(owner) {
@@ -247,9 +224,6 @@ impl Game {
             let source = RecruitSource::Settlement(v);
             let Some(cap) = self.building_capacity(source) else { continue };
             if cap.is_full() {
-                continue;
-            }
-            if self.is_spawner_besieged(owner, source) {
                 continue;
             }
             if b.spawn_cooldown > 0 {
@@ -280,9 +254,6 @@ impl Game {
             let source = RecruitSource::TileBuilding(tb_tile);
             let Some(cap) = self.building_capacity(source) else { continue };
             if cap.is_full() {
-                continue;
-            }
-            if self.is_spawner_besieged(owner, source) {
                 continue;
             }
             if tb.spawn_cooldown > 0 {

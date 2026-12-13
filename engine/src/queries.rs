@@ -42,7 +42,6 @@ pub struct UpgradeContext {
 pub struct SpawnerStatus {
     pub unit_kind: UnitKind,
     pub capacity: BuildingCapacity,
-    pub besieged: bool,
     pub spawn_cooldown: u8,
     pub paused: bool,
     pub resume_pending: bool,
@@ -440,12 +439,9 @@ impl Game {
         let spawner_status = tb.and_then(|b| {
             let unit_kind = b.kind.recruits()?;
             let capacity = tile_building_capacity?;
-            let source = RecruitSource::TileBuilding(tile);
-            let besieged = self.is_spawner_besieged(b.owner, source);
             Some(SpawnerStatus {
                 unit_kind,
                 capacity,
-                besieged,
                 spawn_cooldown: b.spawn_cooldown,
                 paused: b.inactive == Some(crate::contracts::InactiveReason::Paused),
                 resume_pending: b.resume_pending,
@@ -572,12 +568,9 @@ impl Game {
                 return None;
             }
             let capacity = building_capacity?;
-            let source = RecruitSource::Settlement(vertex);
-            let besieged = self.is_spawner_besieged(b.owner, source);
             Some(SpawnerStatus {
                 unit_kind: UnitKind::Villager,
                 capacity,
-                besieged,
                 spawn_cooldown: b.spawn_cooldown,
                 paused: false,
                 resume_pending: false,

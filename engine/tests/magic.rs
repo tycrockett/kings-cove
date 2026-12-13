@@ -662,6 +662,7 @@ fn warden_mend_heals_units_buildings_final_stand_and_roads_and_ward_strikes_zone
     g.players[P1.index()].resources.iron = 10;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(g.current, P1);
+    g.units.retain(|u| u.tile != adj_entry);
 
     g.apply(P1, Action::MoveUnit { unit: enemy_villager, to: adj_entry }, &mut rng).unwrap();
     assert!(g.unit(enemy_villager).is_none(), "Ward must strike and kill enemy entering zone");

@@ -346,7 +346,7 @@ fn respawn_cooldown_waits_one_full_owner_turn_for_both_own_turn_and_opponent_tur
 }
 
 #[test]
-fn siege_interrupt_blocks_spawning_and_cooldown_until_threat_is_cleared() {
+fn adjacent_enemies_do_not_block_spawning_or_cooldown_ticks() {
     let mut g = custom_game(2);
     g.set_season(kings_cove_engine::Season::Summer, 100);
     let mut rng = Rng::new(4);
@@ -360,31 +360,21 @@ fn siege_interrupt_blocks_spawning_and_cooldown_until_threat_is_cleared() {
     place_tile_building(&mut g, center, P0, TileBuildingKind::Armory, None);
     g.tile_buildings[center.index()].as_mut().unwrap().spawn_cooldown = 1;
 
-    // Enemy non-military Scout adjacent to Armory does NOT besiege!
-    let scout = spawn_unit(&mut g, P1, UnitKind::Scout, nbs[0], 0);
-    assert!(!g.is_spawner_besieged(P0, RecruitSource::TileBuilding(center)));
-    g.units.retain(|u| u.id != scout);
-
-    // Enemy military Knight adjacent to Armory DOES besiege: blocks spawn AND pauses cooldown tick!
-    let raider = spawn_unit(&mut g, P1, UnitKind::Knight, nbs[0], 0);
-    assert!(g.is_spawner_besieged(P0, RecruitSource::TileBuilding(center)));
+    // Enemy military Knight adjacent to Armory does NOT block cooldown ticks or spawning.
+    let _raider = spawn_unit(&mut g, P1, UnitKind::Knight, nbs[0], 0);
     g.players[0].resources = balance::res(20, 20, 20, 20);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.tile_building(center).unwrap().spawn_cooldown, 1, "siege pauses cooldown tick");
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(center)).unwrap().occupied, 0);
-
-    // Remove the enemy Knight -> siege lifts, cooldown ticks 1 -> 0 on next EndTurn, then spawns on following EndTurn!
-    g.units.retain(|u| u.id != raider);
-    assert!(!g.is_spawner_besieged(P0, RecruitSource::TileBuilding(center)));
-    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.tile_building(center).unwrap().spawn_cooldown, 0);
+    assert_eq!(g.tile_building(center).unwrap().spawn_cooldown, 0, "cooldown ticks normally with adjacent enemy");
     assert_eq!(g.building_capacity(RecruitSource::TileBuilding(center)).unwrap().occupied, 0);
 
     g.players[0].resources = balance::res(20, 20, 20, 20);
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(center)).unwrap().occupied, 1);
+    assert_eq!(
+        g.building_capacity(RecruitSource::TileBuilding(center)).unwrap().occupied,
+        1,
+        "spawner produces normally even with an enemy adjacent"
+    );
 }
 
 #[test]
@@ -1461,8 +1451,7 @@ fn unit_death_frees_capacity_only_at_originating_building_and_free_movement() {
     assert!(g.unit(k1).is_none());
     assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_a)).unwrap().occupied, 2);
 
-    // Remove enemy units before ending P0's turn so Armory A is unbesieged and auto-respawns back to 3/3!
-    g.units.retain(|u| u.owner == P0);
+    // Ending P0's turn auto-respawns Armory A back to 3/3!
     g.current = P0;
     g.players[0].resources = balance::res(20, 20, 20, 20);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
