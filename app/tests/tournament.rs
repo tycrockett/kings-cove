@@ -59,7 +59,7 @@ fn six_player_lobby_view() -> MatchView {
 }
 
 fn started_rounds(round1_done: bool) -> Vec<RoundSummary> {
-    let q_settings = Settings { victory_points: 10, map_size: MapSize::ExtraSmall, ..Settings::default() };
+    let q_settings = Settings { map_size: MapSize::ExtraSmall, ..Settings::default() };
     let pod = |id: u32, idx: usize, a: (u8, &str), b: (u8, &str)| PodSummary {
         id,
         round: 0,
@@ -71,7 +71,8 @@ fn started_rounds(round1_done: bool) -> Vec<RoundSummary> {
                 seat: PlayerId(a.0),
                 name: a.1.into(),
                 bot: None,
-                points: if round1_done { 10 } else { 2 },
+                buildings: if round1_done { 4 } else { 2 },
+                eliminated: false,
                 forfeited: false,
                 winner: round1_done,
             },
@@ -79,7 +80,8 @@ fn started_rounds(round1_done: bool) -> Vec<RoundSummary> {
                 seat: PlayerId(b.0),
                 name: b.1.into(),
                 bot: None,
-                points: 1,
+                buildings: if round1_done { 0 } else { 2 },
+                eliminated: round1_done,
                 forfeited: false,
                 winner: false,
             },
@@ -151,8 +153,7 @@ fn home_creates_tournament_and_lobby_previews_six_player_bracket() {
     app.press("Save").unwrap();
     app.wait_for("Hosting as Ada").unwrap();
     app.wait_for("Round 1: 3 maps (2p) → Final: 1 map (3p)").unwrap();
-    app.wait_for("Qualifier victory points").unwrap();
-    app.wait_for("Final victory points").unwrap();
+    app.wait_for("Map shape & structures").unwrap();
     app.wait_for("Start tournament (6 players)").unwrap();
 }
 
@@ -163,7 +164,7 @@ fn tournament_bracket_opens_spectate_mode_and_shows_start_next_round() {
     let entrants: Vec<String> = ["Ada", "Bo", "Cy", "Di", "Ed", "Fi"].into_iter().map(str::to_owned).collect();
 
     let mut rng = Rng::new(7);
-    let q_settings = Settings { victory_points: 10, map_size: MapSize::ExtraSmall, ..Settings::default() };
+    let q_settings = Settings { map_size: MapSize::ExtraSmall, ..Settings::default() };
     let pod1_game = Game::new(&["Ada".into(), "Bo".into()], &q_settings, &mut rng);
     let pod2_game = Game::new(&["Cy".into(), "Di".into()], &q_settings, &mut rng);
 

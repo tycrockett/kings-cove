@@ -151,8 +151,8 @@ fn ring_completion_relic_banking_hoard_ambush_and_mana_generation_render_cleanly
     game.units.push(k2);
     game.items.clear();
     game.items.push(Item { tile: hoard_tile, kind: Some(ItemKind::Hoard), revealed: false, count: 1, last_round: 9 });
-    // Relic on a tile touching Alice's ring buildings banks immediately on pickup!
-    game.items.push(Item { tile: relic_tile, kind: Some(ItemKind::Relic), revealed: true, count: 1, last_round: 9 });
+    // Mana Crystal on a tile touching Alice's ring buildings grants Mana on pickup!
+    game.items.push(Item { tile: relic_tile, kind: Some(ItemKind::ManaCrystal), revealed: true, count: 1, last_round: 9 });
 
     let before = game.clone();
     let mut after_ring = before.clone();
@@ -163,9 +163,10 @@ fn ring_completion_relic_banking_hoard_ambush_and_mana_generation_render_cleanly
     let mut after_hoard = after_ring.clone();
     after_hoard.apply(PlayerId(0), Action::MoveUnit { unit: u1, to: hoard_tile }, &mut rng).unwrap();
 
-    let mut after_relic = after_hoard.clone();
-    after_relic.apply(PlayerId(0), Action::MoveUnit { unit: u2, to: relic_tile }, &mut rng).unwrap();
-    assert_eq!(after_relic.players[0].banked_relics, 1, "relic banked immediately next to ring");
+    let mut after_crystal = after_hoard.clone();
+    let mana_before = after_crystal.players[0].resources.mana;
+    after_crystal.apply(PlayerId(0), Action::MoveUnit { unit: u2, to: relic_tile }, &mut rng).unwrap();
+    assert_eq!(after_crystal.players[0].resources.mana, mana_before + kings_cove_engine::balance::MANA_CRYSTAL_FIND);
 
     let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
     let session_json = serde_json::to_string(&session).unwrap();
@@ -180,7 +181,7 @@ fn ring_completion_relic_banking_hoard_ambush_and_mana_generation_render_cleanly
     p2.delay = Duration::from_millis(200);
     let mut p3 = json_ok(&match_view(3, PlayerId(0), after_hoard));
     p3.delay = Duration::from_millis(2400);
-    let mut p4 = json_ok(&match_view(4, PlayerId(0), after_relic));
+    let mut p4 = json_ok(&match_view(4, PlayerId(0), after_crystal));
     p4.delay = Duration::from_millis(5800);
 
     let network = StubNetwork::new([
