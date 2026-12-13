@@ -112,14 +112,14 @@ fn make_clean_playing_game() -> Game {
 #[test]
 fn resource_cards_show_stockpile_net_income_and_conditional_mana() {
     let mut game = make_clean_playing_game();
-    // Town on a vertex touching 3 Wood tiles -> +6 Wood/turn; 0 Stone/Food/Iron; 1 Villager -> -1 Food/turn.
+    // Town on a vertex touching 3 Wood tiles -> +6 Wood/turn; Armory on center -> -2 Food, -2 Iron/turn.
     let center = game.board.tiles[9].id;
     let v0 = game.board.tile(center).vertices[0];
     for t in game.board.vertex(v0).tiles.clone() {
         game.board.tiles[t.index()].resource = Resource::Wood;
     }
     game.buildings[v0.index()] = Some(Building::new(PlayerId(0), BuildingKind::Town));
-    game.units.push(Unit::new(UnitId(1), PlayerId(0), UnitKind::Villager, center));
+    game.tile_buildings[center.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Armory));
     game.players[0].resources = Resources { wood: 5, stone: 3, food: 2, iron: 1, mana: 0 };
 
     // During Setup before Mana is active: Mana card is hidden.
@@ -168,7 +168,7 @@ fn resource_cards_show_stockpile_net_income_and_conditional_mana() {
         .map(|n| n.text.as_ref().unwrap().text.text.as_str())
         .collect();
     assert!(
-        food_texts.contains(&"2") && food_texts.contains(&"-1") && !food_texts.contains(&"/10"),
+        food_texts.contains(&"2") && food_texts.contains(&"-2") && !food_texts.contains(&"/10"),
         "Food card texts: {food_texts:?}"
     );
 
@@ -224,17 +224,20 @@ fn selecting_resource_card_shows_contextual_breakdown_trades_runway_and_conseque
 
     game.buildings[v0.index()] = Some(Building::new(PlayerId(0), BuildingKind::City));
     game.tile_buildings[center.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Market));
-    let armory_tile = *game.board.vertex(v0).tiles.iter().find(|&&t| t != center).expect("distinct influenced tile");
-    game.tile_buildings[armory_tile.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Armory));
+    let other_tiles: Vec<_> = game.board.vertex(v0).tiles.iter().copied().filter(|&t| t != center).collect();
+    let arcanum_tile = other_tiles[0];
+    let siege_tile = other_tiles[1];
+    game.tile_buildings[arcanum_tile.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Arcanum));
+    game.tile_buildings[siege_tile.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Siegeworks));
 
-    // Units: Villager holding LumberMill (1 Food) + Knight (1 Food, 1 Iron) => Food upkeep 2, Iron upkeep 2 (Armory + Knight).
+    // Arcanum carries 2 Food upkeep; Siegeworks carries 3 Wood + 1 Iron upkeep; Villager holds LumberMill (0 unit upkeep).
     game.units.push(Unit::new(UnitId(1), PlayerId(0), UnitKind::Villager, mill_tile));
     game.units.push(Unit::new(UnitId(2), PlayerId(0), UnitKind::Knight, center));
 
     // Recurring trade: Alice gives 1 Wood -> gets 1 Food from Bob.
-    // Food: 0 prod + 1 incoming trade - 2 upkeep (Villager 1 + Knight 1) = -1 net.
+    // Food: 0 prod + 1 incoming trade - 2 upkeep (Arcanum) = -1 net.
     // With 1 Food reserve -> Turn 1 pays 2 (0 left), trade adds +1 -> Turn 2 short -> insufficient in 2 turns!
-    // Iron: 0 prod - 2 upkeep (Armory 1 + Knight 1) = -2 net. With 0 Iron reserve -> insufficient next turn (1 turn)!
+    // Iron: 0 prod - 1 upkeep (Siegeworks) = -1 net. With 0 Iron reserve -> insufficient next turn (1 turn)!
     game.recurring_trades.push(RecurringTrade {
         id: RecurringTradeId(1),
         party_a: PlayerId(0),
@@ -249,7 +252,7 @@ fn selecting_resource_card_shows_contextual_breakdown_trades_runway_and_conseque
     let mut app = start_game_ui(game.clone(), PHONE, "bottom");
 
     // 1. Select Food card: shows Reserves, Production, Consumption, Incoming trade, Net income,
-    //    2-turn deficit runway, and Starvation consequence!
+    //    2-turn deficit runway, and Arcanum Inactive consequence!
     app.press("res-food").unwrap();
     app.wait_for("Food").unwrap();
     app.settle();
@@ -260,16 +263,15 @@ fn selecting_resource_card_shows_contextual_breakdown_trades_runway_and_conseque
     assert!(has_text(&app, "Net income"));
     assert!(has_text(&app, "Deficit consequences"));
     assert!(has_text_containing(&app, "Incoming from Bob"), "should display incoming recurring trade");
-    assert!(has_text_containing(&app, "Villager"), "should list Villager consumption source");
-    assert!(has_text_containing(&app, "Knight"), "should list Knight consumption source");
+    assert!(has_text_containing(&app, "Arcanum"), "should list Arcanum consumption source");
     assert!(
         has_text_containing(&app, "insufficient reserves in 2 turns"),
         "Food deficit runway should be 2 turns, texts: {:?}",
         app.screen().texts()
     );
-    assert!(has_text_containing(&app, "Starvation"), "Food deficit consequence should list Starvation");
+    assert!(has_text_containing(&app, "Inactive"), "Food deficit consequence should list Inactive");
 
-    // 2. Switch directly to Iron card: immediate next-turn deficit (1 turn), Armory Inactive + Equipment Degraded.
+    // 2. Switch directly to Iron card: immediate next-turn deficit (1 turn), Siegeworks Inactive.
     app.press("res-iron").unwrap();
     app.wait_for("Iron").unwrap();
     app.settle();
@@ -278,9 +280,8 @@ fn selecting_resource_card_shows_contextual_breakdown_trades_runway_and_conseque
         "Iron deficit runway should be 1 turn, texts: {:?}",
         app.screen().texts()
     );
-    assert!(has_text_containing(&app, "Armory"), "Iron should list Armory consumption source");
-    assert!(has_text_containing(&app, "Inactive"), "Iron should list Armory Inactive consequence");
-    assert!(has_text_containing(&app, "Equipment degraded"), "Iron should list Equipment Degraded consequence");
+    assert!(has_text_containing(&app, "Siegeworks"), "Iron should list Siegeworks consumption source");
+    assert!(has_text_containing(&app, "Inactive"), "Iron should list Siegeworks Inactive consequence");
 
     // 3. Switch directly to Wood card (surplus): outgoing trade + LumberMill shown, NO deficit runway!
     app.press("res-wood").unwrap();
@@ -329,7 +330,7 @@ fn actions_show_economic_impact_and_allow_intentional_deficit() {
     let mut mage = Unit::new(UnitId(10), PlayerId(0), UnitKind::Mage, center);
     mage.ap = 2;
     mage.action_ready = true;
-    mage.mage_level = 3;
+    mage.level = 3;
     mage.mage_branch = Some(MageBranch::Summoner);
     game.units.push(mage);
     game.players[0].resources = balance::res_mana(5, 5, 5, 5, 3);

@@ -635,7 +635,7 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
     let nodes = app.screen().layout_nodes();
     by_text(&nodes, "Back");
     by_text(&nodes, "Mage");
-    by_text(&nodes, "Lv 1 · 2 MP");
+    by_text(&nodes, "Lv 1 · 2 MP · 2 HP");
     assert!(!nodes.iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Build")));
 
     // Tapping the Mage chip selects it inline and shows contextual Mage actions (no cooldowns, Mana costs).
@@ -651,7 +651,7 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
     // Deselecting a unit opened from Units via Back returns to the Units drawer;
     // pressing Back again returns to the 3-card root bar.
     app.press("Back").unwrap();
-    app.wait_for("Lv 1 · 2 MP").unwrap();
+    app.wait_for("Lv 1 · 2 MP · 2 HP").unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
     by_text(&nodes, "Back");
@@ -731,12 +731,12 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
 
     // Open Units drawer and check ordering: ready Knight (1 MP) -> ready Villager (1 MP) -> 0-MP Knight -> 0-MP Villager.
     app.press("Units").unwrap();
-    app.wait_for("0 MP · 5 HP").unwrap();
+    app.wait_for("Lv 1 · 0 MP · 5 HP").unwrap();
     app.settle();
     let nodes = app.screen().layout_nodes();
-    let ready_k = by_text(&nodes, "1 MP · 5 HP");
+    let ready_k = by_text(&nodes, "Lv 1 · 1 MP · 5 HP");
     let ready_v = by_text(&nodes, "1 MP · 2 HP");
-    let tired_k = by_text(&nodes, "0 MP · 5 HP");
+    let tired_k = by_text(&nodes, "Lv 1 · 0 MP · 5 HP");
     let tired_v = by_text(&nodes, "0 MP · 2 HP");
     assert!(
         ready_k.bounds.origin.x.0 < ready_v.bounds.origin.x.0
@@ -751,7 +751,7 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
 
     // 0-MP unit cards are dimmed and disabled (non-pressable), while ready units remain bright and pressable.
     assert!(
-        app.press("0 MP · 5 HP").is_err(),
+        app.press("Lv 1 · 0 MP · 5 HP").is_err(),
         "dimmed 0-MP unit card should not be pressable"
     );
 
@@ -767,8 +767,8 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
     // Holding a ready unit decrements the ready count, moves it after ready units (before 0-MP),
     // keeps it selectable, and lets the player Resume it.
     app.press("Units").unwrap();
-    app.wait_for("1 MP · 5 HP").unwrap();
-    app.press("1 MP · 5 HP").unwrap();
+    app.wait_for("Lv 1 · 1 MP · 5 HP").unwrap();
+    app.press("Lv 1 · 1 MP · 5 HP").unwrap();
     app.wait_for("Hold").unwrap();
     app.press("Hold").unwrap();
     app.wait_for("1 ready").unwrap();
@@ -780,7 +780,7 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
     let nodes = app.screen().layout_nodes();
     let ready_v = by_text(&nodes, "1 MP · 2 HP");
     let held_k = by_text(&nodes, "Holding · 1 MP");
-    let tired_k = by_text(&nodes, "0 MP · 5 HP");
+    let tired_k = by_text(&nodes, "Lv 1 · 0 MP · 5 HP");
     assert!(
         ready_v.bounds.origin.x.0 < held_k.bounds.origin.x.0
             && held_k.bounds.origin.x.0 < tired_k.bounds.origin.x.0,
@@ -796,7 +796,7 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
     app.press("Resume").unwrap();
     app.wait_for("Hold").unwrap();
     app.press("Back").unwrap();
-    app.wait_for("1 MP · 5 HP").unwrap();
+    app.wait_for("Lv 1 · 1 MP · 5 HP").unwrap();
     app.press("Back").unwrap();
     app.wait_for("2 ready").unwrap();
 }

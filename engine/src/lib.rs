@@ -26,7 +26,7 @@ pub use game::{
     TileBuildingKind, TradeOffer, Unit, UnitKind, suggest_offer,
 };
 pub use queries::{
-    EdgeContext, GlobalSpellOption, MageSpellOption, MageUpgradeContext, PlayerHudSummary, RecruitContext, TileContext,
+    EdgeContext, GlobalSpellOption, MageSpellOption, MageUpgradeContext, PlayerHudSummary, SpawnerStatus, TileContext,
     UnitContext, UpgradeContext, VertexContext,
 };
 pub use rng::Rng;

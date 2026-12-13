@@ -232,24 +232,10 @@ fn spell_flair_combat_blockade_construction_and_market_trade_render_cleanly() {
     mage.ap = 2;
     mage.action_ready = true;
     game.units.extend([u1, u2, mage]);
-    game.tile_buildings[tile_b.index()] = Some(TileBuilding {
-        owner: PlayerId(0),
-        kind: TileBuildingKind::Arcanum,
-        hp: balance::TILE_BUILDING_HP,
-        inactive: None,
-        recruited_this_turn: false,
-        unfunded_turns: 0,
-    });
+    game.tile_buildings[tile_b.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Arcanum));
     // Active Market on tile_a (Wood/Food/etc.) for 2:1 exchange.
     let market_res = game.board.tile(tile_a).resource;
-    game.tile_buildings[tile_a.index()] = Some(TileBuilding {
-        owner: PlayerId(0),
-        kind: TileBuildingKind::Market,
-        hp: balance::TILE_BUILDING_HP,
-        inactive: None,
-        recruited_this_turn: false,
-        unfunded_turns: 0,
-    });
+    game.tile_buildings[tile_a.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Market));
 
     let before = game.clone();
     let mut rng = Rng::new(77);

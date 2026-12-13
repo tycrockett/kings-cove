@@ -216,10 +216,10 @@ impl Game {
     /// Reconciles special building support status after settlement construction,
     /// upgrade, or destruction.
     ///
-    /// - Unsupported buildings transition to `Some(InactiveReason::NoInfluence)`.
+    /// - Unsupported buildings transition to `Some(InactiveReason::NoInfluence)` (and clear `resume_pending`).
     /// - Supported buildings that were `Some(InactiveReason::NoInfluence)`
     ///   immediately reactivate (`None`).
-    /// - `Some(InactiveReason::Unfunded)` is preserved when influence is present.
+    /// - `Some(InactiveReason::Unfunded)` and `Some(InactiveReason::Paused)` are preserved when influence is present.
     pub(super) fn reconcile_influence(&mut self) {
         let mut changes: Vec<(TileId, PlayerId, TileBuildingKind, Option<InactiveReason>)> = Vec::new();
         for i in 0..self.tile_buildings.len() {
@@ -243,10 +243,58 @@ impl Game {
                 tb.inactive = inactive;
                 if inactive == Some(InactiveReason::NoInfluence) {
                     tb.unfunded_turns = 0;
+                    tb.resume_pending = false;
                 }
             }
             self.log(Event::TileBuildingStatusChanged { tile, owner, kind, inactive });
         }
+    }
+
+    pub fn can_set_tile_building_paused(
+        &self,
+        player: PlayerId,
+        tile: TileId,
+        paused: bool,
+    ) -> Result<(), RuleError> {
+        self.require_turn(player)?;
+        let tb = self.tile_building(tile).ok_or(RuleError::InvalidTarget)?;
+        if tb.owner != player || tb.kind.recruits().is_none() {
+            return Err(RuleError::InvalidTarget);
+        }
+        if tb.inactive == Some(InactiveReason::NoInfluence) {
+            return Err(RuleError::BuildingInactive(InactiveReason::NoInfluence));
+        }
+        if paused {
+            if tb.inactive == Some(InactiveReason::Paused) && !tb.resume_pending {
+                return Err(RuleError::InvalidTarget);
+            }
+        } else if tb.inactive != Some(InactiveReason::Paused) || tb.resume_pending {
+            return Err(RuleError::InvalidTarget);
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_tile_building_paused(
+        &mut self,
+        player: PlayerId,
+        tile: TileId,
+        paused: bool,
+    ) -> Result<(), RuleError> {
+        self.can_set_tile_building_paused(player, tile, paused)?;
+        let tb = self.tile_buildings[tile.index()].as_mut().expect("checked");
+        let kind = tb.kind;
+        let resume_pending = if paused {
+            tb.inactive = Some(InactiveReason::Paused);
+            tb.resume_pending = false;
+            tb.unfunded_turns = 0;
+            false
+        } else {
+            // Option B: resuming queues reactivation for next turn-start upkeep payment.
+            tb.resume_pending = true;
+            true
+        };
+        self.log(Event::TileBuildingPauseChanged { tile, owner: player, kind, paused, resume_pending });
+        Ok(())
     }
 
     pub fn can_build_tile_building(
@@ -359,7 +407,7 @@ impl Game {
             owner: player,
             kind: to,
             hp: to.max_hp() + bonus,
-            recruited_this_turn: prev.recruited_this_turn,
+            spawn_cooldown: prev.spawn_cooldown,
             final_stand_granted: prev.final_stand_granted,
             cold: prev.cold,
             winter_unfunded_turns: prev.winter_unfunded_turns,

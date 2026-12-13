@@ -158,110 +158,209 @@ impl Game {
         }
     }
 
-    pub fn can_recruit(
-        &self,
-        player: PlayerId,
-        kind: UnitKind,
-        source: RecruitSource,
-        tile: TileId,
-    ) -> Result<(), RuleError> {
-        self.require_turn(player)?;
-        let cost = balance::unit_recruit_cost(kind).ok_or(RuleError::InvalidTarget)?;
-        if tile.index() >= self.board.tiles.len() {
-            return Err(RuleError::InvalidTarget);
+    /// True when `unit`'s originating spawner is unfunded, has lost influence,
+    /// is paused, or was destroyed (orphaned), applying the `-1 dmg` Unsupplied penalty.
+    pub fn is_unit_unsupplied(&self, unit: &Unit) -> bool {
+        if unit.kind.attack_range() == 0 || unit.kind.is_summon() {
+            return false;
         }
-        match source {
-            RecruitSource::Settlement(v) => {
-                let b = self.building(v).ok_or(RuleError::InvalidTarget)?;
-                if b.owner != player || !b.kind.is_settlement() || kind != UnitKind::Villager {
-                    return Err(RuleError::InvalidTarget);
-                }
-                if b.cold {
-                    return Err(RuleError::SettlementCold);
-                }
-                if self.building_capacity(source).is_some_and(BuildingCapacity::is_full) {
-                    return Err(RuleError::BuildingCapacityFull);
-                }
-                if b.recruited_this_turn {
-                    return Err(RuleError::AlreadyRecruitedThisTurn);
-                }
-                if !self.board.vertex(v).tiles.contains(&tile) {
-                    return Err(RuleError::NotAdjacent);
-                }
+        match unit.recruit_origin {
+            Some(RecruitOrigin::TileBuilding(tile)) => {
+                self.tile_building(tile).is_none_or(|tb| tb.owner != unit.owner || tb.inactive.is_some())
             }
-            RecruitSource::TileBuilding(tb_tile) => {
-                let tb = self.tile_building(tb_tile).ok_or(RuleError::InvalidTarget)?;
-                if tb.owner != player || tb.kind.recruits() != Some(kind) {
-                    return Err(RuleError::InvalidTarget);
-                }
-                if let Some(reason) = tb.inactive {
-                    return Err(RuleError::BuildingInactive(reason));
-                }
-                if self.building_capacity(source).is_some_and(BuildingCapacity::is_full) {
-                    return Err(RuleError::BuildingCapacityFull);
-                }
-                if tb.recruited_this_turn {
-                    return Err(RuleError::AlreadyRecruitedThisTurn);
-                }
-                if tile != tb_tile && !self.board.are_adjacent(tb_tile, tile) {
-                    return Err(RuleError::NotAdjacent);
-                }
-            }
+            Some(RecruitOrigin::Orphaned) => true,
+            Some(RecruitOrigin::Settlement(_)) | None => false,
         }
-        if !self.can_stack_unit_on(player, None, tile) || self.item_at(tile).is_some() {
-            return Err(RuleError::TileOccupied);
-        }
-        self.require_funds(player, &cost)
     }
 
-    pub fn recruit_tiles(&self, player: PlayerId, kind: UnitKind, source: RecruitSource) -> Vec<TileId> {
+    /// True if an enemy military unit or bandit is on or adjacent to `source`,
+    /// interrupting end-of-turn auto-spawning and cooldown recovery.
+    pub fn is_spawner_besieged(&self, owner: PlayerId, source: RecruitSource) -> bool {
+        let threat_on = |t: TileId| {
+            self.robber_at(t).is_some()
+                || self.units_at(t).any(|u| u.owner != owner && u.kind.is_military())
+        };
+        match source {
+            RecruitSource::Settlement(v) => {
+                if v.index() >= self.board.vertices.len() {
+                    return false;
+                }
+                self.board.vertex(v).tiles.iter().copied().any(threat_on)
+            }
+            RecruitSource::TileBuilding(tile) => {
+                if tile.index() >= self.board.tiles.len() {
+                    return false;
+                }
+                threat_on(tile) || self.board.tile(tile).neighbors.iter().copied().any(threat_on)
+            }
+        }
+    }
+
+    /// Deterministic spawn tile choice for an auto-spawning building.
+    fn auto_spawn_tile(&self, owner: PlayerId, source: RecruitSource) -> Option<TileId> {
         let mut candidates: Vec<TileId> = match source {
             RecruitSource::Settlement(v) => {
                 if v.index() >= self.board.vertices.len() {
-                    return Vec::new();
+                    return None;
                 }
-                self.board.vertex(v).tiles.clone()
+                let mut tiles = self.board.vertex(v).tiles.clone();
+                tiles.sort();
+                tiles.dedup();
+                tiles
             }
             RecruitSource::TileBuilding(tb_tile) => {
                 if tb_tile.index() >= self.board.tiles.len() {
-                    return Vec::new();
+                    return None;
                 }
-                std::iter::once(tb_tile).chain(self.board.tile(tb_tile).neighbors.iter().copied()).collect()
+                let mut nbs = self.board.tile(tb_tile).neighbors.clone();
+                nbs.sort();
+                nbs.dedup();
+                let mut tiles = Vec::with_capacity(1 + nbs.len());
+                tiles.push(tb_tile);
+                tiles.extend(nbs);
+                tiles
             }
         };
-        candidates.retain(|&t| self.can_recruit(player, kind, source, t).is_ok());
-        candidates.sort();
-        candidates.dedup();
+        candidates.retain(|&t| self.can_stack_unit_on(owner, None, t) && self.item_at(t).is_none());
+        // Prefer completely empty unwarded tiles, then stackable unwarded tiles, then any stackable tile.
         candidates
+            .iter()
+            .copied()
+            .find(|&t| !self.warded_against(t, owner) && self.tile_unit_count(t) == 0)
+            .or_else(|| candidates.iter().copied().find(|&t| !self.warded_against(t, owner)))
+            .or_else(|| candidates.first().copied())
     }
 
-    pub(super) fn recruit(
-        &mut self,
-        player: PlayerId,
-        kind: UnitKind,
-        source: RecruitSource,
-        tile: TileId,
-    ) -> Result<(), RuleError> {
-        self.can_recruit(player, kind, source, tile)?;
-        let cost = balance::unit_recruit_cost(kind).expect("checked");
-        self.pay(player, &cost);
-        match source {
-            RecruitSource::Settlement(v) => {
-                self.buildings[v.index()].as_mut().expect("checked").recruited_this_turn = true;
+    /// Runs end-of-turn automatic unit spawning for `owner`'s active, unbesieged
+    /// settlements and military spawner buildings.
+    pub(super) fn spawn_units_for_player(&mut self, owner: PlayerId) {
+        if self.is_inactive_player(owner) {
+            return;
+        }
+        // 1. Settlements (Towns & Castles -> Villagers, ascending VertexId).
+        for idx in 0..self.buildings.len() {
+            let Some(b) = self.buildings[idx] else { continue };
+            if b.owner != owner || !b.kind.is_settlement() || b.cold {
+                continue;
             }
-            RecruitSource::TileBuilding(tb_tile) => {
-                self.tile_buildings[tb_tile.index()].as_mut().expect("checked").recruited_this_turn = true;
+            let v = VertexId(idx as u16);
+            let source = RecruitSource::Settlement(v);
+            let Some(cap) = self.building_capacity(source) else { continue };
+            if cap.is_full() {
+                continue;
+            }
+            if self.is_spawner_besieged(owner, source) {
+                continue;
+            }
+            if b.spawn_cooldown > 0 {
+                if let Some(slot) = self.buildings[idx].as_mut() {
+                    slot.spawn_cooldown -= 1;
+                }
+                continue;
+            }
+            let Some(tile) = self.auto_spawn_tile(owner, source) else { continue };
+            let id = UnitId(self.next_id());
+            let mut unit = Unit::new(id, owner, UnitKind::Villager, tile);
+            unit.recruit_origin = Some(RecruitOrigin::Settlement(v));
+            self.units.push(unit);
+            self.log(Event::UnitSpawned { unit: id, owner, kind: UnitKind::Villager, source, tile });
+            if self.ward_hits_unit(owner, id, tile) {
+                self.arrived(owner, id, tile);
             }
         }
-        let id = UnitId(self.next_id());
-        let mut unit = Unit::new(id, player, kind, tile);
-        unit.recruit_origin = Some(RecruitOrigin::from(source));
-        self.units.push(unit);
-        self.log(Event::UnitRecruited { unit: id, owner: player, kind, source, tile });
-        if self.ward_hits_unit(player, id, tile) {
-            self.arrived(player, id, tile);
+
+        // 2. Military spawner TileBuildings (ascending TileId).
+        for idx in 0..self.tile_buildings.len() {
+            let Some(tb) = self.tile_buildings[idx] else { continue };
+            if tb.owner != owner || tb.inactive.is_some() {
+                continue;
+            }
+            let Some(kind) = tb.kind.recruits() else { continue };
+            let tb_tile = TileId(idx as u16);
+            let source = RecruitSource::TileBuilding(tb_tile);
+            let Some(cap) = self.building_capacity(source) else { continue };
+            if cap.is_full() {
+                continue;
+            }
+            if self.is_spawner_besieged(owner, source) {
+                continue;
+            }
+            if tb.spawn_cooldown > 0 {
+                if let Some(slot) = self.tile_buildings[idx].as_mut() {
+                    slot.spawn_cooldown -= 1;
+                }
+                continue;
+            }
+            let Some(tile) = self.auto_spawn_tile(owner, source) else { continue };
+            let id = UnitId(self.next_id());
+            let mut unit = Unit::new(id, owner, kind, tile);
+            unit.recruit_origin = Some(RecruitOrigin::TileBuilding(tb_tile));
+            self.units.push(unit);
+            self.log(Event::UnitSpawned { unit: id, owner, kind, source, tile });
+            if self.ward_hits_unit(owner, id, tile) {
+                self.arrived(owner, id, tile);
+            }
         }
-        Ok(())
+    }
+
+    /// Awards per-unit XP to `unit_id` and triggers automatic Lv 2 / Lv 3 promotions
+    /// (for Knights, Archers, Rams) or automatic Lv 3 unlock for already-branched Mages.
+    pub(super) fn award_unit_xp(&mut self, unit_id: UnitId, amount: u32) {
+        if amount == 0 {
+            return;
+        }
+        let Some(idx) = self.units.iter().position(|u| u.id == unit_id) else { return };
+        if !self.units[idx].kind.can_level_up() {
+            return;
+        }
+        self.units[idx].xp += amount;
+        let kind = self.units[idx].kind;
+        let owner = self.units[idx].owner;
+
+        if kind == UnitKind::Mage {
+            if self.units[idx].level == 2
+                && let Some(branch) = self.units[idx].mage_branch
+                && self.units[idx].xp >= balance::MAGE_LV3_XP
+            {
+                self.units[idx].level = 3;
+                self.log(Event::MageUpgraded { player: owner, unit: unit_id, branch, level: 3 });
+            }
+            return;
+        }
+
+        loop {
+            let level = self.units[idx].level;
+            let xp = self.units[idx].xp;
+            if level == 1 && xp >= balance::UNIT_LV2_XP {
+                self.units[idx].level = 2;
+                self.log(Event::UnitPromoted { player: owner, unit: unit_id, kind, level: 2 });
+            } else if level == 2 && xp >= balance::UNIT_LV3_XP {
+                let old_max = self.units[idx].max_hp();
+                self.units[idx].level = 3;
+                let hp_gain = self.units[idx].max_hp().saturating_sub(old_max);
+                self.units[idx].hp += hp_gain;
+                self.log(Event::UnitPromoted { player: owner, unit: unit_id, kind, level: 3 });
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Heals `unit_id` by up to `amount` HP (capped at its current `max_hp`), emitting `Event::UnitHealed`.
+    pub(super) fn heal_unit_from_kill(&mut self, unit_id: UnitId, amount: u32) {
+        if amount == 0 {
+            return;
+        }
+        let Some(idx) = self.units.iter().position(|u| u.id == unit_id) else { return };
+        let max_hp = self.units[idx].max_hp();
+        let before = self.units[idx].hp;
+        let after = (before + amount).min(max_hp);
+        if after > before {
+            self.units[idx].hp = after;
+            let owner = self.units[idx].owner;
+            let tile = self.units[idx].tile;
+            self.log(Event::UnitHealed { player: owner, unit: unit_id, tile, hp: after });
+        }
     }
 
     fn movable_unit(&self, player: PlayerId, id: UnitId) -> Result<(&Unit, MoveAnchor), RuleError> {
@@ -485,7 +584,7 @@ impl Game {
 
     fn validate_attack_geometry(&self, attacker: &Unit, target: Target) -> Result<ResolvedAttack, RuleError> {
         let range = attacker.kind.attack_range();
-        let (class, target_hp_before, final_stand, eliminates_owner) = match target {
+        let (class, target_hp_before, final_stand, eliminates_owner, kill_xp, kill_heal) = match target {
             Target::Robber(rid) => {
                 if attacker.kind.unit_damage() == 0 {
                     return Err(RuleError::InvalidTarget);
@@ -495,7 +594,14 @@ impl Game {
                 if dist == 0 || dist > range {
                     return Err(RuleError::NotAdjacent);
                 }
-                (CombatTargetClass::UnitOrRobber, robber.hp, false, None)
+                (
+                    CombatTargetClass::UnitOrRobber,
+                    robber.hp,
+                    false,
+                    None,
+                    balance::XP_KILL_LIGHT,
+                    balance::robber_kill_heal_amount(),
+                )
             }
             Target::Unit(uid) => {
                 if attacker.kind.unit_damage() == 0 {
@@ -509,7 +615,14 @@ impl Game {
                 if dist == 0 || dist > range {
                     return Err(RuleError::NotAdjacent);
                 }
-                (CombatTargetClass::UnitOrRobber, other.hp, false, None)
+                (
+                    CombatTargetClass::UnitOrRobber,
+                    other.hp,
+                    false,
+                    None,
+                    balance::kill_xp(other.kind),
+                    balance::kill_heal_amount(other.kind),
+                )
             }
             Target::Building(v) => {
                 let b = self.building(v).ok_or(RuleError::InvalidTarget)?;
@@ -527,7 +640,12 @@ impl Game {
                     return Err(RuleError::NotAdjacent);
                 }
                 let is_final = self.is_final_settlement(v);
-                (class, b.hp, is_final, is_final.then_some(b.owner))
+                let heal = if attacker.kind == UnitKind::BatteringRam {
+                    balance::RAM_RAZE_SETTLEMENT_HEAL
+                } else {
+                    0
+                };
+                (class, b.hp, is_final, is_final.then_some(b.owner), balance::XP_DESTROY_BUILDING, heal)
             }
             Target::Road(e) => {
                 let r = self.road(e).ok_or(RuleError::InvalidTarget)?;
@@ -539,7 +657,12 @@ impl Game {
                 if !in_range {
                     return Err(RuleError::NotAdjacent);
                 }
-                (CombatTargetClass::LightStructure, r.hp, false, None)
+                let heal = if attacker.kind == UnitKind::BatteringRam {
+                    balance::RAM_RAZE_LIGHT_HEAL
+                } else {
+                    0
+                };
+                (CombatTargetClass::LightStructure, r.hp, false, None, balance::XP_DESTROY_ROAD, heal)
             }
             Target::TileBuilding(t) => {
                 let tb = self.tile_building(t).ok_or(RuleError::InvalidTarget)?;
@@ -549,11 +672,17 @@ impl Game {
                 if self.board.tile_hex_distance(attacker.tile, t) > range {
                     return Err(RuleError::NotAdjacent);
                 }
-                (CombatTargetClass::LightStructure, tb.hp, false, None)
+                let heal = if attacker.kind == UnitKind::BatteringRam {
+                    balance::RAM_RAZE_LIGHT_HEAL
+                } else {
+                    0
+                };
+                (CombatTargetClass::LightStructure, tb.hp, false, None, balance::XP_DESTROY_BUILDING, heal)
             }
         };
 
-        let raw_damage = balance::effective_attack_damage(attacker.kind, class, attacker.equipment_degraded);
+        let unsupplied = self.is_unit_unsupplied(attacker);
+        let raw_damage = balance::effective_attack_damage(attacker.kind, attacker.level, class, unsupplied);
         if raw_damage == 0 {
             return Err(RuleError::InvalidTarget);
         }
@@ -565,7 +694,9 @@ impl Game {
         let target_hp_after = target_hp_before.saturating_sub(damage);
         let destroys_target = target_hp_after == 0;
         let eliminates_player = if destroys_target { eliminates_owner } else { None };
-        let xp_gained = if destroys_target { balance::XP_PER_ACTION } else { 0 };
+        let xp_gained = if destroys_target && attacker.kind.can_level_up() { kill_xp } else { 0 };
+        let promotes_attacker = attacker.next_level_xp().is_some_and(|need| attacker.xp + xp_gained >= need);
+        let heal_on_kill = if destroys_target { kill_heal } else { 0 };
 
         Ok(ResolvedAttack {
             preview: CombatPreview {
@@ -577,8 +708,10 @@ impl Game {
                 destroys_target,
                 eliminates_player,
                 final_stand_reduction,
-                attacker_degraded: attacker.equipment_degraded,
+                attacker_unsupplied: unsupplied,
+                heal_on_kill,
                 xp_gained,
+                promotes_attacker,
             },
             raw_damage,
         })
@@ -668,41 +801,54 @@ impl Game {
                 let tile = self.robber(rid).expect("checked").tile;
                 let dmg = resolved.preview.damage;
                 self.log(Event::UnitAttacked { attacker: player, unit: id, from: attacker_tile, to: tile, damage: dmg });
-                self.damage_robber(player, rid, dmg);
+                self.damage_robber(player, Some(id), rid, dmg);
             }
             Target::Unit(uid) => {
                 let tile = self.unit(uid).expect("checked").tile;
                 let dmg = resolved.preview.damage;
                 self.log(Event::UnitAttacked { attacker: player, unit: id, from: attacker_tile, to: tile, damage: dmg });
-                self.damage_unit(Some(player), uid, dmg);
+                self.damage_unit(Some(player), Some(id), uid, dmg);
             }
             Target::Building(v) => {
-                self.damage_building(player, v, resolved.raw_damage);
+                self.damage_building(player, Some(id), v, resolved.raw_damage);
             }
             Target::Road(e) => {
-                self.damage_road(player, e, resolved.preview.damage);
+                self.damage_road(player, Some(id), e, resolved.preview.damage);
             }
             Target::TileBuilding(t) => {
                 let dmg = resolved.preview.damage;
                 self.log(Event::UnitAttacked { attacker: player, unit: id, from: attacker_tile, to: t, damage: dmg });
-                self.damage_tile_building(player, t, dmg);
+                self.damage_tile_building(player, Some(id), t, dmg);
             }
         }
         Ok(())
     }
 
-    pub(super) fn damage_tile_occupant(&mut self, attacker: PlayerId, tile: TileId, damage: u32) {
+    pub(super) fn damage_tile_occupant(
+        &mut self,
+        attacker: PlayerId,
+        attacker_unit: Option<UnitId>,
+        tile: TileId,
+        damage: u32,
+    ) {
         let enemy_unit = self.units_at(tile).find(|u| u.owner != attacker).map(|u| u.id);
         if let Some(uid) = enemy_unit {
-            self.damage_unit(Some(attacker), uid, damage);
+            self.damage_unit(Some(attacker), attacker_unit, uid, damage);
         } else if let Some(rid) = self.robber_at(tile).map(|r| r.id) {
-            self.damage_robber(attacker, rid, damage);
+            self.damage_robber(attacker, attacker_unit, rid, damage);
         }
     }
 
-    pub(super) fn damage_unit(&mut self, attacker: Option<PlayerId>, unit_id: UnitId, damage: u32) -> bool {
+    pub(super) fn damage_unit(
+        &mut self,
+        attacker: Option<PlayerId>,
+        attacker_unit: Option<UnitId>,
+        unit_id: UnitId,
+        damage: u32,
+    ) -> bool {
         let Some(i) = self.units.iter().position(|u| u.id == unit_id) else { return false };
         let owner = self.units[i].owner;
+        let victim_kind = self.units[i].kind;
         let tile = self.units[i].tile;
         let hp_left = self.units[i].hp.saturating_sub(damage);
         self.units[i].hp = hp_left;
@@ -711,8 +857,10 @@ impl Game {
             self.fall(unit_id);
             if let Some(by) = attacker
                 && by != owner
+                && let Some(killer) = attacker_unit
             {
-                self.award_xp(by, balance::XP_PER_ACTION);
+                self.award_unit_xp(killer, balance::kill_xp(victim_kind));
+                self.heal_unit_from_kill(killer, balance::kill_heal_amount(victim_kind));
             }
             false
         } else {
@@ -734,7 +882,13 @@ impl Game {
         }
     }
 
-    pub(super) fn damage_robber(&mut self, attacker: PlayerId, robber_id: RobberId, damage: u32) {
+    pub(super) fn damage_robber(
+        &mut self,
+        attacker: PlayerId,
+        attacker_unit: Option<UnitId>,
+        robber_id: RobberId,
+        damage: u32,
+    ) {
         let Some(i) = self.robbers.iter().position(|r| r.id == robber_id) else { return };
         let tile = self.robbers[i].tile;
         let hp_left = self.robbers[i].hp.saturating_sub(damage);
@@ -747,11 +901,20 @@ impl Game {
             let bounty = self.robber_bounty(tile);
             self.players[attacker.index()].resources.add(&bounty);
             self.log(Event::RobberKilled { by: attacker, robber: robber_id, tile, bounty });
-            self.award_xp(attacker, balance::XP_PER_ACTION);
+            if let Some(killer) = attacker_unit {
+                self.award_unit_xp(killer, balance::XP_KILL_LIGHT);
+                self.heal_unit_from_kill(killer, balance::robber_kill_heal_amount());
+            }
         }
     }
 
-    pub(super) fn damage_building(&mut self, attacker: PlayerId, v: VertexId, raw_damage: u32) {
+    pub(super) fn damage_building(
+        &mut self,
+        attacker: PlayerId,
+        attacker_unit: Option<UnitId>,
+        v: VertexId,
+        raw_damage: u32,
+    ) {
         let Some(mut b) = self.building(v) else { return };
         let (damage, _) = if self.is_final_settlement(v) {
             balance::apply_final_stand_reduction(raw_damage)
@@ -765,8 +928,13 @@ impl Game {
             self.buildings[v.index()] = None;
             self.orphan_units_of(victim, RecruitSource::Settlement(v));
             self.log(Event::BuildingDestroyed { attacker, owner: victim, vertex: v, kind: b.kind });
-            if attacker != victim {
-                self.award_xp(attacker, balance::XP_PER_ACTION);
+            if attacker != victim
+                && let Some(killer) = attacker_unit
+            {
+                self.award_unit_xp(killer, balance::XP_DESTROY_BUILDING);
+                if self.unit(killer).is_some_and(|u| u.kind == UnitKind::BatteringRam) {
+                    self.heal_unit_from_kill(killer, balance::RAM_RAZE_SETTLEMENT_HEAL);
+                }
             }
             self.reconcile_influence();
             match self.player_corner_buildings(victim) {
@@ -845,20 +1013,39 @@ impl Game {
         self.check_last_survivor_victory();
     }
 
-    pub(super) fn damage_road(&mut self, attacker: PlayerId, e: EdgeId, damage: u32) {
+    pub(super) fn damage_road(
+        &mut self,
+        attacker: PlayerId,
+        attacker_unit: Option<UnitId>,
+        e: EdgeId,
+        damage: u32,
+    ) {
         let Some(mut r) = self.road(e) else { return };
         r.hp = r.hp.saturating_sub(damage);
         self.log(Event::RoadDamaged { owner: r.owner, edge: e, damage, hp_left: r.hp });
         if r.hp == 0 {
             self.roads[e.index()] = None;
             self.log(Event::RoadDestroyed { attacker, owner: r.owner, edge: e });
-            self.award_xp(attacker, balance::XP_PER_ACTION);
+            if attacker != r.owner
+                && let Some(killer) = attacker_unit
+            {
+                self.award_unit_xp(killer, balance::XP_DESTROY_ROAD);
+                if self.unit(killer).is_some_and(|u| u.kind == UnitKind::BatteringRam) {
+                    self.heal_unit_from_kill(killer, balance::RAM_RAZE_LIGHT_HEAL);
+                }
+            }
         } else {
             self.roads[e.index()] = Some(r);
         }
     }
 
-    pub(super) fn damage_tile_building(&mut self, attacker: PlayerId, tile: TileId, damage: u32) {
+    pub(super) fn damage_tile_building(
+        &mut self,
+        attacker: PlayerId,
+        attacker_unit: Option<UnitId>,
+        tile: TileId,
+        damage: u32,
+    ) {
         let Some(mut tb) = self.tile_building(tile) else { return };
         tb.hp = tb.hp.saturating_sub(damage);
         self.log(Event::TileBuildingDamaged { owner: tb.owner, tile, kind: tb.kind, damage, hp_left: tb.hp });
@@ -866,7 +1053,14 @@ impl Game {
             self.tile_buildings[tile.index()] = None;
             self.orphan_units_of(tb.owner, RecruitSource::TileBuilding(tile));
             self.log(Event::TileBuildingDestroyed { attacker, owner: tb.owner, tile, kind: tb.kind });
-            self.award_xp(attacker, balance::XP_PER_ACTION);
+            if attacker != tb.owner
+                && let Some(killer) = attacker_unit
+            {
+                self.award_unit_xp(killer, balance::XP_DESTROY_BUILDING);
+                if self.unit(killer).is_some_and(|u| u.kind == UnitKind::BatteringRam) {
+                    self.heal_unit_from_kill(killer, balance::RAM_RAZE_LIGHT_HEAL);
+                }
+            }
         } else {
             self.tile_buildings[tile.index()] = Some(tb);
         }
@@ -875,6 +1069,23 @@ impl Game {
     pub(super) fn fall(&mut self, id: UnitId) {
         let Some(i) = self.units.iter().position(|u| u.id == id) else { return };
         let unit = self.units.remove(i);
+        // If a unit dies during its own owner's turn (e.g. Ward/Trap), skip the immediate
+        // end-of-turn spawn so the owner plays one full turn down that slot before respawning.
+        if self.current == unit.owner {
+            match unit.recruit_origin {
+                Some(RecruitOrigin::Settlement(v)) => {
+                    if let Some(b) = self.buildings.get_mut(v.index()).and_then(|s| s.as_mut()) {
+                        b.spawn_cooldown = b.spawn_cooldown.max(1);
+                    }
+                }
+                Some(RecruitOrigin::TileBuilding(t)) => {
+                    if let Some(tb) = self.tile_buildings.get_mut(t.index()).and_then(|s| s.as_mut()) {
+                        tb.spawn_cooldown = tb.spawn_cooldown.max(1);
+                    }
+                }
+                _ => {}
+            }
+        }
         self.log(Event::UnitDied { player: unit.owner, unit: unit.id, tile: unit.tile, kind: unit.kind });
         if unit.kind == UnitKind::Mage {
             self.dismiss_summons_of(unit.id);

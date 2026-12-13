@@ -5,8 +5,8 @@
 use kings_cove_engine::{
     BlockerReason, BuildingCapacity, BuildingKind, CombatPreview, CombatTargetClass, DeficitConsequence, Game,
     InactiveReason, ItemKind, MageBranch, PlayerId, RecurringSkipReason, Resource, Resources, Season,
-    SeasonalModifiers, Spell, StarvationWarning, StructureKind, Target, TileBuildingKind, UnitDeficit, UnitKind,
-    balance,
+    SeasonalModifiers, SpawnerStatus, Spell, StarvationWarning, StructureKind, Target, TileBuildingKind, UnitDeficit,
+    UnitKind, balance,
 };
 
 use crate::art::Glyph;
@@ -32,6 +32,7 @@ pub fn tile_building_title(kind: TileBuildingKind) -> &'static str {
 pub fn unit_title(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Villager => "Villager",
+        UnitKind::Scout => "Scout",
         UnitKind::Knight => "Knight",
         UnitKind::Archer => "Archer",
         UnitKind::Mage => "Mage",
@@ -44,6 +45,7 @@ pub fn unit_title(kind: UnitKind) -> &'static str {
 pub fn unit_plural(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Villager => "Villagers",
+        UnitKind::Scout => "Scouts",
         UnitKind::Knight => "Knights",
         UnitKind::Archer => "Archers",
         UnitKind::Mage => "Mages",
@@ -55,6 +57,26 @@ pub fn unit_plural(kind: UnitKind) -> &'static str {
 
 pub fn capacity_label(cap: BuildingCapacity) -> String {
     format!("{}/{} {}", cap.occupied, cap.max, unit_plural(cap.unit_kind))
+}
+
+pub fn spawner_status_text(st: &SpawnerStatus) -> String {
+    if st.cold {
+        "Cold in Winter · spawning paused".to_owned()
+    } else if st.paused && st.resume_pending {
+        "Paused · resumes next turn".to_owned()
+    } else if st.paused {
+        "Paused · 0 upkeep · units -1 dmg".to_owned()
+    } else if let Some(reason) = st.inactive {
+        format!("Inactive ({}) · units -1 dmg", inactive_label(reason))
+    } else if st.capacity.is_full() {
+        format!("Full ({})", capacity_label(st.capacity))
+    } else if st.besieged {
+        "Besieged · spawning paused".to_owned()
+    } else if st.spawn_cooldown > 0 {
+        format!("Recovering · {} turn{} to spawn", st.spawn_cooldown + 1, if st.spawn_cooldown == 0 { "" } else { "s" })
+    } else {
+        format!("Spawns {} end of turn", unit_title(st.unit_kind))
+    }
 }
 
 pub fn spell_title(spell: Spell) -> &'static str {
@@ -167,6 +189,7 @@ pub fn blocker_text(blocker: &BlockerReason) -> String {
         }
         BlockerReason::BuildingInactive(InactiveReason::NoInfluence) => "Inactive: lost influence".to_owned(),
         BlockerReason::BuildingInactive(InactiveReason::Unfunded) => "Inactive: unpaid upkeep".to_owned(),
+        BlockerReason::BuildingInactive(InactiveReason::Paused) => "Paused by owner".to_owned(),
         BlockerReason::SettlementCold => "Cold in Winter (unpaid upkeep)".to_owned(),
         BlockerReason::WinterTradeLimitReached { limit } => format!("Winter limit: max {limit} trades/turn"),
         BlockerReason::BuildingCapacityFull { .. } => "Capacity full".to_owned(),
@@ -190,13 +213,14 @@ pub fn inactive_label(reason: InactiveReason) -> &'static str {
     match reason {
         InactiveReason::NoInfluence => "No influence",
         InactiveReason::Unfunded => "Unfunded",
+        InactiveReason::Paused => "Paused",
     }
 }
 
 pub fn deficit_label(deficit: UnitDeficit) -> String {
     match deficit {
         UnitDeficit::Starving => format!("Starving (-{} HP)", balance::STARVATION_DAMAGE),
-        UnitDeficit::EquipmentDegraded => format!("Degraded (-{} dmg)", balance::DEGRADED_DAMAGE_PENALTY),
+        UnitDeficit::EquipmentDegraded => format!("Unsupplied (-{} dmg)", balance::UNSUPPLIED_DAMAGE_PENALTY),
         UnitDeficit::Disrepair => format!("Disrepair (-{} HP)", balance::DISREPAIR_DAMAGE),
         UnitDeficit::ManaCollapse => "Mana collapse".to_owned(),
     }
@@ -233,7 +257,7 @@ pub fn deficit_consequence_text(c: &DeficitConsequence) -> (String, bool) {
             let effect = match deficit {
                 UnitDeficit::Starving => format!("Starvation (-{damage} HP/turn)"),
                 UnitDeficit::EquipmentDegraded => {
-                    format!("Equipment degraded (-{} dmg, min {})", balance::DEGRADED_DAMAGE_PENALTY, balance::MIN_EFFECTIVE_DAMAGE)
+                    format!("Unsupplied (-{} dmg, min {})", balance::UNSUPPLIED_DAMAGE_PENALTY, balance::MIN_EFFECTIVE_DAMAGE)
                 }
                 UnitDeficit::Disrepair => format!("Disrepair (-{damage} HP/turn)"),
                 UnitDeficit::ManaCollapse => format!("Mana collapse (-{damage} HP/turn)"),
@@ -320,7 +344,12 @@ pub fn item_rule(kind: ItemKind) -> String {
         ItemKind::ManaCrystal => format!("Immediately grants +{} Mana.", balance::MANA_CRYSTAL_FIND),
         ItemKind::Scroll => "Grants one free (0 Mana) cast of a random global spell.".to_owned(),
         ItemKind::Recruit => {
-            format!("Spawns a free Villager (resting) nearby (or refunds {} if no free tile).", balance::VILLAGER_RECRUIT_COST)
+            format!(
+                "Spawns a free Scout ({} HP, {} MP, 0 upkeep, cannot attack) nearby (or +{} Food if no free tile).",
+                balance::SCOUT_HP,
+                balance::SCOUT_AP,
+                balance::SUPPLIES_FIND,
+            )
         }
         ItemKind::Trap => format!("Deals {} damage to the discovering unit.", balance::TRAP_DAMAGE),
         ItemKind::Hoard => format!("Grants {}, and spawns a bandit on an adjacent tile.", balance::HOARD_FIND),
@@ -334,7 +363,7 @@ pub fn item_found(kind: ItemKind, _count: u32, gained: &Resources, scroll: Optio
         ItemKind::Scroll => format!("Scroll: free {}", scroll.map_or("spell", Spell::name)),
         ItemKind::Recruit => {
             if gained.is_empty() {
-                "Recruit: a free Villager joined".to_owned()
+                "Recruit: a free Scout joined".to_owned()
             } else {
                 format!("Recruit: +{gained}")
             }
@@ -538,7 +567,10 @@ pub fn rulebook() -> Vec<Section> {
             None,
             None,
             vec![
-                format!("Setup: place a Town + Road, then an Outpost + Road. Everyone starts with {start} and {} Villagers.", balance::STARTING_VILLAGERS),
+                format!(
+                    "Setup: place a Town + Road, then an Outpost + Road. Everyone starts with {start} and {} Villager.",
+                    balance::STARTING_VILLAGERS
+                ),
                 format!(
                     "Deterministic harvesting starts on Round 1: every settlement harvests adjacent unblocked resource tiles (Outpost {}, Town {}, Castle {}; {}× on Rich tiles for Towns/Castles; +{} per settlement on Production Rings; {}× under Bounty). Open Plains (~{}% of tiles) yield no resource but host Armories, Archery Ranges, Arcanums, and Siegeworks.",
                     balance::OUTPOST_YIELD,
@@ -557,17 +589,15 @@ pub fn rulebook() -> Vec<Section> {
                     balance::MAX_STORAGE_CAPACITY,
                 ),
                 format!(
-                    "Recurring upkeep runs after harvesting. Towns ({}) & Castles ({}) require Winter upkeep only; unfunded settlements turn Cold (recruitment locked, -{} HP/turn after {} grace turn, min 1 HP). Unfunded special buildings turn Inactive and lose -{} HP/turn after {} consecutive unfunded turns; unfunded units suffer starvation (-{} HP), disrepair (-{} HP), Iron degradation (-{} dmg, min {}), or Mana collapse.",
+                    "Recurring upkeep runs after harvesting. Towns ({}) & Castles ({}) require Winter upkeep only; unfunded settlements turn Cold (spawning paused, -{} HP/turn after {} grace turn, min 1 HP). Military spawner buildings carry the upkeep for their units: unfunded buildings turn Inactive (pausing spawns, making their units Unsupplied at -{} dmg, min {}, and decaying -{} HP/turn after {} unfunded turns). You can Pause a spawner to cut upkeep; resuming takes effect on your next turn's upkeep.",
                     balance::WINTER_TOWN_UPKEEP,
                     balance::WINTER_CASTLE_UPKEEP,
                     balance::SETTLEMENT_WINTER_DECAY_DAMAGE,
                     balance::SETTLEMENT_WINTER_UNFUNDED_GRACE_TURNS,
+                    balance::UNSUPPLIED_DAMAGE_PENALTY,
+                    balance::MIN_EFFECTIVE_DAMAGE,
                     balance::BUILDING_DECAY_DAMAGE,
                     balance::BUILDING_UNFUNDED_GRACE_TURNS,
-                    balance::STARVATION_DAMAGE,
-                    balance::DISREPAIR_DAMAGE,
-                    balance::DEGRADED_DAMAGE_PENALTY,
-                    balance::MIN_EFFECTIVE_DAMAGE,
                 ),
                 "Tap any resource card anytime to inspect its production, recurring consumption, trades, net income, and deficit runway.".to_owned(),
             ],
@@ -596,10 +626,10 @@ pub fn rulebook() -> Vec<Section> {
                     let up_s = if upkeep.is_empty() { "0 upkeep".to_owned() } else { format!("{upkeep}/turn upkeep") };
                     let role = match k {
                         TileBuildingKind::Market => format!("Tap tile to sell its resource {}:1 & unlocks recurring trades", balance::MARKET_TRADE_RATE),
-                        TileBuildingKind::Armory => format!("Recruits up to {} Knights ({})", balance::ARMORY_KNIGHT_CAPACITY, balance::KNIGHT_RECRUIT_COST),
-                        TileBuildingKind::ArcheryRange => format!("Recruits up to {} Archers ({})", balance::ARCHERY_RANGE_ARCHER_CAPACITY, balance::ARCHER_RECRUIT_COST),
-                        TileBuildingKind::Arcanum => format!("+{} Mana/turn & recruits up to {} Mages ({})", balance::ARCANUM_MANA_INCOME, balance::ARCANUM_MAGE_CAPACITY, balance::MAGE_RECRUIT_COST),
-                        TileBuildingKind::Siegeworks => format!("Recruits up to {} Battering Rams ({})", balance::SIEGEWORKS_RAM_CAPACITY, balance::RAM_RECRUIT_COST),
+                        TileBuildingKind::Armory => format!("Auto-spawns up to {} Knights (end of turn)", balance::ARMORY_KNIGHT_CAPACITY),
+                        TileBuildingKind::ArcheryRange => format!("Auto-spawns up to {} Archers (end of turn)", balance::ARCHERY_RANGE_ARCHER_CAPACITY),
+                        TileBuildingKind::Arcanum => format!("+{} Mana/turn & auto-spawns up to {} Mages (end of turn)", balance::ARCANUM_MANA_INCOME, balance::ARCANUM_MAGE_CAPACITY),
+                        TileBuildingKind::Siegeworks => format!("Auto-spawns up to {} Battering Rams (end of turn)", balance::SIEGEWORKS_RAM_CAPACITY),
                     };
                     format!(
                         "• {} ({} tier, {}, {}): {}.",
@@ -617,58 +647,62 @@ pub fn rulebook() -> Vec<Section> {
             Some(Glyph::Unit(UnitKind::Knight)),
             None,
             vec![
-                "Recruit units directly from your Towns/Castles (Villagers) and active Armory/Archery Range/Arcanum/Siegeworks (max 1/building/turn, spawns resting). Each building has local unit capacity; units travel freely and free their slot on death. Each turn, every unit gets Movement (MP) plus 1 separate Action (Attack, Cast Spell, Repair, or Blockade) that can be used before, between, or after moving.".to_owned(),
+                "Buildings automatically spawn 1 unit at the end of your turn up to their local cap (no recruitment cost; spawner buildings carry upkeep). Fallen units take 1 full turn to recover before respawning, and enemy military units or bandits adjacent to a spawner pause spawning. If a unit's spawner is Unfunded, Paused, out of influence, or destroyed, its units become Unsupplied (-1 dmg, min 1).".to_owned(),
                 format!(
-                    "• Villager ({}, {} HP, {} MP, {} upkeep): civilian explorer, holds structures, repairs (+{} HP).",
-                    balance::VILLAGER_RECRUIT_COST,
+                    "Kill Momentum & Veterancy: killing a Light unit or Bandit heals +{} HP (+{} XP); killing a Heavy unit or Mage heals +{} HP (+{} XP); Battering Rams heal +{} / +{} HP on destroying structures. Villagers & Scouts grant 0 heal/XP. Combat units auto-promote at {} XP (Lv 2) and {} XP (Lv 3).",
+                    balance::KILL_HEAL_LIGHT,
+                    balance::XP_KILL_LIGHT,
+                    balance::KILL_HEAL_HEAVY,
+                    balance::XP_KILL_HEAVY,
+                    balance::RAM_RAZE_LIGHT_HEAL,
+                    balance::RAM_RAZE_SETTLEMENT_HEAL,
+                    balance::UNIT_LV2_XP,
+                    balance::UNIT_LV3_XP,
+                ),
+                format!(
+                    "• Villager ({} HP, {} MP, 1 per Town/Castle): civilian explorer, holds structures, repairs (+{} HP).",
                     balance::VILLAGER_HP,
                     balance::VILLAGER_AP,
-                    balance::unit_upkeep(UnitKind::Villager),
                     balance::REPAIR_AMOUNT,
                 ),
                 format!(
-                    "• Knight ({}, {} HP, {} MP, {} upkeep): {} dmg vs units/light structures, {} vs settlements; can blockade.",
-                    balance::KNIGHT_RECRUIT_COST,
+                    "• Scout ({} HP, {} MP, 0 upkeep, found via Recruit item): fast explorer that collects items & holds neutral structures; cannot attack.",
+                    balance::SCOUT_HP,
+                    balance::SCOUT_AP,
+                ),
+                format!(
+                    "• Knight ({} HP, {} MP): {} dmg vs units/light structures, {} vs settlements; can blockade. Lv 2: +1 dmg · Lv 3: +1 HP, +1 MP.",
                     balance::KNIGHT_HP,
                     balance::KNIGHT_AP,
-                    balance::unit_upkeep(UnitKind::Knight),
                     balance::combat_damage(UnitKind::Knight, CombatTargetClass::UnitOrRobber),
                     balance::combat_damage(UnitKind::Knight, CombatTargetClass::Settlement),
                 ),
                 format!(
-                    "• Archer ({}, {} HP, {} MP, range {}, {} upkeep): {} dmg vs units/bandits, {} vs structures & settlements from up to {} tiles away.",
-                    balance::ARCHER_RECRUIT_COST,
+                    "• Archer ({} HP, {} MP, range {}): {} dmg vs units/bandits, {} vs structures & settlements. Lv 2: +1 dmg · Lv 3: +1 HP, +1 dmg.",
                     balance::ARCHER_HP,
                     balance::ARCHER_AP,
                     balance::ARCHER_ATTACK_RANGE,
-                    balance::unit_upkeep(UnitKind::Archer),
                     balance::combat_damage(UnitKind::Archer, CombatTargetClass::UnitOrRobber),
                     balance::combat_damage(UnitKind::Archer, CombatTargetClass::Settlement),
-                    balance::ARCHER_ATTACK_RANGE,
                 ),
                 format!(
-                    "• Battering Ram ({}, {} HP, {} MP, {} upkeep): {} dmg vs units, {} vs structures & settlements.",
-                    balance::RAM_RECRUIT_COST,
+                    "• Battering Ram ({} HP, {} MP): {} dmg vs units, {} vs structures & settlements; heals on razing buildings. Lv 2: +1 siege dmg · Lv 3: +1 HP, +1 MP.",
                     balance::RAM_HP,
                     balance::RAM_AP,
-                    balance::unit_upkeep(UnitKind::BatteringRam),
                     balance::combat_damage(UnitKind::BatteringRam, CombatTargetClass::UnitOrRobber),
                     balance::combat_damage(UnitKind::BatteringRam, CombatTargetClass::Settlement),
                 ),
                 format!(
-                    "• Mage ({}, {} HP, {} MP, {} upkeep): casts Mana spells and spends player XP ({} / {} XP) to unlock Warden, Battlemage, or Summoner trees.",
-                    balance::MAGE_RECRUIT_COST,
+                    "• Mage ({} HP, {} MP): earns individual XP from casting spells (+{} XP) and spell kills; chooses Warden/Battlemage/Summoner at {} XP and auto-unlocks Lv 3 at {} XP.",
                     balance::MAGE_HP,
                     balance::MAGE_AP,
-                    balance::unit_upkeep(UnitKind::Mage),
+                    balance::XP_MAGE_SPELL,
                     balance::MAGE_LV2_XP,
                     balance::MAGE_LV3_XP,
                 ),
                 format!(
-                    "Final Stand: a player's last remaining corner building gains +{} bonus HP and -{} incoming damage (min {}), but remains destructible. Losing it eliminates the player.",
+                    "Final Stand: a player's last remaining corner building gains +{} bonus HP, but remains destructible. Losing it eliminates the player.",
                     balance::FINAL_SETTLEMENT_BONUS_HP,
-                    balance::FINAL_SETTLEMENT_DAMAGE_REDUCTION,
-                    balance::MIN_EFFECTIVE_DAMAGE,
                 ),
             ],
         ),
@@ -679,7 +713,7 @@ pub fn rulebook() -> Vec<Section> {
             vec![
                 format!("Every turn generates +{} Mana up to your Mana capacity (base {}, +{} per Castle). Mana Crystals grant +{} Mana and may exceed capacity. Mana cannot be traded.", balance::BASE_MANA_INCOME, balance::BASE_MANA_CAPACITY, balance::CASTLE_MANA_CAPACITY, balance::MANA_CRYSTAL_FIND),
                 "No spell cooldowns! Both Global spells and Mage spells draw from your shared Mana pool. Scrolls cast Global spells for 0 Mana.".to_owned(),
-                format!("Earn +{} XP from items, spells, kills, and razed buildings to upgrade Mages.", balance::XP_PER_ACTION),
+                format!("Each Mage tracks its own XP (+{} per spell cast, plus spell kills) to specialize at {} XP and auto-unlock Lv 3 at {} XP.", balance::XP_MAGE_SPELL, balance::MAGE_LV2_XP, balance::MAGE_LV3_XP),
             ],
         ),
     ];
@@ -692,10 +726,9 @@ pub fn rulebook() -> Vec<Section> {
     }));
 
     let mut items = vec![format!(
-        "Hidden items appear across the island ({} per player) and vanish after {} rounds. Any non-summon unit can collect them (+{} XP).",
+        "Hidden items appear across the island ({} per player) and vanish after {} rounds. Any non-summon unit can collect them.",
         balance::ITEMS_PER_PLAYER,
         balance::ITEM_ROUNDS,
-        balance::XP_PER_ACTION,
     )];
     items.extend(ItemKind::ALL.into_iter().map(|kind| format!("• {}: {}", item_title(kind), item_rule(kind))));
     pages.push(page("Exploration Items", Some(Glyph::Chest), None, items));

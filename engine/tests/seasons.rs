@@ -10,8 +10,8 @@
 
 use kings_cove_engine::{
     Action, Board, Building, BuildingKind, Event, Game, Phase, PlayerId, RecruitOrigin, RecruitSource, Resource,
-    Resources, Rng, Robber, RobberId, RuleError, Season, SeasonalEvent, SeasonalModifiers, StarvationWarning,
-    Target, TileBuilding, TileBuildingKind, TileId, Unit, UnitDeficit, UnitId, UnitKind, VertexId,
+    Resources, Rng, Robber, RobberId, Season, SeasonalEvent, SeasonalModifiers, StarvationWarning,
+    Target, TileBuilding, TileBuildingKind, TileId, Unit, UnitId, UnitKind, VertexId,
     balance::{self, MapSize, Settings},
 };
 
@@ -206,81 +206,56 @@ fn spring_modifiers_and_safe_expiration_without_removing_existing_units() {
     assert!(spring_castle.total() < balance::CITY_UPGRADE_COST.total());
     assert!(spring_road.wood >= 1 && spring_road.stone >= 1);
 
-    // 3. Spring temporary recruitment capacity +25%: Town 2 -> 3 Villagers, Armory 3 -> 4 Knights!
+    // 3. Spring temporary capacity +25%: Town stays 1 Villager (1 * 1.25 -> 1), Armory rises 3 -> 4 Knights!
     let town_cap = g.building_capacity(RecruitSource::Settlement(v_town)).unwrap();
-    assert_eq!(town_cap.max, 3, "Town capacity should rise from 2 to 3 in Spring");
+    assert_eq!(town_cap.max, 1, "Town capacity stays 1 Villager in Spring");
     let armory_cap = g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap();
     assert_eq!(armory_cap.max, 4, "Armory capacity should rise from 3 to 4 in Spring");
 
-    // Recruit 3 Villagers at Town and 4 Knights at Armory during Spring (filling temporary bonus slots).
-    let mut recruited_villagers = Vec::new();
-    for _ in 0..3 {
-        g.players[0].resources = balance::res(50, 50, 50, 50);
-        let spawn = g.recruit_tiles(P0, UnitKind::Villager, RecruitSource::Settlement(v_town))[0];
-        g.apply(P0, Action::Recruit { kind: UnitKind::Villager, source: RecruitSource::Settlement(v_town), tile: spawn }, &mut rng)
-            .expect("recruit villager in Spring bonus slot");
-        let vid = g.unit_at(spawn).unwrap().id;
-        recruited_villagers.push(vid);
-        // Move villager away next turn so spawn tiles stay clear.
-        g.buildings[v_town.index()].as_mut().unwrap().recruited_this_turn = false;
-        let far = g.board.tile_ids().find(|&t| !g.occupied(t) && !g.board.vertex(v_town).tiles.contains(&t)).unwrap();
-        g.units.iter_mut().find(|u| u.id == vid).unwrap().tile = far;
-    }
-
-    let mut recruited_knights = Vec::new();
+    // Auto-spawn 4 Knights from Armory over 4 Spring turns (filling the temporary bonus slot).
+    let mut spawned_knights = Vec::new();
     for _ in 0..4 {
         g.players[0].resources = balance::res(50, 50, 50, 50);
-        let spawn = g.recruit_tiles(P0, UnitKind::Knight, RecruitSource::TileBuilding(armory_tile))[0];
-        g.apply(P0, Action::Recruit { kind: UnitKind::Knight, source: RecruitSource::TileBuilding(armory_tile), tile: spawn }, &mut rng)
-            .expect("recruit knight in Spring bonus slot");
-        let kid = g.unit_at(spawn).unwrap().id;
-        recruited_knights.push(kid);
-        g.tile_buildings[armory_tile.index()].as_mut().unwrap().recruited_this_turn = false;
+        g.set_season(Season::Spring, 10);
+        g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+        g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+        let new_k = g
+            .units
+            .iter()
+            .find(|u| u.owner == P0 && u.kind == UnitKind::Knight && !spawned_knights.contains(&u.id))
+            .expect("Armory auto-spawns a Knight in Spring")
+            .id;
+        spawned_knights.push(new_k);
         let far = g
             .board
             .tile_ids()
             .find(|&t| !g.occupied(t) && t != armory_tile && !g.board.are_adjacent(armory_tile, t))
             .unwrap();
-        g.units.iter_mut().find(|u| u.id == kid).unwrap().tile = far;
+        g.units.iter_mut().find(|u| u.id == new_k).unwrap().tile = far;
     }
 
-    assert_eq!(g.building_capacity(RecruitSource::Settlement(v_town)).unwrap().occupied, 3);
     assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, 4);
 
     // 4. Transition Spring -> Summer: temporary modifiers expire!
     g.players[0].resources = balance::res(100, 100, 100, 100);
+    g.set_season(Season::Spring, 4);
     g.season.rounds_elapsed = 3; // Next round end transitions Spring -> Summer.
     finish_round(&mut g, &mut rng);
     assert_eq!(g.season.current, Season::Summer);
     g.season.active_event = None;
 
     // Existing units MUST NOT be removed when Spring's temporary capacity expires!
-    for &vid in &recruited_villagers {
-        let u = g.unit(vid).expect("Spring-recruited villager must survive season transition");
-        assert_eq!(u.recruit_origin, Some(RecruitOrigin::Settlement(v_town)));
-    }
-    for &kid in &recruited_knights {
-        let u = g.unit(kid).expect("Spring-recruited knight must survive season transition");
+    for &kid in &spawned_knights {
+        let u = g.unit(kid).expect("Spring-spawned knight must survive season transition");
         assert_eq!(u.recruit_origin, Some(RecruitOrigin::TileBuilding(armory_tile)));
     }
 
-    // Capacity reverts to normal (3/2 Villagers, 4/3 Knights), blocking further recruitment until below normal cap.
-    let town_cap_summer = g.building_capacity(RecruitSource::Settlement(v_town)).unwrap();
-    assert_eq!(town_cap_summer.occupied, 3);
-    assert_eq!(town_cap_summer.max, 2);
-    assert!(town_cap_summer.is_full());
-    assert_eq!(town_cap_summer.remaining(), 0);
-
+    // Capacity reverts to normal (4/3 Knights), pausing further spawning until below normal cap.
     let armory_cap_summer = g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap();
     assert_eq!(armory_cap_summer.occupied, 4);
     assert_eq!(armory_cap_summer.max, 3);
     assert!(armory_cap_summer.is_full());
-
-    let town_spot = g.board.vertex(v_town).tiles.iter().copied().find(|&t| !g.occupied(t) && g.item_at(t).is_none()).unwrap();
-    assert_eq!(
-        g.can_recruit(P0, UnitKind::Villager, RecruitSource::Settlement(v_town), town_spot),
-        Err(RuleError::BuildingCapacityFull)
-    );
+    assert_eq!(armory_cap_summer.remaining(), 0);
 
     // Construction costs & Food production also revert cleanly to normal in Summer.
     assert_eq!(g.road_cost(), balance::ROAD_COST);
@@ -320,10 +295,11 @@ fn summer_autumn_and_winter_modifiers_apply_accurately() {
     assert_eq!(g.unit(knight).unwrap().ap, 3);
     assert_eq!(g.unit(mage).unwrap().ap, 3);
     assert_eq!(g.unit(villager).unwrap().ap, 4);
-    // Military food upkeep -25%: Knight 1 -> 1 (min 1), Mage 2 -> 1 Food; Villager stays 1 Food.
-    assert_eq!(g.unit_upkeep_effective(UnitKind::Knight).food, 1);
-    assert_eq!(g.unit_upkeep_effective(UnitKind::Mage).food, 1);
-    assert_eq!(g.unit_upkeep_effective(UnitKind::Villager).food, 1);
+    // Military spawner Food upkeep -25%: Armory 2 -> 1 Food, ArcheryRange 2 -> 1 Food, Arcanum 2 -> 1 Food; mortal units 0.
+    assert_eq!(g.tile_building_upkeep_effective(TileBuildingKind::Armory).food, 1);
+    assert_eq!(g.tile_building_upkeep_effective(TileBuildingKind::Arcanum).food, 1);
+    assert_eq!(g.unit_upkeep_effective(UnitKind::Knight).food, 0);
+    assert_eq!(g.unit_upkeep_effective(UnitKind::Villager).food, 0);
     // Normal production: Town yields 2 on both Food & Wood.
     assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 2);
     assert_eq!(g.tile_yield_for(P0, wood_tile, BuildingKind::Town), 2);
@@ -348,9 +324,9 @@ fn summer_autumn_and_winter_modifiers_apply_accurately() {
     finish_round(&mut g, &mut rng);
     assert_eq!(g.season.active_event, None);
     assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 1); // 2 * 0.4 = 0.8 -> 1
-    assert_eq!(g.unit_upkeep_effective(UnitKind::Knight).food, 2); // 1 * 1.5 = 1.5 -> 2
-    assert_eq!(g.unit_upkeep_effective(UnitKind::Mage).food, 3); // 2 * 1.5 = 3
-    assert_eq!(g.unit_upkeep_effective(UnitKind::Villager).food, 2); // 1 * 1.5 = 1.5 -> 2
+    assert_eq!(g.tile_building_upkeep_effective(TileBuildingKind::Armory).food, 3); // 2 * 1.5 = 3
+    assert_eq!(g.tile_building_upkeep_effective(TileBuildingKind::Arcanum).food, 3); // 2 * 1.5 = 3
+    assert_eq!(g.unit_upkeep_effective(UnitKind::Knight).food, 0);
     // Movement -1 applies across the whole roster (never below MIN_UNIT_MOVEMENT = 1):
     // Villager/Archer/Wolf 3 -> 2, Knight/Mage 2 -> 1, Ram/Giant 1 -> 1.
     assert_eq!(g.unit_max_ap(UnitKind::Mage), 1);
@@ -366,38 +342,38 @@ fn summer_autumn_and_winter_modifiers_apply_accurately() {
 }
 
 #[test]
-fn military_attrition_warns_first_kills_on_sustained_starvation_and_never_applies_solely_for_winter() {
+fn spawner_food_warnings_and_winter_survival_never_apply_solely_for_winter() {
     let mut rng = Rng::new(33);
     let mut g = playing_game(2);
     // Make all tiles barren so P0 has 0 Food income and we control Food reserves precisely.
     for t in &mut g.board.tiles {
         t.barren = true;
     }
-    place_town(&mut g, P0, VertexId(0));
+    let v0 = VertexId(0);
+    place_town(&mut g, P0, v0);
+    let armory_tile = g.board.vertex(v0).tiles[0];
+    g.tile_buildings[armory_tile.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Armory));
     place_town(&mut g, P1, VertexId(10));
 
     let knight = spawn_unit(&mut g, P0, UnitKind::Knight, TileId(0));
+    g.units.iter_mut().find(|u| u.id == knight).unwrap().recruit_origin =
+        Some(RecruitOrigin::TileBuilding(armory_tile));
 
-    // 1. In Winter WITH sufficient Food reserves: ZERO attrition and ZERO immediate warning!
+    // 1. In Winter WITH sufficient Food & Iron reserves: Armory stays active and ZERO warning!
     g.set_season(Season::Winter, 10);
-    g.players[0].resources = balance::res(0, 0, 20, 20); // Covers 3 Food/turn + 1 Iron/turn for 6+ turns.
-    assert_eq!(g.starvation_warning(P0), None, "well-fed army in Winter must have no starvation warning");
+    g.players[0].resources = balance::res(0, 0, 30, 30); // Covers Town(1F) + Armory(3F, 2I) for 6+ turns.
+    assert_eq!(g.starvation_warning(P0), None, "well-fed kingdom in Winter must have no warning");
     for _ in 0..3 {
         finish_round(&mut g, &mut rng);
         g.season.active_event = None;
-        assert_eq!(
-            g.unit(knight).unwrap().hp,
-            balance::KNIGHT_HP,
-            "fed military unit must NEVER take attrition solely because it is Winter"
-        );
+        assert_eq!(g.tile_building(armory_tile).unwrap().inactive, None);
+        assert!(!g.is_unit_unsupplied(g.unit(knight).unwrap()));
     }
 
-    // 2. Approaching Winter warning in Late Autumn when reserves won't sustain Winter army demand.
+    // 2. Approaching Winter warning in Late Autumn when reserves won't sustain Winter demand.
     g.set_season(Season::Autumn, 5);
     g.season.approaching = true;
     g.players[0].resources = balance::res(0, 0, 10, 10);
-    // 0 Food production, 2 Food/turn in Autumn -> 5 turns runway (> 3), so Approaching doesn't trigger,
-    // but WinterRisk DOES trigger because Autumn is approaching Winter and Winter net Food < 0!
     assert!(
         matches!(g.starvation_warning(P0), Some(StarvationWarning::WinterRisk { .. })),
         "late Autumn must warn about Winter Food risk, got {:?}",
@@ -409,39 +385,18 @@ fn military_attrition_warns_first_kills_on_sustained_starvation_and_never_applie
     g.players[0].resources = balance::res(0, 0, 2, 10); // 1 Food/turn in Summer -> 2 turns left.
     assert!(
         matches!(g.starvation_warning(P0), Some(StarvationWarning::Approaching { .. })),
-        "low reserves must emit Approaching warning before starvation occurs"
+        "low reserves must emit Approaching warning"
     );
 
-    // 4. Immediate warning before attrition occurs, then incremental HP damage until death!
+    // 4. Immediate warning at 0 Food -> Armory goes Unfunded & Knight becomes Unsupplied (-1 dmg)!
     g.players[0].resources = balance::res(0, 0, 0, 10);
     assert!(
-        matches!(g.starvation_warning(P0), Some(StarvationWarning::Immediate { starving_units: 1, .. })),
-        "zero Food with a Knight must emit Immediate starvation warning before turn starts"
+        matches!(g.starvation_warning(P0), Some(StarvationWarning::Immediate { .. })),
+        "zero Food with an Armory must emit Immediate warning"
     );
-
-    let max_hp = balance::KNIGHT_HP;
-    for turn in 1..max_hp {
-        let seq = g.event_seq;
-        finish_round(&mut g, &mut rng);
-        g.season.active_event = None;
-        let hp = g.unit(knight).expect("knight survives early starvation incrementally").hp;
-        assert_eq!(hp, max_hp - turn * balance::STARVATION_DAMAGE);
-        assert!(g.events.iter().any(|e| {
-            e.seq > seq
-                && matches!(
-                    e.event,
-                    Event::UnitUpkeepDeficit { unit, deficit: UnitDeficit::Starving, damage, .. }
-                        if unit == knight && damage == balance::STARVATION_DAMAGE
-                )
-        }));
-    }
-    // Final starving turn kills the unit!
-    let seq = g.event_seq;
     finish_round(&mut g, &mut rng);
-    assert!(g.unit(knight).is_none(), "sustained starvation must kill the unit");
-    assert!(g.events.iter().any(|e| {
-        e.seq > seq && matches!(e.event, Event::UnitDied { unit, .. } if unit == knight)
-    }));
+    assert_eq!(g.tile_building(armory_tile).unwrap().inactive, Some(kings_cove_engine::InactiveReason::Unfunded));
+    assert!(g.is_unit_unsupplied(g.unit(knight).unwrap()));
 }
 
 #[test]

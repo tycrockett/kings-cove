@@ -10,8 +10,8 @@ use std::{
 };
 
 use kings_cove_engine::{
-    Action, ActionEconomyImpact, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, RecruitSource, Resource,
-    Resources, Rng, Season, Spell, StructureKind, Target, TileId, UnitId, UnitKind, bot::Style,
+    Action, ActionEconomyImpact, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, Resource, Resources, Rng,
+    Season, Spell, StructureKind, Target, TileId, UnitId, bot::Style,
 };
 use kings_cove_protocol::{
     AccountView, ActionRequest, AddBotRequest, AdminGrantRequest, AuthSessionView, AuthStartRequest, AuthVerifyRequest,
@@ -36,13 +36,13 @@ use nsh_core::platform::Lifecycle;
 const MAX_BACKLOG_MS: f64 = 10_000.0;
 /// The longest one of another player's moves (or a bandit's, as the round
 /// ends) holds the board before the next one plays (ms).
-const MOVE_STEP_MS: f64 = 450.0;
+const MOVE_STEP_MS: f64 = 220.0;
 /// The pause between the board settling and the next turn's banner (ms).
-const SETTLE_MS: f64 = 250.0;
+const SETTLE_MS: f64 = 120.0;
 /// A roll's tiles light up one after another in an order drawn for the roll:
 /// this far apart (ms), each up to `WAVE_JITTER_MS` late, so their badges
 /// and pops never land together.
-const WAVE_STEP_MS: f64 = 55.0;
+const WAVE_STEP_MS: f64 = 35.0;
 /// How soon after a tile starts to wobble its badges (or its "Blocked")
 /// show, and it pops (ms).
 const YIELD_MS: f64 = 100.0;
@@ -228,8 +228,6 @@ pub enum Mode {
     Road,
     /// Highlighting all legal outpost corners for 1-tap outpost construction.
     Outpost,
-    /// Choosing a spawn tile for direct unit recruitment.
-    Recruit(UnitKind, RecruitSource),
     /// Aiming a global spell: for two-tile spells (`Lure`), the first tile once picked.
     Cast(Spell, Option<kings_cove_engine::TileId>),
     /// Aiming one of a mage's spells.
@@ -2463,8 +2461,9 @@ impl AppState {
                     }
                     let b = banner(player, round, cursor.max(calm(&anims)));
                     let banner_end = b.end();
-                    cursor = banner_end - 300.0;
-                    harvest = banner_end - 220.0;
+                    cursor = banner_end - 220.0;
+                    // Overlap harvest wave with the turn banner so turns start briskly.
+                    harvest = b.start + 220.0;
                     wave.clear();
                     badges.clear();
                     cur_roll = Some((harvest, Resources::ZERO));
@@ -2792,25 +2791,25 @@ impl AppState {
                         cues.push((arrive, (Cue::Item, 0.65, 1.0)));
                         if mine {
                             self.gains_at.replace(self.gains_at.get().max(arrive));
+                            effects.push(Fx {
+                                start: arrive,
+                                dur: fx::ITEM_REVEAL_MS,
+                                kind: FxKind::ItemReveal {
+                                    kind,
+                                    gained,
+                                    scroll,
+                                    count,
+                                    player_name: name(player),
+                                    player_color: palette::player(player),
+                                    mine,
+                                },
+                            });
                         }
-                        effects.push(Fx {
-                            start: arrive,
-                            dur: fx::ITEM_REVEAL_MS,
-                            kind: FxKind::ItemReveal {
-                                kind,
-                                gained,
-                                scroll,
-                                count,
-                                player_name: name(player),
-                                player_color: palette::player(player),
-                                mine,
-                            },
-                        });
                         if kind == ItemKind::Hoard {
-                            pending_hoard_ambush = Some(arrive + 1000.0);
+                            pending_hoard_ambush = Some(arrive + 450.0);
                         }
                         if !own {
-                            cursor = cursor.max(arrive + fx::ITEM_REVEAL_MS * 0.75);
+                            cursor = cursor.max(arrive + 180.0);
                         }
                     } else {
                         let shown = board::anims_for(after, event, item_start);
@@ -2820,19 +2819,21 @@ impl AppState {
                         }
                         let chain_mana = kind == ItemKind::ManaCrystal && mine;
                         let reveal_dur = if chain_mana { fx::ITEM_REVEAL_SHORT_MS } else { fx::ITEM_REVEAL_MS };
-                        effects.push(Fx {
-                            start: item_start,
-                            dur: reveal_dur,
-                            kind: FxKind::ItemReveal {
-                                kind,
-                                gained,
-                                scroll,
-                                count,
-                                player_name: name(player),
-                                player_color: palette::player(player),
-                                mine,
-                            },
-                        });
+                        if mine {
+                            effects.push(Fx {
+                                start: item_start,
+                                dur: reveal_dur,
+                                kind: FxKind::ItemReveal {
+                                    kind,
+                                    gained,
+                                    scroll,
+                                    count,
+                                    player_name: name(player),
+                                    player_color: palette::player(player),
+                                    mine,
+                                },
+                            });
+                        }
                         if chain_mana {
                             let refill_start = item_start + reveal_dur - 180.0;
                             effects.push(Fx {
@@ -2846,7 +2847,7 @@ impl AppState {
                             self.mana_until.replace(self.mana_until.get().max(landed));
                         }
                         if !own {
-                            cursor = cursor.max(item_start + reveal_dur * 0.75);
+                            cursor = cursor.max(item_start + 220.0);
                         }
                     }
                 }

@@ -23,7 +23,7 @@ impl Game {
         let kind = item.kind.expect("the game itself knows every item");
         let p = player.index();
         let (mut gained, mut scroll) = (Resources::ZERO, None);
-        let mut recruited_villager: Option<(UnitId, TileId)> = None;
+        let mut recruited_scout: Option<(UnitId, TileId)> = None;
 
         match kind {
             ItemKind::IronOre => gained = balance::IRON_ORE_FIND,
@@ -41,8 +41,8 @@ impl Game {
                 scroll = Some(spell);
             }
             ItemKind::Recruit => {
-                // Edge Case #15: spawn free Villager (0 AP) on free neighbor of finder,
-                // else free tile adjacent to owned settlement, else Food refund.
+                // Spawn a free Scout (0 upkeep, 4 AP, cannot attack) on a free neighbor of finder,
+                // else free tile adjacent to owned settlement, else Food supplies fallback.
                 let spawn_tile = self
                     .board
                     .tile(tile)
@@ -60,10 +60,10 @@ impl Game {
                     });
                 if let Some(at) = spawn_tile {
                     let id = UnitId(self.next_id());
-                    self.units.push(Unit::new(id, player, UnitKind::Villager, at));
-                    recruited_villager = Some((id, at));
+                    self.units.push(Unit::new(id, player, UnitKind::Scout, at));
+                    recruited_scout = Some((id, at));
                 } else {
-                    gained.add(&balance::VILLAGER_RECRUIT_COST);
+                    gained = balance::res(0, 0, balance::SUPPLIES_FIND, 0);
                 }
             }
             ItemKind::Trap => {}
@@ -71,16 +71,15 @@ impl Game {
 
         self.players[p].resources.add(&gained);
         self.log(Event::ItemFound { player, tile, kind, count: item.count, gained, scroll });
-        if let Some((recruited_id, at)) = recruited_villager
+        if let Some((recruited_id, at)) = recruited_scout
             && self.ward_hits_unit(player, recruited_id, at)
         {
             self.arrived(player, recruited_id, at);
         }
-        self.award_xp(player, balance::XP_PER_ACTION);
 
         match kind {
             ItemKind::Trap => {
-                self.damage_unit(None, unit, balance::TRAP_DAMAGE);
+                self.damage_unit(None, None, unit, balance::TRAP_DAMAGE);
             }
             ItemKind::Hoard => {
                 if (self.robbers.len() as u32) < self.max_robber_cap() {
@@ -109,7 +108,7 @@ impl Game {
         if let Some(caster) = ward {
             if let Some(rid) = self.robber_at(tile).map(|r| r.id) {
                 self.log(Event::WardStruck { caster, tile, victim: None, damage: balance::WARD_DAMAGE });
-                self.damage_robber(caster, rid, balance::WARD_DAMAGE);
+                self.damage_robber(caster, None, rid, balance::WARD_DAMAGE);
             }
             if self.robber_at(tile).is_none() {
                 return;

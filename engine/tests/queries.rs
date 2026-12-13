@@ -2,7 +2,7 @@
 
 use kings_cove_engine::{
     Action, BlockerReason, Board, Building, BuildingCapacity, BuildingKind, DeficitConsequence, Game, MageBranch,
-    MageSpellTarget, Phase, PlayerId, RecruitOrigin, RecruitSource, RecurringTrade, RecurringTradeId, Resource,
+    MageSpellTarget, Phase, PlayerId, RecruitOrigin, RecurringTrade, RecurringTradeId, Resource,
     ResourceConsumptionSource, ResourceProductionSource, Resources, Rng, Road, Spell, Structure, StructureKind, Target,
     TileBuilding, TileBuildingKind, TileId, Unit, UnitDeficit, UnitId, UnitKind, balance,
 };
@@ -60,8 +60,8 @@ fn hud_summary_tracks_mana_visibility_bank_rates_and_meaningful_actions() {
     assert_eq!(hud3.economy.production.passive_mana, balance::BASE_MANA_INCOME);
     assert_eq!(hud3.economy.net_income.mana, balance::BASE_MANA_INCOME as i32);
 
-    // Give enough resources to recruit a Villager -> has_meaningful_actions flips true!
-    g.players[0].resources = balance::VILLAGER_RECRUIT_COST;
+    // Give enough resources to build a Road -> has_meaningful_actions flips true!
+    g.players[0].resources = balance::ROAD_COST;
     assert!(g.hud_summary(P0).has_meaningful_actions);
 }
 
@@ -99,7 +99,7 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
         2
     );
 
-    // Vertex context on Town: shows Castle upgrade + Villager recruit option.
+    // Vertex context on Town: shows Castle upgrade + auto-spawner status.
     let vc = g.vertex_context(P0, v_town);
     let up = vc.upgrade.expect("town can upgrade to castle");
     assert_eq!(up.to, BuildingKind::City);
@@ -107,9 +107,9 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
     assert_eq!(up.yield_after, 3);
     assert_eq!(up.mana_capacity_bonus, balance::CASTLE_MANA_CAPACITY);
     assert!(up.available);
-    let rv = vc.recruit_villager.expect("town can recruit villager");
-    assert!(rv.available);
-    assert!(!rv.spawn_tiles.is_empty());
+    let st = vc.spawner_status.expect("town reports villager spawner status");
+    assert_eq!(st.capacity.max, balance::TOWN_VILLAGER_CAPACITY);
+    assert!(!st.besieged);
 
     // Vertex context on empty connected vertex: BuildOutpost available.
     let vc_empty = g.vertex_context(P0, v_empty);
@@ -120,13 +120,13 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
     assert!(!ec_far.build_road.as_ref().unwrap().available);
     assert_eq!(ec_far.build_road.as_ref().unwrap().blocker, Some(BlockerReason::NotConnected));
 
-    // Unit context for Mage with XP and Mana: shows spells + upgrade + remaining actions.
+    // Unit context for Mage with per-unit XP and Mana: shows spells + upgrade + remaining actions.
     let mage_tile = g.board.tile(center).neighbors[0];
     let mut mage = Unit::new(UnitId(1), P0, UnitKind::Mage, mage_tile);
     mage.ap = mage.kind.max_ap();
     mage.action_ready = true;
+    mage.xp = balance::MAGE_LV2_XP;
     g.units.push(mage);
-    g.players[0].xp = balance::MAGE_LV2_XP;
 
     let uc = g.unit_context(P0, UnitId(1)).unwrap();
     assert!(uc.has_remaining_actions);
@@ -150,16 +150,9 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
     assert_eq!(preview.damage, 2);
     assert!(preview.destroys_target);
 
-    // Optimistic prediction contract: EndTurn non-predictable; Recruit predictable.
+    // Optimistic prediction contract: EndTurn non-predictable; SetTileBuildingPaused predictable.
     assert!(!g.can_predict_action(P0, &Action::EndTurn));
-    assert!(g.can_predict_action(
-        P0,
-        &Action::Recruit {
-            kind: UnitKind::Villager,
-            source: RecruitSource::Settlement(v_town),
-            tile: g.board.tile(center).neighbors[2],
-        }
-    ));
+    assert!(g.can_predict_action(P0, &Action::SetTileBuildingPaused { tile: center, paused: true }));
 
     // Global spell options report mana cost and scroll override cleanly.
     g.players[0].scrolls.push(Spell::Windfall);
@@ -204,13 +197,14 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
     g.buildings[v0.index()] = Some(Building::new(P0, BuildingKind::City));
     g.tile_buildings[center.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Market));
     g.tile_buildings[wood_tile.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Armory));
+    // Add an Arcanum on another tile for 4 total Food upkeep (Armory 2F+2I, Arcanum 2F).
+    let arcanum_tile = *g.board.castle_influence_tiles(v0).iter().find(|&&t| t != center && t != wood_tile && !g.board.tile(t).barren).unwrap();
+    g.tile_buildings[arcanum_tile.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
 
-    // Units: Villager holding LumberMill (1 Food upkeep), Knight holding Mine (1 Food + 1 Iron upkeep),
-    // plus another Villager (1 Food upkeep) => total Food upkeep 3, Iron upkeep 2 (Armory + Knight).
+    // Units hold structures (0 mortal unit upkeep; spawner buildings carry upkeep).
     let u1 = Unit::new(UnitId(1), P0, UnitKind::Villager, mill_tile);
     let u2 = Unit::new(UnitId(2), P0, UnitKind::Knight, mine_tile);
-    let u3 = Unit::new(UnitId(3), P0, UnitKind::Villager, wood_tile);
-    g.units.extend([u1, u2, u3]);
+    g.units.extend([u1, u2]);
 
     // Recurring trades: P0 gives 1 Wood -> gets 1 Food with P1 (both can cover).
     g.recurring_trades.push(RecurringTrade {
@@ -242,9 +236,7 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
         .iter()
         .any(|c| matches!(c, DeficitConsequence::RecurringTradeSkips { count: 1, next_turn_count: 0 })));
 
-    // 2. Food breakdown: 0 tile prod + 1 incoming trade - 3 upkeep (Villager 1 + Knight 1 + Villager 1) = -2 net.
-    // Reserves = 1 < deficit 2 => insufficient next turn (1 turn), with Starving consequence!
-    // (Ensure v0 does not touch food_tile for deterministic 0 food tile harvest.)
+    // 2. Food breakdown: 0 tile prod + 1 incoming trade - 4 upkeep (Armory 2 + Arcanum 2) = -3 net.
     if g.board.vertex(v0).tiles.contains(&food_tile) {
         g.board.tiles[food_tile.index()].resource = Resource::Stone;
     }
@@ -252,30 +244,26 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
     assert_eq!(food.reserves, 1);
     assert_eq!(food.total_production, 0);
     assert_eq!(food.total_incoming_trades, 1);
-    assert_eq!(food.total_consumption, 3);
-    assert_eq!(food.consumption_sources.len(), 3);
-    assert_eq!(food.net_income, -2);
+    assert_eq!(food.total_consumption, 4);
+    assert_eq!(food.net_income, -3);
     assert_eq!(food.turns_until_insufficient, Some(1));
     assert!(food.immediate_deficit);
     assert!(food.deficit_consequences.iter().any(|c| matches!(
         c,
-        DeficitConsequence::UnitPenalty {
-            deficit: UnitDeficit::Starving,
-            damage,
-            count: 3,
-            next_turn_count: 1,
-        } if *damage == balance::STARVATION_DAMAGE
+        DeficitConsequence::BuildingInactive { kind: TileBuildingKind::Armory, .. }
     )));
 
-    // Give P0 4 Food reserves with net -2 => Turn 1: 4+1-3=2, Turn 2: 2+1-3=0, Turn 3: 0+1<3 => 3 turns!
-    g.players[0].resources.food = 4;
+    // Give P0 6 Food and 10 Iron reserves with net -3 Food => Turn 1: 6+1-4=3, Turn 2: 3+1-4=0, Turn 3 fails => 3 turns!
+    g.players[0].resources.food = 6;
+    g.players[0].resources.iron = 10;
     let food_multi = g.resource_breakdown(P0, Resource::Food);
-    assert_eq!(food_multi.net_income, -2);
+    assert_eq!(food_multi.net_income, -3);
     assert!(!food_multi.immediate_deficit);
     assert_eq!(food_multi.turns_until_insufficient, Some(3));
 
-    // 3. Iron breakdown: 0 prod, Mine random pool listed, Armory (1) + Knight (1) = 2 consumption,
-    // 0 reserves => immediate deficit (1 turn), both BuildingInactive(Armory) & EquipmentDegraded!
+    // 3. Iron breakdown: 0 prod, Mine random pool listed, Armory (2 Iron) = 2 consumption,
+    // 0 reserves => immediate deficit (1 turn), BuildingInactive(Armory)!
+    g.players[0].resources.iron = 0;
     let iron = g.resource_breakdown(P0, Resource::Iron);
     assert_eq!(iron.reserves, 0);
     assert_eq!(iron.total_production, 0);
@@ -288,10 +276,6 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
         s,
         ResourceConsumptionSource::SpecialBuilding { kind: TileBuildingKind::Armory, funded: false, .. }
     )));
-    assert!(iron.consumption_sources.iter().any(|s| matches!(
-        s,
-        ResourceConsumptionSource::Unit { kind: UnitKind::Knight, deficit: Some(UnitDeficit::EquipmentDegraded), .. }
-    )));
     assert_eq!(iron.net_income, -2);
     assert_eq!(iron.turns_until_insufficient, Some(1));
     assert!(iron.immediate_deficit);
@@ -299,35 +283,26 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
         c,
         DeficitConsequence::BuildingInactive { kind: TileBuildingKind::Armory, count: 1, next_turn_count: 1 }
     )));
-    assert!(iron.deficit_consequences.iter().any(|c| matches!(
-        c,
-        DeficitConsequence::UnitPenalty {
-            deficit: UnitDeficit::EquipmentDegraded,
-            damage: 0,
-            count: 1,
-            next_turn_count: 1,
-        }
-    )));
 
-    // 4. Mana breakdown: passive +1 Mana/turn (cap 6 with 1 Castle); adding a Giant (2 Mana) + Wolf (1 Mana)
-    // causes -2 Mana/turn net with distinct Wolf (1 dmg) and Giant (2 dmg) collapse consequences.
+    // 4. Mana breakdown: passive +2 Mana/turn (base 1 + Arcanum 1, cap 6 with 1 Castle); adding a Giant (2M) + Wolf (1M)
+    // causes -1 Mana/turn net with distinct Wolf (1 dmg) and Giant (2 dmg) collapse consequences.
     let mut wolf = Unit::new(UnitId(10), P0, UnitKind::Wolf, center);
     wolf.summoner = Some(UnitId(99));
     let mut giant = Unit::new(UnitId(11), P0, UnitKind::Giant, wood_tile);
     giant.summoner = Some(UnitId(98));
     g.units.extend([wolf, giant]);
-    g.players[0].resources.mana = 2; // Turn 1: 2 + 1 = 3 covers 1+2 => stock 0; Turn 2 fails!
+    g.players[0].resources.mana = 1; // Turn 1: 1 + 2 = 3 covers 1+2 => stock 0; Turn 2: 0 + 2 < 3 => 2 turns!
     let mana = g.resource_breakdown(P0, Resource::Mana);
     assert_eq!(mana.capacity, Some(balance::BASE_MANA_CAPACITY + balance::CASTLE_MANA_CAPACITY));
-    assert_eq!(mana.total_production, balance::BASE_MANA_INCOME);
+    assert_eq!(mana.total_production, balance::BASE_MANA_INCOME + balance::ARCANUM_MANA_INCOME);
     assert!(mana.production_sources.iter().any(|s| matches!(
         s,
         ResourceProductionSource::PassiveMana { amount, capacity, at_cap: false }
-            if *amount == balance::BASE_MANA_INCOME
+            if *amount == balance::BASE_MANA_INCOME + balance::ARCANUM_MANA_INCOME
                 && *capacity == balance::BASE_MANA_CAPACITY + balance::CASTLE_MANA_CAPACITY
     )));
     assert_eq!(mana.total_consumption, 3);
-    assert_eq!(mana.net_income, -2);
+    assert_eq!(mana.net_income, -1);
     assert_eq!(mana.turns_until_insufficient, Some(2));
     assert!(mana.deficit_consequences.iter().any(|c| matches!(
         c,
@@ -389,14 +364,7 @@ fn action_economy_impact_previews_construction_recruitment_summons_rings_and_tra
         up.economy_impact.net_before.food + up.economy_impact.production_delta.food
     );
 
-    // 2. Recruit Villager: shows 1 Food upkeep and exact net before -> after.
-    let rv = vc.recruit_villager.expect("recruit villager");
-    assert_eq!(rv.economy_impact.one_time_cost, balance::VILLAGER_RECRUIT_COST);
-    assert_eq!(rv.economy_impact.upkeep_delta.food, 1);
-    assert_eq!(rv.economy_impact.net_after.food, rv.economy_impact.net_before.food - 1);
-    assert!(rv.available);
-
-    // 3. Build Armory introduces an Iron deficit (0 -> -1), yet remains available (intentional deficit allowed!).
+    // 2. Build Armory introduces an Iron deficit (0 -> -2) & Food upkeep (-1 in Summer), yet remains available!
     let tc = g.tile_context(P0, center);
     let armory_opt = tc
         .build_options
@@ -405,9 +373,9 @@ fn action_economy_impact_previews_construction_recruitment_summons_rings_and_tra
         .expect("armory option");
     assert!(armory_opt.available, "building at an intentional deficit must not be disabled");
     assert_eq!(armory_opt.economy_impact.one_time_cost, balance::ARMORY_COST);
-    assert_eq!(armory_opt.economy_impact.upkeep_delta.iron, 1);
+    assert_eq!(armory_opt.economy_impact.upkeep_delta.iron, 2);
     assert_eq!(armory_opt.economy_impact.net_before.iron, 0);
-    assert_eq!(armory_opt.economy_impact.net_after.iron, -1);
+    assert_eq!(armory_opt.economy_impact.net_after.iron, -2);
     assert!(armory_opt.economy_impact.introduces_deficit());
 
     // 4. Build Outpost on empty connected vertex boosts production and updates net before -> after.
@@ -441,7 +409,7 @@ fn action_economy_impact_previews_construction_recruitment_summons_rings_and_tra
     let mut mage = Unit::new(UnitId(50), P0, UnitKind::Mage, mage_tile);
     mage.ap = 2;
     mage.action_ready = true;
-    mage.mage_level = 3;
+    mage.level = 3;
     mage.mage_branch = Some(MageBranch::Summoner);
     g.units.push(mage);
     let uc = g.unit_context(P0, UnitId(50)).unwrap();
@@ -492,12 +460,12 @@ fn action_economy_impact_previews_construction_recruitment_summons_rings_and_tra
 }
 
 #[test]
-fn contextual_queries_report_authoritative_local_capacity_and_blockers() {
+fn contextual_queries_report_authoritative_local_capacity_and_spawner_status() {
     let mut g = Game::with_board(&names(2), Board::hexagon(2));
     g.phase = Phase::Playing;
     g.round = 1;
     g.current = P0;
-    // Use Summer (baseline recruitment capacity without Spring +25% temporary bonus).
+    // Use Summer (baseline capacity without Spring +25% temporary bonus).
     g.set_season(kings_cove_engine::Season::Summer, 100);
     g.robbers.clear();
 
@@ -507,63 +475,39 @@ fn contextual_queries_report_authoritative_local_capacity_and_blockers() {
     let armory_tile = center;
     g.buildings[v_town.index()] = Some(Building::new(P0, BuildingKind::Town));
     g.tile_buildings[armory_tile.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Armory));
-    g.players[0].resources = balance::KNIGHT_RECRUIT_COST; // Enough to recruit Villager or Knight, not enough to build/upgrade.
+    g.players[0].resources = Resources::ZERO;
 
-    // Initial capacity: Town 0/2 Villagers, Armory 0/3 Knights.
+    // Initial capacity: Town 0/1 Villagers, Armory 0/3 Knights.
     let vc0 = g.vertex_context(P0, v_town);
-    assert_eq!(vc0.building_capacity, Some(BuildingCapacity { unit_kind: UnitKind::Villager, occupied: 0, max: 2 }));
-    let rv0 = vc0.recruit_villager.unwrap();
-    assert_eq!(rv0.capacity, BuildingCapacity { unit_kind: UnitKind::Villager, occupied: 0, max: 2 });
-    assert!(rv0.available);
-    assert_eq!(rv0.blocker, None);
+    assert_eq!(vc0.building_capacity, Some(BuildingCapacity { unit_kind: UnitKind::Villager, occupied: 0, max: 1 }));
+    let st_v = vc0.spawner_status.unwrap();
+    assert_eq!(st_v.capacity, BuildingCapacity { unit_kind: UnitKind::Villager, occupied: 0, max: 1 });
+    assert!(!st_v.besieged);
 
     let tc0 = g.tile_context(P0, armory_tile);
     assert_eq!(
         tc0.tile_building_capacity,
         Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 3 })
     );
-    let rk0 = tc0.recruit_option.unwrap();
-    assert_eq!(rk0.capacity, BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 3 });
-    assert!(rk0.available);
-    assert_eq!(rk0.blocker, None);
-    assert!(g.has_meaningful_actions(P0));
+    let st_k = tc0.spawner_status.unwrap();
+    assert_eq!(st_k.capacity, BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 3 });
+    assert!(!st_k.paused);
+    assert!(tc0.toggle_pause.unwrap().available);
 
-    // Bind 2 Villagers to v_town (2/2 full) and 2 Knights to armory_tile (2/3 still available).
-    for i in 0..2 {
-        let mut v = Unit::new(UnitId(10 + i), P0, UnitKind::Villager, nbs[i as usize]);
-        v.recruit_origin = Some(RecruitOrigin::Settlement(v_town));
-        g.units.push(v);
-    }
-    for i in 0..2 {
-        let mut k = Unit::new(UnitId(20 + i), P0, UnitKind::Knight, nbs[2 + i as usize]);
+    // Bind 1 Villager to v_town (1/1 full) and 3 Knights to armory_tile (3/3 full).
+    let mut v = Unit::new(UnitId(10), P0, UnitKind::Villager, nbs[0]);
+    v.recruit_origin = Some(RecruitOrigin::Settlement(v_town));
+    g.units.push(v);
+    for i in 0..3 {
+        let mut k = Unit::new(UnitId(20 + i), P0, UnitKind::Knight, nbs[1 + i as usize]);
         k.recruit_origin = Some(RecruitOrigin::TileBuilding(armory_tile));
         g.units.push(k);
     }
 
     let vc_full = g.vertex_context(P0, v_town);
-    let rv_full = vc_full.recruit_villager.unwrap();
-    assert_eq!(rv_full.capacity, BuildingCapacity { unit_kind: UnitKind::Villager, occupied: 2, max: 2 });
-    assert!(!rv_full.available);
-    assert_eq!(rv_full.blocker, Some(BlockerReason::BuildingCapacityFull { occupied: 2, max: 2 }));
-    assert!(rv_full.spawn_tiles.is_empty());
-
-    let tc_part = g.tile_context(P0, armory_tile);
-    let rk_part = tc_part.recruit_option.unwrap();
-    assert_eq!(rk_part.capacity, BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 2, max: 3 });
-    assert!(rk_part.available);
-    assert_eq!(rk_part.blocker, None);
-    assert!(g.has_meaningful_actions(P0), "Armory still has 1 free slot");
-
-    // Fill the 3rd Knight -> Armory becomes 3/3 full, disabled, and has_meaningful_actions flips false!
-    let mut k3 = Unit::new(UnitId(22), P0, UnitKind::Knight, nbs[4]);
-    k3.recruit_origin = Some(RecruitOrigin::TileBuilding(armory_tile));
-    g.units.push(k3);
+    assert!(vc_full.spawner_status.unwrap().capacity.is_full());
 
     let tc_full = g.tile_context(P0, armory_tile);
-    let rk_full = tc_full.recruit_option.unwrap();
-    assert_eq!(rk_full.capacity, BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 3, max: 3 });
-    assert!(!rk_full.available);
-    assert_eq!(rk_full.blocker, Some(BlockerReason::BuildingCapacityFull { occupied: 3, max: 3 }));
-    assert!(rk_full.spawn_tiles.is_empty());
-    assert!(!g.has_meaningful_actions(P0), "no meaningful actions remain once all recruitment buildings are full");
+    assert!(tc_full.spawner_status.unwrap().capacity.is_full());
+    assert!(!g.has_meaningful_actions(P0), "no meaningful actions remain when units are resting and reserves are empty");
 }

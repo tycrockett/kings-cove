@@ -52,18 +52,18 @@ impl Fx {
     }
 }
 
-pub const BANNER_MS: f64 = 1900.0;
+pub const BANNER_MS: f64 = 950.0;
 /// A turn of your own is announced a little longer.
-pub const MY_BANNER_MS: f64 = 2300.0;
+pub const MY_BANNER_MS: f64 = 1150.0;
 pub const CONFETTI_MS: f64 = 3200.0;
 /// Large centered reveal of a collected item.
-pub const ITEM_REVEAL_MS: f64 = 1850.0;
+pub const ITEM_REVEAL_MS: f64 = 1150.0;
 /// Shorter reveal for Mana Crystal when it chains directly into `ManaRefill`.
-pub const ITEM_REVEAL_SHORT_MS: f64 = 1200.0;
+pub const ITEM_REVEAL_SHORT_MS: f64 = 800.0;
 /// Large mana drop filling up then flying into the HUD Spells chip.
-pub const MANA_REFILL_MS: f64 = 1650.0;
+pub const MANA_REFILL_MS: f64 = 1100.0;
 /// When the flying mana drop arrives at the HUD Spells chip.
-pub const MANA_LANDED_MS: f64 = 1520.0;
+pub const MANA_LANDED_MS: f64 = 1000.0;
 /// Snappy bank trade coin glint.
 pub const BANK_COIN_MS: f64 = 560.0;
 
@@ -328,7 +328,7 @@ fn item_reveal(
         ItemKind::Recruit => {
             let rise = ease_out_back(phase(ms, 120.0, 480.0)).max(0.01);
             p = p.save().translate(0.0, 12.0 * (1.0 - rise) + bob * 0.6).scale(rise, rise);
-            p = art::unit_piece(p, (0.0, 2.0), UnitKind::Villager, player_color, 44.0, 2.6);
+            p = art::unit_piece(p, (0.0, 2.0), UnitKind::Scout, player_color, 44.0, 2.6);
             p = p.restore();
         }
         ItemKind::Trap => {
@@ -374,7 +374,7 @@ fn item_reveal(
         ItemKind::Scroll => format!("Free {} spell!", scroll.map_or("spell", rules::spell_title)),
         ItemKind::Recruit => {
             if gained.is_empty() {
-                "+1 Villager joined!".to_owned()
+                "+1 Scout joined!".to_owned()
             } else {
                 format!("+{gained} (no free tile)")
             }

@@ -89,22 +89,6 @@ impl Style {
         }
     }
 
-    fn desired_civilians(self) -> u32 {
-        match self {
-            Style::Friendly => 2,
-            Style::Balanced => 1,
-            Style::Ruthless => 1,
-        }
-    }
-
-    fn desired_military(self) -> u32 {
-        match self {
-            Style::Friendly => 4,
-            Style::Balanced => 6,
-            Style::Ruthless => 8,
-        }
-    }
-
     fn preferred_branch(self) -> MageBranch {
         match self {
             Style::Friendly => MageBranch::Warden,
@@ -279,8 +263,7 @@ fn turn(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Result<T
     if g.winner().is_some() {
         return Ok(Turn::Over);
     }
-    // Train military units before spending surplus on roads/expansion so armies stay active.
-    recruit_military(g, player, style, rng);
+    manage_spawners(g, player, rng);
     loop {
         if g.winner().is_some() {
             return Ok(Turn::Over);
@@ -291,8 +274,7 @@ fn turn(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Result<T
             Step::Stuck => break,
         }
     }
-    recruit_military(g, player, style, rng);
-    recruit_civilians(g, player, style, rng);
+    manage_spawners(g, player, rng);
     cast_global_spell(g, player, style, rng);
     if g.winner().is_none() {
         g.apply(player, Action::EndTurn, rng)?;
@@ -431,8 +413,17 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
     let has_siegeworks =
         g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == TileBuildingKind::Siegeworks);
 
+    let can_sustain_spawner = |kind: TileBuildingKind| {
+        let proj = g.economy_projection(player);
+        let up = g.tile_building_upkeep_effective(kind);
+        Resource::TRADEABLE.iter().all(|&r| {
+            let need = up.get(r) as i32;
+            need == 0 || proj.net_income.get(r) >= need || proj.projected_stockpile.get(r) >= up.get(r) * 2
+        })
+    };
+
     // Prioritize first Armory or Siegeworks early so every bot develops real siege capability.
-    if !has_armory {
+    if !has_armory && can_sustain_spawner(TileBuildingKind::Armory) {
         let spots: Vec<TileId> = g
             .tile_building_zone_for(player, TileBuildingKind::Armory)
             .into_iter()
@@ -445,7 +436,7 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
             ));
         }
     }
-    if !has_siegeworks {
+    if !has_siegeworks && can_sustain_spawner(TileBuildingKind::Siegeworks) {
         let spots: Vec<TileId> = g
             .tile_building_zone_for(player, TileBuildingKind::Siegeworks)
             .into_iter()
@@ -498,7 +489,7 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
             TileBuildingKind::Armory | TileBuildingKind::Siegeworks => 2,
             _ => 1,
         };
-        if count < target {
+        if count < target && (kind == TileBuildingKind::Market || can_sustain_spawner(kind)) {
             let spots: Vec<TileId> = g
                 .tile_building_zone_for(player, kind)
                 .into_iter()
@@ -546,7 +537,7 @@ fn upgrade_mages(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
         g.units.iter().filter(|u| u.owner == player && u.kind == UnitKind::Mage).map(|u| u.id).collect();
     for id in mages {
         let Some(u) = g.unit(id) else { continue };
-        let branch = if u.mage_level == 1 { Some(style.preferred_branch()) } else { None };
+        let branch = if u.level == 1 { Some(style.preferred_branch()) } else { None };
         let _ = g.apply(player, Action::UpgradeMage { unit: id, branch }, rng);
     }
 }
@@ -607,9 +598,9 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         return Some(action);
     }
 
-    // Civilians (and Mages holding a Shrine) camp on captured neutral structures for passive income.
+    // Civilians/Scouts (and Mages holding a Shrine) camp on captured neutral structures for passive income.
     if g.structure_at(unit.tile).is_some()
-        && (unit.kind == UnitKind::Villager
+        && (matches!(unit.kind, UnitKind::Villager | UnitKind::Scout)
             || (unit.kind == UnitKind::Mage && g.structure_at(unit.tile) == Some(StructureKind::Shrine)))
     {
         return None;
@@ -768,8 +759,8 @@ fn goals(g: &Game, stakes: &Stakes, unit: &Unit) -> Vec<(TileId, i64)> {
             list.push((i.tile, ITEM_BONUS));
         }
     }
-    // Villagers and Mages seek unoccupied neutral structures.
-    if unit.kind == UnitKind::Villager || unit.kind == UnitKind::Mage {
+    // Villagers, Scouts, and Mages seek unoccupied neutral structures.
+    if matches!(unit.kind, UnitKind::Villager | UnitKind::Scout | UnitKind::Mage) {
         for s in &g.structures {
             if !g.occupied(s.tile) {
                 list.push((s.tile, structure_bonus(Some(s.kind))));
@@ -908,86 +899,33 @@ fn routes(g: &Game, owner: PlayerId, unit_id: UnitId, from: TileId) -> Vec<Optio
     routes
 }
 
-fn sustainable_unit(g: &Game, player: PlayerId, kind: UnitKind) -> bool {
-    let proj = g.economy_projection(player);
-    let mods = g.seasonal_modifiers();
-    let up = mods.apply_unit_upkeep(balance::unit_upkeep(kind), kind.is_military());
-    Resource::ALL.iter().all(|&r| {
-        let need = up.get(r) as i32;
-        need == 0 || proj.net_income.get(r) >= need || proj.projected_stockpile.get(r) >= up.get(r) * 2
-    })
-}
-
-fn recruit_military(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
-    let wanted = style.desired_military();
-    // Prefer Siegeworks (Battering Rams) first, then Armory (Knights), Archery Range (Archers), then Arcanum (Mages).
-    let order = [
-        TileBuildingKind::Siegeworks,
-        TileBuildingKind::Armory,
-        TileBuildingKind::ArcheryRange,
-        TileBuildingKind::Arcanum,
-    ];
-    for target_tb in order {
-        for idx in 0..g.tile_buildings.len() {
-            let military_count =
-                g.units.iter().filter(|u| u.owner == player && u.kind.is_military() && !u.kind.is_summon()).count() as u32;
-            if military_count >= wanted {
-                return;
-            }
-            let Some(tb) = g.tile_buildings[idx] else { continue };
-            if tb.owner != player || tb.kind != target_tb || tb.inactive.is_some() || tb.recruited_this_turn {
-                continue;
-            }
-            let Some(kind) = tb.kind.recruits() else { continue };
-            if !sustainable_unit(g, player, kind) {
-                continue;
-            }
-            let source = crate::RecruitSource::TileBuilding(TileId(idx as u16));
-            if g.building_capacity(source).is_some_and(|c| c.is_full()) {
-                continue;
-            }
-            // Bank/Market trade toward recruitment cost if needed.
-            let Some(cost) = balance::unit_recruit_cost(kind) else { continue };
-            for _ in 0..2 {
-                let have = g.players[player.index()].resources;
-                if have.covers(&cost) {
-                    break;
-                }
-                let Some((give, get)) = g.bank_step(player, &have, &cost) else { break };
-                let trade = match g.market_tile_for(player, give) {
-                    Some(tile) => Action::TradeAtMarket { tile, get },
-                    None => Action::TradeWithBank { give, get },
-                };
-                if g.apply(player, trade, rng).is_err() {
-                    break;
-                }
-            }
-            if let Some(tile) =
-                g.recruit_tiles(player, kind, source).into_iter().find(|&t| !g.warded_against(t, player))
-            {
-                let _ = g.apply(player, Action::Recruit { kind, source, tile }, rng);
-            }
-        }
-    }
-}
-
-fn recruit_civilians(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
-    let civilians = g.units.iter().filter(|u| u.owner == player && u.kind == UnitKind::Villager).count() as u32;
-    if civilians >= style.desired_civilians() || !sustainable_unit(g, player, UnitKind::Villager) {
-        return;
-    }
-    for idx in 0..g.buildings.len() {
-        let Some(b) = g.buildings[idx] else { continue };
-        if b.owner != player || !b.kind.is_settlement() {
+/// Pause unfunded spawners to stop decay and resume paused spawners once upkeep is sustainable again.
+fn manage_spawners(g: &mut Game, player: PlayerId, rng: &mut Rng) {
+    // Resume paused spawners when economy can cover their upkeep.
+    for idx in 0..g.tile_buildings.len() {
+        let Some(tb) = g.tile_buildings[idx] else { continue };
+        if tb.owner != player
+            || tb.inactive != Some(crate::InactiveReason::Paused)
+            || tb.resume_pending
+            || tb.kind.recruits().is_none()
+        {
             continue;
         }
-        let source = crate::RecruitSource::Settlement(VertexId(idx as u16));
-        if let Some(tile) =
-            g.recruit_tiles(player, UnitKind::Villager, source).into_iter().find(|&t| !g.warded_against(t, player))
+        let tile = TileId(idx as u16);
+        let impact = g.action_economy_impact(player, &Action::SetTileBuildingPaused { tile, paused: false });
+        if !impact.introduces_deficit() {
+            let _ = g.apply(player, Action::SetTileBuildingPaused { tile, paused: false }, rng);
+        }
+    }
+    // Pause spawners that are projected to go unfunded next turn.
+    let eco = g.economy_projection(player);
+    for tile in eco.projected_inactive_buildings {
+        if let Some(tb) = g.tile_building(tile)
+            && tb.owner == player
+            && tb.kind.recruits().is_some()
+            && tb.inactive != Some(crate::InactiveReason::Paused)
         {
-            if g.apply(player, Action::Recruit { kind: UnitKind::Villager, source, tile }, rng).is_ok() {
-                return;
-            }
+            let _ = g.apply(player, Action::SetTileBuildingPaused { tile, paused: true }, rng);
         }
     }
 }

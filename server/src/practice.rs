@@ -49,7 +49,6 @@ pub fn game(name: &str, rng: &mut Rng) -> Game {
 
     g.players[me.index()].resources =
         balance::res_mana(PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK, PLAYER_MANA);
-    g.players[me.index()].xp = 3;
     g.players[rival.index()].resources = balance::res(PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK, PLAYER_STOCK);
 
     // Place a Market and Armory within the Castle's influence zone when spots exist.
@@ -109,6 +108,9 @@ pub fn game(name: &str, rng: &mut Rng) -> Game {
     deploy(&mut g, rival, UnitKind::Knight, None, &tiles, rng);
     let tiles = home_tiles(&g, me);
     deploy(&mut g, me, UnitKind::Mage, None, &tiles, rng);
+    if let Some(mage) = g.units.iter_mut().find(|u| u.owner == me && u.kind == UnitKind::Mage) {
+        mage.xp = balance::MAGE_LV2_XP;
+    }
     g
 }
 

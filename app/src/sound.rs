@@ -233,7 +233,8 @@ pub fn cue_for(event: &Event) -> Option<(Cue, f32, f32)> {
         Event::Built { .. } | Event::Upgraded { .. } | Event::TileBuildingBuilt { .. } => (Cue::Build, 0.4, 1.0),
         Event::Repaired { .. } | Event::UnitHealed { .. } => (Cue::Build, 0.35, 1.3),
         Event::BlockadeLaid { .. } => (Cue::Build, 0.35, 0.8),
-        Event::UnitRecruited { .. } | Event::UnitMoved { .. } => (Cue::March, 0.5, 1.0),
+        Event::UnitSpawned { .. } | Event::UnitMoved { .. } => (Cue::March, 0.5, 1.0),
+        Event::UnitPromoted { .. } => (Cue::Fanfare, 0.45, 1.2),
         Event::FinalStandActivated { .. } => (Cue::Horn, 0.45, 1.15),
         Event::UnitAttacked { .. }
         | Event::BuildingDestroyed { .. }

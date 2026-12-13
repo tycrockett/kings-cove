@@ -145,7 +145,6 @@ impl Game {
             self.pay(player, &balance::mana(balance::spell_mana_cost(spell)));
         }
         self.log(Event::SpellCast { player, spell, tiles: tiles.to_vec() });
-        self.award_xp(player, balance::XP_PER_ACTION);
         match spell {
             Spell::Windfall => {
                 let mut gained = Resources::ZERO;
@@ -229,19 +228,22 @@ impl Game {
         if unit.kind != UnitKind::Mage {
             return Err(RuleError::InvalidTarget);
         }
-        match unit.mage_level {
+        match unit.level {
             1 => {
                 let b = branch.ok_or(RuleError::InvalidTarget)?;
                 let cost = balance::MAGE_LV2_XP;
-                if self.players[player.index()].xp < cost {
+                if unit.xp < cost {
                     return Err(RuleError::NotEnoughXp);
                 }
-                Ok((b, 2, cost))
+                let target_level = if unit.xp >= balance::MAGE_LV3_XP { 3 } else { 2 };
+                Ok((b, target_level, cost))
             }
             2 => {
+                // Lv 3 normally auto-unlocks on hitting MAGE_LV3_XP once a branch is picked;
+                // allow manual unlock only if somehow at Lv 2 with >= MAGE_LV3_XP.
                 let b = unit.mage_branch.ok_or(RuleError::InvalidTarget)?;
                 let cost = balance::MAGE_LV3_XP;
-                if self.players[player.index()].xp < cost {
+                if unit.xp < cost {
                     return Err(RuleError::NotEnoughXp);
                 }
                 Ok((b, 3, cost))
@@ -256,11 +258,10 @@ impl Game {
         unit: UnitId,
         branch: Option<MageBranch>,
     ) -> Result<(), RuleError> {
-        let (chosen_branch, level, cost) = self.can_upgrade_mage(player, unit, branch)?;
-        self.players[player.index()].xp -= cost;
+        let (chosen_branch, level, _cost) = self.can_upgrade_mage(player, unit, branch)?;
         let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
         u.mage_branch = Some(chosen_branch);
-        u.mage_level = level;
+        u.level = level;
         self.log(Event::MageUpgraded { player, unit, branch: chosen_branch, level });
         Ok(())
     }
@@ -314,7 +315,7 @@ impl Game {
                 if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
                     return Err(RuleError::NotAdjacent);
                 }
-                let unit_hurt = self.units_at(t).any(|u| u.owner == player && u.hp < u.kind.max_hp());
+                let unit_hurt = self.units_at(t).any(|u| u.owner == player && u.hp < u.max_hp());
                 let tb_hurt = self.tile_building(t).is_some_and(|tb| tb.owner == player && tb.hp < tb.kind.max_hp());
                 if unit_hurt || tb_hurt { Ok(()) } else { Err(RuleError::NotDamaged) }
             }
@@ -422,7 +423,7 @@ impl Game {
         u.cast_this_turn = true;
         u.move_anchor = None;
         self.log(Event::MageSpellCast { player, unit, spell, target });
-        self.award_xp(player, balance::XP_PER_ACTION);
+        self.award_unit_xp(unit, balance::XP_MAGE_SPELL);
 
         if let Some(dur) = spell.duration_rounds()
             && let MageSpellTarget::Tile(t) = target
@@ -440,10 +441,11 @@ impl Game {
 
         match (spell, target) {
             (Spell::Mend, MageSpellTarget::Tile(t)) => {
-                let target_id = self.units_at(t).find(|u| u.owner == player && u.hp < u.kind.max_hp()).map(|u| u.id);
+                let target_id = self.units_at(t).find(|u| u.owner == player && u.hp < u.max_hp()).map(|u| u.id);
                 if let Some(target_id) = target_id {
                     let u = self.units.iter_mut().find(|u| u.id == target_id).expect("exists");
-                    u.hp = (u.hp + balance::MEND_HEAL).min(u.kind.max_hp());
+                    let cap = u.max_hp();
+                    u.hp = (u.hp + balance::MEND_HEAL).min(cap);
                     let hp = u.hp;
                     self.log(Event::UnitHealed { player, unit: target_id, tile: t, hp });
                 } else if let Some(tb) = self.tile_buildings[t.index()].as_mut()
@@ -471,20 +473,20 @@ impl Game {
                 }
             }
             (Spell::Bolt, MageSpellTarget::Tile(t)) => {
-                self.damage_tile_occupant(player, t, balance::BOLT_DAMAGE);
+                self.damage_tile_occupant(player, Some(unit), t, balance::BOLT_DAMAGE);
             }
             (Spell::Shatter, MageSpellTarget::Tile(t)) => {
                 if self.units_at(t).any(|u| u.owner != player) || self.robber_at(t).is_some() {
-                    self.damage_tile_occupant(player, t, balance::SHATTER_DAMAGE);
+                    self.damage_tile_occupant(player, Some(unit), t, balance::SHATTER_DAMAGE);
                 } else if self.tile_building(t).is_some_and(|tb| tb.owner != player) {
-                    self.damage_tile_building(player, t, balance::SHATTER_DAMAGE);
+                    self.damage_tile_building(player, Some(unit), t, balance::SHATTER_DAMAGE);
                 }
             }
             (Spell::Shatter, MageSpellTarget::Building(v)) => {
-                self.damage_building(player, v, balance::SHATTER_DAMAGE);
+                self.damage_building(player, Some(unit), v, balance::SHATTER_DAMAGE);
             }
             (Spell::Shatter, MageSpellTarget::Road(e)) => {
-                self.damage_road(player, e, balance::SHATTER_DAMAGE);
+                self.damage_road(player, Some(unit), e, balance::SHATTER_DAMAGE);
             }
             (Spell::SummonWolf | Spell::SummonGiant, MageSpellTarget::Tile(t)) => {
                 let kind = if spell == Spell::SummonWolf { UnitKind::Wolf } else { UnitKind::Giant };
@@ -521,13 +523,13 @@ impl Game {
         for t in zone {
             if let Some(rid) = self.robber_at(t).map(|r| r.id) {
                 self.log(Event::WardStruck { caster, tile: t, victim: None, damage: balance::WARD_DAMAGE });
-                self.damage_robber(caster, rid, balance::WARD_DAMAGE);
+                self.damage_robber(caster, None, rid, balance::WARD_DAMAGE);
             }
             let victims: Vec<(UnitId, PlayerId)> =
                 self.units_at(t).filter(|u| u.owner != caster).map(|u| (u.id, u.owner)).collect();
             for (unit, owner) in victims {
                 self.log(Event::WardStruck { caster, tile: t, victim: Some(owner), damage: balance::WARD_DAMAGE });
-                self.damage_unit(Some(caster), unit, balance::WARD_DAMAGE);
+                self.damage_unit(Some(caster), None, unit, balance::WARD_DAMAGE);
             }
         }
     }
@@ -536,7 +538,7 @@ impl Game {
         let ward = self.wards_over(tile).find(|e| e.caster != player).map(|e| e.caster);
         let Some(caster) = ward else { return true };
         self.log(Event::WardStruck { caster, tile, victim: Some(player), damage: balance::WARD_DAMAGE });
-        self.damage_unit(Some(caster), unit, balance::WARD_DAMAGE)
+        self.damage_unit(Some(caster), None, unit, balance::WARD_DAMAGE)
     }
 
     /// Dismiss a summoned unit (e.g. mana collapse or replacement).

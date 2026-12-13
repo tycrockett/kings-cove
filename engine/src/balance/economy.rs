@@ -7,8 +7,8 @@ use crate::{
 };
 
 pub const STARTING_RESOURCES: Resources = res(2, 2, 2, 1);
-/// Number of Villagers each player begins the match with when setup completes.
-pub const STARTING_VILLAGERS: usize = 2;
+/// Number of Villagers each player begins the match with when setup completes (1 per starting Town).
+pub const STARTING_VILLAGERS: usize = 1;
 
 /// How many rich (double-yield) tiles appear per 19 non-barren tiles; rich
 /// tiles never sit side by side.
@@ -60,26 +60,27 @@ pub const WOLF_MANA_COLLAPSE_DAMAGE: u32 = 1;
 /// Damage applied per turn to an unfunded summoned Giant (Mana deficit).
 pub const GIANT_MANA_COLLAPSE_DAMAGE: u32 = 2;
 
-/// Recurring per-turn upkeep for a unit.
+/// Recurring per-turn upkeep for a unit (mortal units have 0 upkeep; spawner buildings carry upkeep).
 pub const fn unit_upkeep(kind: UnitKind) -> Resources {
     match kind {
-        UnitKind::Villager => res(0, 0, 1, 0),
-        UnitKind::Knight => res(0, 0, 1, 1),
-        UnitKind::Archer => res(1, 0, 1, 0),
-        UnitKind::Mage => res(0, 0, 2, 0),
-        UnitKind::BatteringRam => res(2, 0, 0, 1),
+        UnitKind::Villager
+        | UnitKind::Scout
+        | UnitKind::Knight
+        | UnitKind::Archer
+        | UnitKind::Mage
+        | UnitKind::BatteringRam => Resources::ZERO,
         UnitKind::Wolf => mana(1),
         UnitKind::Giant => mana(2),
     }
 }
 
-/// Recurring per-turn upkeep for a special tile building.
+/// Recurring per-turn upkeep for a special tile building (covers the units it spawns and maintains).
 pub const fn tile_building_upkeep(kind: TileBuildingKind) -> Resources {
     match kind {
         TileBuildingKind::Market => Resources::ZERO,
-        TileBuildingKind::Armory => res(0, 0, 0, 1),
-        TileBuildingKind::ArcheryRange => res(1, 0, 0, 0),
-        TileBuildingKind::Arcanum => res(0, 0, 1, 0),
-        TileBuildingKind::Siegeworks => res(1, 0, 0, 0),
+        TileBuildingKind::Armory => res(0, 0, 2, 2),
+        TileBuildingKind::ArcheryRange => res(2, 0, 2, 0),
+        TileBuildingKind::Arcanum => res(0, 0, 2, 0),
+        TileBuildingKind::Siegeworks => res(3, 0, 0, 1),
     }
 }

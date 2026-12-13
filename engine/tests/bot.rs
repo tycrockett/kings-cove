@@ -58,7 +58,7 @@ fn bots_of_every_style_play_a_match_to_a_winner_with_trades_units_spells_and_str
     }
     let count = |f: fn(&Event) -> bool| seen.iter().filter(|e| f(e)).count();
     assert!(count(|e| matches!(e, Event::Traded { .. })) > 0, "bots trade with each other");
-    assert!(count(|e| matches!(e, Event::UnitRecruited { .. })) > 0, "bots recruit units");
+    assert!(count(|e| matches!(e, Event::UnitSpawned { .. })) > 0, "bots auto-spawn units");
     assert!(count(|e| matches!(e, Event::UnitMoved { .. })) > 0, "bots move units");
     assert!(count(|e| matches!(e, Event::SpellCast { .. })) > 0, "bots cast global spells");
     assert!(count(|e| matches!(e, Event::StructureTaken { .. })) > 0, "bots take structures");

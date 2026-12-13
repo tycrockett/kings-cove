@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use kings_cove_engine::{
-    Action, BuildingKind, Event, Game, MageBranch, Phase, PlayerId, RecruitSource, Resource,
-    Resources, Rng, Spell, TileBuildingKind, TileId, UnitKind, VictoryReason,
+    Action, BuildingKind, Event, Game, MageBranch, Phase, PlayerId, Resource,
+    Resources, Rng, Spell, TileBuildingKind, TileId, VictoryReason,
     balance::{self, Amount, MapSize, Settings},
     bot::{self, Style},
 };
@@ -159,14 +159,14 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                 }
             }
             Archetype::MilitaryAggression => {
-                // Build Armory early, recruit Knights (keeping Food/Iron net >= 0), rush Castle + Siegeworks + Ram.
+                // Build Armory early (auto-spawns up to 3 Knights), rush Castle + Siegeworks (auto-spawns up to 2 Rams).
                 let has_armory = has_tile_building(g, p, TileBuildingKind::Armory);
                 let has_siege = has_tile_building(g, p, TileBuildingKind::Siegeworks);
                 let eco = g.economy_projection(p);
-                let knights = count_units(g, p, UnitKind::Knight);
-                let rams = count_units(g, p, UnitKind::BatteringRam);
 
                 if !has_armory
+                    && eco.net_income.food >= 1
+                    && eco.net_income.iron >= 1
                     && let Some(tile) = first_buildable_tile(g, p, TileBuildingKind::Armory)
                 {
                     bank_toward(g, balance::ARMORY_COST, rng);
@@ -174,23 +174,17 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                         .apply(p, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile }, rng)
                         .is_ok();
                 }
-                if !did && knights < 2 && eco.net_income.food >= 1 && eco.net_income.iron >= 1 {
-                    bank_toward(g, balance::KNIGHT_RECRUIT_COST, rng);
-                    did = try_recruit_from_tb(g, p, TileBuildingKind::Armory, UnitKind::Knight, rng);
-                }
                 if !did
                     && !has_siege
                     && g.has_city(p)
+                    && eco.net_income.wood >= 2
+                    && eco.net_income.iron >= 1
                     && let Some(tile) = first_buildable_tile(g, p, TileBuildingKind::Siegeworks)
                 {
                     bank_toward(g, balance::SIEGEWORKS_COST, rng);
                     did = g
                         .apply(p, Action::BuildTileBuilding { kind: TileBuildingKind::Siegeworks, tile }, rng)
                         .is_ok();
-                }
-                if !did && has_siege && rams < 2 && eco.net_income.wood >= 1 && eco.net_income.iron >= 1 {
-                    bank_toward(g, balance::RAM_RECRUIT_COST, rng);
-                    did = try_recruit_from_tb(g, p, TileBuildingKind::Siegeworks, UnitKind::BatteringRam, rng);
                 }
                 if !did && let Some(v) = best_upgrade_vertex(g, p, BuildingKind::City) {
                     bank_toward(g, balance::CITY_UPGRADE_COST, rng);
@@ -206,23 +200,19 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                 }
             }
             Archetype::DefensiveDevelopment => {
-                // Build 1 Archery Range on a frontier tile, keep steady Town/Castle upgrades, recruit 1 Villager.
+                // Build 1 Archery Range on a frontier tile (auto-spawns up to 3 Archers), keep steady Town/Castle upgrades.
                 let ranges = count_tile_buildings(g, p, TileBuildingKind::ArcheryRange);
-                let villagers = count_units(g, p, UnitKind::Villager);
                 let eco = g.economy_projection(p);
 
                 if ranges < 1
                     && eco.net_income.wood >= 2
+                    && eco.net_income.food >= 2
                     && let Some(tile) = first_buildable_tile(g, p, TileBuildingKind::ArcheryRange)
                 {
                     bank_toward(g, balance::ARCHERY_RANGE_COST, rng);
                     did = g
                         .apply(p, Action::BuildTileBuilding { kind: TileBuildingKind::ArcheryRange, tile }, rng)
                         .is_ok();
-                }
-                if !did && villagers < 1 && eco.net_income.food >= 2 {
-                    bank_toward(g, balance::VILLAGER_RECRUIT_COST, rng);
-                    did = try_recruit_villager(g, p, rng);
                 }
                 if !did && let Some(v) = best_upgrade_vertex(g, p, BuildingKind::City) {
                     bank_toward(g, balance::CITY_UPGRADE_COST, rng);
@@ -238,15 +228,8 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                 }
             }
             Archetype::ExplorationRelics => {
-                // Recruit up to 2 Villagers early to scoop items, Relics, Shrines, Mines, and Mills,
-                // while expanding Towns/Castles from exploration rewards.
-                let villagers = count_units(g, p, UnitKind::Villager);
-                let eco = g.economy_projection(p);
-                if villagers < 2 && eco.net_income.food >= 2 {
-                    bank_toward(g, balance::VILLAGER_RECRUIT_COST, rng);
-                    did = try_recruit_villager(g, p, rng);
-                }
-                if !did && let Some(v) = best_upgrade_vertex(g, p, BuildingKind::City) {
+                // Expand Towns/Castles (each auto-spawns 1 Villager) to scoop items, Shrines, Mines, and Mills.
+                if let Some(v) = best_upgrade_vertex(g, p, BuildingKind::City) {
                     bank_toward(g, balance::CITY_UPGRADE_COST, rng);
                     did = g.apply(p, Action::UpgradeCity(v), rng).is_ok();
                 }
@@ -260,9 +243,8 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                 }
             }
             Archetype::MagicFocused => {
-                // Rush Castle (+2 Mana/turn), build Arcanum, recruit Mage, cast Windfall/Luck/Bounty/Summon.
+                // Rush Castle, build Arcanum (auto-spawns up to 2 Mages), cast Windfall/Luck/Bounty/Summon.
                 let has_arcanum = has_tile_building(g, p, TileBuildingKind::Arcanum);
-                let mages = count_units(g, p, UnitKind::Mage);
                 let eco = g.economy_projection(p);
 
                 if !g.has_city(p)
@@ -272,19 +254,16 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                     did = g.apply(p, Action::UpgradeCity(v), rng).is_ok();
                 } else if g.has_city(p)
                     && !has_arcanum
-                    && eco.net_income.mana >= 1
+                    && eco.net_income.food >= 2
                     && let Some(tile) = first_buildable_tile(g, p, TileBuildingKind::Arcanum)
                 {
                     bank_toward(g, balance::ARCANUM_COST, rng);
                     did = g
                         .apply(p, Action::BuildTileBuilding { kind: TileBuildingKind::Arcanum, tile }, rng)
                         .is_ok();
-                } else if has_arcanum && mages < 1 && eco.net_income.food >= 1 {
-                    bank_toward(g, balance::MAGE_RECRUIT_COST, rng);
-                    did = try_recruit_from_tb(g, p, TileBuildingKind::Arcanum, UnitKind::Mage, rng);
                 } else if g.has_spell_target(p, Spell::Windfall) && g.players[p.index()].resources.mana >= balance::spell_mana_cost(Spell::Windfall) {
                     did = g.apply(p, Action::CastSpell { spell: Spell::Windfall, tiles: vec![] }, rng).is_ok();
-                } else if let Some(mage_id) = g.units.iter().find(|u| u.owner == p && u.kind == UnitKind::Mage).map(|u| u.id) {
+                } else if let Some(mage_id) = g.units.iter().find(|u| u.owner == p && u.kind == kings_cove_engine::UnitKind::Mage).map(|u| u.id) {
                     // Upgrade Mage if XP allows, or cast Bounty on best adjacent tile.
                     if g.can_upgrade_mage(p, mage_id, Some(MageBranch::Summoner)).is_ok() {
                         did = g.apply(p, Action::UpgradeMage { unit: mage_id, branch: Some(MageBranch::Summoner) }, rng).is_ok();
@@ -329,10 +308,6 @@ fn has_tile_building(g: &Game, p: PlayerId, kind: TileBuildingKind) -> bool {
 
 fn count_tile_buildings(g: &Game, p: PlayerId, kind: TileBuildingKind) -> usize {
     g.tile_buildings.iter().flatten().filter(|tb| tb.owner == p && tb.kind == kind).count()
-}
-
-fn count_units(g: &Game, p: PlayerId, kind: UnitKind) -> usize {
-    g.units.iter().filter(|u| u.owner == p && u.kind == kind).count()
 }
 
 fn first_buildable_tile(g: &Game, p: PlayerId, kind: TileBuildingKind) -> Option<TileId> {
@@ -381,39 +356,6 @@ fn ring_or_expand_road(g: &Game, p: PlayerId) -> Option<kings_cove_engine::EdgeI
         .iter()
         .find(|e| g.road(e.id).is_none() && g.road_connects(p, e.id))
         .map(|e| e.id)
-}
-
-fn try_recruit_villager(g: &mut Game, p: PlayerId, rng: &mut Rng) -> bool {
-    for i in 0..g.buildings.len() {
-        if let Some(b) = g.buildings[i]
-            && b.owner == p
-            && b.kind.is_settlement()
-            && !b.recruited_this_turn
-        {
-            let source = RecruitSource::Settlement(kings_cove_engine::VertexId(i as u16));
-            if let Some(&tile) = g.recruit_tiles(p, UnitKind::Villager, source).first() {
-                return g.apply(p, Action::Recruit { kind: UnitKind::Villager, source, tile }, rng).is_ok();
-            }
-        }
-    }
-    false
-}
-
-fn try_recruit_from_tb(g: &mut Game, p: PlayerId, tb_kind: TileBuildingKind, unit_kind: UnitKind, rng: &mut Rng) -> bool {
-    for i in 0..g.tile_buildings.len() {
-        if let Some(tb) = g.tile_buildings[i]
-            && tb.owner == p
-            && tb.kind == tb_kind
-            && tb.inactive.is_none()
-            && !tb.recruited_this_turn
-        {
-            let source = RecruitSource::TileBuilding(TileId(i as u16));
-            if let Some(&tile) = g.recruit_tiles(p, unit_kind, source).first() {
-                return g.apply(p, Action::Recruit { kind: unit_kind, source, tile }, rng).is_ok();
-            }
-        }
-    }
-    false
 }
 
 #[derive(Default)]
@@ -486,7 +428,7 @@ fn simulate_match(archetypes: &[Archetype], settings: Settings, seed: u64, max_r
                 | Event::BuiltRoad { .. }
                 | Event::Upgraded { .. }
                 | Event::TileBuildingBuilt { .. }
-                | Event::UnitRecruited { .. }
+                | Event::UnitSpawned { .. }
                 | Event::UnitMoved { .. }
                 | Event::UnitAttacked { .. }
                 | Event::Repaired { .. }
@@ -527,7 +469,7 @@ fn simulate_match(archetypes: &[Archetype], settings: Settings, seed: u64, max_r
                         m.bank_trades_4_to_1 += 1;
                     }
                 }
-                Event::UnitRecruited { .. } => m.units_recruited += 1,
+                Event::UnitSpawned { .. } => m.units_recruited += 1,
                 Event::UnitUpkeepDeficit { .. } => m.unit_deficits += 1,
                 Event::TileBuildingStatusChanged { inactive: Some(kings_cove_engine::InactiveReason::Unfunded), .. } => {
                     m.buildings_unfunded += 1;

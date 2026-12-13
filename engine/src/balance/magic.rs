@@ -2,10 +2,9 @@
 
 use crate::game::Spell;
 
-// Experience points and mage upgrades.
-pub const XP_PER_ACTION: u32 = 1;
-pub const MAGE_LV2_XP: u32 = 2;
-pub const MAGE_LV3_XP: u32 = 3;
+// Per-mage cumulative XP thresholds (synchronized with unit veterancy).
+pub const MAGE_LV2_XP: u32 = crate::balance::UNIT_LV2_XP;
+pub const MAGE_LV3_XP: u32 = crate::balance::UNIT_LV3_XP;
 
 /// Flat passive Mana generated at the start of each turn (up to `mana_capacity`).
 pub const BASE_MANA_INCOME: u32 = 1;

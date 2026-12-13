@@ -1148,7 +1148,7 @@ mod tests {
             let game = store.view(&me.code, &me.token).unwrap().game.unwrap();
             assert_eq!((game.phase, game.current), (Phase::Playing, PlayerId(0)));
             assert!(game.has_city(PlayerId(0)));
-            for (p, expected) in [(PlayerId(0), 4), (PlayerId(1), 3)] {
+            for (p, expected) in [(PlayerId(0), 3), (PlayerId(1), 2)] {
                 let units: Vec<_> = game.units.iter().filter(|u| u.owner == p).collect();
                 assert_eq!(units.len(), expected, "seed {seed}");
                 assert!(units.iter().all(|u| u.ready() == (p == PlayerId(0))));

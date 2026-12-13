@@ -6,7 +6,7 @@
 
 use kings_cove_engine::{
     Action, Building, BuildingKind, Event, GAME_SCHEMA_VERSION, Game, InactiveReason, Item, ItemKind, MageBranch,
-    MageSpellTarget, Phase, PlayerId, RecruitSource, RecurringSkipReason, Resource, Resources, Rng, Road, RuleError,
+    MageSpellTarget, Phase, PlayerId, RecruitOrigin, RecurringSkipReason, Resource, Resources, Rng, Road, RuleError,
     Spell, Target, TileBuilding, TileBuildingKind, TileId, Unit, UnitDeficit, UnitId, UnitKind, VertexId,
     VictoryReason,
     balance::{self, MapSize, Settings},
@@ -117,16 +117,6 @@ fn invalid_construction_and_illegal_recruitment_blocked() {
         g.apply(p0, Action::BuildTileBuilding { kind: TileBuildingKind::Market, tile: tile_a }, &mut rng),
         Err(RuleError::LocalUnlockRequired)
     );
-    // Cannot recruit Villager from an Outpost.
-    assert_eq!(
-        g.apply(p0, Action::Recruit { kind: UnitKind::Villager, source: RecruitSource::Settlement(v0), tile: tile_a }, &mut rng),
-        Err(RuleError::InvalidTarget)
-    );
-    // Cannot recruit Summons directly.
-    assert_eq!(
-        g.apply(p0, Action::Recruit { kind: UnitKind::Wolf, source: RecruitSource::Settlement(far_v), tile: far_tile }, &mut rng),
-        Err(RuleError::InvalidTarget)
-    );
 
     // Upgrade v0 to Town -> unlocks Armory locally, NOT Arcanum.
     g.apply(p0, Action::UpgradeTown(v0), &mut rng).unwrap();
@@ -144,23 +134,41 @@ fn invalid_construction_and_illegal_recruitment_blocked() {
         Err(RuleError::TileOccupied)
     );
 
-    // Recruit 1 Knight from Armory -> succeeds with 0 AP; 2nd recruit same turn rejected!
-    g.apply(p0, Action::Recruit { kind: UnitKind::Knight, source: RecruitSource::TileBuilding(tile_a), tile: tile_a }, &mut rng).unwrap();
-    let knight = g.unit_at(tile_a).expect("knight spawned");
-    assert_eq!(knight.ap, 0, "recruited unit must start with 0 AP");
-    let adj = g.board.tile(tile_a).neighbors[0];
-    assert_eq!(
-        g.apply(p0, Action::Recruit { kind: UnitKind::Knight, source: RecruitSource::TileBuilding(tile_a), tile: adj }, &mut rng),
-        Err(RuleError::AlreadyRecruitedThisTurn)
-    );
+    // Ending Alice's turn auto-spawns 1 Knight from the active Armory (with 0 AP, refreshed next turn).
+    g.apply(p0, Action::EndTurn, &mut rng).unwrap();
+    let knight = g.units.iter().find(|u| u.owner == p0 && u.kind == UnitKind::Knight).expect("knight auto-spawned");
+    let knight_id = knight.id;
+    assert_eq!(knight.recruit_origin, Some(RecruitOrigin::TileBuilding(tile_a)));
 
-    // Inactive Armory cannot recruit next turn.
-    g.tile_buildings[tile_a.index()].as_mut().unwrap().recruited_this_turn = false;
-    g.tile_buildings[tile_a.index()].as_mut().unwrap().inactive = Some(InactiveReason::Unfunded);
+    // Option B anti-exploit: pausing Armory skips upkeep next turn, and resuming mid-turn stays Paused
+    // (keeping Knight Unsupplied and preventing spawning) until upkeep is paid at the following turn start!
+    g.apply(p1, Action::EndTurn, &mut rng).unwrap();
+    g.apply(p0, Action::SetTileBuildingPaused { tile: tile_a, paused: true }, &mut rng).unwrap();
+    assert_eq!(g.tile_building(tile_a).unwrap().inactive, Some(InactiveReason::Paused));
+    assert!(g.is_unit_unsupplied(g.unit(knight_id).unwrap()));
+    // Cannot pause an already-paused building again.
     assert_eq!(
-        g.apply(p0, Action::Recruit { kind: UnitKind::Knight, source: RecruitSource::TileBuilding(tile_a), tile: adj }, &mut rng),
-        Err(RuleError::BuildingInactive(InactiveReason::Unfunded))
+        g.apply(p0, Action::SetTileBuildingPaused { tile: tile_a, paused: true }, &mut rng),
+        Err(RuleError::InvalidTarget)
     );
+    // Queue resume (Option B) -> still Paused & Unsupplied until next turn start!
+    g.apply(p0, Action::SetTileBuildingPaused { tile: tile_a, paused: false }, &mut rng).unwrap();
+    assert_eq!(g.tile_building(tile_a).unwrap().inactive, Some(InactiveReason::Paused));
+    assert!(g.tile_building(tile_a).unwrap().resume_pending);
+    assert!(g.is_unit_unsupplied(g.unit(knight_id).unwrap()));
+    // Ending turn while Paused (even with resume_pending) must NOT auto-spawn a 2nd Knight!
+    let count_before_end = g.units.iter().filter(|u| u.owner == p0 && u.kind == UnitKind::Knight).count();
+    g.apply(p0, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(
+        g.units.iter().filter(|u| u.owner == p0 && u.kind == UnitKind::Knight).count(),
+        count_before_end,
+        "paused spawner must not auto-spawn before paying turn-start upkeep"
+    );
+    // Returning to Alice's turn pays upkeep and reactivates Armory!
+    g.apply(p1, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.tile_building(tile_a).unwrap().inactive, None);
+    assert!(!g.tile_building(tile_a).unwrap().resume_pending);
+    assert!(!g.is_unit_unsupplied(g.unit(knight_id).unwrap()));
 }
 
 #[test]
@@ -223,26 +231,18 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
     g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v1) }, &mut rng).unwrap();
     assert_eq!(g.building(v0).unwrap().hp, balance::OUTPOST_HP, "one-time Final Stand bonus cannot be farmed");
 
-    // Step 4: Attack v0 under Final Stand: Ram 3 raw dmg -> reduced by 1 -> 2 dmg (leaves 1 HP), 2nd hit eliminates Bob!
-    {
-        let u = g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap();
-        u.action_ready = true;
-        u.attacked_this_turn = false;
-    }
-    let preview = g.combat_preview(UnitId(10), Target::Building(v0)).unwrap();
-    assert_eq!(preview.damage, 2);
-    assert_eq!(preview.final_stand_reduction, 1);
-    assert_eq!(preview.target_hp_after, 1);
-    assert!(!preview.destroys_target);
-    g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v0) }, &mut rng).unwrap();
-    assert_eq!(g.building(v0).unwrap().hp, 1);
-
+    // Step 4: Attack v0 under Final Stand: Ram leveled up to Lv 2 (+1 siege dmg = 4 dmg) from destroying v1 twice,
+    // with 0 Final Stand dmg reduction -> destroys v0 (3 HP) and eliminates Bob in 1 hit!
     {
         let u = g.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap();
         u.action_ready = true;
         u.attacked_this_turn = false;
     }
     let kill_preview = g.combat_preview(UnitId(10), Target::Building(v0)).unwrap();
+    assert_eq!(kill_preview.damage, 4);
+    assert_eq!(kill_preview.final_stand_reduction, 0);
+    assert_eq!(kill_preview.target_hp_after, 0);
+    assert!(kill_preview.destroys_target);
     assert_eq!(kill_preview.eliminates_player, Some(p1));
     g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v0) }, &mut rng).unwrap();
 
@@ -266,8 +266,8 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
     ram2.ap = 10;
     ram2.action_ready = true;
     g.units.push(ram2);
-    // Cara has 1 Town (5 HP), Final Stand gives -1 dmg -> Ram deals 2 dmg/hit -> 3 hits kills!
-    for _ in 0..3 {
+    // Cara has 1 Town (5 HP), 0 Final Stand dmg reduction -> Ram deals 3 dmg/hit -> 2 hits kills!
+    for _ in 0..2 {
         let u = g.units.iter_mut().find(|u| u.id == UnitId(11)).unwrap();
         u.action_ready = true;
         u.attacked_this_turn = false;
@@ -378,26 +378,28 @@ fn upkeep_projection_matches_actual_turn_resolution_under_compound_deficits() {
             last_round: 10,
         });
     }
-    // Buildings: Armory (1I) on t0, Arcanum (1F) on t1.
-    g.tile_buildings[t0.index()] = Some(TileBuilding::new(p0, TileBuildingKind::Armory));
-    g.tile_buildings[t1.index()] = Some(TileBuilding::new(p0, TileBuildingKind::Arcanum));
-    // Units: Knight (1F, 1I), Villager (1F), Wolf summon (1M), Giant summon (2M).
-    g.units.push(Unit::new(UnitId(1), p0, UnitKind::Knight, t0));
-    g.units.push(Unit::new(UnitId(2), p0, UnitKind::Villager, t1));
+    // Buildings: Armory (2F, 2I) on lower TileId, ArcheryRange (2W, 2F) on higher TileId.
+    let (arm_t, range_t) = if t0 < t1 { (t0, t1) } else { (t1, t0) };
+    g.tile_buildings[arm_t.index()] = Some(TileBuilding::new(p0, TileBuildingKind::Armory));
+    g.tile_buildings[range_t.index()] = Some(TileBuilding::new(p0, TileBuildingKind::ArcheryRange));
+    // Units: Knight (from Armory), Archer (from ArcheryRange), Wolf summon (1M), Giant summon (2M).
+    let mut k = Unit::new(UnitId(1), p0, UnitKind::Knight, arm_t);
+    k.recruit_origin = Some(RecruitOrigin::TileBuilding(arm_t));
+    let mut a = Unit::new(UnitId(2), p0, UnitKind::Archer, range_t);
+    a.recruit_origin = Some(RecruitOrigin::TileBuilding(range_t));
+    g.units.push(k);
+    g.units.push(a);
     g.units.push(Unit::new(UnitId(3), p0, UnitKind::Wolf, t2));
     let t3 = g.board.tile(t2).neighbors.iter().copied().find(|&t| t != t0 && t != t1).unwrap();
     g.units.push(Unit::new(UnitId(4), p0, UnitKind::Giant, t3));
 
-    // Reserves: 2 Food (pays Arcanum 1F, Knight 1F; starves Villager),
-    // 1 Iron (pays Armory, degrades Knight), 0 Mana (+1 passive = 1M -> pays Wolf 1M, collapses Giant!).
-    g.players[0].resources = Resources { wood: 0, stone: 0, food: 2, iron: 1, mana: 0 };
+    // Reserves: 2 Food, 2 Iron, 0 Wood, 0 Mana (+1 base = 1M passive -> pays Wolf 1M, leaves 0M -> collapses Giant!).
+    // Armory (2F, 2I) is funded first; ArcheryRange (2W, 2F) goes Unfunded -> Archer becomes Unsupplied!
+    g.players[0].resources = Resources { wood: 0, stone: 0, food: 2, iron: 2, mana: 0 };
 
     let proj = g.economy_projection(p0);
-    assert!(proj.projected_inactive_buildings.is_empty(), "Armory & Arcanum both funded first");
-    assert_eq!(proj.projected_unit_deficits.len(), 3);
-    assert!(proj.projected_unit_deficits.contains(&(UnitId(1), vec![UnitDeficit::EquipmentDegraded])));
-    assert!(proj.projected_unit_deficits.contains(&(UnitId(2), vec![UnitDeficit::Starving])));
-    assert!(proj.projected_unit_deficits.contains(&(UnitId(4), vec![UnitDeficit::ManaCollapse])));
+    assert_eq!(proj.projected_inactive_buildings, vec![range_t]);
+    assert_eq!(proj.projected_unit_deficits, vec![(UnitId(4), vec![UnitDeficit::ManaCollapse])]);
 
     // Actually advance to Alice's turn!
     g.current = p1;
@@ -405,12 +407,11 @@ fn upkeep_projection_matches_actual_turn_resolution_under_compound_deficits() {
 
     // Actual post-turn-start state MUST match projection 100%!
     assert_eq!(g.players[0].resources, proj.projected_stockpile);
-    assert_eq!(g.tile_building(t0).unwrap().inactive, None);
-    assert_eq!(g.tile_building(t1).unwrap().inactive, None);
-    assert!(g.unit(UnitId(1)).unwrap().equipment_degraded);
-    assert_eq!(g.unit(UnitId(1)).unwrap().hp, balance::KNIGHT_HP);
-    assert_eq!(g.unit(UnitId(2)).unwrap().hp, balance::VILLAGER_HP - balance::STARVATION_DAMAGE);
-    assert!(g.unit(UnitId(3)).is_some(), "Wolf funded by 2nd Mana");
+    assert_eq!(g.tile_building(arm_t).unwrap().inactive, None);
+    assert_eq!(g.tile_building(range_t).unwrap().inactive, Some(InactiveReason::Unfunded));
+    assert!(!g.is_unit_unsupplied(g.unit(UnitId(1)).unwrap()));
+    assert!(g.is_unit_unsupplied(g.unit(UnitId(2)).unwrap()));
+    assert!(g.unit(UnitId(3)).is_some(), "Wolf funded by 1st Mana");
     assert_eq!(g.unit(UnitId(4)).unwrap().hp, balance::GIANT_HP - balance::GIANT_MANA_COLLAPSE_DAMAGE);
 }
 
@@ -425,7 +426,7 @@ fn mage_shatter_on_own_tile_building_and_mage_death_dismisses_summon() {
     g.players[0].resources.mana = 10;
     // Alice's Lv3 Battlemage stands ON Bob's undefended Market on t0.
     let mut bm = Unit::new(UnitId(1), p0, UnitKind::Mage, t0);
-    bm.mage_level = 3;
+    bm.level = 3;
     bm.mage_branch = Some(MageBranch::Battlemage);
     bm.ap = 2;
     bm.action_ready = true;
@@ -438,7 +439,7 @@ fn mage_shatter_on_own_tile_building_and_mage_death_dismisses_summon() {
 
     // Bob has a Lv2 Summoner with a Wolf summon; Alice's Knight kills Bob's Summoner -> Wolf dismissed!
     let mut summoner = Unit::new(UnitId(2), p1, UnitKind::Mage, t1);
-    summoner.mage_level = 2;
+    summoner.level = 2;
     summoner.mage_branch = Some(MageBranch::Summoner);
     let mut wolf = Unit::new(UnitId(3), p1, UnitKind::Wolf, t2);
     wolf.summoner = Some(UnitId(2));

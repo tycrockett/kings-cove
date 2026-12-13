@@ -424,16 +424,6 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
             .filter(|v| g.can_build_outpost(seat, v.id).is_ok())
             .map(|v| opt(Spot::Vertex(v.id), Action::BuildOutpost(v.id), OptKind::Move))
             .collect(),
-        Mode::Recruit(kind, source) => g
-            .recruit_tiles(seat, kind, source)
-            .into_iter()
-            .map(|t| Opt {
-                spot: Spot::Tile(t),
-                then: Then::Send(Action::Recruit { kind, source, tile: t }),
-                kind: if g.warded_against(t, seat) { OptKind::Attack } else { OptKind::Recruit },
-                confirming: false,
-            })
-            .collect(),
         Mode::Cast(spell, first) => {
             let tiles = || g.board.tile_ids();
             let cast = |picked: Vec<TileId>| Action::CastSpell { spell, tiles: picked };
@@ -751,26 +741,26 @@ impl Anim {
     }
 }
 
-pub const JELLY_MS: f64 = 1000.0;
-pub const GAIN_MS: f64 = 1900.0;
-pub const RING_COMPLETE_MS: f64 = 1750.0;
-pub const RUMBLE_MS: f64 = 560.0;
-pub const ARC_MS: f64 = 540.0;
-pub const AMBUSH_MS: f64 = 1200.0;
-pub const WINDFALL_WAVE_MS: f64 = 1350.0;
-pub const WINDFALL_SWIRL_MS: f64 = 1450.0;
-pub const LURE_HOOK_MS: f64 = 800.0;
-pub const WARD_ZAP_MS: f64 = 650.0;
-pub const CLASH_MS: f64 = 780.0;
-pub const BLOCKADE_ANIM_MS: f64 = 680.0;
-pub const MILL_SPIN_MS: f64 = 900.0;
-pub const MINE_SPARK_MS: f64 = 850.0;
-pub const SHRINE_FLARE_MS: f64 = 950.0;
-pub const ROAD_BUILD_MS: f64 = 340.0;
-pub const BUILD_DROP_MS: f64 = 520.0;
-pub const ITEM_HEIST_MS: f64 = 850.0;
-pub const ITEM_FADE_MS: f64 = 950.0;
-pub const ARROW_SHOT_MS: f64 = 480.0;
+pub const JELLY_MS: f64 = 650.0;
+pub const GAIN_MS: f64 = 1250.0;
+pub const RING_COMPLETE_MS: f64 = 1400.0;
+pub const RUMBLE_MS: f64 = 380.0;
+pub const ARC_MS: f64 = 360.0;
+pub const AMBUSH_MS: f64 = 850.0;
+pub const WINDFALL_WAVE_MS: f64 = 950.0;
+pub const WINDFALL_SWIRL_MS: f64 = 1050.0;
+pub const LURE_HOOK_MS: f64 = 550.0;
+pub const WARD_ZAP_MS: f64 = 450.0;
+pub const CLASH_MS: f64 = 380.0;
+pub const BLOCKADE_ANIM_MS: f64 = 480.0;
+pub const MILL_SPIN_MS: f64 = 650.0;
+pub const MINE_SPARK_MS: f64 = 620.0;
+pub const SHRINE_FLARE_MS: f64 = 680.0;
+pub const ROAD_BUILD_MS: f64 = 240.0;
+pub const BUILD_DROP_MS: f64 = 360.0;
+pub const ITEM_HEIST_MS: f64 = 600.0;
+pub const ITEM_FADE_MS: f64 = 650.0;
+pub const ARROW_SHOT_MS: f64 = 280.0;
 
 /// Nearest non-barren tile producing `resource` to `from` (preferring another
 /// tile so the magic arc travels visibly, falling back to `from` if needed).
@@ -823,17 +813,34 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
                 },
             ),
         ],
-        Event::UnitRecruited { owner, kind, tile, .. } => vec![
-            a(650.0, AnimKind::Pop { at: piece_pos(g, tile), color: color(owner) }),
+        Event::UnitSpawned { owner, kind, tile, .. } => vec![
+            a(480.0, AnimKind::Pop { at: piece_pos(g, tile), color: color(owner) }),
             a(
-                1300.0,
+                1000.0,
                 AnimKind::Float {
                     at: piece_pos(g, tile),
                     color: color(owner),
-                    label: format!("{} recruited!", crate::rules::unit_title(kind)),
+                    label: format!("{} spawned!", crate::rules::unit_title(kind)),
                 },
             ),
         ],
+        Event::UnitPromoted { unit, level, .. } => {
+            let at = g.unit(unit).map_or((0.0, 0.0), |u| piece_pos(g, u.tile));
+            vec![
+                a(550.0, AnimKind::Pop { at, color: palette::GOLD }),
+                a(1150.0, AnimKind::Float { at, color: palette::GOLD, label: format!("Lv {level}!") }),
+            ]
+        }
+        Event::TileBuildingPauseChanged { tile, kind, paused, resume_pending, .. } => {
+            let label = if paused {
+                format!("{} paused", crate::rules::tile_building_title(kind))
+            } else if resume_pending {
+                format!("{} resumes next turn", crate::rules::tile_building_title(kind))
+            } else {
+                format!("{} active!", crate::rules::tile_building_title(kind))
+            };
+            vec![a(1050.0, AnimKind::Float { at: tile_pos(g, tile), color: palette::MUTED, label })]
+        }
         Event::ManaGenerated { player, amount, .. } if amount > 0 => {
             let at = g
                 .buildings
@@ -949,10 +956,10 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: 0x2b2b2e, label: "A bandit!".to_owned() }),
         ],
         Event::UnitMoved { unit, from, .. } => {
-            vec![a(380.0, AnimKind::Slide { piece: Piece::Unit(unit), from: piece_pos(g, from) })]
+            vec![a(200.0, AnimKind::Slide { piece: Piece::Unit(unit), from: piece_pos(g, from) })]
         }
         Event::RobberWandered { robber, from, .. } | Event::RobberRelocated { robber, from, .. } => {
-            vec![a(520.0, AnimKind::Slide { piece: Piece::Robber(robber), from: piece_pos(g, from) })]
+            vec![a(280.0, AnimKind::Slide { piece: Piece::Robber(robber), from: piece_pos(g, from) })]
         }
         Event::UnitDied { tile, .. } | Event::RobberKilled { tile, .. } => {
             vec![a(650.0, AnimKind::Burst { at: piece_pos(g, tile) })]
@@ -1828,11 +1835,27 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             let (badge_txt, badge_bg) = match reason {
                 InactiveReason::NoInfluence => ("No Infl.", 0x5c574d),
                 InactiveReason::Unfunded => ("Unfunded", palette::WARM),
+                InactiveReason::Paused if tb.resume_pending => ("Resuming", 0x3b6ea5),
+                InactiveReason::Paused => ("Paused", 0x5c574d),
             };
             let by = at.1 - 1.25 * tb_u;
             let bw = (badge_txt.chars().count() as f32 * 6.5 + 12.0) * px1;
             p = art::rrect(p, (at.0, by), bw, 16.0 * px1, 8.0 * px1)
                 .fill_color(hex(badge_bg))
+                .fill()
+                .stroke_color(hex(0xffffff))
+                .line_width(1.2 * px1)
+                .stroke();
+            p = text_at(p, badge_txt, (at.0, by + 0.4 * px1), 9.5 * px1, 0xffffff, 800, px1);
+        } else if tb.kind.recruits().is_some()
+            && g.building_capacity(kings_cove_engine::RecruitSource::TileBuilding(tile)).is_some_and(|c| !c.is_full())
+            && g.is_spawner_besieged(tb.owner, kings_cove_engine::RecruitSource::TileBuilding(tile))
+        {
+            let badge_txt = "Besieged";
+            let by = at.1 - 1.25 * tb_u;
+            let bw = (badge_txt.chars().count() as f32 * 6.5 + 12.0) * px1;
+            p = art::rrect(p, (at.0, by), bw, 16.0 * px1, 8.0 * px1)
+                .fill_color(hex(palette::DANGER))
                 .fill()
                 .stroke_color(hex(0xffffff))
                 .line_width(1.2 * px1)
@@ -2029,22 +2052,18 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             }
         }
         p = art::unit_piece(p, at, u.kind, palette::player(u.owner), 0.25 * scale * S, 2.0 * px1);
-        // Minimal HP progress bar beneath multi-HP units.
-        if u.kind.max_hp() > 1 {
-            p = art::hp_bar(p, (at.0, at.1 + 0.30 * scale * S), u.hp, u.kind.max_hp(), 0.36 * scale * S, 0.078 * scale * S);
+        // Minimal HP progress bar beneath multi-HP units (using leveled max HP).
+        let max_hp = u.max_hp();
+        if max_hp > 1 {
+            p = art::hp_bar(p, (at.0, at.1 + 0.30 * scale * S), u.hp, max_hp, 0.36 * scale * S, 0.078 * scale * S);
         }
-        if u.kind == UnitKind::Mage && u.mage_level > 1 {
-            let badge = (at.0 - 0.26 * scale * S, at.1 - 0.24 * scale * S);
-            p = circle(p, badge, 0.1 * scale * S)
-                .fill_color(hex(0x5c3cb8))
-                .fill()
-                .stroke_color(hex(0xffffff))
-                .line_width(1.2 * px1)
-                .stroke();
-            p = text_at(p, &u.mage_level.to_string(), badge, 0.12 * scale * S, 0xffffff, 900, px1);
+        // Per-unit veterancy stars (1 gold star for Lv 2, 2 gold stars for Lv 3).
+        if u.level > 1 {
+            let badge = (at.0 - 0.24 * scale * S, at.1 - 0.25 * scale * S);
+            p = art::veterancy_stars(p, badge, u.level, 0.095 * scale * S, 1.1 * px1);
         }
-        // EquipmentDegraded indicator (-1 combat damage) on units whose Iron upkeep went unpaid.
-        if u.equipment_degraded {
+        // Unsupplied indicator (-1 combat damage) when spawner is unfunded, paused, no influence, or destroyed.
+        if g.is_unit_unsupplied(u) {
             let deg = (at.0 + 0.26 * scale * S, at.1 + 0.12 * scale * S);
             p = circle(p, deg, 0.11 * scale * S)
                 .fill_color(hex(palette::DANGER))
@@ -4176,7 +4195,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             Tap::Inspect(i) => {
                 if !matches!(
                     app.mode.get_untracked(),
-                    Mode::Road | Mode::Outpost | Mode::Recruit(..) | Mode::Cast(..)
+                    Mode::Road | Mode::Outpost | Mode::Cast(..)
                 ) {
                     app.mode.set(Mode::Idle);
                 }

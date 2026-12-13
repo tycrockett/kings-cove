@@ -2,7 +2,7 @@
 
 use kings_cove_engine::{
     Action, Answer, Blockade, Board, Building, BuildingKind, Event, Game, Item, ItemKind, MageBranch, MageSpellTarget,
-    Phase, PlayerId, RecruitSource, RepairTarget, Resource, Resources, Rng, Road, RuleError, Spell,
+    Phase, PlayerId, RepairTarget, Resource, Resources, Rng, Road, RuleError, Spell,
     Structure, StructureKind, Target, TileBuilding, TileBuildingKind, TileId, Unit, UnitId, UnitKind, VertexId,
     VictoryReason, balance,
     balance::{MapShape, MapSize, Settings},
@@ -149,7 +149,7 @@ fn town_and_castle_unlock_tile_buildings_locally_and_rings_boost_production_only
 }
 
 #[test]
-fn direct_recruitment_works_without_villager_conversion() {
+fn spawner_buildings_auto_spawn_units_at_end_of_turn() {
     let mut rng = Rng::new(13);
     let mut g = Game::with_board(&names(2), Board::hexagon(2));
     g.phase = Phase::Playing;
@@ -161,29 +161,9 @@ fn direct_recruitment_works_without_villager_conversion() {
     g.tile_buildings[tiles[1].index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
     g.tile_buildings[tiles[2].index()] = Some(TileBuilding::new(P0, TileBuildingKind::Siegeworks));
 
-    g.apply(
-        P0,
-        Action::Recruit { kind: UnitKind::Knight, source: RecruitSource::TileBuilding(tiles[0]), tile: tiles[0] },
-        &mut rng,
-    )
-    .unwrap();
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(g.unit_at(tiles[0]).unwrap().kind, UnitKind::Knight);
-    assert_eq!(g.unit_at(tiles[0]).unwrap().ap, 0);
-
-    g.apply(
-        P0,
-        Action::Recruit { kind: UnitKind::Mage, source: RecruitSource::TileBuilding(tiles[1]), tile: tiles[1] },
-        &mut rng,
-    )
-    .unwrap();
     assert_eq!(g.unit_at(tiles[1]).unwrap().kind, UnitKind::Mage);
-
-    g.apply(
-        P0,
-        Action::Recruit { kind: UnitKind::BatteringRam, source: RecruitSource::TileBuilding(tiles[2]), tile: tiles[2] },
-        &mut rng,
-    )
-    .unwrap();
     assert_eq!(g.unit_at(tiles[2]).unwrap().kind, UnitKind::BatteringRam);
 }
 
@@ -243,18 +223,14 @@ fn ram_destroys_castle_and_eliminates_final_settlement_for_conquest_win() {
     ram.action_ready = true;
     g.units.push(ram);
 
-    // Destroying P1's castle gives +1 XP and triggers Final Stand (+2 HP -> 4 HP) on v_last_town!
+    // Destroying P1's castle gives +2 XP (promoting Ram to Lv 2 -> +1 siege dmg = 4 dmg!) and triggers Final Stand (+2 HP -> 4 HP) on v_last_town!
     g.apply(P0, Action::Attack { unit: UnitId(1), target: Target::Building(v_castle) }, &mut rng).unwrap();
     assert!(g.building(v_castle).is_none());
-    assert_eq!(g.players[0].xp, 1);
+    assert_eq!(g.unit(UnitId(1)).unwrap().xp, balance::XP_DESTROY_BUILDING);
+    assert_eq!(g.unit(UnitId(1)).unwrap().level, 2);
     assert_eq!(g.building(v_last_town).unwrap().hp, 2 + balance::FINAL_SETTLEMENT_BONUS_HP);
 
-    // Final Stand reduces Ram's 3 dmg by 1 -> 2 dmg/hit: two hits destroy it and win LastSurvivor!
-    g.units[0].ap = 1;
-    g.units[0].action_ready = true;
-    g.units[0].attacked_this_turn = false;
-    g.apply(P0, Action::Attack { unit: UnitId(1), target: Target::Building(v_last_town) }, &mut rng).unwrap();
-    assert_eq!(g.building(v_last_town).unwrap().hp, 2);
+    // Final Stand has 0 damage reduction now; Lv 2 Ram deals 4 dmg and destroys the 4-HP Town in 1 hit!
     g.units[0].ap = 1;
     g.units[0].action_ready = true;
     g.units[0].attacked_this_turn = false;
@@ -287,14 +263,13 @@ fn villager_repairs_damaged_friendly_building() {
 }
 
 #[test]
-fn player_xp_upgrades_mage_tree_and_summons_use_mana_and_skip_items() {
+fn unit_xp_upgrades_mage_tree_and_summons_use_mana_and_skip_items() {
     let mut rng = Rng::new(53);
     let mut g = Game::with_board(&names(2), Board::hexagon(2));
     g.phase = Phase::Playing;
     g.round = 2;
     g.current = P0;
     g.next_piece_id = 10;
-    g.players[0].xp = balance::MAGE_LV2_XP + balance::MAGE_LV3_XP;
     g.players[0].resources.mana = balance::spell_mana_cost(Spell::SummonWolf) + balance::spell_mana_cost(Spell::SummonGiant);
     let t0 = TileId(0);
     let t1 = g.board.tile(t0).neighbors[0];
@@ -302,10 +277,11 @@ fn player_xp_upgrades_mage_tree_and_summons_use_mana_and_skip_items() {
     let mut mage = Unit::new(UnitId(1), P0, UnitKind::Mage, t0);
     mage.ap = 2;
     mage.action_ready = true;
+    mage.xp = balance::MAGE_LV3_XP;
     g.units.push(mage);
 
     g.apply(P0, Action::UpgradeMage { unit: UnitId(1), branch: Some(MageBranch::Summoner) }, &mut rng).unwrap();
-    g.apply(P0, Action::UpgradeMage { unit: UnitId(1), branch: None }, &mut rng).unwrap();
+    assert_eq!(g.unit(UnitId(1)).unwrap().level, 3);
 
     g.apply(P0, Action::CastMageSpell { unit: UnitId(1), spell: Spell::SummonWolf, target: MageSpellTarget::Tile(t1) }, &mut rng)
         .unwrap();
@@ -339,7 +315,6 @@ fn global_spells_spend_mana_and_scrolls_cast_free() {
     g.apply(P0, Action::CastSpell { spell: Spell::Windfall, tiles: vec![] }, &mut rng).unwrap();
     assert_eq!(g.players[0].resources.mana, 0);
     assert!(g.players[0].resources.total() > before_res);
-    assert_eq!(g.players[0].xp, 1);
 
     // Scroll casts Luck for 0 Mana even at 0 Mana!
     let town_v = g

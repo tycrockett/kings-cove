@@ -163,6 +163,8 @@ pub enum InactiveReason {
     NoInfluence,
     /// Player could not cover the building's recurring upkeep this turn.
     Unfunded,
+    /// Owner voluntarily paused this spawner to save upkeep.
+    Paused,
 }
 
 /// Resource-specific consequence applied to an unfunded unit during upkeep.
@@ -453,8 +455,12 @@ pub struct CombatPreview {
     pub destroys_target: bool,
     pub eliminates_player: Option<PlayerId>,
     pub final_stand_reduction: u32,
-    pub attacker_degraded: bool,
+    pub attacker_unsupplied: bool,
+    #[serde(default)]
+    pub heal_on_kill: u32,
     pub xp_gained: u32,
+    #[serde(default)]
+    pub promotes_attacker: bool,
 }
 
 /// Structured reason why a contextual action is unavailable.

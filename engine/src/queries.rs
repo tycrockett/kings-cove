@@ -37,18 +37,17 @@ pub struct UpgradeContext {
     pub economy_impact: ActionEconomyImpact,
 }
 
-/// Contextual recruitment option for a settlement or special building.
+/// Authoritative auto-spawning status for a settlement or military spawner building.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecruitContext {
-    pub kind: UnitKind,
-    pub cost: Resources,
-    pub upkeep: Resources,
+pub struct SpawnerStatus {
+    pub unit_kind: UnitKind,
     pub capacity: BuildingCapacity,
-    pub available: bool,
-    pub blocker: Option<BlockerReason>,
-    pub spawn_tiles: Vec<TileId>,
-    #[serde(default)]
-    pub economy_impact: ActionEconomyImpact,
+    pub besieged: bool,
+    pub spawn_cooldown: u8,
+    pub paused: bool,
+    pub resume_pending: bool,
+    pub cold: bool,
+    pub inactive: Option<crate::contracts::InactiveReason>,
 }
 
 /// Contextual global spell option.
@@ -74,14 +73,14 @@ pub struct MageSpellOption {
     pub economy_impact: Option<ActionEconomyImpact>,
 }
 
-/// Contextual Mage specialization / level upgrade option.
+/// Contextual Mage specialization / level upgrade option (per-Mage XP).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MageUpgradeContext {
     pub current_level: u8,
     pub next_level: Option<u8>,
     pub current_branch: Option<MageBranch>,
     pub xp_cost: Option<u32>,
-    pub player_xp: u32,
+    pub unit_xp: u32,
     pub available: bool,
     pub blocker: Option<BlockerReason>,
     pub branches: Vec<MageBranch>,
@@ -111,8 +110,12 @@ pub struct TileContext {
     /// Special buildings the viewer could consider constructing on this tile
     /// (locally unlocked buildings, or all buildings with explicit blockers if none unlocked).
     pub build_options: Vec<ActionOption<Action>>,
-    /// Direct recruitment option if viewer owns an Armory/Arcanum/Siegeworks here.
-    pub recruit_option: Option<RecruitContext>,
+    /// Auto-spawner status if this tile holds a military spawner building.
+    #[serde(default)]
+    pub spawner_status: Option<SpawnerStatus>,
+    /// Pause / resume toggle option if viewer owns a spawner building here.
+    #[serde(default)]
+    pub toggle_pause: Option<ActionOption<Action>>,
     /// Market baseline sell rate for this tile's resource if viewer owns a Market here.
     pub market_rate: Option<u32>,
     /// Per-target-resource seasonal Market exchange rates `(get, rate)` when viewer owns an active Market here.
@@ -131,7 +134,8 @@ pub struct VertexContext {
     pub influence_tiles: Vec<TileId>,
     pub build_outpost: Option<ActionOption<Action>>,
     pub upgrade: Option<UpgradeContext>,
-    pub recruit_villager: Option<RecruitContext>,
+    #[serde(default)]
+    pub spawner_status: Option<SpawnerStatus>,
 }
 
 /// Authoritative contextual query result for tapping/inspecting an edge.
@@ -150,6 +154,10 @@ pub struct UnitContext {
     pub max_hp: u32,
     pub max_ap: u32,
     pub upkeep: Resources,
+    #[serde(default)]
+    pub unsupplied: bool,
+    #[serde(default)]
+    pub next_level_xp: Option<u32>,
     pub move_targets: Vec<TileId>,
     /// Anchor origin tile when this unit has an uncommitted move this turn and may
     /// freely reposition within its original movement bubble.
@@ -339,10 +347,6 @@ impl Game {
         {
             return true;
         }
-        // Any direct recruitment.
-        if self.has_any_recruit_option(player) {
-            return true;
-        }
         // Any global spell castable.
         if Spell::GLOBAL.iter().any(|&s| self.has_spell_target(player, s)) {
             return true;
@@ -356,32 +360,6 @@ impl Game {
                 .any(|r| matches!(offer.answer(r), Some(crate::Answer::Accept | crate::Answer::Counter { .. })))
         {
             return true;
-        }
-        false
-    }
-
-    fn has_any_recruit_option(&self, player: PlayerId) -> bool {
-        for (i, slot) in self.buildings.iter().enumerate() {
-            if let Some(b) = slot
-                && b.owner == player
-                && b.kind.is_settlement()
-                && !self
-                    .recruit_tiles(player, UnitKind::Villager, crate::RecruitSource::Settlement(VertexId(i as u16)))
-                    .is_empty()
-            {
-                return true;
-            }
-        }
-        for (i, slot) in self.tile_buildings.iter().enumerate() {
-            if let Some(tb) = slot
-                && tb.owner == player
-                && let Some(kind) = tb.kind.recruits()
-                && !self
-                    .recruit_tiles(player, kind, crate::RecruitSource::TileBuilding(TileId(i as u16)))
-                    .is_empty()
-            {
-                return true;
-            }
         }
         false
     }
@@ -458,42 +436,39 @@ impl Game {
             }
         }
 
-        // Direct recruitment option if viewer owns a recruiting special building here.
-        let recruit_option = tb.and_then(|b| {
-            if b.owner != viewer {
+        // Auto-spawner status & pause/resume action for spawner special buildings.
+        let spawner_status = tb.and_then(|b| {
+            let unit_kind = b.kind.recruits()?;
+            let capacity = tile_building_capacity?;
+            let source = RecruitSource::TileBuilding(tile);
+            let besieged = self.is_spawner_besieged(b.owner, source);
+            Some(SpawnerStatus {
+                unit_kind,
+                capacity,
+                besieged,
+                spawn_cooldown: b.spawn_cooldown,
+                paused: b.inactive == Some(crate::contracts::InactiveReason::Paused),
+                resume_pending: b.resume_pending,
+                cold: false,
+                inactive: b.inactive,
+            })
+        });
+        let toggle_pause = tb.and_then(|b| {
+            if b.owner != viewer || b.kind.recruits().is_none() {
                 return None;
             }
-            let unit_kind = b.kind.recruits()?;
-            let cost = balance::unit_recruit_cost(unit_kind)?;
-            let source = RecruitSource::TileBuilding(tile);
-            let capacity = tile_building_capacity?;
-            let spawn_tiles = self.recruit_tiles(viewer, unit_kind, source);
-            let blocker = if !spawn_tiles.is_empty() {
-                None
-            } else if let Err(err) = self.require_turn(viewer) {
-                Some(self.blocker_for(viewer, err, Some(&cost)))
-            } else if let Some(reason) = b.inactive {
-                Some(BlockerReason::BuildingInactive(reason))
-            } else if capacity.is_full() {
-                Some(BlockerReason::BuildingCapacityFull { occupied: capacity.occupied, max: capacity.max })
-            } else if b.recruited_this_turn {
-                Some(BlockerReason::AlreadyRecruitedThisTurn)
-            } else if let Err(err) = self.require_funds(viewer, &cost) {
-                Some(self.blocker_for(viewer, err, Some(&cost)))
-            } else {
-                Some(BlockerReason::NoValidTarget)
-            };
-            let preview_tile = spawn_tiles.first().copied().unwrap_or(tile);
-            let economy_impact =
-                self.action_economy_impact(viewer, &Action::Recruit { kind: unit_kind, source, tile: preview_tile });
-            Some(RecruitContext {
-                kind: unit_kind,
-                cost,
-                upkeep: self.unit_upkeep_effective(unit_kind),
-                capacity,
+            let paused_now = b.inactive == Some(crate::contracts::InactiveReason::Paused) && !b.resume_pending;
+            let next_paused = !paused_now;
+            let action = Action::SetTileBuildingPaused { tile, paused: next_paused };
+            let blocker = self.can_set_tile_building_paused(viewer, tile, next_paused).err().map(|e| {
+                self.blocker_for(viewer, e, None)
+            });
+            let economy_impact = self.action_economy_impact(viewer, &action);
+            Some(ActionOption {
+                action,
+                cost: Resources::ZERO,
                 available: blocker.is_none(),
                 blocker,
-                spawn_tiles,
                 economy_impact,
             })
         });
@@ -535,7 +510,8 @@ impl Game {
             tile_building_capacity,
             influence,
             build_options,
-            recruit_option,
+            spawner_status,
+            toggle_pause,
             market_rate,
             market_rates,
         }
@@ -591,47 +567,22 @@ impl Game {
             })
         });
 
-        let recruit_villager = b.and_then(|b| {
-            if b.owner != viewer || !b.kind.is_settlement() {
+        let spawner_status = b.and_then(|b| {
+            if !b.kind.is_settlement() {
                 return None;
             }
-            let cost = balance::VILLAGER_RECRUIT_COST;
-            let source = RecruitSource::Settlement(vertex);
             let capacity = building_capacity?;
-            let spawn_tiles = self.recruit_tiles(viewer, UnitKind::Villager, source);
-            let blocker = if !spawn_tiles.is_empty() {
-                None
-            } else if let Err(err) = self.require_turn(viewer) {
-                Some(self.blocker_for(viewer, err, Some(&cost)))
-            } else if b.cold {
-                Some(BlockerReason::SettlementCold)
-            } else if capacity.is_full() {
-                Some(BlockerReason::BuildingCapacityFull { occupied: capacity.occupied, max: capacity.max })
-            } else if b.recruited_this_turn {
-                Some(BlockerReason::AlreadyRecruitedThisTurn)
-            } else if let Err(err) = self.require_funds(viewer, &cost) {
-                Some(self.blocker_for(viewer, err, Some(&cost)))
-            } else {
-                Some(BlockerReason::NoValidTarget)
-            };
-            let preview_tile = spawn_tiles
-                .first()
-                .copied()
-                .or_else(|| self.board.vertex(vertex).tiles.first().copied())
-                .unwrap_or(TileId(0));
-            let economy_impact = self.action_economy_impact(
-                viewer,
-                &Action::Recruit { kind: UnitKind::Villager, source, tile: preview_tile },
-            );
-            Some(RecruitContext {
-                kind: UnitKind::Villager,
-                cost,
-                upkeep: self.unit_upkeep_effective(UnitKind::Villager),
+            let source = RecruitSource::Settlement(vertex);
+            let besieged = self.is_spawner_besieged(b.owner, source);
+            Some(SpawnerStatus {
+                unit_kind: UnitKind::Villager,
                 capacity,
-                available: blocker.is_none(),
-                blocker,
-                spawn_tiles,
-                economy_impact,
+                besieged,
+                spawn_cooldown: b.spawn_cooldown,
+                paused: false,
+                resume_pending: false,
+                cold: b.cold,
+                inactive: None,
             })
         });
 
@@ -644,7 +595,7 @@ impl Game {
             influence_tiles,
             build_outpost,
             upgrade,
-            recruit_villager,
+            spawner_status,
         }
     }
 
@@ -726,10 +677,10 @@ impl Game {
         };
 
         let mage_upgrade = if own && unit.kind == UnitKind::Mage {
-            let player_xp = self.player(viewer).map(|p| p.xp).unwrap_or(0);
+            let unit_xp = unit.xp;
             let xp_cost = unit.next_upgrade_xp();
-            let next_level = xp_cost.map(|_| unit.mage_level + 1);
-            let branches = if unit.mage_level == 1 {
+            let next_level = xp_cost.map(|_| if unit_xp >= balance::MAGE_LV3_XP { 3 } else { 2 });
+            let branches = if unit.level == 1 {
                 MageBranch::ALL.to_vec()
             } else {
                 unit.mage_branch.into_iter().collect()
@@ -739,18 +690,18 @@ impl Game {
             } else if let Err(err) = self.require_turn(viewer) {
                 (false, Some(self.blocker_for(viewer, err, None)))
             } else if let Some(need) = xp_cost
-                && player_xp < need
+                && unit_xp < need
             {
-                (false, Some(BlockerReason::NotEnoughXp { need, have: player_xp }))
+                (false, Some(BlockerReason::NotEnoughXp { need, have: unit_xp }))
             } else {
                 (true, None)
             };
             Some(MageUpgradeContext {
-                current_level: unit.mage_level,
+                current_level: unit.level,
                 next_level,
                 current_branch: unit.mage_branch,
                 xp_cost,
-                player_xp,
+                unit_xp,
                 available,
                 blocker,
                 branches,
@@ -771,10 +722,14 @@ impl Game {
                 || mage_upgrade.as_ref().is_some_and(|u| u.available));
 
         let move_origin = own.then(|| unit.move_anchor.map(|a| a.origin)).flatten();
+        let unsupplied = self.is_unit_unsupplied(&unit);
+        let next_level_xp = unit.next_level_xp();
         Some(UnitContext {
-            max_hp: unit.kind.max_hp(),
-            max_ap: self.unit_max_ap(unit.kind),
+            max_hp: unit.max_hp(),
+            max_ap: self.unit_max_ap_for(&unit),
             upkeep: self.unit_upkeep_effective(unit.kind),
+            unsupplied,
+            next_level_xp,
             unit,
             move_targets,
             move_origin,

@@ -280,7 +280,7 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
                                 .child(bold(
                                     format!("{cost} XP"),
                                     13.0,
-                                    if up.player_xp >= cost { palette::GO } else { palette::DANGER },
+                                    if up.unit_xp >= cost { palette::GO } else { palette::DANGER },
                                 )),
                         )
                         .child(label(rules::branch_summary(b), 12.5, palette::MUTED))
@@ -293,9 +293,8 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
             view().gap(px(8.0)).child(cards)
         } else if up.current_level == 2 {
             let b = up.current_branch?;
-            let cost = up.xp_cost.unwrap_or(balance::MAGE_LV3_XP);
+            let cost = balance::MAGE_LV3_XP;
             let spell = b.lv3_spell();
-            let can = up.available && !busy;
             view()
                 .gap(px(10.0))
                 .child(
@@ -311,10 +310,11 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
                                 .child(label(rules::spell_summary(spell), 13.0, palette::MUTED)),
                         ),
                 )
-                .child(pill(format!("Unlock ({cost} XP)"), palette::GO, 0xffffff, can, move || {
-                    app.mage_upgrade.set(None);
-                    app.send(Action::UpgradeMage { unit, branch: None });
-                }))
+                .child(label(
+                    format!("Auto-unlocks when this mage reaches {cost} XP (currently {} XP).", up.unit_xp),
+                    13.0,
+                    palette::MUTED,
+                ))
         } else {
             view().child(label("This mage has reached maximum level (Lv 3).", 14.0, palette::MUTED))
         };
@@ -326,7 +326,7 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .child(bold(format!("Upgrade Mage (Lv {})", up.current_level), 20.0, palette::INK).flex_1())
-                        .child(bold(format!("{} XP", up.player_xp), 15.0, palette::GOLD)),
+                        .child(bold(format!("{} XP", up.unit_xp), 15.0, palette::GOLD)),
                 )
                 .child(blocker_view)
                 .child(body)

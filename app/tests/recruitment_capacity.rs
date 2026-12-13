@@ -1,8 +1,8 @@
-//! Headless UI tests for contextual per-building unit recruitment capacity:
+//! Headless UI tests for contextual per-building auto-spawner status & pause toggle:
 //! - Main HUD never displays capacity indicators.
-//! - Selecting a recruitment building displays `occupied/max <Units>` contextually.
-//! - Exhausted local capacity disables recruitment and surfaces `Capacity full`.
-//! - Upgrading Town -> Castle expands capacity (`2/2` -> `2/4`) and re-enables recruitment.
+//! - Selecting a spawner building displays `occupied/max <Units>` and Pause/Resume contextually.
+//! - Full spawners display `Full (...)`.
+//! - Towns/Castles display their 1-Villager auto-spawner status.
 
 use std::time::{Duration, SystemTime};
 
@@ -157,7 +157,7 @@ fn by_test_id<'a>(nodes: &'a [LayoutNode], id: &str) -> Option<&'a LayoutNode> {
 }
 
 #[test]
-fn main_hud_hides_capacity_and_selecting_armory_shows_capacity_and_disables_when_full() {
+fn main_hud_hides_capacity_and_selecting_armory_shows_spawner_status_and_pause_toggle() {
     let mut g = make_clean_game();
     let center = center_tile(&g);
     let nbs = g.board.tile(center).neighbors.clone();
@@ -165,7 +165,7 @@ fn main_hud_hides_capacity_and_selecting_armory_shows_capacity_and_disables_when
     g.buildings[v_town.index()] = Some(Building::new(PlayerId(0), BuildingKind::Town));
     g.tile_buildings[center.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Armory));
 
-    // Bind 2 Knights to the Armory on `center` -> 2/3 Knights (available).
+    // Bind 2 Knights to the Armory on `center` -> 2/3 Knights (spawns next end of turn).
     for i in 0..2 {
         let mut k = Unit::new(UnitId(10 + i), PlayerId(0), UnitKind::Knight, nbs[i as usize]);
         k.recruit_origin = Some(RecruitOrigin::TileBuilding(center));
@@ -175,7 +175,7 @@ fn main_hud_hides_capacity_and_selecting_armory_shows_capacity_and_disables_when
     let mut app = start_game_ui(g.clone());
 
     // 1. Main HUD must NOT display any capacity indicators while idle!
-    for forbidden in ["2/3 Knights", "0/2 Villagers", "Capacity full", "/3 Knights", "/2 Villagers"] {
+    for forbidden in ["2/3 Knights", "0/1 Villagers", "/3 Knights", "/1 Villagers"] {
         assert!(
             !has_text_containing(&app, forbidden),
             "main HUD must not show capacity indicator {forbidden:?}, texts: {:?}",
@@ -183,42 +183,36 @@ fn main_hud_hides_capacity_and_selecting_armory_shows_capacity_and_disables_when
         );
     }
 
-    // 2. Selecting the Armory tile displays `2/3 Knights` contextually and keeps Recruit Knight enabled.
+    // 2. Selecting the Armory tile displays `2/3 Knights` status and Pause Spawner button.
     let pt = tile_screen_point(&app, &g, center);
     app.press_at("board", pt).unwrap();
-    app.wait_for("Recruit Knight").unwrap();
+    app.wait_for("Pause Spawner").unwrap();
     app.settle();
 
     assert!(
         has_text(&app, "2/3 Knights"),
-        "Recruit Knight card should display 2/3 Knights, texts: {:?}",
+        "Armory status should display 2/3 Knights, texts: {:?}",
         app.screen().texts()
     );
     assert!(
-        has_text_containing(&app, "2/3 Knights"),
-        "inspect banner should show 2/3 Knights"
+        has_text_containing(&app, "Spawns Knight end of turn"),
+        "Armory status should explain auto-spawn, texts: {:?}",
+        app.screen().texts()
     );
-    assert!(!has_text(&app, "Capacity full"));
-    assert!(by_test_id(&app.screen().layout_nodes(), "recruit-specialist").is_some());
+    assert!(by_test_id(&app.screen().layout_nodes(), "spawner-status-tile").is_some());
+    assert!(by_test_id(&app.screen().layout_nodes(), "toggle-spawner-pause").is_some());
 
-    // Pressing Recruit Knight enters recruit targeting mode (enabled!).
-    app.press("recruit-specialist").unwrap();
-    app.wait_for("Tap a glowing tile on the board").unwrap();
-
-    // 3. With 3/3 Knights bound to the Armory, selecting it displays `3/3 Knights` + `Capacity full`
-    //    and disables the Recruit Knight button!
+    // 3. With 3/3 Knights bound to the Armory, selecting it displays `3/3 Knights` + `Full (3/3 Knights)`.
     let mut k3 = Unit::new(UnitId(12), PlayerId(0), UnitKind::Knight, nbs[2]);
     k3.recruit_origin = Some(RecruitOrigin::TileBuilding(center));
     g.units.push(k3);
 
     let mut app_full = start_game_ui(g.clone());
-    // Still NO capacity indicators in the main HUD!
     assert!(!has_text_containing(&app_full, "3/3 Knights"));
-    assert!(!has_text_containing(&app_full, "Capacity full"));
 
     let pt_full = tile_screen_point(&app_full, &g, center);
     app_full.press_at("board", pt_full).unwrap();
-    app_full.wait_for("Recruit Knight").unwrap();
+    app_full.wait_for("Pause Spawner").unwrap();
     app_full.settle();
 
     assert!(
@@ -227,70 +221,48 @@ fn main_hud_hides_capacity_and_selecting_armory_shows_capacity_and_disables_when
         app_full.screen().texts()
     );
     assert!(
-        has_text(&app_full, "Capacity full"),
-        "full Armory should display Capacity full blocker, texts: {:?}",
+        has_text_containing(&app_full, "Full (3/3 Knights)"),
+        "full Armory should display Full status, texts: {:?}",
         app_full.screen().texts()
-    );
-    assert!(
-        app_full.press("recruit-specialist").is_err(),
-        "Recruit Knight button must be disabled when Armory capacity is exhausted"
     );
 }
 
 #[test]
-fn selecting_town_vs_castle_displays_contextual_villager_capacity_and_disabled_state() {
+fn selecting_town_vs_castle_displays_contextual_villager_spawner_status() {
     let mut g = make_clean_game();
     let center = center_tile(&g);
     let nbs = g.board.tile(center).neighbors.clone();
     let v_town = g.board.tile(center).vertices[0];
     g.buildings[v_town.index()] = Some(Building::new(PlayerId(0), BuildingKind::Town));
 
-    // Bind 2 Villagers to the Town -> 2/2 Villagers (exhausted).
-    for i in 0..2 {
-        let mut v = Unit::new(UnitId(20 + i), PlayerId(0), UnitKind::Villager, nbs[i as usize]);
-        v.recruit_origin = Some(RecruitOrigin::Settlement(v_town));
-        g.units.push(v);
-    }
+    // Bind 1 Villager to the Town -> 1/1 Villagers (full).
+    let mut v = Unit::new(UnitId(20), PlayerId(0), UnitKind::Villager, nbs[0]);
+    v.recruit_origin = Some(RecruitOrigin::Settlement(v_town));
+    g.units.push(v);
 
     let mut app_town = start_game_ui(g.clone());
-    assert!(!has_text_containing(&app_town, "2/2 Villagers"), "main HUD must not show settlement capacity");
+    assert!(!has_text_containing(&app_town, "1/1 Villagers"), "main HUD must not show settlement capacity");
 
     let v_pt = vertex_screen_point(&app_town, &g, v_town);
     app_town.press_at("board", v_pt).unwrap();
-    app_town.wait_for("Recruit Villager").unwrap();
+    app_town.wait_for("1/1 Villagers").unwrap();
     app_town.settle();
 
     assert!(
-        has_text(&app_town, "2/2 Villagers"),
-        "full Town should display 2/2 Villagers, texts: {:?}",
+        has_text_containing(&app_town, "Full (1/1 Villagers)"),
+        "full Town should display Full (1/1 Villagers), texts: {:?}",
         app_town.screen().texts()
     );
-    assert!(
-        has_text(&app_town, "Capacity full"),
-        "full Town should display Capacity full, texts: {:?}",
-        app_town.screen().texts()
-    );
-    assert!(
-        app_town.press("recruit-villager").is_err(),
-        "Recruit Villager button must be disabled when Town capacity is exhausted"
-    );
+    assert!(by_test_id(&app_town.screen().layout_nodes(), "spawner-status-vertex").is_some());
 
-    // Upgrade Town -> Castle preserving the 2 Villagers: now displays `2/4 Villagers` and re-enables recruitment!
-    g.buildings[v_town.index()] = Some(Building::new(PlayerId(0), BuildingKind::City));
-    let mut app_castle = start_game_ui(g.clone());
-    let v_pt2 = vertex_screen_point(&app_castle, &g, v_town);
-    app_castle.press_at("board", v_pt2).unwrap();
-    app_castle.wait_for("Recruit Villager").unwrap();
-    app_castle.settle();
-
-    assert!(
-        has_text(&app_castle, "2/4 Villagers"),
-        "upgraded Castle should display 2/4 Villagers, texts: {:?}",
-        app_castle.screen().texts()
-    );
-    assert!(!has_text(&app_castle, "Capacity full"));
-    app_castle.press("recruit-villager").unwrap();
-    app_castle.wait_for("Tap a glowing tile on the board").unwrap();
+    // Without a Villager bound, Town shows `0/1 Villagers` and `Spawns Villager end of turn`.
+    g.units.clear();
+    let mut app_empty = start_game_ui(g.clone());
+    let v_pt2 = vertex_screen_point(&app_empty, &g, v_town);
+    app_empty.press_at("board", v_pt2).unwrap();
+    app_empty.wait_for("0/1 Villagers").unwrap();
+    app_empty.settle();
+    assert!(has_text_containing(&app_empty, "Spawns Villager end of turn"));
 }
 
 #[test]
@@ -321,11 +293,10 @@ fn recruit_origin_serde_round_trip_and_legacy_deserialization() {
 }
 
 #[test]
-fn recruit_knight_card_is_compact_and_previews_net_income_on_resource_bar() {
+fn pause_armory_card_is_compact_and_previews_upkeep_savings_on_resource_bar() {
     let mut g = make_clean_game();
     let center = center_tile(&g);
     let v_town = g.board.tile(center).vertices[0];
-    // Give Food and Iron production so Recruit Knight shows realistic net income transitions.
     let adj = g.board.vertex(v_town).tiles.clone();
     g.board.tiles[adj[0].index()].resource = kings_cove_engine::Resource::Food;
     g.board.tiles[adj[1].index()].resource = kings_cove_engine::Resource::Iron;
@@ -335,11 +306,11 @@ fn recruit_knight_card_is_compact_and_previews_net_income_on_resource_bar() {
     let mut app = start_game_ui(g.clone());
     let pt = tile_screen_point(&app, &g, center);
     app.press_at("board", pt).unwrap();
-    app.wait_for("Recruit Knight").unwrap();
+    app.wait_for("Pause Spawner").unwrap();
     app.settle();
 
     let nodes = app.screen().layout_nodes();
-    let card = by_test_id(&nodes, "recruit-specialist").expect("Recruit Knight card");
+    let card = by_test_id(&nodes, "toggle-spawner-pause").expect("Pause Spawner card");
     let texts_in = |ancestor_id: u32| -> Vec<&LayoutNode> {
         nodes
             .iter()
@@ -359,65 +330,16 @@ fn recruit_knight_card_is_compact_and_previews_net_income_on_resource_bar() {
             })
             .collect()
     };
-    let card_texts = texts_in(card.id);
-    let find = |exact: &str| -> &LayoutNode {
-        card_texts
-            .iter()
-            .copied()
-            .find(|n| n.text.as_ref().unwrap().text.text == exact)
-            .unwrap_or_else(|| panic!("missing {exact:?} inside Recruit Knight card"))
-    };
 
-    let title = find("Recruit Knight");
-    let cap = find("0/3 Knights");
-    let cost_lbl = find("Cost");
-    let upkeep_lbl = find("Upkeep");
-
-    // 1. Header stacks capacity directly under title, aligned on the same left edge.
     assert!(
-        (title.bounds.origin.x.0 - cap.bounds.origin.x.0).abs() <= 1.0,
-        "title and capacity should share left alignment: title={:?} cap={:?}",
-        title.bounds,
-        cap.bounds
-    );
-    assert!(
-        cap.bounds.origin.y.0 >= title.bounds.origin.y.0 + title.bounds.size.height.0 - 0.5,
-        "capacity should sit below title"
-    );
-
-    // 2. Cost row sits below the header, and the single-line Upkeep strip sits below Cost.
-    assert!(
-        cost_lbl.bounds.origin.y.0 > cap.bounds.origin.y.0 + cap.bounds.size.height.0,
-        "Cost row must sit cleanly below header"
-    );
-    assert!(
-        upkeep_lbl.bounds.origin.y.0 > cost_lbl.bounds.origin.y.0 + cost_lbl.bounds.size.height.0,
-        "Upkeep strip must sit below Cost row"
-    );
-
-    // 3. Both upkeep deltas (-1 Food, -1 Iron) sit inline on the SAME horizontal row as Upkeep,
-    //    keeping the card compact (<= 100pt tall).
-    let deltas: Vec<&LayoutNode> = card_texts
-        .iter()
-        .copied()
-        .filter(|n| n.text.as_ref().unwrap().text.text.as_str() == "-1")
-        .collect();
-    assert_eq!(deltas.len(), 2, "Recruit Knight should have 2 inline upkeep deltas (-1 Food, -1 Iron)");
-    assert!(
-        (deltas[0].bounds.origin.y.0 - deltas[1].bounds.origin.y.0).abs() <= 1.0,
-        "inline upkeep deltas must share one horizontal row: {:?} vs {:?}",
-        deltas[0].bounds,
-        deltas[1].bounds
-    );
-    assert!(
-        card.bounds.size.height.0 <= 100.0,
-        "Recruit Knight card should stay compact (<= 100pt), got height {}",
+        card.bounds.size.height.0 <= 110.0,
+        "Pause Spawner card should stay compact (<= 110pt), got height {}",
         card.bounds.size.height.0
     );
 
-    // 4. Selecting the Armory (single available action) live-previews before -> after net income
-    //    directly on the affected Food and Iron resource bar chips!
-    for (id, expected_before, expected_after) in [("res-food", "+2", "+1"), ("res-iron", "+3", "+2")] {
+    // Selecting the Armory (single available action: Pause Spawner) live-previews upkeep savings
+    // directly on the affected Food and Iron resource bar chips!
+    for (id, expected_before, expected_after) in [("res-food", "0", "+2"), ("res-iron", "+2", "+4")] {
         let chip = by_test_id(&nodes, id).unwrap_or_else(|| panic!("missing {id}"));
         let chip_texts: Vec<&str> = texts_in(chip.id)
             .into_iter()

@@ -72,38 +72,36 @@ At the start of a player's turn, **every** corner settlement owned by that playe
 
 ### 2.3 Recurring Upkeep
 
-- **Settlements (Outpost, Town, Castle) and Roads:** `0` upkeep `[CONFIRMED]`.
-- **Units and applicable Special Buildings:** consume recurring upkeep at the start of the owner's turn (after harvesting) `[CONFIRMED]`.
+- **Settlements (Outpost, Town, Castle) and Roads:** `0` upkeep outside Winter (Winter-only settlement upkeep applies to Towns/Castles) `[CONFIRMED]`.
+- **Mortal Units (`Villager`, `Scout`, `Knight`, `Archer`, `Mage`, `BatteringRam`):** **`0` direct upkeep** — mortal upkeep is rolled into the spawner building that produces and supplies them `[CONFIRMED]`.
+- **Spawner Special Buildings and Summoned Creatures:** consume recurring upkeep at the start of the owner's turn (after harvesting) `[CONFIRMED]`.
+- **Pausing & Resuming Spawners (`Action::SetTileBuildingPaused`)** `[CONFIRMED]`:
+  - Players may **Pause** any supported military spawner on their turn: it immediately enters `Inactive(Paused)`, pays `0` upkeep, stops spawning, and its bound units immediately become **Unsupplied** (`-1 dmg`, min `1`).
+  - **Resume (Option B):** Resuming a paused spawner queues `resume_pending = true` and keeps it `Paused` (and its units Unsupplied) until the player's next turn-start upkeep step pays its upkeep and reactivates it, preventing pause/resume upkeep-dodging exploits.
 
 #### Provisional Upkeep Table `[PROVISIONAL]`
 
 | Entity | Per-Turn Upkeep | Deficit / Unfunded Consequence |
 |---|---|---|
-| **Villager** | `1 Food` | **Starvation:** `-1 HP` (dies at `0 HP`) |
-| **Knight** | `1 Food, 1 Iron` | **Food short:** `-1 HP` starvation. **Iron short:** `EquipmentDegraded` (`-1` combat damage, min `1`, until funded next turn) |
-| **Archer** | `1 Food, 1 Wood` | **Food short:** `-1 HP` starvation. **Wood short:** `-1 HP` disrepair |
-| **Mage** | `1 Food` | **Starvation:** `-1 HP` (dies at `0 HP`) |
-| **Battering Ram** | `1 Wood, 1 Iron` | **Wood short:** `-1 HP` disrepair. **Iron short:** `EquipmentDegraded` (`-1` combat damage, min `1`, until funded next turn) |
+| **Mortal Units** (`Villager`, `Scout`, `Knight`, `Archer`, `Mage`, `Battering Ram`) | `0` | Supplied by originating spawner; becomes **Unsupplied (`-1` attack dmg, min `1`)** if its spawner is `Unfunded`, `NoInfluence`, `Paused`, or destroyed (`Orphaned`) |
 | **Wolf (Summon)** | `1 Mana` | **Mana collapse:** `-1 HP` (immediately dissipates since max HP is `1`) |
 | **Giant (Summon)** | `2 Mana` | **Mana collapse:** `-2 HP` per unfunded turn (dissipates at `0 HP`) |
 | **Market** | `0` (exempt) | Always funded while supported by influence |
-| **Defense Tower** | `1 Stone` | Temporarily **Inactive** (does not auto-fire this turn) |
-| **Armory** | `1 Iron` | Temporarily **Inactive** (cannot recruit Knights this turn) |
-| **Archery Range** | `1 Wood` | Temporarily **Inactive** (cannot recruit Archers this turn) |
-| **Arcanum** | `1 Food` | Temporarily **Inactive** (cannot recruit Mages this turn) |
-| **Siegeworks** | `1 Wood` | Temporarily **Inactive** (cannot recruit Battering Rams this turn) |
+| **Armory** | `2 Food, 2 Iron` | Temporarily **Inactive (`Unfunded`)** — halts Knight spawning and makes bound Knights **Unsupplied (`-1 dmg`)**; decays after grace turns |
+| **Archery Range** | `2 Wood, 2 Food` | Temporarily **Inactive (`Unfunded`)** — halts Archer spawning and makes bound Archers **Unsupplied (`-1 dmg`)**; decays after grace turns |
+| **Arcanum** | `2 Food` | Temporarily **Inactive (`Unfunded`)** — halts Mage spawning and `+1 Mana/turn` bonus; decays after grace turns |
+| **Siegeworks** | `3 Wood, 1 Iron` | Temporarily **Inactive (`Unfunded`)** — halts Battering Ram spawning and makes bound Rams **Unsupplied (`-1 dmg`)**; decays after grace turns |
 
-*(Note: A special building that is already inactive due to lost territorial influence does **not** consume upkeep.)* `[EDGE-CASE #4]`
+*(Note: A special building that is `Inactive(NoInfluence)` or `Inactive(Paused)` without `resume_pending` does **not** consume upkeep.)* `[EDGE-CASE #4]`
 
 ### 2.4 Deficit Resolution & Deterministic Priority Order
 
 When reserves + turn harvest cannot cover all upkeep obligations, resolution follows a strict deterministic order `[CONFIRMED]` `[EDGE-CASE #5]`:
 
-1. **Special Buildings first** (sorted by `TileId` ascending, skipping buildings lacking supporting territorial influence):
-   - A building's upkeep is **all-or-nothing**. If reserves cover it, deduct and mark `Active`. Otherwise deduct nothing and mark `Inactive(Unfunded)`.
-2. **Mortal Units next** (sorted by `UnitId` ascending):
-   - For each resource required by the unit's upkeep, attempt to pay that resource atomically from reserves.
-   - If unpaid for that resource, record the resource-specific deficit status and immediately apply any damage consequence (`-1 HP` for Food starvation or Wood disrepair; `EquipmentDegraded` flag for Iron shortage). Units reaching `0 HP` die (dropping any carried relics).
+1. **Special Buildings first** (sorted by `TileId` ascending, skipping `NoInfluence` buildings and `Paused` buildings without `resume_pending`):
+   - A building's upkeep is **all-or-nothing**. If reserves cover it, deduct, clear `resume_pending`/`unfunded_turns`, and mark `Active`. Otherwise deduct nothing and mark `Inactive(Unfunded)` (applying post-grace HP decay when overdue).
+2. **Winter Settlements next** (in Winter only, sorted by `VertexId` ascending):
+   - Pay Winter heating upkeep (`1 Food` Town, `1 Wood + 1 Food` Castle) or mark `cold` (halting Villager spawning and applying post-grace decay down to 1 HP minimum).
 3. **Summoned Creatures last** (sorted by `UnitId` ascending):
    - Attempt to pay full Mana upkeep atomically. If short, deduct nothing for that summon and apply Mana collapse damage (`-1 HP` Wolf, `-2 HP` Giant; dissipates at `0 HP`).
 
@@ -208,80 +206,77 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 | Building | Local Unlock Tier | Direct Capability | Upkeep `[PROVISIONAL]` |
 |---|---|---|---|
 | **Market** | Town | Grants 2:1 bank sell rate for underlying tile's resource (non-stacking) + unlocks recurring player trade agreements | `0` |
-| **Armory** | Town | Directly recruits **Knights** | `1 Iron` |
-| **Archery Range** | Town | Directly recruits **Archers** | `1 Wood` |
-| **Defense Tower** | Town | Automatically fires at adjacent enemy units & bandits at owner's turn start (no Villager garrisoning required) | `1 Stone` |
-| **Arcanum** | Castle | Directly recruits **Mages** | `1 Food` |
-| **Siegeworks** | Castle | Directly recruits **Battering Rams** | `1 Wood` |
+| **Armory** | Town | Auto-spawns up to **3 Knights** (1/turn at end of turn) | `2 Food, 2 Iron` |
+| **Archery Range** | Town | Auto-spawns up to **3 Archers** (1/turn at end of turn) | `2 Wood, 2 Food` |
+| **Arcanum** | Castle | Auto-spawns up to **2 Mages** (1/turn at end of turn) + `+1 Mana/turn` | `2 Food` |
+| **Siegeworks** | Castle | Auto-spawns up to **2 Battering Rams** (1/turn at end of turn) | `3 Wood, 1 Iron` |
 
 ---
 
 ## 5. Military, Combat & Victory
 
-### 5.1 Civilian Villagers & Direct Recruitment `[CONFIRMED]`
+### 5.1 Auto-Spawning Buildings, Respawn Cooldown & Siege Interrupt `[CONFIRMED]`
 
-- **Villagers are independent civilian units**, never prerequisites or fodder for military units or towers.
-  - Villagers can move, collect items, capture/hold neutral structures, and `Repair` adjacent damaged friendly buildings/roads/special buildings.
-- **Direct Recruitment (`Action::Recruit`)**:
-  - **Villager** → recruited from any owned **Town or Castle** onto an adjacent unoccupied, item-free tile.
-  - **Knight** → recruited from any active owned **Armory** onto the Armory's tile or an adjacent unoccupied, item-free tile.
-  - **Archer** → recruited from any active owned **Archery Range** onto the Archery Range's tile or an adjacent unoccupied, item-free tile.
-  - **Mage** → recruited from any active owned **Arcanum** onto the Arcanum's tile or an adjacent unoccupied, item-free tile.
-  - **Battering Ram** → recruited from any active owned **Siegeworks** onto the Siegeworks' tile or an adjacent unoccupied, item-free tile.
-- **Recruitment timing & cadence** `[CONFIRMED]` `[EDGE-CASE #9]`:
-  - Newly recruited units spawn resting (`0 MP`, action spent — ready on the owner's next turn).
-  - Each Town/Castle (for Villagers) and each active special building (for Knight/Mage/Ram) may recruit **at most 1 unit per turn** (`recruited_this_turn` flag reset on `begin_turn`). This rewards building multiple production sites and prevents instant single-turn army bursts from one building.
-- **Local Building-Specific Recruitment Capacity** `[CONFIRMED]` `[EDGE-CASE #16]`:
-  - Every recruitment building enforces a **local, per-building unit capacity** (centralized in `engine/src/balance/military.rs`), never pooled globally:
-    - **Town:** `2` Villagers (`TOWN_VILLAGER_CAPACITY`)
-    - **Castle:** `4` Villagers (`CASTLE_VILLAGER_CAPACITY`)
-    - **Armory:** `3` Knights (`ARMORY_KNIGHT_CAPACITY`)
-    - **Archery Range:** `3` Archers (`ARCHERY_RANGE_ARCHER_CAPACITY`)
-    - **Arcanum:** `2` Mages (`ARCANUM_MAGE_CAPACITY`)
-    - **Siegeworks:** `2` Battering Rams (`SIEGEWORKS_RAM_CAPACITY`)
-  - **Originating-building association:** Each directly recruited unit stores `recruit_origin` pointing to its originating building (`Settlement(VertexId)` or `TileBuilding(TileId)`). Recruitment requires `occupied < max` at the selected building (`RuleError::BuildingCapacityFull` when exhausted).
-  - **Free movement & zero micromanagement:** Units travel freely across the map with no proximity restrictions, and there is no manual unit assignment, reassignment, or garrison management. Existing recruitment costs and recurring upkeep remain unchanged.
-  - **Unit death:** When a unit dies, it is removed from the board and immediately frees 1 capacity slot at its originating building.
-  - **Settlement upgrades:** Upgrading `Town → Castle` preserves all existing Villager associations at that vertex while raising max capacity (`2 → 4`).
-  - **Non-building units:** Summoned creatures (`Wolf`, `Giant`, tethered to their Summoner Mage) and exploration `ItemKind::Recruit` Villagers are not recruited from buildings (`recruit_origin = None`) and do not consume building capacity.
-  - **Temporary building inactivity (`NoInfluence` / `Unfunded`):** Inactive recruiting buildings are not destroyed; their associated units stay alive, functional, and bound to that building. Recruitment is blocked while inactive, and unit deaths continue to free slots at that building.
-  - **Destruction & Reconstruction Edge-Case Rules (Anti-Exploit):**
-    1. **Surviving units on destruction:** When a recruitment building is destroyed (`hp == 0`), its living associated units remain **alive and functional** and transition to `RecruitOrigin::Orphaned` (unless the player is eliminated by losing their final corner building).
-    2. **No spillover to existing buildings:** Orphaned units never spill into already-standing recruitment buildings; existing buildings keep strictly local occupancy and unit deaths at existing buildings always free local slots there.
-    3. **Automatic orphan adoption on construction or capacity-increasing upgrade:** Whenever a player constructs a recruiting special building (`Armory`, `Arcanum`, `Siegeworks`) or upgrades a settlement (`Outpost → Town`, `Town → Castle`) — whether on the **same location** or a **different location** — that building automatically adopts up to its available free capacity (`max - occupied`) of the player's living `Orphaned` units of the matching `UnitKind` in deterministic ascending `UnitId` order.
-       - *Same-spot or cross-tile rebuild exploit prevented:* Rebuilding a destroyed `3/3` Armory on the same tile or any other tile immediately adopts the 3 orphaned Knights (`3/3`, 0 free slots). Deliberate demolition/destruction and reconstruction can never yield extra capacity.
-       - *Settlement tier mismatch:* If a `4/4` Castle is destroyed (4 orphaned Villagers) and the player rebuilds an Outpost (0 cap, adopts 0) and upgrades it to a Town (cap 2), the Town adopts the 2 lowest-`UnitId` orphaned Villagers (`2/2`); the remaining 2 stay `Orphaned` until adopted by a Castle upgrade (`4/4`) or another Town (`2/2`).
-       - *Different building kind or owner:* Orphan adoption strictly matches both `owner` and recruited `UnitKind`. An Arcanum built on a razed Armory's tile starts `0/2 Mages` (Knights stay orphaned for a future Armory); an enemy Armory built on the razed tile starts `0/3 Knights`.
-  - **Contextual UI presentation:** Occupied and maximum capacity (e.g., `2/3 Knights`) are shown contextually when selecting a recruitment building, and recruitment is disabled when local capacity is exhausted. No capacity indicators are added to the main HUD.
+- **Zero manual recruitment (`Action::Recruit` removed):** Settlements and military spawner buildings automatically train and replenish units at the **end of the owner's turn** for `0` direct recruitment cost — economy and army sizing are governed by building construction and recurring spawner upkeep.
+- **Spawner Capacities (`engine/src/balance/military.rs`):**
+  - **Town:** `1` Villager (`TOWN_VILLAGER_CAPACITY`, `STARTING_VILLAGERS = 1`)
+  - **Castle:** `1` Villager (`CASTLE_VILLAGER_CAPACITY`)
+  - **Armory:** `3` Knights (`ARMORY_KNIGHT_CAPACITY`)
+  - **Archery Range:** `3` Archers (`ARCHERY_RANGE_ARCHER_CAPACITY`)
+  - **Arcanum:** `2` Mages (`ARCANUM_MAGE_CAPACITY`)
+  - **Siegeworks:** `2` Battering Rams (`SIEGEWORKS_RAM_CAPACITY`)
+- **Spawning cadence & Respawn Cooldown:**
+  - Every active, unpaused, unbesieged spawner below capacity produces **1 unit** at the end of each owner turn (deterministic tile priority: empty unwarded → stackable unwarded → any stackable tile). Spawned units start ready on the owner's next turn.
+  - **1-turn Respawn Cooldown:** When a unit dies, its owner plays **one full turn down that slot** before a replacement spawns at the end of that turn (`spawn_cooldown` is set to `1` if the unit died during its own owner's turn; `0` if it died on an opponent's turn so the owner plays their upcoming turn down 1 unit and respawns at its end).
+- **Siege Interrupt:** If an enemy military unit (`Knight`, `Archer`, `Mage`, `BatteringRam`, `Wolf`, `Giant`) or Bandit occupies or is adjacent to a `TileBuilding` (or touches a `Town`/`Castle`), that spawner is **Besieged**: end-of-turn spawning and respawn cooldown ticks pause until the threat is cleared. Non-military `Villager` and `Scout` units do not besiege.
+- **Originating-building association & Anti-Exploit Orphan Adoption:**
+  - Each spawned unit stores `recruit_origin` pointing to its originating building (`Settlement(VertexId)` or `TileBuilding(TileId)`). Units move freely across the map with zero proximity restrictions.
+  - **Temporary building inactivity (`NoInfluence` / `Unfunded` / `Paused`):** Inactive spawners are not destroyed; their bound units stay alive and bound, spawning halts, and attacking units become **Unsupplied (`-1 dmg`, min `1`)**.
+  - **Destruction & Reconstruction:** Destroying a spawner leaves its surviving units alive, `RecruitOrigin::Orphaned`, and **Unsupplied**. Any newly built spawner of the same kind (same tile or elsewhere) automatically adopts matching orphaned units in ascending `UnitId` order — preventing rebuild-capacity exploits and restoring supply once adopted by an active spawner.
+  - **Non-building units:** Summoned creatures (`Wolf`, `Giant`) and exploration `ItemKind::Recruit` **Scouts** have `recruit_origin = None` and do not consume building capacity.
 
-### 5.2 Deterministic Flexible Combat Matrix `[CONFIRMED]`
+### 5.2 Deterministic Combat, Kill-Healing & Per-Unit Veterancy `[CONFIRMED]`
 
 - Combat is **100% deterministic** with **no retaliation** and **no randomness**.
 - Every unit gets **Movement Points (`MP`)** plus **1 separate Action per turn** (`action_ready`: Attack, Cast Spell, Repair, or Blockade). Using an action does not cost movement, so units can move before, between, or after acting.
-- **Flexible combat with natural strengths and weaknesses:** Military units are no longer hard-banned from attacking other target classes (e.g., Knights can damage Towns/Castles weakly; Battering Rams can damage units weakly), except civilian Villagers and spell-focused Mages who do not make melee attacks.
-- When an enemy unit occupies an enemy `TileBuilding`, attackers may choose to target either the unit or the `TileBuilding` directly.
+- **Flat Kill-Healing (Momentum on Kill):**
+  - Killing an enemy unit immediately heals the killer (capped at `max_hp`):
+    - Villager / Scout / Wolf: **`+0 HP`**
+    - Archer / Bandit: **`+2 HP`**
+    - Knight / Mage / Battering Ram / Giant: **`+3 HP`**
+  - **Battering Ram Structure Raze-Healing:** Destroying a Road or Special Building heals the Ram **`+2 HP`**; destroying an Outpost, Town, or Castle heals the Ram **`+3 HP`**.
+- **Per-Unit Veterancy (replaces global `Player.xp`):**
+  - `Knight`, `Archer`, `BatteringRam`, and `Mage` track individual `xp` and `level` (`1..=3`, displayed via gold star badges on the board: 1 star at Lv 2, 2 stars at Lv 3). `Villager`, `Scout`, `Wolf`, and `Giant` do not level.
+  - Cumulative thresholds: **`UNIT_LV2_XP = 2`**, **`UNIT_LV3_XP = 5`**.
+  - XP awards: `+1 XP` for Light kill (Archer, Wolf, Bandit, Road), `+2 XP` for Heavy kill (Knight, Mage, Ram, Giant, Building/TileBuilding), `+0 XP` for Villager/Scout kills; Mages also earn `+1 XP` per spell cast.
+  - Automatic promotions:
+    - **Knight:** Lv 2 `+1 dmg`; Lv 3 `+1 max HP` (healed immediately) & `+1 MP`.
+    - **Archer:** Lv 2 `+1 dmg`; Lv 3 `+1 max HP` (healed immediately) & `+1 dmg`.
+    - **Battering Ram:** Lv 2 `+1 siege dmg`; Lv 3 `+1 max HP` (healed immediately) & `+1 MP`.
+    - **Mage:** Chooses specialization branch at Lv 2 (`2 XP`) via `Action::UpgradeMage`, then **auto-unlocks Lv 3** upon reaching `5 XP`.
 
 #### Provisional Unit Stats & Damage Matrix `[PROVISIONAL]`
 
 | Unit | HP | MP | vs Units / Bandits | vs Outpost / Road / Special Bldg | vs Town / Castle | Role |
 |---|---:|---:|---:|---:|---:|---|
-| **Villager** | 2 | 3 | — | — | — | Civilian explorer, relic carrier, repairer |
+| **Villager** | 2 | 3 | — | — | — | Civilian explorer, neutral holder, repairer |
+| **Scout** *(Item)* | 2 | 4 | — | — | — | Fast `0`-upkeep explorer & neutral holder (cannot attack/repair/blockade) |
 | **Knight** | 5 | 2 | **2** | **2** | **1** | Frontline combatant & tile blockader |
 | **Archer** | 2 | 3 | **2** | **1** | **1** | Fast ranged skirmisher (attacks up to 2 tiles away) |
-| **Mage** | 2 | 2 | — *(spells)* | — *(spells)* | — *(spells)* | Mobile arcane specialist (XP upgrades) |
+| **Mage** | 2 | 2 | — *(spells)* | — *(spells)* | — *(spells)* | Mobile arcane specialist (per-unit XP branches) |
 | **Battering Ram** | 7 | 1 | **1** | **3** | **3** | Heavy siege engine against structures & castles |
 | **Wolf** *(Summon)* | 1 | 3 | **1** | **1** | **0** | Fast flanker / bandit hunter (hit-and-run) |
 | **Giant** *(Summon)* | 6 | 1 | **2** | **3** | **2** | Heavy apex bruiser & siege summon |
 
-*(When a unit has `EquipmentDegraded` from unpaid Iron upkeep, its non-zero attack damages are reduced by `1`, minimum `1`.)*
+*(When an attacking unit is **Unsupplied** — its spawner is `Unfunded`, `NoInfluence`, `Paused`, or destroyed — its non-zero attack damages are reduced by `1`, minimum `1`.)*
 
 ### 5.3 Final Settlement Defense, Elimination & Victory `[CONFIRMED]`
 
 - **Final Settlement Defensive Bonus (Destructible):**
   - Legacy `LastSettlementProtected` invulnerability and `Action::RaidSettlement` are **removed**.
-  - When a player is reduced to their **last remaining corner building** (or last Town/Castle while holding no other Town/Castle — specifically: when `player_corner_buildings(owner) == 1` `[EDGE-CASE #10]`):
-    - That final settlement gains **Final Stand Defense**: incoming damage from attacks and spells is reduced by **`1` (minimum `1`)** `[PROVISIONAL]`, and upon becoming the player's sole remaining corner building it immediately receives a one-time **`+2` bonus HP** fortification (raising effective max HP by `+2` while it remains their last building) `[PROVISIONAL]`.
-    - Because minimum damage is `1`, the final settlement is tough to crack yet **always destructible**.
+  - When a player is reduced to their **last remaining corner building** (`player_corner_buildings(owner) == 1` `[EDGE-CASE #10]`):
+    - Upon becoming the player's sole remaining corner building it immediately receives a one-time **`+2` bonus HP** fortification (`FINAL_SETTLEMENT_BONUS_HP = 2`, raising effective max HP by `+2` while it remains their last building) `[PROVISIONAL]`.
+    - Incoming damage reduction is **`0`** (`FINAL_SETTLEMENT_DAMAGE_REDUCTION = 0`) so late-game sieges conclude decisively without stalling.
 - **Player Elimination:**
   - When a player's last corner building is destroyed (0 Outposts, 0 Towns, 0 Castles remaining), that player is immediately **eliminated** (`Player.eliminated = true`):
     - Any remaining units, roads, and special buildings of the eliminated player are cleared from the board.
@@ -323,7 +318,7 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 
 ### 6.3 Mage Progression & Summon Lifecycle `[CONFIRMED]`
 
-- Mage specializations (`Warden`, `Battlemage`, `Summoner`) and XP upgrades (`Lv1 → Lv2: 2 XP`, `Lv2 → Lv3: 3 XP` `[PROVISIONAL]`) are retained.
+- Mage specializations (`Warden`, `Battlemage`, `Summoner`) use **per-unit XP** (`Lv1 → Lv2` branch choice at `2 XP`; `Lv3` **auto-unlocks** at `5 XP` cumulative `[PROVISIONAL]`). Global `Player.xp` is removed.
 - Summoned creatures (`Wolf`, `Giant`) consume per-turn Mana upkeep (Section 2.3).
 - **Summoner death behavior** `[EDGE-CASE #12]`: If a Summoner Mage dies, its existing summon is **immediately dismissed** (`Event::SummonDismissed`) — fixing the current orphaned-summon bug while keeping the arcane tether intuitive.
 
@@ -374,7 +369,7 @@ Retained mechanics:
 - **Capturable neutral structures:** `Shrine` (`+1 Mana` at turn start while held), `Mine` (`+1 Iron` or `Stone` at turn start), `LumberMill` (`+1 Wood` at turn start).
 
 **Updated Item Effects for Refactor Compatibility:**
-- `ItemKind::Recruit` — Since villager tokens are removed, spawns a free **Villager** (with `0 AP`) directly on the finder's tile if free, else a free neighbor of the finder, else a free tile adjacent to an owned settlement, else refunds `VILLAGER_RECRUIT_COST` in Food `[EDGE-CASE #15]`.
+- `ItemKind::Recruit` — Spawns a free **Scout** (`2 HP`, `4 MP`, `0` upkeep, `0` attack) directly on the finder's tile if free, else a free neighbor of the finder, else a free tile adjacent to an owned settlement, else grants `+2 Food` `[EDGE-CASE #15]`.
 - `ItemKind::ManaCrystal` — Immediately grants `+MANA_CRYSTAL_FIND` (`+3`) Mana (replaces cooldown reset).
 - `ItemKind::Scroll` — Grants 1 free cast of a random Global spell (`0 Mana`).
 - `IronOre`, `Supplies`, `Trap`, `Hoard` — Retained unchanged (`ItemKind::Relic` removed with Victory Points).
@@ -454,16 +449,17 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 | `ARCANUM_COST` | `3W, 3S, 2F, 2I` | Castle-tier; 1 Mana upkeep (tuned in Phase 5) |
 | `SIEGEWORKS_COST` | `4W, 3S, 2I` | Castle-tier; 1 Wood upkeep (tuned in Phase 5) |
 
-### 10.2 Unit Recruitment Costs & Combat Stats
-| Unit | Recruit Cost | HP | MP | Upkeep | Unit/Bandit Dmg | Light Struct Dmg | Town/Castle Dmg |
+### 10.2 Unit Combat Stats & Upkeep
+| Unit | Spawner / Source | HP | MP | Upkeep | Unit/Bandit Dmg | Light Struct Dmg | Town/Castle Dmg |
 |---|---|---:|---:|---|---:|---:|---:|
-| **Villager** | `4F` | 2 | 3 | `1F` | 0 | 0 | 0 |
-| **Knight** | `4F, 3I` | 5 | 2 | `1F, 1I` | 2 | 2 | 1 |
-| **Archer** | `3W, 3F` | 2 | 3 | `1F, 1W` | 2 | 1 | 1 |
-| **Mage** | `4F, 3I, 2M` | 2 | 2 | `1F` | 0 *(spells)* | 0 *(spells)* | 0 *(spells)* |
-| **Battering Ram** | `5W, 3I` | 7 | 1 | `1W, 1I` | 1 | 3 | 3 |
-| **Wolf** | `2M` *(spell)* | 1 | 3 | `1M` | 1 | 1 | 0 |
-| **Giant** | `5M` *(spell)* | 6 | 1 | `2M` | 2 | 3 | 2 |
+| **Villager** | Town / Castle (auto, cap 1) | 2 | 3 | `0` | 0 | 0 | 0 |
+| **Scout** | Exploration `Recruit` item | 2 | 4 | `0` | 0 | 0 | 0 |
+| **Knight** | Armory (auto, cap 3) | 5 | 2 | `0` *(Armory `2F,2I`)* | 2 | 2 | 1 |
+| **Archer** | Archery Range (auto, cap 3) | 2 | 3 | `0` *(Range `2W,2F`)* | 2 | 1 | 1 |
+| **Mage** | Arcanum (auto, cap 2) | 2 | 2 | `0` *(Arcanum `2F`)* | 0 *(spells)* | 0 *(spells)* | 0 *(spells)* |
+| **Battering Ram** | Siegeworks (auto, cap 2) | 7 | 1 | `0` *(Siege `3W,1I`)* | 1 | 3 | 3 |
+| **Wolf** | Summon (`2M` spell) | 1 | 3 | `1M` | 1 | 1 | 0 |
+| **Giant** | Summon (`5M` spell) | 6 | 1 | `2M` | 2 | 3 | 2 |
 
 ### 10.3 Building HP & Modifiers
 | Parameter | Provisional Value |
@@ -474,7 +470,7 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 | `CASTLE_HP` | `7` |
 | `TILE_BUILDING_HP` | `4` |
 | `FINAL_SETTLEMENT_BONUS_HP` | `+2` |
-| `FINAL_SETTLEMENT_DAMAGE_REDUCTION` | `1` (min `1` dmg) |
+| `FINAL_SETTLEMENT_DAMAGE_REDUCTION` | `0` |
 | `RICH_TILE_MULTIPLIER` | `2` |
 | `RING_PRODUCTION_BONUS` | `+2` per adjacent harvesting settlement (tuned in Phase 5) |
 | `BASE_MANA_INCOME` | `1` flat per turn (up to Mana capacity) |
@@ -483,9 +479,10 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 | `MANA_CRYSTAL_FIND` | `3` Mana |
 | `BANK_TRADE_RATE` | `4` |
 | `MARKET_TRADE_RATE` | `2` |
-| `TOWN_VILLAGER_CAPACITY` | `2` Villagers per Town |
-| `CASTLE_VILLAGER_CAPACITY` | `4` Villagers per Castle |
+| `TOWN_VILLAGER_CAPACITY` | `1` Villager per Town |
+| `CASTLE_VILLAGER_CAPACITY` | `1` Villager per Castle |
 | `ARMORY_KNIGHT_CAPACITY` | `3` Knights per Armory |
+| `ARCHERY_RANGE_ARCHER_CAPACITY` | `3` Archers per Archery Range |
 | `ARCANUM_MAGE_CAPACITY` | `2` Mages per Arcanum |
 | `SIEGEWORKS_RAM_CAPACITY` | `2` Battering Rams per Siegeworks |
 

@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// Current serialization schema version for persisted matches.
-pub const GAME_SCHEMA_VERSION: u32 = 2;
+pub const GAME_SCHEMA_VERSION: u32 = 3;
 
 const fn default_schema_version() -> u32 {
     1
@@ -93,13 +93,13 @@ pub struct Building {
     pub owner: PlayerId,
     pub kind: BuildingKind,
     pub hp: u32,
-    /// True once this settlement has recruited a Villager this turn (reset on `begin_turn`).
+    /// End-of-turn spawn recovery ticks remaining before this settlement can spawn a Villager.
     #[serde(default)]
-    pub recruited_this_turn: bool,
+    pub spawn_cooldown: u8,
     /// True once this building has received its one-time Final Stand HP fortification.
     #[serde(default)]
     pub final_stand_granted: bool,
-    /// True during Winter when this Town/Castle failed to pay its Winter upkeep (locks Villager recruitment).
+    /// True during Winter when this Town/Castle failed to pay its Winter upkeep (pauses Villager spawning).
     #[serde(default)]
     pub cold: bool,
     /// Consecutive Winter turns this Town/Castle has been unfunded (resets to `0` when funded or when Winter ends).
@@ -113,7 +113,7 @@ impl Building {
             owner,
             kind,
             hp: kind.max_hp(),
-            recruited_this_turn: false,
+            spawn_cooldown: 0,
             final_stand_granted: false,
             cold: false,
             winter_unfunded_turns: 0,
@@ -203,9 +203,12 @@ pub struct TileBuilding {
     /// `None` when active; `Some(reason)` when temporarily inactive.
     #[serde(default)]
     pub inactive: Option<InactiveReason>,
-    /// True once this building has recruited a unit this turn (reset on `begin_turn`).
+    /// End-of-turn spawn recovery ticks remaining before this spawner can produce a unit.
     #[serde(default)]
-    pub recruited_this_turn: bool,
+    pub spawn_cooldown: u8,
+    /// True when the owner queued this paused spawner to resume on their next turn-start upkeep.
+    #[serde(default)]
+    pub resume_pending: bool,
     /// Consecutive turns this building has been unfunded (reset to `0` when funded).
     #[serde(default)]
     pub unfunded_turns: u32,
@@ -218,7 +221,8 @@ impl TileBuilding {
             kind,
             hp: kind.max_hp(),
             inactive: None,
-            recruited_this_turn: false,
+            spawn_cooldown: 0,
+            resume_pending: false,
             unfunded_turns: 0,
         }
     }
@@ -230,15 +234,17 @@ impl TileBuilding {
 pub enum UnitKind {
     /// Independent civilian unit: explores, holds structures, repairs.
     Villager,
-    /// Frontline combatant and tile blockader (recruited from Armory).
+    /// Fast exploration unit found via items: 0 upkeep, 4 AP, cannot attack.
+    Scout,
+    /// Frontline combatant and tile blockader (auto-spawned from Armory).
     Knight,
-    /// Fast ranged skirmisher able to attack up to 2 tiles away (recruited from Archery Range).
+    /// Fast ranged skirmisher able to attack up to 2 tiles away (auto-spawned from Archery Range).
     Archer,
-    /// Mobile arcane specialist with XP branches (recruited from Arcanum).
+    /// Mobile arcane specialist with XP branches (auto-spawned from Arcanum).
     Mage,
-    /// Heavy siege engine (recruited from Siegeworks).
+    /// Heavy siege engine (auto-spawned from Siegeworks).
     BatteringRam,
-    /// Fast summoned scout/flanker (Summoner Lv 2).
+    /// Fast summoned flanker (Summoner Lv 2).
     Wolf,
     /// Heavy summoned bruiser/siege creature (Summoner Lv 3).
     Giant,
@@ -248,6 +254,7 @@ impl UnitKind {
     pub fn max_hp(self) -> u32 {
         match self {
             UnitKind::Villager => balance::VILLAGER_HP,
+            UnitKind::Scout => balance::SCOUT_HP,
             UnitKind::Knight => balance::KNIGHT_HP,
             UnitKind::Archer => balance::ARCHER_HP,
             UnitKind::Mage => balance::MAGE_HP,
@@ -260,6 +267,7 @@ impl UnitKind {
     pub fn max_ap(self) -> u32 {
         match self {
             UnitKind::Villager => balance::VILLAGER_AP,
+            UnitKind::Scout => balance::SCOUT_AP,
             UnitKind::Knight => balance::KNIGHT_AP,
             UnitKind::Archer => balance::ARCHER_AP,
             UnitKind::Mage => balance::MAGE_AP,
@@ -272,7 +280,7 @@ impl UnitKind {
     /// Maximum attack range in hex tiles (`0` for non-attacking units, `1` for melee, `2` for Archers).
     pub fn attack_range(self) -> u32 {
         match self {
-            UnitKind::Villager | UnitKind::Mage => 0,
+            UnitKind::Villager | UnitKind::Scout | UnitKind::Mage => 0,
             UnitKind::Archer => balance::ARCHER_ATTACK_RANGE,
             UnitKind::Knight | UnitKind::BatteringRam | UnitKind::Wolf | UnitKind::Giant => 1,
         }
@@ -282,9 +290,14 @@ impl UnitKind {
         matches!(self, UnitKind::Wolf | UnitKind::Giant)
     }
 
-    /// True for combat and arcane military units (distinct from civilian Villagers).
+    /// True for combat and arcane military units (distinct from civilian Villagers and Scouts).
     pub fn is_military(self) -> bool {
-        !matches!(self, UnitKind::Villager)
+        !matches!(self, UnitKind::Villager | UnitKind::Scout)
+    }
+
+    /// True for unit types that accrue per-unit veterancy XP and levels (`Lv 1..=3`).
+    pub fn can_level_up(self) -> bool {
+        matches!(self, UnitKind::Knight | UnitKind::Archer | UnitKind::BatteringRam | UnitKind::Mage)
     }
 
     pub fn can_collect_items(self) -> bool {
@@ -323,6 +336,7 @@ impl UnitKind {
     pub fn name(self) -> &'static str {
         match self {
             UnitKind::Villager => "villager",
+            UnitKind::Scout => "scout",
             UnitKind::Knight => "knight",
             UnitKind::Archer => "archer",
             UnitKind::Mage => "mage",
@@ -600,8 +614,12 @@ pub struct Unit {
     pub blockade: Option<Blockade>,
     #[serde(default)]
     pub mage_branch: Option<MageBranch>,
+    /// Per-unit veterancy level (`1..=3` for Knights, Archers, Rams, and Mages; `0` for Villagers, Scouts, and Summons).
+    #[serde(default, alias = "mage_level")]
+    pub level: u8,
+    /// Cumulative per-unit XP earned by this unit.
     #[serde(default)]
-    pub mage_level: u8,
+    pub xp: u32,
     #[serde(default)]
     pub attacked_this_turn: bool,
     #[serde(default)]
@@ -611,14 +629,20 @@ pub struct Unit {
     #[serde(default)]
     pub recruit_origin: Option<RecruitOrigin>,
     #[serde(default)]
-    pub equipment_degraded: bool,
-    #[serde(default)]
     pub move_anchor: Option<MoveAnchor>,
 }
 
 impl Unit {
     pub fn ready(&self) -> bool {
         self.ap > 0 || self.action_ready
+    }
+
+    pub fn max_hp(&self) -> u32 {
+        self.kind.max_hp() + balance::unit_level_hp_bonus(self.kind, self.level)
+    }
+
+    pub fn base_max_ap(&self) -> u32 {
+        self.kind.max_ap() + balance::unit_level_ap_bonus(self.kind, self.level)
     }
 
     pub fn new(id: UnitId, owner: PlayerId, kind: UnitKind, tile: TileId) -> Unit {
@@ -632,12 +656,12 @@ impl Unit {
             action_ready: false,
             blockade: None,
             mage_branch: None,
-            mage_level: if kind == UnitKind::Mage { 1 } else { 0 },
+            level: if kind.can_level_up() { 1 } else { 0 },
+            xp: 0,
             attacked_this_turn: false,
             cast_this_turn: false,
             summoner: None,
             recruit_origin: None,
-            equipment_degraded: false,
             move_anchor: None,
         }
     }
@@ -648,10 +672,10 @@ impl Unit {
         }
         let mut spells = vec![Spell::Frost, Spell::Bounty];
         if let Some(branch) = self.mage_branch {
-            if self.mage_level >= 2 {
+            if self.level >= 2 {
                 spells.push(branch.lv2_spell());
             }
-            if self.mage_level >= 3 {
+            if self.level >= 3 {
                 spells.push(branch.lv3_spell());
             }
         }
@@ -662,13 +686,23 @@ impl Unit {
         self.known_spells().contains(&spell)
     }
 
+    pub fn next_level_xp(&self) -> Option<u32> {
+        if !self.kind.can_level_up() {
+            return None;
+        }
+        match self.level {
+            1 => Some(balance::UNIT_LV2_XP),
+            2 => Some(balance::UNIT_LV3_XP),
+            _ => None,
+        }
+    }
+
     pub fn next_upgrade_xp(&self) -> Option<u32> {
         if self.kind != UnitKind::Mage {
             return None;
         }
-        match self.mage_level {
+        match self.level {
             1 => Some(balance::MAGE_LV2_XP),
-            2 => Some(balance::MAGE_LV3_XP),
             _ => None,
         }
     }
@@ -687,8 +721,6 @@ pub struct Player {
     pub id: PlayerId,
     pub name: String,
     pub resources: Resources,
-    #[serde(default)]
-    pub xp: u32,
     #[serde(default)]
     pub scrolls: Vec<Spell>,
     #[serde(default)]
@@ -805,8 +837,8 @@ pub enum Action {
     UpgradeTown(VertexId),
     UpgradeCity(VertexId),
     BuildTileBuilding { kind: TileBuildingKind, tile: TileId },
-    /// Directly recruit a Villager (from Town/Castle) or military unit (from active Armory/Arcanum/Siegeworks).
-    Recruit { kind: UnitKind, source: RecruitSource, tile: TileId },
+    /// Pause or queue-resume an owned spawner tile building (Armory, ArcheryRange, Arcanum, Siegeworks).
+    SetTileBuildingPaused { tile: TileId, paused: bool },
     MoveUnit { unit: UnitId, to: TileId },
     Attack { unit: UnitId, target: Target },
     Repair { unit: UnitId, target: RepairTarget },
@@ -925,6 +957,9 @@ impl fmt::Display for RuleError {
             RuleError::BuildingInactive(InactiveReason::Unfunded) => {
                 "That building is inactive this turn due to unpaid upkeep"
             }
+            RuleError::BuildingInactive(InactiveReason::Paused) => {
+                "That building is paused by its owner"
+            }
             RuleError::SettlementCold => {
                 "That settlement is cold due to unpaid Winter upkeep and cannot recruit this turn"
             }
@@ -967,6 +1002,13 @@ pub enum Event {
     },
     StorageClamped { player: PlayerId, lost: Resources },
     TileBuildingStatusChanged { tile: TileId, owner: PlayerId, kind: TileBuildingKind, inactive: Option<InactiveReason> },
+    TileBuildingPauseChanged {
+        tile: TileId,
+        owner: PlayerId,
+        kind: TileBuildingKind,
+        paused: bool,
+        resume_pending: bool,
+    },
     TileBuildingDecayed { tile: TileId, owner: PlayerId, kind: TileBuildingKind, damage: u32, destroyed: bool },
     UnitUpkeepDeficit { unit: UnitId, owner: PlayerId, deficit: UnitDeficit, damage: u32 },
     ProductionBlocked { tile: TileId },
@@ -987,7 +1029,8 @@ pub enum Event {
     Built { player: PlayerId, vertex: VertexId, kind: BuildingKind },
     Upgraded { player: PlayerId, vertex: VertexId, to: BuildingKind },
     TileBuildingBuilt { player: PlayerId, tile: TileId, kind: TileBuildingKind },
-    UnitRecruited { unit: UnitId, owner: PlayerId, kind: UnitKind, source: RecruitSource, tile: TileId },
+    UnitSpawned { unit: UnitId, owner: PlayerId, kind: UnitKind, source: RecruitSource, tile: TileId },
+    UnitPromoted { player: PlayerId, unit: UnitId, kind: UnitKind, level: u8 },
     MageUpgraded { player: PlayerId, unit: UnitId, branch: MageBranch, level: u8 },
     Summoned { player: PlayerId, mage: UnitId, unit: UnitId, kind: UnitKind, tile: TileId },
     SummonDismissed { player: PlayerId, unit: UnitId, tile: TileId },
@@ -1012,7 +1055,6 @@ pub enum Event {
     TileBuildingDestroyed { attacker: PlayerId, owner: PlayerId, tile: TileId, kind: TileBuildingKind },
     Repaired { player: PlayerId, target: RepairTarget, hp: u32 },
     UnitHealed { player: PlayerId, unit: UnitId, tile: TileId, hp: u32 },
-    XpGained { player: PlayerId, amount: u32, total: u32 },
     RobberRelocated { player: PlayerId, robber: RobberId, from: TileId, to: TileId },
     RobberWandered { robber: RobberId, from: TileId, to: TileId },
     RobberSpawned { robber: RobberId, tile: TileId },
@@ -1073,7 +1115,7 @@ impl Action {
             | Action::UpgradeTown(_)
             | Action::UpgradeCity(_)
             | Action::BuildTileBuilding { .. }
-            | Action::Recruit { .. }
+            | Action::SetTileBuildingPaused { .. }
             | Action::UpgradeMage { .. }
             | Action::Repair { .. }
             | Action::TradeWithBank { .. }
@@ -1104,12 +1146,13 @@ impl Action {
                         | Event::Upgraded { .. }
                         | Event::TileBuildingBuilt { .. }
                         | Event::TileBuildingStatusChanged { .. }
-                        | Event::UnitRecruited { .. }
+                        | Event::TileBuildingPauseChanged { .. }
+                        | Event::UnitSpawned { .. }
+                        | Event::UnitPromoted { .. }
                         | Event::MageUpgraded { .. }
                         | Event::UnitMoved { .. }
                         | Event::Repaired { .. }
                         | Event::UnitHealed { .. }
-                        | Event::XpGained { .. }
                         | Event::StructureTaken { .. }
                         | Event::BlockadeLaid { .. }
                         | Event::BlockadeLifting { .. }
@@ -1194,7 +1237,6 @@ impl Game {
                 id: PlayerId(i as u8),
                 name: name.clone(),
                 resources: balance::STARTING_RESOURCES,
-                xp: 0,
                 scrolls: Vec::new(),
                 forfeited: false,
                 eliminated: false,
@@ -1411,9 +1453,14 @@ impl Game {
         (base + self.seasonal_modifiers().robber_cap_bonus).min(self.max_robber_cap())
     }
 
-    /// Effective movement / action points per turn for a unit of `kind` under current seasonal modifiers.
+    /// Effective movement / action points per turn for a base unit of `kind` under current seasonal modifiers.
     pub fn unit_max_ap(&self, kind: UnitKind) -> u32 {
         self.seasonal_modifiers().apply_unit_movement(kind.max_ap())
+    }
+
+    /// Effective movement / action points per turn for a specific `unit` (including veterancy AP bonuses).
+    pub fn unit_max_ap_for(&self, unit: &Unit) -> u32 {
+        self.seasonal_modifiers().apply_unit_movement(unit.base_max_ap())
     }
 
     /// Effective per-turn upkeep for a unit of `kind` under current seasonal modifiers.
@@ -1423,7 +1470,8 @@ impl Game {
 
     /// Effective per-turn upkeep for a special tile building of `kind` under current seasonal modifiers.
     pub fn tile_building_upkeep_effective(&self, kind: TileBuildingKind) -> Resources {
-        self.seasonal_modifiers().apply_building_upkeep(balance::tile_building_upkeep(kind))
+        let is_military_spawner = kind.recruits().is_some_and(UnitKind::is_military);
+        self.seasonal_modifiers().apply_building_upkeep(balance::tile_building_upkeep(kind), is_military_spawner)
     }
 
     /// Effective construction cost for a Road under current seasonal modifiers.
@@ -1534,7 +1582,7 @@ impl Game {
                 self.log(Event::TileBuildingBuilt { player, tile, kind });
                 Ok(())
             }
-            Action::Recruit { kind, source, tile } => self.recruit(player, kind, source, tile),
+            Action::SetTileBuildingPaused { tile, paused } => self.set_tile_building_paused(player, tile, paused),
             Action::MoveUnit { unit, to } => {
                 let dist = self.move_distance(player, unit, to)?;
                 let (from, new_anchor, new_ap, can_collect) = {
@@ -1797,6 +1845,8 @@ impl Game {
         for unit in self.units.iter_mut().filter(|u| u.owner == ending) {
             unit.move_anchor = None;
         }
+        // End-of-turn automatic unit spawning for the player finishing their turn.
+        self.spawn_units_for_player(ending);
         let n = self.players.len();
         let mut idx = self.current.index();
         let mut wrapped = false;
@@ -1824,18 +1874,11 @@ impl Game {
         self.pending_recurring_trade = None;
         let mods = self.seasonal_modifiers();
         for unit in self.units.iter_mut().filter(|u| u.owner == player) {
-            unit.ap = mods.apply_unit_movement(unit.kind.max_ap());
+            unit.ap = mods.apply_unit_movement(unit.base_max_ap());
             unit.action_ready = true;
             unit.attacked_this_turn = false;
             unit.cast_this_turn = false;
-            unit.equipment_degraded = false;
             unit.move_anchor = None;
-        }
-        for b in self.buildings.iter_mut().flatten().filter(|b| b.owner == player) {
-            b.recruited_this_turn = false;
-        }
-        for tb in self.tile_buildings.iter_mut().flatten().filter(|tb| tb.owner == player) {
-            tb.recruited_this_turn = false;
         }
         self.log(Event::TurnStarted { player, round: self.round });
 
@@ -1853,15 +1896,6 @@ impl Game {
         self.expire_and_replenish_items(rng);
         self.advance_season(rng);
         self.log(Event::RoundEnded { round });
-    }
-
-    pub(super) fn award_xp(&mut self, player: PlayerId, amount: u32) {
-        if amount == 0 {
-            return;
-        }
-        self.players[player.index()].xp += amount;
-        let total = self.players[player.index()].xp;
-        self.log(Event::XpGained { player, amount, total });
     }
 
     pub(super) fn pay(&mut self, player: PlayerId, cost: &Resources) {

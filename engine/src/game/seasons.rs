@@ -375,12 +375,17 @@ impl SeasonalModifiers {
     }
 
     /// Applies seasonal Food consumption modifier to a special building's base upkeep.
-    pub fn apply_building_upkeep(&self, base: Resources) -> Resources {
+    pub fn apply_building_upkeep(&self, base: Resources, is_military_spawner: bool) -> Resources {
         if base.food == 0 {
             return base;
         }
+        let delta = if is_military_spawner {
+            self.military_food_consumption_pct
+        } else {
+            self.civilian_food_consumption_pct
+        };
         let mut out = base;
-        out.food = balance::apply_upkeep_pct(base.food, self.civilian_food_consumption_pct);
+        out.food = balance::apply_upkeep_pct(base.food, delta);
         out
     }
 

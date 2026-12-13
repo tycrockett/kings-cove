@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use kings_cove_engine::{
     Building, BuildingKind, Game, Phase, PlayerId, Resource, Resources, Rng, Spell, TileBuilding, TileBuildingKind,
-    balance::{self, Settings},
+    balance::Settings,
 };
 use kings_cove_protocol::{MatchView, Session};
 use nsh_core::prelude::*;
@@ -101,14 +101,7 @@ fn enable_stone_market(game: &mut Game) {
         .unwrap()
         .clone();
     game.buildings[stone_tile.vertices[0].index()] = Some(building(PlayerId(0), BuildingKind::Town));
-    game.tile_buildings[stone_tile.id.index()] = Some(TileBuilding {
-        owner: PlayerId(0),
-        kind: TileBuildingKind::Market,
-        hp: balance::TILE_BUILDING_HP,
-        inactive: None,
-        recruited_this_turn: false,
-        unfunded_turns: 0,
-    });
+    game.tile_buildings[stone_tile.id.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Market));
     game.players[0].resources = Resources { wood: 0, stone: 7, food: 0, iron: 0, mana: 0 };
 }
 

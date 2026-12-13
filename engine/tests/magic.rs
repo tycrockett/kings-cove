@@ -222,7 +222,6 @@ fn global_spells_spend_shared_mana_with_no_cooldown_or_per_turn_cap() {
         g.players[P0.index()].resources.mana,
         balance::spell_mana_cost(Spell::Windfall) + balance::spell_mana_cost(Spell::Luck)
     );
-    assert_eq!(g.players[P0.index()].xp, 1);
     let r = g.robber(rid).unwrap();
     assert_eq!(r.tile, robber_dest);
     assert_eq!(r.frozen_through_round, g.round);
@@ -242,7 +241,6 @@ fn global_spells_spend_shared_mana_with_no_cooldown_or_per_turn_cap() {
     g.apply(P0, Action::CastSpell { spell: Spell::Luck, tiles: vec![center] }, &mut rng).unwrap();
     assert_eq!(g.players[P0.index()].resources.mana, balance::spell_mana_cost(Spell::Windfall));
     assert_eq!(g.players[P0.index()].resources.wood, wood_before + 10);
-    assert_eq!(g.players[P0.index()].xp, 2);
     assert!(events_since(&g, seq).contains(&Event::Produced {
         player: P0,
         tile: center,
@@ -254,7 +252,6 @@ fn global_spells_spend_shared_mana_with_no_cooldown_or_per_turn_cap() {
     let seq = g.event_seq;
     g.apply(P0, Action::CastSpell { spell: Spell::Windfall, tiles: vec![] }, &mut rng).unwrap();
     assert_eq!(g.players[P0.index()].resources.mana, 0);
-    assert_eq!(g.players[P0.index()].xp, 3);
     let evs = events_since(&g, seq);
     let produced_tiles: Vec<TileId> = evs
         .iter()
@@ -344,24 +341,24 @@ fn mage_xp_upgrades_all_three_branches_and_errors() {
         // Upgrade does NOT require AP: set AP to 0 to verify.
         g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 0;
 
-        // Lv1 without branch rejected; Lv1 without XP rejected.
+        // Lv1 without branch rejected; Lv1 without enough per-unit XP rejected.
         assert_eq!(g.can_upgrade_mage(P0, mage, None), Err(RuleError::InvalidTarget));
-        g.players[P0.index()].xp = balance::MAGE_LV2_XP - 1;
+        g.units.iter_mut().find(|u| u.id == mage).unwrap().xp = balance::MAGE_LV2_XP - 1;
         assert_eq!(g.can_upgrade_mage(P0, mage, Some(branch)), Err(RuleError::NotEnoughXp));
 
-        // Grant exact XP for Lv2 + Lv3.
-        g.players[P0.index()].xp = balance::MAGE_LV2_XP + balance::MAGE_LV3_XP;
+        // Grant exact cumulative XP for Lv2 (2 XP).
+        g.units.iter_mut().find(|u| u.id == mage).unwrap().xp = balance::MAGE_LV2_XP;
 
         let seq = g.event_seq;
         g.apply(P0, Action::UpgradeMage { unit: mage, branch: Some(branch) }, &mut rng).unwrap();
         let u = g.unit(mage).unwrap();
-        assert_eq!(u.mage_level, 2);
+        assert_eq!(u.level, 2);
         assert_eq!(u.mage_branch, Some(branch));
         assert!(u.knows_spell(Spell::Frost));
         assert!(u.knows_spell(Spell::Bounty));
         assert!(u.knows_spell(lv2_spell));
         assert!(!u.knows_spell(lv3_spell));
-        assert_eq!(g.players[P0.index()].xp, balance::MAGE_LV3_XP);
+        assert_eq!(u.xp, balance::MAGE_LV2_XP);
         assert!(events_since(&g, seq).contains(&Event::MageUpgraded {
             player: P0,
             unit: mage,
@@ -369,23 +366,41 @@ fn mage_xp_upgrades_all_three_branches_and_errors() {
             level: 2,
         }));
 
-        // Lv2 -> Lv3 keeps existing branch.
-        let seq = g.event_seq;
-        g.apply(P0, Action::UpgradeMage { unit: mage, branch: None }, &mut rng).unwrap();
+        // Casting spells grants +1 XP per cast; upon hitting MAGE_LV3_XP (5), Lv3 auto-unlocks!
+        g.players[P0.index()].resources.mana = 20;
+        let adj_tile = g.board.tile(tile).neighbors[0];
+        let needed = balance::MAGE_LV3_XP - balance::MAGE_LV2_XP;
+        for step in 0..needed {
+            {
+                let u = g.units.iter_mut().find(|u| u.id == mage).unwrap();
+                u.cast_this_turn = false;
+                u.action_ready = true;
+            }
+            let seq = g.event_seq;
+            g.apply(
+                P0,
+                Action::CastMageSpell { unit: mage, spell: Spell::Bounty, target: MageSpellTarget::Tile(adj_tile) },
+                &mut rng,
+            )
+            .unwrap();
+            if step + 1 == needed {
+                let evs = events_since(&g, seq);
+                assert!(evs.contains(&Event::MageUpgraded {
+                    player: P0,
+                    unit: mage,
+                    branch,
+                    level: 3,
+                }));
+            }
+        }
         let u = g.unit(mage).unwrap();
-        assert_eq!(u.mage_level, 3);
+        assert_eq!(u.level, 3);
         assert_eq!(u.mage_branch, Some(branch));
         assert!(u.knows_spell(lv3_spell));
-        assert_eq!(g.players[P0.index()].xp, 0);
-        assert!(events_since(&g, seq).contains(&Event::MageUpgraded {
-            player: P0,
-            unit: mage,
-            branch,
-            level: 3,
-        }));
+        assert_eq!(u.xp, balance::MAGE_LV3_XP);
 
         // Lv3 is max level.
-        g.players[P0.index()].xp = 10;
+        g.units.iter_mut().find(|u| u.id == mage).unwrap().xp = 10;
         assert_eq!(g.can_upgrade_mage(P0, mage, None), Err(RuleError::MageMaxLevel));
     }
 }
@@ -518,9 +533,9 @@ fn warden_mend_heals_units_buildings_final_stand_and_roads_and_ward_strikes_zone
 
     // Create Lv3 Warden Mage for P0.
     let mage = spawn_unit(&mut g, P0, UnitKind::Mage, center);
-    g.players[P0.index()].xp = balance::MAGE_LV2_XP + balance::MAGE_LV3_XP;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().xp = balance::MAGE_LV3_XP;
     g.apply(P0, Action::UpgradeMage { unit: mage, branch: Some(MageBranch::Warden) }, &mut rng).unwrap();
-    g.apply(P0, Action::UpgradeMage { unit: mage, branch: None }, &mut rng).unwrap();
+    assert_eq!(g.unit(mage).unwrap().level, 3);
     g.players[P0.index()].resources.mana = 30;
     g.players[P0.index()].resources.food = 20;
     g.players[P0.index()].resources.iron = 20;
@@ -666,9 +681,9 @@ fn battlemage_bolt_and_shatter_hit_units_roads_buildings_and_final_settlement() 
 
     // Lv3 Battlemage for P0.
     let mage = spawn_unit(&mut g, P0, UnitKind::Mage, center);
-    g.players[P0.index()].xp = balance::MAGE_LV2_XP + balance::MAGE_LV3_XP;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().xp = balance::MAGE_LV3_XP;
     g.apply(P0, Action::UpgradeMage { unit: mage, branch: Some(MageBranch::Battlemage) }, &mut rng).unwrap();
-    g.apply(P0, Action::UpgradeMage { unit: mage, branch: None }, &mut rng).unwrap();
+    assert_eq!(g.unit(mage).unwrap().level, 3);
     g.players[P0.index()].resources.mana = 30;
 
     // Place enemy targets: Knight (4 HP), Robber (2 HP), Armory (4 HP), Road (2 HP),
@@ -736,8 +751,9 @@ fn battlemage_bolt_and_shatter_hit_units_roads_buildings_and_final_settlement() 
     .unwrap();
     assert!(g.road(e_enemy_road).is_none());
 
-    // 4) Shatter (4M) on P1's SOLE remaining building (NO LastSettlementProtected!).
-    // Final Stand reduces 3-dmg Shatter by 1 -> 2 dmg (leaving 1 HP), and a second Shatter destroys it & eliminates P1!
+    // 4) Shatter (4M) on P1's SOLE remaining building (NO LastSettlementProtected and 0 Final Stand damage reduction!).
+    // Give the sole Outpost its Final Stand +2 bonus HP (5 HP) so first Shatter leaves 2 HP and second destroys it!
+    g.buildings[v_enemy_sole.index()].as_mut().unwrap().hp = balance::OUTPOST_HP + balance::FINAL_SETTLEMENT_BONUS_HP;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
@@ -753,8 +769,8 @@ fn battlemage_bolt_and_shatter_hit_units_roads_buildings_and_final_settlement() 
     .unwrap();
     assert_eq!(
         g.building(v_enemy_sole).unwrap().hp,
-        1,
-        "Final Stand reduces 3-dmg Shatter by 1 on sole remaining 3-HP Outpost"
+        2,
+        "Shatter deals full 3 dmg with 0 Final Stand damage reduction (5 -> 2 HP)"
     );
 
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
@@ -790,9 +806,9 @@ fn summoner_wolf_giant_max_one_replacement_and_ward_interaction() {
     let t3 = g.board.tile(center).neighbors[2];
 
     let mage = spawn_unit(&mut g, P0, UnitKind::Mage, center);
-    g.players[P0.index()].xp = balance::MAGE_LV2_XP + balance::MAGE_LV3_XP;
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().xp = balance::MAGE_LV3_XP;
     g.apply(P0, Action::UpgradeMage { unit: mage, branch: Some(MageBranch::Summoner) }, &mut rng).unwrap();
-    g.apply(P0, Action::UpgradeMage { unit: mage, branch: None }, &mut rng).unwrap();
+    assert_eq!(g.unit(mage).unwrap().level, 3);
     g.players[P0.index()].resources.mana = 20;
 
     // 1) Summon Wolf (2M) onto t1: spawns with 0 AP, summoner = Some(mage).
@@ -905,10 +921,9 @@ fn summon_mana_upkeep_funded_unfunded_collapse_and_summoner_death_dismissal() {
     // Two Summoner Mages for P0: Mage A summons a Wolf (1M/turn), Mage B summons a Giant (2M/turn).
     let mage_a = spawn_unit(&mut g, P0, UnitKind::Mage, TileId(9));
     let mage_b = spawn_unit(&mut g, P0, UnitKind::Mage, TileId(10));
-    g.players[P0.index()].xp = 2 * (balance::MAGE_LV2_XP + balance::MAGE_LV3_XP);
     for m in [mage_a, mage_b] {
+        g.units.iter_mut().find(|u| u.id == m).unwrap().xp = balance::MAGE_LV3_XP;
         g.apply(P0, Action::UpgradeMage { unit: m, branch: Some(MageBranch::Summoner) }, &mut rng).unwrap();
-        g.apply(P0, Action::UpgradeMage { unit: m, branch: None }, &mut rng).unwrap();
     }
 
     let wolf_tile = g.board.tile(TileId(9)).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
@@ -1018,7 +1033,7 @@ fn summon_mana_upkeep_funded_unfunded_collapse_and_summoner_death_dismissal() {
     // P1's Battlemage kills P0's mage_a (2 HP) with Bolt (2 dmg).
     let p1_mage_tile = g.board.tile(TileId(9)).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
     let p1_mage = spawn_unit(&mut g, P1, UnitKind::Mage, p1_mage_tile);
-    g.players[P1.index()].xp = balance::MAGE_LV2_XP;
+    g.units.iter_mut().find(|u| u.id == p1_mage).unwrap().xp = balance::MAGE_LV2_XP;
     g.players[P1.index()].resources.mana = 10;
     g.players[P1.index()].resources.food = 10;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
@@ -1098,27 +1113,27 @@ fn arcanum_food_upkeep_becomes_inactive_without_mana_drain_and_reactivates_when_
     let mut g = custom_game();
     let mut rng = Rng::new(11);
 
-    // Give P0 a Castle on v0 (cap 6, passive +1M/turn) and an Arcanum on TileId(0) (1 Food upkeep, +1M/turn).
+    // Give P0 a Castle on v0 (cap 6, passive +1M/turn) and an Arcanum on TileId(0) (2 Food upkeep, +1M/turn).
     let v0 = g.board.tile(TileId(0)).vertices[0];
     g.buildings[v0.index()] = Some(Building::new(P0, BuildingKind::City));
     g.tile_buildings[TileId(0).index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
-    g.players[P0.index()].resources.food = 1;
+    g.players[P0.index()].resources.food = 2;
 
-    // Funded: 1 Food covers Arcanum upkeep; passive +1M + Arcanum +1M = 2M generated!
+    // Funded: 2 Food covers Arcanum upkeep; passive +1M + Arcanum +1M = 2M generated!
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(TileId(0)).unwrap().inactive, None);
     assert_eq!(g.players[P0.index()].resources.food, 0);
     assert_eq!(g.players[P0.index()].resources.mana, 2);
 
-    // Place 3 Arcanums within the 1 Castle's 6-tile influence and give 2 Food:
-    // Deterministic TileId order: first 2 Arcanums funded (2F), 3rd Arcanum becomes Inactive(Unfunded).
+    // Place 3 Arcanums within the 1 Castle's 6-tile influence and give 4 Food:
+    // Deterministic TileId order: first 2 Arcanums funded (4F), 3rd Arcanum becomes Inactive(Unfunded).
     // Turn-start harvest sees all 3 active before upkeep: 1 base + 3 Arcanums = +4M (2 -> 6, hitting cap 6)!
     let castle_tiles = g.board.castle_influence_tiles(v0);
     assert!(castle_tiles.len() >= 3);
     for &t in &castle_tiles[..3] {
         g.tile_buildings[t.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
     }
-    g.players[P0.index()].resources.food = 2;
+    g.players[P0.index()].resources.food = 4;
 
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(castle_tiles[0]).unwrap().inactive, None);
@@ -1128,17 +1143,17 @@ fn arcanum_food_upkeep_becomes_inactive_without_mana_drain_and_reactivates_when_
     assert_eq!(g.players[P0.index()].resources.food, 0);
     assert_eq!(g.players[P0.index()].resources.mana, 6);
 
-    // Spend Mana down to 0 and grant 3 Food -> harvest sees only the 2 active Arcanums (1 base + 2 = +3M,
-    // NOT the inactive 3rd Arcanum!), then upkeep pays 3 Food and reactivates the 3rd Arcanum!
+    // Spend Mana down to 0 and grant 6 Food -> harvest sees only the 2 active Arcanums (1 base + 2 = +3M,
+    // NOT the inactive 3rd Arcanum!), then upkeep pays 6 Food and reactivates the 3rd Arcanum!
     g.players[P0.index()].resources.mana = 0;
-    g.players[P0.index()].resources.food = 3;
+    g.players[P0.index()].resources.food = 6;
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(castle_tiles[2]).unwrap().inactive, None);
     assert_eq!(g.players[P0.index()].resources.food, 0);
     assert_eq!(g.players[P0.index()].resources.mana, 3);
 
     // Next turn with all 3 Arcanums active again -> generates 1 base + 3 = +4M (capped at 6: 3 -> 6)!
-    g.players[P0.index()].resources.food = 3;
+    g.players[P0.index()].resources.food = 6;
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.players[P0.index()].resources.mana, 6);
 }

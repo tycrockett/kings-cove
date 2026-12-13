@@ -1547,6 +1547,49 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 .line_width((line * 0.7).max(0.8))
                 .stroke()
         }
+        UnitKind::Scout => {
+            // Nimble explorer: feathered cap, swept cloak, and brass spyglass.
+            let p = ground_shadow(p, at(0.0, 0.94), r * 0.92);
+            let cloak = [at(-0.76, 0.88), at(-0.36, -0.15), at(0.42, -0.15), at(0.56, 0.88)];
+            let p = poly(p, &cloak)
+                .fill_style(vgrad(y - 0.15 * r, y + 0.9 * r, palette::lighten(color, 0.22), palette::shade(color, 0.7)))
+                .fill()
+                .stroke_color(ink)
+                .line_width(line)
+                .stroke();
+            // Scarf trim.
+            let p = poly(p, &[at(-0.38, -0.08), at(0.44, -0.08), at(0.32, 0.16), at(-0.46, 0.16)])
+                .fill_color(hex(palette::GOLD))
+                .fill()
+                .stroke();
+            // Face + tilted explorer cap with feather plume.
+            let p = circle(p, at(0.0, -0.38), r * 0.31).fill_color(hex(0xf3d2b3)).fill().stroke();
+            let p = poly(
+                p,
+                &[at(-0.48, -0.44), at(-0.1, -0.88), at(0.46, -0.62), at(0.34, -0.42)],
+            )
+            .fill_color(hex(palette::shade(color, 0.78)))
+            .fill()
+            .stroke();
+            // Feather plume.
+            let p = poly(p, &[at(-0.26, -0.76), at(-0.78, -1.06), at(-0.34, -0.58)])
+                .fill_color(hex(0xfff1a8))
+                .fill()
+                .stroke_color(ink)
+                .line_width((line * 0.75).max(0.9))
+                .stroke();
+            // Brass spyglass held forward.
+            let p = poly(p, &[at(0.28, -0.16), at(1.06, -0.44), at(1.12, -0.22), at(0.34, 0.04)])
+                .fill_color(hex(0xd99b26))
+                .fill()
+                .stroke_color(ink)
+                .line_width((line * 0.8).max(0.9))
+                .stroke();
+            circle(p, at(1.08, -0.33), r * 0.12)
+                .fill_color(hex(0x9fdcff))
+                .fill()
+                .stroke()
+        }
         UnitKind::Villager => {
             // Simple tunic + straw/cloth hat + tool silhouette.
             let p = ground_shadow(p, at(0.0, 0.95), r * 0.95);
@@ -1682,6 +1725,32 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 .stroke()
         }
     }
+}
+
+/// Draws 1 or 2 crisp gold veterancy stars on a promoted unit (`level >= 2`).
+pub fn veterancy_stars(mut p: Painter, (x, y): (f32, f32), level: u8, r: f32, line: f32) -> Painter {
+    if level < 2 {
+        return p;
+    }
+    let count = if level >= 3 { 2 } else { 1 };
+    let spacing = r * 1.65;
+    let start_x = x - (count as f32 - 1.0) * spacing * 0.5;
+    for i in 0..count {
+        let cx = start_x + i as f32 * spacing;
+        let mut pts = [(0.0f32, 0.0f32); 10];
+        for (k, slot) in pts.iter_mut().enumerate() {
+            let ang = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+            let rad = if k % 2 == 0 { r } else { r * 0.44 };
+            *slot = (cx + rad * ang.cos(), y + rad * ang.sin());
+        }
+        p = poly(p, &pts)
+            .fill_color(hex(palette::GOLD))
+            .fill()
+            .stroke_color(hex(palette::INK))
+            .line_width(line)
+            .stroke();
+    }
+    p
 }
 
 /// Specialist tile building drawn on a hex tile.

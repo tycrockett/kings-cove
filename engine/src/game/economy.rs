@@ -284,7 +284,14 @@ impl Game {
             if tb.owner != player || tb.inactive == Some(InactiveReason::NoInfluence) {
                 continue;
             }
+            if tb.inactive == Some(InactiveReason::Paused) && !tb.resume_pending {
+                continue;
+            }
             let tile = TileId(idx as u16);
+            let resuming = tb.inactive == Some(InactiveReason::Paused) && tb.resume_pending;
+            if resuming && let Some(slot) = self.tile_buildings[idx].as_mut() {
+                slot.resume_pending = false;
+            }
             let cost = self.tile_building_upkeep_effective(tb.kind);
             if cost.is_empty() || self.players[player.index()].resources.covers(&cost) {
                 if !cost.is_empty() {
@@ -293,11 +300,11 @@ impl Game {
                 }
                 if let Some(slot) = self.tile_buildings[idx].as_mut() {
                     slot.unfunded_turns = 0;
-                    if tb.inactive == Some(InactiveReason::Unfunded) {
+                    if matches!(tb.inactive, Some(InactiveReason::Unfunded | InactiveReason::Paused)) {
                         slot.inactive = None;
                     }
                 }
-                if tb.inactive == Some(InactiveReason::Unfunded) {
+                if matches!(tb.inactive, Some(InactiveReason::Unfunded | InactiveReason::Paused)) {
                     self.log(Event::TileBuildingStatusChanged { tile, owner: player, kind: tb.kind, inactive: None });
                 }
             } else {
@@ -335,48 +342,9 @@ impl Game {
             }
         }
 
-        // Step 2 — Mortal Units (sorted by UnitId ascending).
-        let mut mortal_ids: Vec<UnitId> = self
-            .units
-            .iter()
-            .filter(|u| u.owner == player && !u.kind.is_summon())
-            .map(|u| u.id)
-            .collect();
-        mortal_ids.sort();
-        for unit_id in mortal_ids {
-            let Some(kind) = self.unit(unit_id).map(|u| u.kind) else { continue };
-            let cost = self.unit_upkeep_effective(kind);
-            let mut died = false;
-            for r in Resource::ALL {
-                let need = cost.get(r);
-                if need == 0 {
-                    continue;
-                }
-                if self.players[player.index()].resources.get(r) >= need {
-                    *self.players[player.index()].resources.get_mut(r) -= need;
-                    *upkeep_paid.get_mut(r) += need;
-                } else {
-                    let (deficit, damage) = mortal_deficit_for(r);
-                    if let Some(u) = self.units.iter_mut().find(|u| u.id == unit_id) {
-                        if deficit == UnitDeficit::EquipmentDegraded {
-                            u.equipment_degraded = true;
-                        }
-                        if damage > 0 {
-                            u.hp = u.hp.saturating_sub(damage);
-                            if u.hp == 0 {
-                                died = true;
-                            }
-                        }
-                    }
-                    self.log(Event::UnitUpkeepDeficit { unit: unit_id, owner: player, deficit, damage });
-                }
-            }
-            if died {
-                self.fall(unit_id);
-            }
-        }
+        // Step 2 — Mortal Units have 0 upkeep (spawner buildings carry upkeep).
 
-        // Step 3 — Summoned Units (sorted by UnitId ascending; Mana upkeep wired in Phase 3B).
+        // Step 3 — Summoned Units (sorted by UnitId ascending; Mana upkeep).
         let mut summon_ids: Vec<UnitId> = self
             .units
             .iter()
@@ -602,6 +570,16 @@ impl Game {
                 });
                 continue;
             }
+            if tb.inactive == Some(InactiveReason::Paused) && !tb.resume_pending {
+                upkeep.buildings.push(BuildingUpkeepEntry {
+                    tile,
+                    kind: tb.kind,
+                    cost: Resources::ZERO,
+                    supported: true,
+                    funded: true,
+                });
+                continue;
+            }
             let cost = self.tile_building_upkeep_effective(tb.kind);
             upkeep.total.add(&cost);
             let funded = if cost.is_empty() || sim_stock.covers(&cost) {
@@ -616,35 +594,7 @@ impl Game {
             upkeep.buildings.push(BuildingUpkeepEntry { tile, kind: tb.kind, cost, supported: true, funded });
         }
 
-        // Step 2 — Mortal Units (`UnitId` ascending).
-        let mut mortals: Vec<(UnitId, UnitKind)> = self
-            .units
-            .iter()
-            .filter(|u| u.owner == player && !u.kind.is_summon())
-            .map(|u| (u.id, u.kind))
-            .collect();
-        mortals.sort_by_key(|(id, _)| *id);
-        for (unit, kind) in mortals {
-            let cost = self.unit_upkeep_effective(kind);
-            upkeep.total.add(&cost);
-            let mut deficits = Vec::new();
-            for r in Resource::ALL {
-                let need = cost.get(r);
-                if need == 0 {
-                    continue;
-                }
-                if sim_stock.get(r) >= need {
-                    *sim_stock.get_mut(r) -= need;
-                } else {
-                    let (deficit, _) = mortal_deficit_for(r);
-                    deficits.push(deficit);
-                }
-            }
-            if !deficits.is_empty() {
-                projected_unit_deficits.push((unit, deficits.clone()));
-            }
-            upkeep.units.push(UnitUpkeepEntry { unit, cost, deficits });
-        }
+        // Step 2 — Mortal Units have 0 upkeep (spawner buildings carry upkeep).
 
         // Step 3 — Summoned Units (`UnitId` ascending).
         let mut summons: Vec<(UnitId, UnitKind)> = self
@@ -996,7 +946,6 @@ impl Game {
                 self.upgrade_cost(BuildingKind::Town).map(|(_, c)| c).unwrap_or(balance::CITY_UPGRADE_COST)
             }
             Action::BuildTileBuilding { kind, .. } => self.tile_building_cost(*kind),
-            Action::Recruit { kind, .. } => balance::unit_recruit_cost(*kind).unwrap_or(Resources::ZERO),
             Action::CastMageSpell { spell, .. } => balance::mana(balance::spell_mana_cost(*spell)),
             Action::CastSpell { spell, .. } => {
                 let has_scroll = self.player(player).is_some_and(|p| p.scrolls.contains(spell));
@@ -1094,11 +1043,18 @@ impl Game {
                     false
                 }
             }
-            Action::Recruit { kind, tile, .. } => {
-                let id = UnitId(sim.next_piece_id);
-                sim.next_piece_id += 1;
-                sim.units.push(Unit::new(id, player, *kind, *tile));
-                true
+            Action::SetTileBuildingPaused { tile, paused } => {
+                if let Some(tb) = sim.tile_buildings.get_mut(tile.index()).and_then(|s| s.as_mut()) {
+                    if *paused {
+                        tb.inactive = Some(InactiveReason::Paused);
+                        tb.resume_pending = false;
+                    } else {
+                        tb.resume_pending = true;
+                    }
+                    true
+                } else {
+                    false
+                }
             }
             Action::CastMageSpell { unit, spell: spell @ (Spell::SummonWolf | Spell::SummonGiant), target } => {
                 let summon_kind = if *spell == Spell::SummonWolf { UnitKind::Wolf } else { UnitKind::Giant };
@@ -1173,10 +1129,11 @@ impl Game {
     }
 
     pub fn starvation_warning_from(&self, player: PlayerId, eco: &EconomyProjection) -> Option<StarvationWarning> {
-        let starving_units = eco
-            .projected_unit_deficits
+        let unfunded_food_buildings = eco
+            .upkeep
+            .buildings
             .iter()
-            .filter(|(_, deficits)| deficits.contains(&UnitDeficit::Starving))
+            .filter(|b| b.supported && !b.funded && b.cost.food > 0)
             .count() as u32;
         let cold_settlements = eco
             .upkeep
@@ -1184,7 +1141,7 @@ impl Game {
             .iter()
             .filter(|s| !s.funded && s.cost.food > 0)
             .count() as u32;
-        if starving_units > 0 || cold_settlements > 0 {
+        if unfunded_food_buildings > 0 || cold_settlements > 0 {
             let mut available = eco.stockpile.food as i32 + eco.production.total.food as i32;
             for rt in &eco.recurring_trades {
                 if rt.expected_to_settle {
@@ -1194,15 +1151,16 @@ impl Game {
             let available = available.max(0) as u32;
             let food_shortfall = eco.upkeep.total.food.saturating_sub(available).max(1);
             return Some(StarvationWarning::Immediate {
-                starving_units: if starving_units > 0 { starving_units } else { cold_settlements },
+                starving_units: unfunded_food_buildings + cold_settlements,
                 food_shortfall,
             });
         }
 
-        let food_units = self
-            .units
+        let food_buildings = eco
+            .upkeep
+            .buildings
             .iter()
-            .filter(|u| u.owner == player && self.unit_upkeep_effective(u.kind).food > 0)
+            .filter(|b| b.supported && b.cost.food > 0)
             .count() as u32;
         let food_settlements = if self.season.current == Season::Winter {
             self.buildings
@@ -1213,7 +1171,7 @@ impl Game {
         } else {
             0
         };
-        let food_obligations = food_units + food_settlements;
+        let food_obligations = food_buildings + food_settlements;
         if food_obligations == 0 && !(self.season.current == Season::Autumn && self.season.approaching) {
             return None;
         }
@@ -1234,10 +1192,11 @@ impl Game {
             let mut winter_sim = self.clone();
             winter_sim.set_season(Season::Winter, balance::SEASON_DEFAULT_DURATION);
             let winter_eco = winter_sim.economy_projection(player);
-            let winter_starving = winter_eco
-                .projected_unit_deficits
+            let winter_unfunded = winter_eco
+                .upkeep
+                .buildings
                 .iter()
-                .filter(|(_, d)| d.contains(&UnitDeficit::Starving))
+                .filter(|b| b.supported && !b.funded && b.cost.food > 0)
                 .count() as u32
                 + winter_eco.projected_cold_settlements.len() as u32;
             let winter_settlement_count = self
@@ -1246,12 +1205,12 @@ impl Game {
                 .flatten()
                 .filter(|b| b.owner == player && b.kind.is_settlement())
                 .count() as u32;
-            if winter_starving > 0 || (winter_eco.net_income.food < 0 && (food_units + winter_settlement_count) > 0) {
+            if winter_unfunded > 0 || (winter_eco.net_income.food < 0 && (food_buildings + winter_settlement_count) > 0) {
                 return Some(StarvationWarning::WinterRisk {
-                    at_risk_units: if winter_starving > 0 {
-                        winter_starving
+                    at_risk_units: if winter_unfunded > 0 {
+                        winter_unfunded
                     } else {
-                        food_units + winter_settlement_count
+                        food_buildings + winter_settlement_count
                     },
                     projected_winter_deficit: winter_eco.net_income.food,
                 });
