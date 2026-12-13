@@ -9,6 +9,8 @@ pub const MAGE_LV3_XP: u32 = 3;
 
 /// Flat passive Mana generated at the start of each turn (up to `mana_capacity`).
 pub const BASE_MANA_INCOME: u32 = 1;
+/// Additional Mana generated per turn by each active Arcanum (up to `mana_capacity`).
+pub const ARCANUM_MANA_INCOME: u32 = 1;
 /// Base Mana capacity every player starts with.
 pub const BASE_MANA_CAPACITY: u32 = 3;
 /// Additional Mana capacity granted per owned Castle.

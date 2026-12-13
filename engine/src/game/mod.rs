@@ -137,7 +137,7 @@ pub enum TileBuildingKind {
     Armory,
     /// Town-tier: directly recruits Archers.
     ArcheryRange,
-    /// Castle-tier: directly recruits Mages.
+    /// Castle-tier: generates +1 Mana/turn while active and directly recruits Mages.
     Arcanum,
     /// Castle-tier: directly recruits Battering Rams.
     Siegeworks,

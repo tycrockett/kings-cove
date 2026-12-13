@@ -5,8 +5,8 @@
 use crate::{
     balance,
     game::{
-        BuildingKind, Enchantment, Event, Game, MageBranch, MageSpellTarget, RepairTarget, RuleError, Spell, Unit,
-        UnitKind,
+        BuildingKind, Enchantment, Event, Game, MageBranch, MageSpellTarget, RepairTarget, RuleError, Spell,
+        TileBuildingKind, Unit, UnitKind,
     },
     types::{PlayerId, Resources, TileId, UnitId},
 };
@@ -21,18 +21,33 @@ impl Game {
             .count() as u32
     }
 
+    /// Number of active Arcanums currently owned by `player`.
+    pub fn active_arcanum_count(&self, player: PlayerId) -> u32 {
+        self.tile_buildings
+            .iter()
+            .flatten()
+            .filter(|tb| tb.owner == player && tb.kind == TileBuildingKind::Arcanum && tb.inactive.is_none())
+            .count() as u32
+    }
+
     /// Maximum Mana `player` can accumulate passively (`BASE_MANA_CAPACITY + castles * CASTLE_MANA_CAPACITY`).
     /// Exploration Mana Crystals may exceed this cap.
     pub fn mana_capacity(&self, player: PlayerId) -> u32 {
         balance::BASE_MANA_CAPACITY + self.castle_count(player) * balance::CASTLE_MANA_CAPACITY
     }
 
+    /// Unclamped per-turn Mana generation rate (`BASE_MANA_INCOME + active_arcanums * ARCANUM_MANA_INCOME`).
+    pub fn mana_income_rate(&self, player: PlayerId) -> u32 {
+        balance::BASE_MANA_INCOME + self.active_arcanum_count(player) * balance::ARCANUM_MANA_INCOME
+    }
+
     /// Passive Mana `player` will generate at the start of their next turn
-    /// (`BASE_MANA_INCOME`, capped so passive generation never exceeds `mana_capacity`).
+    /// (`BASE_MANA_INCOME + active_arcanums * ARCANUM_MANA_INCOME`, capped so
+    /// passive generation never exceeds `mana_capacity`).
     pub fn projected_mana_income(&self, player: PlayerId) -> u32 {
         let cur = self.player(player).map_or(0, |p| p.resources.mana);
         let cap = self.mana_capacity(player);
-        balance::BASE_MANA_INCOME.min(cap.saturating_sub(cur))
+        self.mana_income_rate(player).min(cap.saturating_sub(cur))
     }
 
     /// Turn-start passive mana generation (called by `economy::harvest_turn`).

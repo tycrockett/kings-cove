@@ -598,7 +598,7 @@ pub fn rulebook() -> Vec<Section> {
                         TileBuildingKind::Market => format!("Tap tile to sell its resource {}:1 & unlocks recurring trades", balance::MARKET_TRADE_RATE),
                         TileBuildingKind::Armory => format!("Recruits up to {} Knights ({})", balance::ARMORY_KNIGHT_CAPACITY, balance::KNIGHT_RECRUIT_COST),
                         TileBuildingKind::ArcheryRange => format!("Recruits up to {} Archers ({})", balance::ARCHERY_RANGE_ARCHER_CAPACITY, balance::ARCHER_RECRUIT_COST),
-                        TileBuildingKind::Arcanum => format!("Recruits up to {} Mages ({})", balance::ARCANUM_MAGE_CAPACITY, balance::MAGE_RECRUIT_COST),
+                        TileBuildingKind::Arcanum => format!("+{} Mana/turn & recruits up to {} Mages ({})", balance::ARCANUM_MANA_INCOME, balance::ARCANUM_MAGE_CAPACITY, balance::MAGE_RECRUIT_COST),
                         TileBuildingKind::Siegeworks => format!("Recruits up to {} Battering Rams ({})", balance::SIEGEWORKS_RAM_CAPACITY, balance::RAM_RECRUIT_COST),
                     };
                     format!(

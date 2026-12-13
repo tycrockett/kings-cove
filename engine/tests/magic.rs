@@ -135,28 +135,28 @@ fn passive_mana_rate_capacity_castles_overflow_and_projection() {
         amount: balance::BASE_MANA_INCOME,
     }));
 
-    // Add a 2nd Castle (cap 9) + an Arcanum (1F, 0M upkeep): rate is still flat +1/turn, Arcanum costs 0 Mana!
+    // Add a 2nd Castle (cap 9) + an active Arcanum (1F upkeep, +1M/turn): rate is 1 base + 1 Arcanum = +2/turn!
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     g.players[P1.index()].resources.food = 2;
     g.buildings[v1.index()] = Some(Building::new(P1, BuildingKind::City));
     g.tile_buildings[TileId(0).index()] = Some(TileBuilding::new(P1, TileBuildingKind::Arcanum));
     assert_eq!(g.mana_capacity(P1), 9);
-    assert_eq!(g.projected_mana_income(P1), balance::BASE_MANA_INCOME);
+    assert_eq!(g.projected_mana_income(P1), balance::BASE_MANA_INCOME + balance::ARCANUM_MANA_INCOME);
     let proj2 = g.economy_projection(P1);
     assert_eq!(proj2.mana_capacity, 9);
-    assert_eq!(proj2.production.passive_mana, 1);
-    assert_eq!(proj2.production.total.mana, 1);
+    assert_eq!(proj2.production.passive_mana, 2);
+    assert_eq!(proj2.production.total.mana, 2);
     assert_eq!(proj2.upkeep.total.mana, 0);
-    assert_eq!(proj2.net_income.mana, 1);
-    assert_eq!(proj2.projected_stockpile.mana, 5);
+    assert_eq!(proj2.net_income.mana, 2);
+    assert_eq!(proj2.projected_stockpile.mana, 6);
 
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.players[P1.index()].resources.mana, 5);
+    assert_eq!(g.players[P1.index()].resources.mana, 6);
     assert_eq!(g.players[P1.index()].resources, proj2.projected_stockpile);
-    assert!(events_since(&g, seq).contains(&Event::ManaGenerated { player: P1, castles: 2, amount: 1 }));
+    assert!(events_since(&g, seq).contains(&Event::ManaGenerated { player: P1, castles: 2, amount: 2 }));
 
-    // Destroy both Castles: cap drops back to 3, existing 5 mana is preserved (not deleted),
+    // Destroy both Castles: cap drops back to 3, existing 6 mana is preserved (not deleted),
     // and passive regen pauses (0/turn) until mana drops below cap.
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     g.buildings[v0.index()] = None;
@@ -164,11 +164,11 @@ fn passive_mana_rate_capacity_castles_overflow_and_projection() {
     g.tile_buildings[TileId(0).index()] = None;
     assert_eq!(g.mana_capacity(P1), 3);
     assert_eq!(g.projected_mana_income(P1), 0);
-    assert_eq!(g.players[P1.index()].resources.mana, 5);
+    assert_eq!(g.players[P1.index()].resources.mana, 6);
 
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.players[P1.index()].resources.mana, 5);
+    assert_eq!(g.players[P1.index()].resources.mana, 6);
     assert!(!events_since(&g, seq).iter().any(|e| matches!(e, Event::ManaGenerated { .. })));
 }
 
@@ -1085,21 +1085,21 @@ fn arcanum_food_upkeep_becomes_inactive_without_mana_drain_and_reactivates_when_
     let mut g = custom_game();
     let mut rng = Rng::new(11);
 
-    // Give P0 a Castle on v0 (cap 6, passive +1M/turn) and an Arcanum on TileId(0) (1 Food upkeep, 0 Mana upkeep).
+    // Give P0 a Castle on v0 (cap 6, passive +1M/turn) and an Arcanum on TileId(0) (1 Food upkeep, +1M/turn).
     let v0 = g.board.tile(TileId(0)).vertices[0];
     g.buildings[v0.index()] = Some(Building::new(P0, BuildingKind::City));
     g.tile_buildings[TileId(0).index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
     g.players[P0.index()].resources.food = 1;
 
-    // Funded: 1 Food covers Arcanum upkeep; passive +1M is preserved intact (0 Mana drained).
+    // Funded: 1 Food covers Arcanum upkeep; passive +1M + Arcanum +1M = 2M generated!
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(TileId(0)).unwrap().inactive, None);
     assert_eq!(g.players[P0.index()].resources.food, 0);
-    assert_eq!(g.players[P0.index()].resources.mana, 1);
+    assert_eq!(g.players[P0.index()].resources.mana, 2);
 
     // Place 3 Arcanums within the 1 Castle's 6-tile influence and give 2 Food:
-    // Deterministic TileId order: first 2 Arcanums funded (2F), 3rd Arcanum becomes Inactive(Unfunded),
-    // and passive +1M still accumulates (1 -> 2)!
+    // Deterministic TileId order: first 2 Arcanums funded (2F), 3rd Arcanum becomes Inactive(Unfunded).
+    // Turn-start harvest sees all 3 active before upkeep: 1 base + 3 Arcanums = +4M (2 -> 6, hitting cap 6)!
     let castle_tiles = g.board.castle_influence_tiles(v0);
     assert!(castle_tiles.len() >= 3);
     for &t in &castle_tiles[..3] {
@@ -1113,14 +1113,21 @@ fn arcanum_food_upkeep_becomes_inactive_without_mana_drain_and_reactivates_when_
     assert_eq!(g.tile_building(castle_tiles[2]).unwrap().inactive, Some(InactiveReason::Unfunded));
     assert_eq!(g.players[P0.index()].resources.stone, 0);
     assert_eq!(g.players[P0.index()].resources.food, 0);
-    assert_eq!(g.players[P0.index()].resources.mana, 2);
+    assert_eq!(g.players[P0.index()].resources.mana, 6);
 
-    // Grant 3 Food -> next turn all 3 Arcanums are funded and 3rd reactivates!
+    // Spend Mana down to 0 and grant 3 Food -> harvest sees only the 2 active Arcanums (1 base + 2 = +3M,
+    // NOT the inactive 3rd Arcanum!), then upkeep pays 3 Food and reactivates the 3rd Arcanum!
+    g.players[P0.index()].resources.mana = 0;
     g.players[P0.index()].resources.food = 3;
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.tile_building(castle_tiles[2]).unwrap().inactive, None);
     assert_eq!(g.players[P0.index()].resources.food, 0);
     assert_eq!(g.players[P0.index()].resources.mana, 3);
+
+    // Next turn with all 3 Arcanums active again -> generates 1 base + 3 = +4M (capped at 6: 3 -> 6)!
+    g.players[P0.index()].resources.food = 3;
+    full_round_back_to(&mut g, P0, &mut rng);
+    assert_eq!(g.players[P0.index()].resources.mana, 6);
 }
 
 #[test]

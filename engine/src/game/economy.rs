@@ -714,7 +714,7 @@ impl Game {
     /// [`EconomyProjection`] for `player`.
     pub fn resource_breakdown_from(
         &self,
-        _player: PlayerId,
+        player: PlayerId,
         eco: &EconomyProjection,
         resource: Resource,
     ) -> ResourceEconomyBreakdown {
@@ -919,15 +919,16 @@ impl Game {
         let net_income = eco.net_income.get(resource);
         let projected_reserves = eco.projected_stockpile.get(resource);
         let turns_until_insufficient = if resource == Resource::Mana {
+            let mana_rate = self.mana_income_rate(player);
             if immediate_deficit {
                 Some(1)
-            } else if total_consumption > balance::BASE_MANA_INCOME {
+            } else if total_consumption > mana_rate {
                 let cap = eco.mana_capacity;
                 let mut stock = reserves;
                 let mut turn = 0u32;
                 loop {
                     turn += 1;
-                    stock += balance::BASE_MANA_INCOME.min(cap.saturating_sub(stock));
+                    stock += mana_rate.min(cap.saturating_sub(stock));
                     if stock < total_consumption {
                         break Some(turn);
                     }
