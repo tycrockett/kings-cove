@@ -96,7 +96,7 @@ fn territory_balance_constants_match_spec() {
     assert_eq!(balance::CITY_UPGRADE_COST, balance::res(3, 5, 5, 4));
     assert_eq!(balance::CASTLE_UPGRADE_COST, balance::res(3, 5, 5, 4));
 
-    assert_eq!(balance::TOWER_COST, balance::res(2, 3, 0, 1));
+    assert_eq!(balance::ARCHERY_RANGE_COST, balance::res(3, 3, 0, 1));
     assert_eq!(balance::ARMORY_COST, balance::res(2, 3, 0, 2));
     assert_eq!(balance::ARCANUM_COST, balance::res(3, 3, 2, 2));
     assert_eq!(balance::SIEGEWORKS_COST, balance::res(4, 3, 0, 2));
@@ -216,11 +216,11 @@ fn town_locally_unlocks_town_tier_only_without_castle() {
         Err(RuleError::LocalUnlockRequired)
     );
     assert_eq!(
-        g.can_build_tile_building(P0, TileBuildingKind::Tower, adj_tile),
+        g.can_build_tile_building(P0, TileBuildingKind::ArcheryRange, adj_tile),
         Err(RuleError::LocalUnlockRequired)
     );
 
-    // Town unlocks Armory & Tower on its 3 adjacent tiles without needing a Castle anywhere.
+    // Town unlocks Armory & ArcheryRange on its 3 adjacent tiles without needing a Castle anywhere.
     place_building(&mut g, P0, v, BuildingKind::Town);
     let town_tiles = g.board.town_influence_tiles(v);
     let outer_tile = g
@@ -232,15 +232,15 @@ fn town_locally_unlocks_town_tier_only_without_castle() {
 
     assert!(!g.has_city(P0));
     assert_eq!(g.tile_building_zone_for(P0, TileBuildingKind::Armory), town_tiles);
-    assert_eq!(g.tile_building_zone_for(P0, TileBuildingKind::Tower), town_tiles);
+    assert_eq!(g.tile_building_zone_for(P0, TileBuildingKind::ArcheryRange), town_tiles);
     assert!(g.tile_building_zone_for(P0, TileBuildingKind::Arcanum).is_empty());
     assert!(g.tile_building_zone_for(P0, TileBuildingKind::Siegeworks).is_empty());
 
-    // Town CAN build Armory and Tower on its 3 tiles.
+    // Town CAN build Armory and ArcheryRange on its 3 tiles.
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: town_tiles[0] }, &mut rng)
         .expect("town builds armory locally without castle");
-    g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Tower, tile: town_tiles[1] }, &mut rng)
-        .expect("town builds tower locally without castle");
+    g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::ArcheryRange, tile: town_tiles[1] }, &mut rng)
+        .expect("town builds archery range locally without castle");
 
     // Town CANNOT build Castle-tier buildings (Arcanum / Siegeworks) on its remaining tile.
     assert_eq!(
@@ -400,7 +400,6 @@ fn overlapping_influence_same_player_and_multi_player_exclusive_placement() {
             TileBuildingKind::Market,
             TileBuildingKind::Armory,
             TileBuildingKind::ArcheryRange,
-            TileBuildingKind::Tower,
         ]
     );
 
@@ -412,7 +411,7 @@ fn overlapping_influence_same_player_and_multi_player_exclusive_placement() {
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: center }, &mut rng).unwrap();
     // P0 cannot place a second building on `center`.
     assert_eq!(
-        g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Tower, tile: center }, &mut rng),
+        g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::ArcheryRange, tile: center }, &mut rng),
         Err(RuleError::TileOccupied)
     );
     // P1 also blocked by exclusive 1-building-per-tile rule.
@@ -532,11 +531,11 @@ fn castle_loss_deactivates_castle_tier_while_town_keeps_town_tier_active() {
     place_building(&mut g, P0, v_town, BuildingKind::Town);
     place_building(&mut g, P0, v_far, BuildingKind::Town);
 
-    // Build Arcanum (Castle-tier) on center, Tower (Town-tier) on shared_other.
+    // Build Arcanum (Castle-tier) on center, ArcheryRange (Town-tier) on shared_other.
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Arcanum, tile: center }, &mut rng).unwrap();
-    g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Tower, tile: shared_other }, &mut rng).unwrap();
+    g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::ArcheryRange, tile: shared_other }, &mut rng).unwrap();
 
-    // Destroy v_castle: Arcanum loses Castle-tier support (only Town remains), Tower stays Active!
+    // Destroy v_castle: Arcanum loses Castle-tier support (only Town remains), ArcheryRange stays Active!
     g.events.clear();
     destroy_building_with_ram(&mut g, P1, v_castle, &mut rng);
 

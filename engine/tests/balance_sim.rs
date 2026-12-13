@@ -206,18 +206,18 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                 }
             }
             Archetype::DefensiveDevelopment => {
-                // Build 1 Defense Tower on a frontier tile, keep steady Town/Castle upgrades, recruit 1 Villager.
-                let towers = count_tile_buildings(g, p, TileBuildingKind::Tower);
+                // Build 1 Archery Range on a frontier tile, keep steady Town/Castle upgrades, recruit 1 Villager.
+                let ranges = count_tile_buildings(g, p, TileBuildingKind::ArcheryRange);
                 let villagers = count_units(g, p, UnitKind::Villager);
                 let eco = g.economy_projection(p);
 
-                if towers < 1
-                    && eco.net_income.stone >= 2
-                    && let Some(tile) = first_buildable_tile(g, p, TileBuildingKind::Tower)
+                if ranges < 1
+                    && eco.net_income.wood >= 2
+                    && let Some(tile) = first_buildable_tile(g, p, TileBuildingKind::ArcheryRange)
                 {
-                    bank_toward(g, balance::TOWER_COST, rng);
+                    bank_toward(g, balance::ARCHERY_RANGE_COST, rng);
                     did = g
-                        .apply(p, Action::BuildTileBuilding { kind: TileBuildingKind::Tower, tile }, rng)
+                        .apply(p, Action::BuildTileBuilding { kind: TileBuildingKind::ArcheryRange, tile }, rng)
                         .is_ok();
                 }
                 if !did && villagers < 1 && eco.net_income.food >= 2 {

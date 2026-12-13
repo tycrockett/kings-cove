@@ -15,7 +15,6 @@ pub const REPAIR: u32 = 0x2a9d8f;
 pub const RECRUIT: u32 = 0x3b82f6;
 pub const MANA: u32 = 0x3c7fd6;
 pub const WARM: u32 = 0xa85214;
-pub const HOT: u32 = 0xb0302a;
 
 pub const PLAYERS: [u32; 4] = [0xc8423a, 0x2f6db5, 0xf2eee3, 0x8a4fb0];
 

@@ -431,8 +431,8 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
 
     // Tile 0: Disconnected Armory (NoInfluence) -> MUST pay 0 upkeep and stay NoInfluence.
     place_tile_building(&mut g, TileId(0), P1, TileBuildingKind::Armory, Some(InactiveReason::NoInfluence));
-    // Tile 1: Supported Tower (1 Stone upkeep)
-    place_tile_building(&mut g, TileId(1), P1, TileBuildingKind::Tower, None);
+    // Tile 1: Supported ArcheryRange (1 Wood upkeep)
+    place_tile_building(&mut g, TileId(1), P1, TileBuildingKind::ArcheryRange, None);
     // Tile 2: Supported Armory (1 Iron upkeep)
     place_tile_building(&mut g, TileId(2), P1, TileBuildingKind::Armory, None);
     // Tile 3: Supported Siegeworks (1 Wood upkeep)
@@ -440,9 +440,9 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     // Tile 4: Supported Arcanum (1 Food upkeep, 0 Mana upkeep)
     place_tile_building(&mut g, TileId(4), P1, TileBuildingKind::Arcanum, None);
 
-    // Give P1 1 Stone + 1 Food (0 Wood, 0 Iron) and cap Mana at 3 -> Tower (1S) & Arcanum (1F) funded;
-    // Armory (1I) & Siegeworks (1W) go Unfunded; Tile 0 (NoInfluence) untouched!
-    g.players[1].resources = balance::res_mana(0, 1, 1, 0, balance::BASE_MANA_CAPACITY);
+    // Give P1 1 Wood + 1 Food (0 Stone, 0 Iron) and cap Mana at 3 -> ArcheryRange (1W) & Arcanum (1F) funded;
+    // Armory (1I) & Siegeworks (1W, after ArcheryRange took the 1W) go Unfunded; Tile 0 (NoInfluence) untouched!
+    g.players[1].resources = balance::res_mana(1, 0, 1, 0, balance::BASE_MANA_CAPACITY);
 
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
@@ -455,7 +455,7 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     assert_eq!(g.tile_building(TileId(3)).unwrap().inactive, Some(InactiveReason::Unfunded));
     assert_eq!(g.tile_building(TileId(4)).unwrap().inactive, None);
 
-    assert!(evs.contains(&Event::UpkeepPaid { player: P1, resources: balance::res(0, 1, 1, 0) }));
+    assert!(evs.contains(&Event::UpkeepPaid { player: P1, resources: balance::res(1, 0, 1, 0) }));
     assert!(evs.contains(&Event::TileBuildingStatusChanged {
         tile: TileId(2),
         owner: P1,
@@ -470,7 +470,7 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     }));
     assert!(!evs.iter().any(|e| matches!(e, Event::TileBuildingStatusChanged { tile: TileId(0), .. })));
 
-    // Next round: P1 still has 0 material resources -> Tower & Arcanum become Unfunded;
+    // Next round: P1 still has 0 material resources -> ArcheryRange & Arcanum become Unfunded;
     // Armory & Siegeworks stay Unfunded WITHOUT emitting duplicate status-change events.
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     let seq2 = g.event_seq;
@@ -482,14 +482,14 @@ fn special_building_upkeep_handles_unfunded_reactivation_and_no_influence_skip()
     assert_eq!(
         evs2.iter().filter(|e| matches!(e, Event::TileBuildingStatusChanged { .. })).count(),
         2,
-        "only newly-unfunded Tower and Arcanum should emit status change"
+        "only newly-unfunded ArcheryRange and Arcanum should emit status change"
     );
 
-    // Next round: give P1 exact combined upkeep (Tower 1S + Armory 1I + Siegeworks 1W + Arcanum 1F) ->
+    // Next round: give P1 exact combined upkeep (ArcheryRange 1W + Armory 1I + Siegeworks 1W + Arcanum 1F) ->
     // all 4 supported Unfunded buildings pay upkeep and reactivate, while Tile 0 (NoInfluence) stays NoInfluence!
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    let total_upkeep = balance::res(1, 1, 1, 1);
-    g.players[1].resources = balance::res_mana(1, 1, 1, 1, balance::BASE_MANA_CAPACITY);
+    let total_upkeep = balance::res(2, 0, 1, 1);
+    g.players[1].resources = balance::res_mana(2, 0, 1, 1, balance::BASE_MANA_CAPACITY);
     let seq3 = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs3 = events_since(&g, seq3);
@@ -739,11 +739,11 @@ fn economy_projection_matches_actual_begin_turn_execution_bit_for_bit() {
     let mill_villager = spawn_unit(&mut g, 50, P1, UnitKind::Villager, TileId(4));
 
     // Special buildings:
-    // - TileId(0): Supported Tower (1 Stone) -> will go Unfunded (0 Stone income, 0 Stone reserve)
+    // - TileId(0): Supported ArcheryRange (1 Wood)
     // - TileId(2): Disconnected Armory (NoInfluence) -> skipped!
     // - TileId(3): Supported Armory (1 Iron) -> funded by TileId(3) Iron harvest!
     // - TileId(5): Supported Siegeworks (1 Wood) -> funded by LumberMill + TileId(6)!
-    place_tile_building(&mut g, TileId(0), P1, TileBuildingKind::Tower, None);
+    place_tile_building(&mut g, TileId(0), P1, TileBuildingKind::ArcheryRange, None);
     place_tile_building(&mut g, TileId(2), P1, TileBuildingKind::Armory, Some(InactiveReason::NoInfluence));
     place_tile_building(&mut g, TileId(3), P1, TileBuildingKind::Armory, None);
     place_tile_building(&mut g, TileId(5), P1, TileBuildingKind::Siegeworks, None);
@@ -755,7 +755,6 @@ fn economy_projection_matches_actual_begin_turn_execution_bit_for_bit() {
     let knight_early = spawn_unit(&mut g, 10, P1, UnitKind::Knight, TileId(6));
     let knight_extra = spawn_unit(&mut g, 70, P1, UnitKind::Knight, TileId(2));
     // Ensure P1 has zero starting stockpile so everything depends on harvest + upkeep order.
-    // TileId(0) Tower (1W,1S) fails Stone; TileId(3) Armory (1F,1I) & TileId(5) Siegeworks (2W,1I) are funded.
     g.players[1].resources = Resources::ZERO;
     let proj: EconomyProjection = g.economy_projection(P1);
 
@@ -765,7 +764,6 @@ fn economy_projection_matches_actual_begin_turn_execution_bit_for_bit() {
     let mut expected_net = ResourceDelta::from_resources(&proj.production.total);
     expected_net.sub_resources(&proj.upkeep.total);
     assert_eq!(proj.net_income, expected_net);
-    assert!(proj.projected_inactive_buildings.contains(&TileId(0)));
     // TileId(2) is NoInfluence so it must have supported=false, funded=false, cost=ZERO.
     let disconn = proj.upkeep.buildings.iter().find(|b| b.tile == TileId(2)).unwrap();
     assert!(!disconn.supported);

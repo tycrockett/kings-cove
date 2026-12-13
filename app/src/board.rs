@@ -135,7 +135,7 @@ pub fn structure_pos(g: &Game, t: TileId) -> (f32, f32) {
     (x, y - 0.12 * S)
 }
 
-/// Where a specialist tile building (Armory, Market, Tower, Arcanum, Siegeworks)
+/// Where a specialist tile building (Armory, Archery Range, Market, Arcanum, Siegeworks)
 /// stands on its tile: above the unit/bandit spot.
 pub fn tile_building_pos(g: &Game, t: TileId) -> (f32, f32) {
     let (x, y) = tile_pos(g, t);
@@ -706,8 +706,8 @@ pub enum AnimKind {
     ItemHeist { tile: TileId },
     /// Unclaimed chest dissolving upward into drifting golden fireflies.
     ItemFade { tile: TileId },
-    /// Active Defense Tower firing a bolt at an adjacent enemy or bandit.
-    TowerShot { from: TileId, to: TileId, color: u32 },
+    /// Ranged arrow/bolt streaking from `from` to a target on `to`.
+    ArrowShot { from: TileId, to: TileId, color: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -756,7 +756,7 @@ pub const ROAD_BUILD_MS: f64 = 340.0;
 pub const BUILD_DROP_MS: f64 = 520.0;
 pub const ITEM_HEIST_MS: f64 = 850.0;
 pub const ITEM_FADE_MS: f64 = 950.0;
-pub const TOWER_SHOT_MS: f64 = 480.0;
+pub const ARROW_SHOT_MS: f64 = 480.0;
 
 /// Nearest non-barren tile producing `resource` to `from` (preferring another
 /// tile so the magic arc travels visibly, falling back to `from` if needed).
@@ -1763,7 +1763,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         };
     }
 
-    // Specialist tile buildings (Market, Armory, Tower, Arcanum, Siegeworks).
+    // Specialist tile buildings (Market, Armory, Archery Range, Arcanum, Siegeworks).
     let tb_u = (0.23 * S).max(6.5 * px1);
     for (i, tb) in g.tile_buildings.iter().enumerate() {
         let Some(tb) = tb else { continue };
@@ -2128,7 +2128,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             AnimKind::ShrineFlare { tile, color, snuffed } => shrine_flare(p, g, *tile, *color, *snuffed, t, px1),
             AnimKind::ItemHeist { tile } => item_heist(p, g, *tile, t, px1),
             AnimKind::ItemFade { tile } => item_fade(p, g, *tile, t, px1),
-            AnimKind::TowerShot { from, to, color } => tower_shot_anim(p, g, *from, *to, *color, t, px1),
+            AnimKind::ArrowShot { from, to, color } => arrow_shot_anim(p, g, *from, *to, *color, t, px1),
             AnimKind::Jelly { .. }
             | AnimKind::TileRumble { .. }
             | AnimKind::WindfallWave
@@ -3470,8 +3470,8 @@ fn enchanted_tile(mut p: Painter, g: &Game, e: &Enchantment, tile: TileId, now: 
     p
 }
 
-/// Defense Tower arrow/bolt streaking from `from` to an adjacent enemy on `to`.
-fn tower_shot_anim(mut p: Painter, g: &Game, from: TileId, to: TileId, color: u32, t: f32, px1: f32) -> Painter {
+/// Ranged arrow/bolt streaking from `from` to a target on `to`.
+fn arrow_shot_anim(mut p: Painter, g: &Game, from: TileId, to: TileId, color: u32, t: f32, px1: f32) -> Painter {
     let a = (tile_pos(g, from).0, tile_pos(g, from).1 - 0.25 * S);
     let b = piece_pos(g, to);
     let fly = ease_out(phase(t, 0.0, 0.68));

@@ -209,7 +209,6 @@ pub fn cue_for(event: &Event) -> Option<(Cue, f32, f32)> {
         Event::UnitRecruited { .. } | Event::UnitMoved { .. } => (Cue::March, 0.5, 1.0),
         Event::FinalStandActivated { .. } => (Cue::Horn, 0.45, 1.15),
         Event::UnitAttacked { .. }
-        | Event::TowerFired { .. }
         | Event::BuildingDestroyed { .. }
         | Event::RoadDestroyed { .. }
         | Event::TileBuildingDestroyed { .. }

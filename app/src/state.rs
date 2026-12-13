@@ -2601,25 +2601,6 @@ impl AppState {
                     let kind = AnimKind::Float { at: board::tile_pos(after, tile), color, label: label.to_owned() };
                     anims.push(Anim { start: harvest + lag(&wave, tile) + delay, dur: 1300.0, kind });
                 }
-                Event::TowerFired { player, from, to, damage } => {
-                    let start = cursor.max(harvest);
-                    anims.push(Anim {
-                        start,
-                        dur: board::TOWER_SHOT_MS,
-                        kind: AnimKind::TowerShot { from, to, color: palette::player(player) },
-                    });
-                    anims.push(Anim {
-                        start: start + board::TOWER_SHOT_MS * 0.65,
-                        dur: 1000.0,
-                        kind: AnimKind::Float {
-                            at: board::piece_pos(after, to),
-                            color: palette::DANGER,
-                            label: format!("-{damage} HP"),
-                        },
-                    });
-                    cues.push((start, (Cue::Omen, 0.45, 1.35)));
-                    cursor = start + 260.0;
-                }
                 Event::UnitAttacked { attacker, unit, from, to, damage } => {
                     let is_ranged = after
                         .unit(unit)
@@ -2628,11 +2609,11 @@ impl AppState {
                     if is_ranged {
                         anims.push(Anim {
                             start: cursor,
-                            dur: board::TOWER_SHOT_MS,
-                            kind: AnimKind::TowerShot { from, to, color: palette::player(attacker) },
+                            dur: board::ARROW_SHOT_MS,
+                            kind: AnimKind::ArrowShot { from, to, color: palette::player(attacker) },
                         });
                         anims.push(Anim {
-                            start: cursor + board::TOWER_SHOT_MS * 0.65,
+                            start: cursor + board::ARROW_SHOT_MS * 0.65,
                             dur: 1100.0,
                             kind: AnimKind::Float {
                                 at: board::piece_pos(after, to),

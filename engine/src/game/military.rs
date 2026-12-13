@@ -1,6 +1,6 @@
 //! Military subsystem (Lane 3A owned): direct recruitment, recruitment timing,
 //! flexible deterministic combat, final-settlement defense, elimination,
-//! conquest victory, defense towers, repair, and blockades.
+//! conquest victory, repair, and blockades.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -8,7 +8,7 @@ use crate::{
     balance,
     contracts::{BuildingCapacity, CombatPreview, CombatTargetClass, RecruitOrigin, RecruitSource},
     game::{
-        Answer, Blockade, Event, Game, MoveAnchor, RepairTarget, RuleError, Target, TileBuildingKind, Unit, UnitKind,
+        Answer, Blockade, Event, Game, MoveAnchor, RepairTarget, RuleError, Target, Unit, UnitKind,
     },
     types::{EdgeId, PlayerId, Resources, RobberId, TileId, UnitId, VertexId},
 };
@@ -61,7 +61,7 @@ impl Game {
     }
 
     /// Authoritative local recruitment capacity for `source`, or `None` if no
-    /// recruitment building stands there (empty, Outpost, Market, or Tower).
+    /// recruitment building stands there (empty, Outpost, or Market).
     /// Applies active seasonal recruitment capacity modifiers (e.g. Spring +25%).
     /// When temporary modifiers expire, existing living units are never removed;
     /// `occupied` may exceed `max`, pausing new recruitment until below `max`.
@@ -672,28 +672,6 @@ impl Game {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn fire_active_towers(&mut self, player: PlayerId) {
-        let towers: Vec<TileId> = self
-            .tile_buildings
-            .iter()
-            .enumerate()
-            .filter_map(|(i, tb)| {
-                tb.filter(|tb| tb.owner == player && tb.kind == TileBuildingKind::Tower && tb.inactive.is_none())
-                    .map(|_| TileId(i as u16))
-            })
-            .collect();
-        for from in towers {
-            let neighbors = self.board.tile(from).neighbors.clone();
-            for to in neighbors {
-                let has_enemy = self.units_at(to).any(|u| u.owner != player) || self.robber_at(to).is_some();
-                if has_enemy {
-                    self.log(Event::TowerFired { player, from, to, damage: balance::TOWER_DAMAGE });
-                    self.damage_tile_occupant(player, to, balance::TOWER_DAMAGE);
-                }
-            }
-        }
     }
 
     pub(super) fn damage_tile_occupant(&mut self, attacker: PlayerId, tile: TileId, damage: u32) {

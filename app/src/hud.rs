@@ -487,7 +487,6 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
         Event::Upgraded { player, to, .. } => format!("{} upgraded to a {}", n(*player), to.name()),
         Event::TileBuildingBuilt { player, kind, .. } => format!("{} built a {}", n(*player), kind.name()),
         Event::UnitRecruited { owner, kind, .. } => format!("{} recruited a {}", n(*owner), kind.name()),
-        Event::TowerFired { player, damage, .. } => format!("{}'s defense tower fired ({damage} dmg)", n(*player)),
         Event::MageUpgraded { player, branch, level, .. } => {
             format!("{} upgraded a mage to {} Lv {level}", n(*player), branch.name())
         }

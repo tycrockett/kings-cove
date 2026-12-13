@@ -232,22 +232,18 @@ fn recruit_specialists_from_armory_arcanum_siegeworks_and_mana_error() {
     let arcanum_tile = nbs[1];
     let siege_tile = nbs[2];
     let market_tile = nbs[3];
-    let tower_tile = nbs[4];
 
     place_tile_building(&mut g, armory_tile, P0, TileBuildingKind::Armory, None);
     place_tile_building(&mut g, arcanum_tile, P0, TileBuildingKind::Arcanum, None);
     place_tile_building(&mut g, siege_tile, P0, TileBuildingKind::Siegeworks, None);
     place_tile_building(&mut g, market_tile, P0, TileBuildingKind::Market, None);
-    place_tile_building(&mut g, tower_tile, P0, TileBuildingKind::Tower, None);
 
-    // Market and Tower cannot recruit any unit kind.
-    for tile in [market_tile, tower_tile] {
-        for kind in [UnitKind::Villager, UnitKind::Knight, UnitKind::Mage, UnitKind::BatteringRam] {
-            assert_eq!(
-                g.can_recruit(P0, kind, RecruitSource::TileBuilding(tile), tile),
-                Err(RuleError::InvalidTarget)
-            );
-        }
+    // Market cannot recruit any unit kind.
+    for kind in [UnitKind::Villager, UnitKind::Knight, UnitKind::Mage, UnitKind::BatteringRam] {
+        assert_eq!(
+            g.can_recruit(P0, kind, RecruitSource::TileBuilding(market_tile), market_tile),
+            Err(RuleError::InvalidTarget)
+        );
     }
 
     // Mismatched unit kind for Armory / Arcanum / Siegeworks.
@@ -986,83 +982,7 @@ fn elimination_cleans_up_assets_cancels_trades_skips_turns_and_wins_last_survivo
 }
 
 // ============================================================================
-// 4. Active Defense Towers (No Garrisoning Required)
-// ============================================================================
-
-#[test]
-fn active_defense_tower_fires_without_garrison_and_inactive_towers_do_not_fire() {
-    let mut g = custom_game(2);
-    let mut rng = Rng::new(23);
-    let center = center_tile(&g);
-    let nbs = g.board.tile(center).neighbors.clone();
-
-    // P0 Town supports `center` (Active Tower), while an unsupported Tower on a far tile is NoInfluence.
-    let v_p0 = g.board.tile(center).vertices[0];
-    let v_p1 = g.board.tile(center).vertices[3];
-    place_building(&mut g, v_p0, P0, BuildingKind::Town);
-    place_building(&mut g, v_p1, P1, BuildingKind::Town);
-    // Avoid unintended Stone harvest on P0's Town so we control Stone reserves explicitly.
-    let v_p0_tiles = g.board.vertex(v_p0).tiles.clone();
-    for t in v_p0_tiles {
-        g.board.tiles[t.index()].resource = Resource::Food;
-    }
-
-    // Tower 1: Active on `center` (no friendly unit garrisoned!).
-    place_tile_building(&mut g, center, P0, TileBuildingKind::Tower, None);
-    let enemy_knight = spawn_unit(&mut g, P1, UnitKind::Knight, nbs[0], 1);
-    let enemy_wolf = spawn_unit(&mut g, P1, UnitKind::Wolf, nbs[1], 2); // 1 HP -> dies to Tower!
-    let robber = spawn_robber(&mut g, nbs[2]);
-    g.robbers.iter_mut().find(|r| r.id == robber).unwrap().frozen_through_round = 10;
-    let friendly_villager = spawn_unit(&mut g, P0, UnitKind::Villager, nbs[3], 1);
-
-    // Tower 2: Inactive(NoInfluence) on a distant tile next to an enemy unit.
-    let far_tower = g
-        .board
-        .tile_ids()
-        .find(|&t| t != center && !g.board.are_adjacent(center, t) && !g.board.vertex(v_p0).tiles.contains(&t))
-        .unwrap();
-    place_tile_building(&mut g, far_tower, P0, TileBuildingKind::Tower, Some(InactiveReason::NoInfluence));
-    let far_enemy_tile = g.board.tile(far_tower).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
-    let far_enemy = spawn_unit(&mut g, P1, UnitKind::Knight, far_enemy_tile, 1);
-
-    // Fund P0 with 1 Wood + 2 Stone (covers Active Tower upkeep) + plenty of Food/Mana so units don't starve.
-    g.players[0].resources = balance::res(1, 2, 10, 0);
-    g.players[1].resources = balance::res(10, 10, 10, 10);
-    g.players[1].resources.mana = 10;
-
-    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    let seq = g.event_seq;
-    g.apply(P1, Action::EndTurn, &mut rng).unwrap(); // triggers P0's begin_turn!
-
-    let evs = events_since(&g, seq);
-    // Active tower fired at enemy knight, enemy wolf (killed!), and robber — NOT friendly villager!
-    assert_eq!(g.unit(enemy_knight).unwrap().hp, balance::KNIGHT_HP - balance::TOWER_DAMAGE);
-    assert!(g.unit(enemy_wolf).is_none(), "1 HP enemy wolf must die to active tower");
-    assert_eq!(g.robber(robber).unwrap().hp, balance::ROBBER_HP - balance::TOWER_DAMAGE);
-    assert_eq!(g.unit(friendly_villager).unwrap().hp, balance::VILLAGER_HP, "tower never fires at friendly units");
-    assert!(evs.contains(&Event::TowerFired { player: P0, from: center, to: nbs[0], damage: balance::TOWER_DAMAGE }));
-    assert!(evs.contains(&Event::TowerFired { player: P0, from: center, to: nbs[1], damage: balance::TOWER_DAMAGE }));
-    assert!(evs.contains(&Event::TowerFired { player: P0, from: center, to: nbs[2], damage: balance::TOWER_DAMAGE }));
-
-    // NoInfluence tower did NOT fire!
-    assert_eq!(g.unit(far_enemy).unwrap().hp, balance::KNIGHT_HP);
-    assert!(!evs.iter().any(|e| matches!(e, Event::TowerFired { from, .. } if *from == far_tower)));
-
-    // Now drain P0's Stone to 0 -> next turn Tower becomes Inactive(Unfunded) and must NOT fire!
-    g.players[0].resources.stone = 0;
-    let knight_hp_before = g.unit(enemy_knight).unwrap().hp;
-    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    let seq2 = g.event_seq;
-    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-
-    let evs2 = events_since(&g, seq2);
-    assert_eq!(g.tile_building(center).unwrap().inactive, Some(InactiveReason::Unfunded));
-    assert_eq!(g.unit(enemy_knight).unwrap().hp, knight_hp_before, "unfunded tower must not fire");
-    assert!(!evs2.iter().any(|e| matches!(e, Event::TowerFired { from, .. } if *from == center)));
-}
-
-// ============================================================================
-// 5. Preserved Capabilities: Repair, Relics, Structures, Blockade, Summon Dismissal
+// 4. Preserved Capabilities: Repair, Relics, Structures, Blockade, Summon Dismissal
 // ============================================================================
 
 #[test]
@@ -1227,7 +1147,6 @@ fn capacity_constants_local_enforcement_and_no_global_pooling() {
     assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::Arcanum), 2);
     assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::Siegeworks), 2);
     assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::Market), 0);
-    assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::Tower), 0);
 
     let mut g = custom_game(2);
     // Use Summer to verify baseline (unmodified) local recruitment capacities.
@@ -1243,7 +1162,6 @@ fn capacity_constants_local_enforcement_and_no_global_pooling() {
     let arcanum_t = nbs[2];
     let siege_t = nbs[3];
     let market_t = nbs[4];
-    let tower_t = nbs[5];
 
     place_building(&mut g, v_town_a, P0, BuildingKind::Town);
     place_building(&mut g, v_town_b, P0, BuildingKind::Town);
@@ -1253,7 +1171,6 @@ fn capacity_constants_local_enforcement_and_no_global_pooling() {
     place_tile_building(&mut g, arcanum_t, P0, TileBuildingKind::Arcanum, None);
     place_tile_building(&mut g, siege_t, P0, TileBuildingKind::Siegeworks, None);
     place_tile_building(&mut g, market_t, P0, TileBuildingKind::Market, None);
-    place_tile_building(&mut g, tower_t, P0, TileBuildingKind::Tower, None);
     // Keep P1 alive.
     let p1_v = g.board.vertices.iter().map(|v| v.id).find(|&v| g.building(v).is_none()).unwrap();
     place_building(&mut g, p1_v, P1, BuildingKind::Town);
@@ -1261,7 +1178,6 @@ fn capacity_constants_local_enforcement_and_no_global_pooling() {
     // Non-recruiting buildings report None capacity.
     assert_eq!(g.building_capacity(RecruitSource::Settlement(v_outpost)), None);
     assert_eq!(g.building_capacity(RecruitSource::TileBuilding(market_t)), None);
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(tower_t)), None);
     assert_eq!(g.building_capacity(RecruitSource::TileBuilding(center)), None);
 
     // 2. Town A recruits 2 Villagers across turns -> 2/2 full; Town B remains 0/2 and can still recruit!

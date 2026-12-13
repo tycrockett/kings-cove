@@ -75,7 +75,6 @@ pub const fn unit_upkeep(kind: UnitKind) -> Resources {
 pub const fn tile_building_upkeep(kind: TileBuildingKind) -> Resources {
     match kind {
         TileBuildingKind::Market => Resources::ZERO,
-        TileBuildingKind::Tower => res(0, 1, 0, 0),
         TileBuildingKind::Armory => res(0, 0, 0, 1),
         TileBuildingKind::ArcheryRange => res(1, 0, 0, 0),
         TileBuildingKind::Arcanum => res(0, 0, 1, 0),

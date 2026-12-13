@@ -137,8 +137,6 @@ pub enum TileBuildingKind {
     Armory,
     /// Town-tier: directly recruits Archers.
     ArcheryRange,
-    /// Town-tier: automatically damages adjacent enemy units and bandits at turn start.
-    Tower,
     /// Castle-tier: directly recruits Mages.
     Arcanum,
     /// Castle-tier: directly recruits Battering Rams.
@@ -146,11 +144,10 @@ pub enum TileBuildingKind {
 }
 
 impl TileBuildingKind {
-    pub const ALL: [TileBuildingKind; 6] = [
+    pub const ALL: [TileBuildingKind; 5] = [
         TileBuildingKind::Market,
         TileBuildingKind::Armory,
         TileBuildingKind::ArcheryRange,
-        TileBuildingKind::Tower,
         TileBuildingKind::Arcanum,
         TileBuildingKind::Siegeworks,
     ];
@@ -160,7 +157,6 @@ impl TileBuildingKind {
             TileBuildingKind::Market => balance::MARKET_COST,
             TileBuildingKind::Armory => balance::ARMORY_COST,
             TileBuildingKind::ArcheryRange => balance::ARCHERY_RANGE_COST,
-            TileBuildingKind::Tower => balance::TOWER_COST,
             TileBuildingKind::Arcanum => balance::ARCANUM_COST,
             TileBuildingKind::Siegeworks => balance::SIEGEWORKS_COST,
         }
@@ -172,10 +168,7 @@ impl TileBuildingKind {
 
     pub fn required_tier(self) -> BuildingKind {
         match self {
-            TileBuildingKind::Market
-            | TileBuildingKind::Armory
-            | TileBuildingKind::ArcheryRange
-            | TileBuildingKind::Tower => BuildingKind::Town,
+            TileBuildingKind::Market | TileBuildingKind::Armory | TileBuildingKind::ArcheryRange => BuildingKind::Town,
             TileBuildingKind::Arcanum | TileBuildingKind::Siegeworks => BuildingKind::City,
         }
     }
@@ -187,7 +180,7 @@ impl TileBuildingKind {
             TileBuildingKind::ArcheryRange => Some(UnitKind::Archer),
             TileBuildingKind::Arcanum => Some(UnitKind::Mage),
             TileBuildingKind::Siegeworks => Some(UnitKind::BatteringRam),
-            TileBuildingKind::Market | TileBuildingKind::Tower => None,
+            TileBuildingKind::Market => None,
         }
     }
 
@@ -196,7 +189,6 @@ impl TileBuildingKind {
             TileBuildingKind::Market => "market",
             TileBuildingKind::Armory => "armory",
             TileBuildingKind::ArcheryRange => "archery range",
-            TileBuildingKind::Tower => "tower",
             TileBuildingKind::Arcanum => "arcanum",
             TileBuildingKind::Siegeworks => "siegeworks",
         }
@@ -991,7 +983,6 @@ pub enum Event {
     Upgraded { player: PlayerId, vertex: VertexId, to: BuildingKind },
     TileBuildingBuilt { player: PlayerId, tile: TileId, kind: TileBuildingKind },
     UnitRecruited { unit: UnitId, owner: PlayerId, kind: UnitKind, source: RecruitSource, tile: TileId },
-    TowerFired { player: PlayerId, from: TileId, to: TileId, damage: u32 },
     MageUpgraded { player: PlayerId, unit: UnitId, branch: MageBranch, level: u8 },
     Summoned { player: PlayerId, mage: UnitId, unit: UnitId, kind: UnitKind, tile: TileId },
     SummonDismissed { player: PlayerId, unit: UnitId, tile: TileId },
@@ -1786,7 +1777,6 @@ impl Game {
 
         self.harvest_turn(player, rng);
         self.resolve_upkeep(player);
-        self.fire_active_towers(player);
     }
 
     /// Explicit deterministic end-of-round transition (GAME_DESIGN.md §9 Phase D).

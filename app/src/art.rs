@@ -626,7 +626,7 @@ pub fn building_snow(mut p: Painter, (x, y): (f32, f32), kind: BuildingKind, u: 
     }
 }
 
-/// Winter snow cap overlay for specialist tile buildings (Market, Armory, Tower, Arcanum, Siegeworks).
+/// Winter snow cap overlay for specialist tile buildings (Market, Armory, Archery Range, Arcanum, Siegeworks).
 pub fn tile_building_snow(
     mut p: Painter,
     (x, y): (f32, f32),
@@ -672,12 +672,6 @@ pub fn tile_building_snow(
                 .fill_color(cap)
                 .fill()
                 .stroke()
-        }
-        TileBuildingKind::Tower => {
-            for dx in [-0.52, 0.0, 0.52] {
-                p = rrect(p, at(dx, -1.08), 0.42 * u, 0.2 * u, 0.08 * u).fill_color(cap).fill().stroke();
-            }
-            p
         }
     }
 }
@@ -1818,33 +1812,6 @@ pub fn tile_building(
                 .stroke();
             let p = circle(p, at(0.0, 0.32), 0.42 * u).fill_color(hex(0xd9dde2)).fill().stroke();
             circle(p, at(0.0, 0.32), 0.15 * u).fill_color(hex(0x3b2614)).fill()
-        }
-        TileBuildingKind::Tower => {
-            // Stone watchtower; glows with gold beacon when active.
-            let mut p = rrect(p, at(0.0, 0.1), 1.35 * u, 1.75 * u, 0.08 * u)
-                .fill_style(vgrad(y - 0.8 * u, y + 0.95 * u, 0xc7c2b6, 0x7d786c))
-                .fill()
-                .stroke();
-            for dx in [-0.52, 0.0, 0.52] {
-                p = rrect(p, at(dx, -0.92), 0.38 * u, 0.38 * u, 0.04 * u)
-                    .fill_color(hex(accent))
-                    .fill()
-                    .stroke();
-            }
-            // Arrow slit.
-            p = rrect(p, at(0.0, 0.05), 0.22 * u, 0.62 * u, 0.04 * u)
-                .fill_color(hex(if active { 0xffd447 } else { 0x2a251e }))
-                .fill();
-            if active {
-                // Active defense beacon glow!
-                p = circle(p, at(0.0, -1.3), 0.26 * u)
-                    .fill_color(hex(palette::GOLD))
-                    .fill()
-                    .stroke_color(hex(palette::HOT))
-                    .line_width(line)
-                    .stroke();
-            }
-            p
         }
     }
 }

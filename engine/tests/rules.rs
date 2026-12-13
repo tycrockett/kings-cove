@@ -2,7 +2,7 @@
 
 use kings_cove_engine::{
     Action, Answer, Blockade, Board, Building, BuildingKind, Event, Game, Item, ItemKind, MageBranch, MageSpellTarget,
-    Phase, PlayerId, RecruitSource, RepairTarget, Resource, Resources, Rng, Road, Robber, RobberId, RuleError, Spell,
+    Phase, PlayerId, RecruitSource, RepairTarget, Resource, Resources, Rng, Road, RuleError, Spell,
     Structure, StructureKind, Target, TileBuilding, TileBuildingKind, TileId, Unit, UnitId, UnitKind, VertexId,
     VictoryReason, balance,
     balance::{MapShape, MapSize, Settings},
@@ -135,18 +135,17 @@ fn town_and_castle_unlock_tile_buildings_locally_and_rings_boost_production_only
 }
 
 #[test]
-fn direct_recruitment_and_active_defense_tower_work_without_villager_conversion() {
+fn direct_recruitment_works_without_villager_conversion() {
     let mut rng = Rng::new(13);
     let mut g = Game::with_board(&names(2), Board::hexagon(2));
     g.phase = Phase::Playing;
     g.round = 2;
     g.current = P0;
     g.players[0].resources = balance::res_mana(30, 30, 30, 30, 10);
-    let tiles: Vec<TileId> = (0..4).map(TileId).collect();
+    let tiles: Vec<TileId> = (0..3).map(TileId).collect();
     g.tile_buildings[tiles[0].index()] = Some(TileBuilding::new(P0, TileBuildingKind::Armory));
     g.tile_buildings[tiles[1].index()] = Some(TileBuilding::new(P0, TileBuildingKind::Arcanum));
     g.tile_buildings[tiles[2].index()] = Some(TileBuilding::new(P0, TileBuildingKind::Siegeworks));
-    g.tile_buildings[tiles[3].index()] = Some(TileBuilding::new(P0, TileBuildingKind::Tower));
 
     g.apply(
         P0,
@@ -172,13 +171,6 @@ fn direct_recruitment_and_active_defense_tower_work_without_villager_conversion(
     )
     .unwrap();
     assert_eq!(g.unit_at(tiles[2]).unwrap().kind, UnitKind::BatteringRam);
-
-    // Active Defense Tower auto-fires at adjacent bandit on P0's next turn without garrisoning!
-    let nb = g.board.tile(tiles[3]).neighbors[0];
-    g.robbers.push(Robber { id: RobberId(99), tile: nb, hp: balance::ROBBER_HP, frozen_through_round: 99 });
-    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.robber(RobberId(99)).unwrap().hp, balance::ROBBER_HP - balance::TOWER_DAMAGE);
 }
 
 #[test]

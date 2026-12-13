@@ -38,7 +38,7 @@ pub const fn tile_building_recruit_capacity(kind: TileBuildingKind) -> u32 {
         TileBuildingKind::ArcheryRange => ARCHERY_RANGE_ARCHER_CAPACITY,
         TileBuildingKind::Arcanum => ARCANUM_MAGE_CAPACITY,
         TileBuildingKind::Siegeworks => SIEGEWORKS_RAM_CAPACITY,
-        TileBuildingKind::Market | TileBuildingKind::Tower => 0,
+        TileBuildingKind::Market => 0,
     }
 }
 
@@ -132,8 +132,6 @@ pub const fn apply_final_stand_reduction(raw_damage: u32) -> (u32, u32) {
     }
 }
 
-/// Damage an active defense tower deals to each adjacent enemy unit and bandit at turn start.
-pub const TOWER_DAMAGE: u32 = 1;
 /// HP restored when a villager spends their turn repairing an adjacent friendly structure.
 pub const REPAIR_AMOUNT: u32 = 1;
 /// Full rounds a knight's blockade holds after it starts packing up.

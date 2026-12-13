@@ -24,7 +24,6 @@ pub fn tile_building_title(kind: TileBuildingKind) -> &'static str {
         TileBuildingKind::Market => "Market",
         TileBuildingKind::Armory => "Armory",
         TileBuildingKind::ArcheryRange => "Archery Range",
-        TileBuildingKind::Tower => "Defense Tower",
         TileBuildingKind::Arcanum => "Arcanum",
         TileBuildingKind::Siegeworks => "Siegeworks",
     }
@@ -541,7 +540,7 @@ pub fn rulebook() -> Vec<Section> {
             vec![
                 format!("Setup: place a Town + Road, then an Outpost + Road. Everyone starts with {start}."),
                 format!(
-                    "Deterministic harvesting starts on Round 1: every settlement harvests adjacent unblocked resource tiles (Outpost {}, Town {}, Castle {}; {}× on Rich tiles for Towns/Castles; +{} per settlement on Production Rings; {}× under Bounty). Open Plains (~{}% of tiles) yield no resource but host Armories, Archery Ranges, Towers, Arcanums, and Siegeworks.",
+                    "Deterministic harvesting starts on Round 1: every settlement harvests adjacent unblocked resource tiles (Outpost {}, Town {}, Castle {}; {}× on Rich tiles for Towns/Castles; +{} per settlement on Production Rings; {}× under Bounty). Open Plains (~{}% of tiles) yield no resource but host Armories, Archery Ranges, Arcanums, and Siegeworks.",
                     balance::OUTPOST_YIELD,
                     balance::TOWN_YIELD,
                     balance::CITY_YIELD,
@@ -580,7 +579,7 @@ pub fn rulebook() -> Vec<Section> {
             vec![
                 format!("Road ({}): {} HP. Connects your expansion across tile edges.", balance::ROAD_COST, balance::ROAD_HP),
                 format!("Outpost ({}): {} HP, {} yield/tile, no local influence.", balance::OUTPOST_COST, balance::OUTPOST_HP, balance::OUTPOST_YIELD),
-                format!("Town ({}): {} HP, {} yield/tile, 3-tile local influence (unlocks Market, Armory, Archery Range, Tower), recruits up to {} Villagers.", balance::TOWN_UPGRADE_COST, balance::TOWN_HP, balance::TOWN_YIELD, balance::TOWN_VILLAGER_CAPACITY),
+                format!("Town ({}): {} HP, {} yield/tile, 3-tile local influence (unlocks Market, Armory, Archery Range), recruits up to {} Villagers.", balance::TOWN_UPGRADE_COST, balance::TOWN_HP, balance::TOWN_YIELD, balance::TOWN_VILLAGER_CAPACITY),
                 format!("Castle ({}): {} HP, {} yield/tile, 6-tile local influence (adds Arcanum & Siegeworks), +{} Mana cap, recruits up to {} Villagers.", balance::CITY_UPGRADE_COST, balance::CITY_HP, balance::CITY_YIELD, balance::CASTLE_MANA_CAPACITY, balance::CASTLE_VILLAGER_CAPACITY),
                 format!("Production Ring: 6 owned roads + 6 owned corner buildings around a tile add +{} yield per adjacent settlement.", balance::RING_PRODUCTION_BONUS),
                 "If a supporting Town/Castle falls and leaves a special building outside influence, it stays on the board as Inactive (0 upkeep) until influence is restored.".to_owned(),
@@ -599,7 +598,6 @@ pub fn rulebook() -> Vec<Section> {
                         TileBuildingKind::Market => format!("Tap tile to sell its resource {}:1 & unlocks recurring trades", balance::MARKET_TRADE_RATE),
                         TileBuildingKind::Armory => format!("Recruits up to {} Knights ({})", balance::ARMORY_KNIGHT_CAPACITY, balance::KNIGHT_RECRUIT_COST),
                         TileBuildingKind::ArcheryRange => format!("Recruits up to {} Archers ({})", balance::ARCHERY_RANGE_ARCHER_CAPACITY, balance::ARCHER_RECRUIT_COST),
-                        TileBuildingKind::Tower => format!("Auto-fires {} dmg at adjacent enemies & bandits on turn start", balance::TOWER_DAMAGE),
                         TileBuildingKind::Arcanum => format!("Recruits up to {} Mages ({})", balance::ARCANUM_MAGE_CAPACITY, balance::MAGE_RECRUIT_COST),
                         TileBuildingKind::Siegeworks => format!("Recruits up to {} Battering Rams ({})", balance::SIEGEWORKS_RAM_CAPACITY, balance::RAM_RECRUIT_COST),
                     };

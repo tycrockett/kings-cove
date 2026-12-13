@@ -476,7 +476,6 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
             TileBuildingKind::Armory,
             TileBuildingKind::Siegeworks,
             TileBuildingKind::Arcanum,
-            TileBuildingKind::Tower,
         ],
         Style::Balanced => &[
             TileBuildingKind::Armory,
@@ -484,7 +483,6 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
             TileBuildingKind::Siegeworks,
             TileBuildingKind::Market,
             TileBuildingKind::Arcanum,
-            TileBuildingKind::Tower,
         ],
         Style::Ruthless => &[
             TileBuildingKind::Siegeworks,

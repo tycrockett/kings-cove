@@ -83,11 +83,11 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
     g.roads[e_conn.index()] = Some(Road { owner: P0, hp: balance::ROAD_HP });
     g.players[0].resources = balance::res_mana(10, 10, 10, 10, 5);
 
-    // Tile context under Town influence: shows all 6 special buildings; Town-tier (Market, Armory,
-    // ArcheryRange, Tower) are available while Castle-tier (Arcanum, Siegeworks) are locked with NoLocalInfluence.
+    // Tile context under Town influence: shows all 5 special buildings; Town-tier (Market, Armory,
+    // ArcheryRange) are available while Castle-tier (Arcanum, Siegeworks) are locked with NoLocalInfluence.
     let tc = g.tile_context(P0, center);
     assert_eq!(tc.build_options.len(), TileBuildingKind::ALL.len());
-    assert_eq!(tc.build_options.iter().filter(|o| o.available && o.blocker.is_none()).count(), 4);
+    assert_eq!(tc.build_options.iter().filter(|o| o.available && o.blocker.is_none()).count(), 3);
     assert_eq!(
         tc.build_options
             .iter()
@@ -197,12 +197,11 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
     g.structures.push(Structure { kind: StructureKind::LumberMill, tile: mill_tile });
     g.structures.push(Structure { kind: StructureKind::Mine, tile: mine_tile });
 
-    // Castle on vertex touching center (Wood, Rich) + neighbors, plus Market + Armory + Defense Tower.
+    // Castle on vertex touching center (Wood, Rich) + neighbors, plus Market + Armory.
     let v0 = g.board.tile(center).vertices[0];
     g.buildings[v0.index()] = Some(Building::new(P0, BuildingKind::City));
     g.tile_buildings[center.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Market));
     g.tile_buildings[wood_tile.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Armory));
-    g.tile_buildings[food_tile.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Tower));
 
     // Units: Villager holding LumberMill (1 Food upkeep), Knight holding Mine (1 Food + 1 Iron upkeep),
     // plus another Villager (1 Food upkeep) => total Food upkeep 3, Iron upkeep 2 (Armory + Knight).
