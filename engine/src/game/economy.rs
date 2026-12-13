@@ -41,7 +41,7 @@ impl Game {
     pub(super) fn tile_harvest_blocked(&self, tile: TileId) -> Option<HarvestBlock> {
         if self.robber_at(tile).is_some() {
             Some(HarvestBlock::Robber)
-        } else if let Some(u) = self.unit_at(tile).filter(|u| u.blockade.is_some()) {
+        } else if let Some(u) = self.units_at(tile).find(|u| u.blockade.is_some()) {
             Some(HarvestBlock::Blockade(u.owner))
         } else if let Some(e) = self.enchantment_at(tile).filter(|e| e.spell.stops()) {
             Some(HarvestBlock::Spell(e.spell))

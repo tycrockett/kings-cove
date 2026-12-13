@@ -208,9 +208,10 @@ fn recruit_villager_from_town_and_castle_rejects_outpost_and_other_units() {
         tile: center,
     }));
 
-    // Castle can also recruit a Villager onto one of its own free adjacent tiles in the same turn.
-    let castle_tile = g.recruit_tiles(P0, UnitKind::Villager, RecruitSource::Settlement(v_castle))[0];
-    assert_ne!(castle_tile, center);
+    // Castle can also recruit a Villager in the same turn (including stacking on `center` or onto another adjacent tile).
+    let castle_tiles = g.recruit_tiles(P0, UnitKind::Villager, RecruitSource::Settlement(v_castle));
+    assert!(castle_tiles.contains(&center), "friendly stacking allows recruiting onto a tile with 1 friendly unit");
+    let castle_tile = castle_tiles.into_iter().find(|&t| t != center).expect("another free adjacent tile");
     g.apply(
         P0,
         Action::Recruit { kind: UnitKind::Villager, source: RecruitSource::Settlement(v_castle), tile: castle_tile },
@@ -356,7 +357,13 @@ fn recruit_rejects_inactive_buildings_occupied_tiles_items_and_non_adjacent() {
         Err(RuleError::NotAdjacent)
     );
 
-    // Occupied by unit or robber -> TileOccupied.
+    // Friendly units can stack up to MAX_UNITS_PER_TILE (3); a full stack, enemy unit, or robber -> TileOccupied.
+    spawn_unit(&mut g, P0, UnitKind::Villager, active_tile, 1);
+    spawn_unit(&mut g, P0, UnitKind::Villager, active_tile, 1);
+    assert_eq!(
+        g.can_recruit(P0, UnitKind::Knight, RecruitSource::TileBuilding(active_tile), active_tile),
+        Ok(())
+    );
     spawn_unit(&mut g, P0, UnitKind::Villager, active_tile, 1);
     assert_eq!(
         g.can_recruit(P0, UnitKind::Knight, RecruitSource::TileBuilding(active_tile), active_tile),
@@ -1319,7 +1326,7 @@ fn capacity_constants_local_enforcement_and_no_global_pooling() {
             &mut rng,
         )
         .unwrap();
-        let kid = g.unit_at(k_tile).unwrap().id;
+        let kid = g.units.last().unwrap().id;
         assert_eq!(g.unit(kid).unwrap().recruit_origin, Some(RecruitOrigin::TileBuilding(armory_a)));
 
         if round_i < balance::ARCANUM_MAGE_CAPACITY {
@@ -2039,4 +2046,199 @@ fn archer_recruits_from_archery_range_matches_knight_speed_and_attacks_up_to_two
     assert_eq!(g.can_attack(P0, knight, Target::Unit(enemy_d2)), Err(RuleError::NotAdjacent));
     assert_eq!(g.can_attack(P0, knight, Target::Building(v_ranged_town)), Err(RuleError::NotAdjacent));
     assert_eq!(g.can_attack(P0, knight, Target::TileBuilding(dist2_c)), Err(RuleError::NotAdjacent));
+}
+
+#[test]
+fn multi_tile_movement_origin_anchor_refund_and_locks() {
+    let mut board = Board::hexagon(3);
+    for t in &mut board.tiles {
+        t.rich = false;
+        t.barren = false;
+    }
+    let mut g = Game::with_board(&names(2), board);
+    g.phase = Phase::Playing;
+    g.round = 1;
+    g.current = P0;
+    g.robbers.clear();
+    g.items.clear();
+    g.structures.clear();
+    let mut rng = Rng::new(77);
+    let origin = center_tile(&g);
+    let nbs = g.board.tile(origin).neighbors.clone();
+
+    // Find a tile at exact distance 2 from `origin` whose ONLY shortest path goes through `nbs[0]`:
+    // the tile directly across `nbs[0]` from `origin` (no other neighbor of `origin` touches it).
+    let blocked_nb = nbs[0];
+    let behind_blocked = g
+        .board
+        .tile(blocked_nb)
+        .neighbors
+        .iter()
+        .copied()
+        .find(|&t| t != origin && !nbs.contains(&t) && g.board.tile(t).neighbors.iter().all(|nb| !nbs.contains(nb) || *nb == blocked_nb))
+        .expect("straight-line dist-2 tile behind blocked_nb");
+
+    // Another unobstructed dist-2 tile on the opposite side of `origin`.
+    let open_nb = nbs[3];
+    let open_dist2 = g
+        .board
+        .tile(open_nb)
+        .neighbors
+        .iter()
+        .copied()
+        .find(|&t| t != origin && !nbs.contains(&t) && t != behind_blocked)
+        .expect("open dist-2 tile");
+
+    // Place a robber on `blocked_nb`: `behind_blocked` must become unreachable in 2 steps.
+    spawn_robber(&mut g, blocked_nb);
+    let villager = spawn_unit(&mut g, P0, UnitKind::Villager, origin, 2);
+
+    let targets = g.move_targets(P0, villager);
+    assert!(targets.contains(&open_nb), "dist-1 open tile reachable");
+    assert!(targets.contains(&open_dist2), "dist-2 open tile reachable in one move");
+    assert!(!targets.contains(&blocked_nb), "robber tile is blocked");
+    assert!(!targets.contains(&behind_blocked), "tile behind robber requires 3 steps so unreachable with 2 AP");
+
+    // 1. Move 2 tiles in a single tap to `open_dist2` -> spends 2 AP (now 0 AP), anchored at `origin`.
+    g.apply(P0, Action::MoveUnit { unit: villager, to: open_dist2 }, &mut rng).unwrap();
+    assert_eq!(g.unit(villager).unwrap().tile, open_dist2);
+    assert_eq!(g.unit(villager).unwrap().ap, 0);
+    assert_eq!(g.unit(villager).unwrap().move_anchor, Some(kings_cove_engine::MoveAnchor { origin, ap_at_origin: 2 }));
+
+    // Range stays anchored to `origin` (does NOT shift to `open_dist2`):
+    // - A tile 3 steps from `origin` (1 step beyond `open_dist2`) is NOT reachable.
+    let dist3_from_origin = g
+        .board
+        .tile(open_dist2)
+        .neighbors
+        .iter()
+        .copied()
+        .find(|&t| g.board.tile_hex_distance(origin, t) == 3)
+        .expect("dist-3 tile beyond open_dist2");
+    let after_targets = g.move_targets(P0, villager);
+    assert!(!after_targets.contains(&dist3_from_origin), "range must not shift to new position");
+    assert!(after_targets.contains(&origin), "origin stays reachable for full refund");
+    assert!(after_targets.contains(&nbs[4]), "other tiles inside origin's bubble remain reachable");
+
+    // Context reports not "ready" (0 AP left) yet still interactive for repositioning.
+    let uc = g.unit_context(P0, villager).unwrap();
+    assert!(!uc.has_remaining_actions);
+    assert!(uc.can_interact());
+    assert_eq!(uc.move_origin, Some(origin));
+
+    // 2. Reposition to a tile at distance 1 from `origin` -> refunds 1 AP!
+    g.apply(P0, Action::MoveUnit { unit: villager, to: nbs[4] }, &mut rng).unwrap();
+    assert_eq!(g.unit(villager).unwrap().tile, nbs[4]);
+    assert_eq!(g.unit(villager).unwrap().ap, 1);
+
+    // 3. Reposition back to `origin` -> full AP refund (2 AP) and anchor cleared.
+    g.apply(P0, Action::MoveUnit { unit: villager, to: origin }, &mut rng).unwrap();
+    assert_eq!(g.unit(villager).unwrap().tile, origin);
+    assert_eq!(g.unit(villager).unwrap().ap, 2);
+    assert_eq!(g.unit(villager).unwrap().move_anchor, None);
+
+    // 4. Attacking locks in the move (no refund of pre-attack movement or attack AP).
+    let knight = spawn_unit(&mut g, P0, UnitKind::Knight, origin, 3);
+    let enemy_tile = nbs[2];
+    let enemy = spawn_unit(&mut g, P1, UnitKind::Knight, enemy_tile, 3);
+    g.apply(P0, Action::MoveUnit { unit: knight, to: nbs[1] }, &mut rng).unwrap();
+    assert_eq!(g.unit(knight).unwrap().ap, 2);
+    assert!(g.unit(knight).unwrap().move_anchor.is_some());
+    g.apply(P0, Action::Attack { unit: knight, target: Target::Unit(enemy) }, &mut rng).unwrap();
+    assert_eq!(g.unit(knight).unwrap().ap, 1);
+    assert_eq!(g.unit(knight).unwrap().move_anchor, None, "attack must lock in prior movement");
+    // Moving back to `origin` now spends the remaining 1 AP instead of refunding!
+    g.apply(P0, Action::MoveUnit { unit: knight, to: origin }, &mut rng).unwrap();
+    assert_eq!(g.unit(knight).unwrap().ap, 0);
+
+    // 5. Picking up an item locks in the move (cannot refund or skip through items).
+    let item_tile = nbs[5];
+    g.items.push(Item { tile: item_tile, kind: Some(ItemKind::IronOre), revealed: true, count: 1, last_round: 10 });
+    let scout = spawn_unit(&mut g, P0, UnitKind::Knight, origin, 3);
+    let behind_item = g
+        .board
+        .tile(item_tile)
+        .neighbors
+        .iter()
+        .copied()
+        .find(|&t| t != origin && !nbs.contains(&t) && g.board.tile(t).neighbors.iter().all(|nb| !nbs.contains(nb) || *nb == item_tile))
+        .expect("tile behind item_tile");
+    assert_eq!(
+        g.move_distance(P0, scout, behind_item),
+        Ok(3),
+        "must route around collectable item (3 steps) rather than skipping through it (2 steps)"
+    );
+    g.apply(P0, Action::MoveUnit { unit: scout, to: item_tile }, &mut rng).unwrap();
+    assert_eq!(g.unit(scout).unwrap().ap, 2);
+    assert_eq!(g.unit(scout).unwrap().move_anchor, None, "item pickup must lock in the move");
+
+    // 6. Stepping into an enemy Ward locks in the move (and cannot skip through a Ward).
+    let ward_tile = open_dist2;
+    g.enchantments.push(Enchantment { tile: ward_tile, spell: Spell::Ward, caster: P1, last_round: 10 });
+    let ward_tester = spawn_unit(&mut g, P0, UnitKind::Knight, origin, 3);
+    // `open_nb` is adjacent to `ward_tile`, so `open_nb` is covered by the enemy ward!
+    assert!(g.warded_against(open_nb, P0));
+    g.apply(P0, Action::MoveUnit { unit: ward_tester, to: open_nb }, &mut rng).unwrap();
+    assert_eq!(g.unit(ward_tester).unwrap().ap, 2);
+    assert_eq!(g.unit(ward_tester).unwrap().hp, balance::KNIGHT_HP - balance::WARD_DAMAGE);
+    assert_eq!(g.unit(ward_tester).unwrap().move_anchor, None, "enemy ward entry must lock in the move");
+}
+
+#[test]
+fn friendly_stacking_up_to_three_units_per_tile_and_pass_through() {
+    let mut g = custom_game(2);
+    let mut rng = Rng::new(88);
+    let origin = center_tile(&g);
+    let nbs = g.board.tile(origin).neighbors.clone();
+    let mid = nbs[0];
+    let far = g
+        .board
+        .tile(mid)
+        .neighbors
+        .iter()
+        .copied()
+        .find(|&t| t != origin && !nbs.contains(&t) && g.board.tile(t).neighbors.iter().all(|nb| !nbs.contains(nb) || *nb == mid))
+        .expect("straight-line dist-2 tile beyond mid");
+
+    // Stack 2 friendly units on `mid`.
+    let f1 = spawn_unit(&mut g, P0, UnitKind::Villager, mid, 2);
+    let f2 = spawn_unit(&mut g, P0, UnitKind::Knight, mid, 3);
+    let mover = spawn_unit(&mut g, P0, UnitKind::Knight, origin, 3);
+
+    // With 2 friendlies on `mid`, a 3rd friendly can stand on `mid` AND walk through `mid` to `far`!
+    assert!(g.can_move(P0, mover, mid).is_ok());
+    assert!(g.can_move(P0, mover, far).is_ok());
+
+    // Move `mover` onto `mid` -> 3 friendly units now share `mid`.
+    g.apply(P0, Action::MoveUnit { unit: mover, to: mid }, &mut rng).unwrap();
+    assert_eq!(g.tile_unit_count(mid), 3);
+    assert_eq!(g.tile_context(P0, mid).unit_ids, vec![f1, f2, mover]);
+
+    // A 4th friendly unit CANNOT stand on `mid` and CANNOT walk through full `mid` to `far`!
+    let fourth = spawn_unit(&mut g, P0, UnitKind::Villager, origin, 2);
+    assert_eq!(g.can_move(P0, fourth, mid), Err(RuleError::TileOccupied));
+    assert!(!g.move_targets(P0, fourth).contains(&far), "full 3-unit tile blocks 4th unit from passing through");
+
+    // Enemy unit CANNOT stack on `mid` (even if only 1 friendly were there).
+    g.units.retain(|u| u.id != f2 && u.id != mover);
+    assert_eq!(g.tile_unit_count(mid), 1);
+    g.current = P1;
+    let enemy = spawn_unit(&mut g, P1, UnitKind::Knight, far, 3);
+    assert_eq!(g.can_move(P1, enemy, mid), Err(RuleError::TileOccupied));
+
+    // Enemy Ward strike hits ALL stacked units on the tile.
+    let f3 = spawn_unit(&mut g, P0, UnitKind::Knight, mid, 3);
+    let mage = spawn_unit(&mut g, P1, UnitKind::Mage, far, 3);
+    g.players[1].resources = balance::res_mana(10, 10, 10, 10, 10);
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().mage_branch = Some(kings_cove_engine::MageBranch::Warden);
+    g.units.iter_mut().find(|u| u.id == mage).unwrap().mage_level = 3;
+    g.apply(
+        P1,
+        Action::CastMageSpell { unit: mage, spell: Spell::Ward, target: kings_cove_engine::MageSpellTarget::Tile(mid) },
+        &mut rng,
+    )
+    .unwrap();
+    // Both `f1` (Villager, 2 HP -> killed by 2 Ward dmg) and `f3` (Knight, 4 HP -> 2 HP) took WARD_DAMAGE!
+    assert!(g.unit(f1).is_none(), "stacked 2-HP Villager should die to 2 Ward damage");
+    assert_eq!(g.unit(f3).unwrap().hp, balance::KNIGHT_HP - balance::WARD_DAMAGE);
 }

@@ -583,6 +583,15 @@ pub enum Blockade {
     Lifting { free_after: u32 },
 }
 
+/// Anchors a unit's uncommitted movement range for the current turn so it can
+/// freely reposition within its original reach and refund movement AP until
+/// locked in by a non-move action, item pickup, or enemy ward.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveAnchor {
+    pub origin: TileId,
+    pub ap_at_origin: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unit {
     pub id: UnitId,
@@ -607,6 +616,8 @@ pub struct Unit {
     pub recruit_origin: Option<RecruitOrigin>,
     #[serde(default)]
     pub equipment_degraded: bool,
+    #[serde(default)]
+    pub move_anchor: Option<MoveAnchor>,
 }
 
 impl Unit {
@@ -630,6 +641,7 @@ impl Unit {
             summoner: None,
             recruit_origin: None,
             equipment_degraded: false,
+            move_anchor: None,
         }
     }
 
@@ -1287,6 +1299,35 @@ impl Game {
         self.units.iter().find(|u| u.tile == tile)
     }
 
+    /// All units currently standing on `tile` (up to [`balance::MAX_UNITS_PER_TILE`] friendly units).
+    pub fn units_at(&self, tile: TileId) -> impl Iterator<Item = &Unit> + '_ {
+        self.units.iter().filter(move |u| u.tile == tile)
+    }
+
+    pub fn tile_unit_count(&self, tile: TileId) -> usize {
+        self.units.iter().filter(|u| u.tile == tile).count()
+    }
+
+    /// True if a unit belonging to `player` (optionally excluding `exclude` from the count)
+    /// may stand on or pass through `tile`: no robber, no enemy units, and fewer than
+    /// [`balance::MAX_UNITS_PER_TILE`] other friendly units already on `tile`.
+    pub fn can_stack_unit_on(&self, player: PlayerId, exclude: Option<UnitId>, tile: TileId) -> bool {
+        if tile.index() >= self.board.tiles.len() || self.robber_at(tile).is_some() {
+            return false;
+        }
+        let mut friendly_count = 0usize;
+        for u in self.units_at(tile) {
+            if Some(u.id) == exclude {
+                continue;
+            }
+            if u.owner != player {
+                return false;
+            }
+            friendly_count += 1;
+        }
+        friendly_count < balance::MAX_UNITS_PER_TILE
+    }
+
     pub fn robber(&self, id: RobberId) -> Option<&Robber> {
         self.robbers.iter().find(|r| r.id == id)
     }
@@ -1499,11 +1540,19 @@ impl Game {
             }
             Action::Recruit { kind, source, tile } => self.recruit(player, kind, source, tile),
             Action::MoveUnit { unit, to } => {
-                self.can_move(player, unit, to)?;
+                let dist = self.move_distance(player, unit, to)?;
+                let (from, new_anchor, new_ap, can_collect) = {
+                    let u = self.unit(unit).expect("checked");
+                    let anchor = u.move_anchor.unwrap_or(MoveAnchor { origin: u.tile, ap_at_origin: u.ap });
+                    let new_ap = anchor.ap_at_origin - dist;
+                    let new_anchor = if to == anchor.origin { None } else { Some(anchor) };
+                    (u.tile, new_anchor, new_ap, u.kind.can_collect_items())
+                };
+                let locks_move = self.warded_against(to, player) || (can_collect && self.item_at(to).is_some());
                 let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
-                let from = u.tile;
                 u.tile = to;
-                u.ap -= 1;
+                u.ap = new_ap;
+                u.move_anchor = if locks_move { None } else { new_anchor };
                 self.log(Event::UnitMoved { player, unit, from, to });
                 if !self.ward_hits_unit(player, unit, to) {
                     return Ok(());
@@ -1522,6 +1571,7 @@ impl Game {
                 let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
                 u.blockade = Some(Blockade::Holding);
                 u.ap = 0;
+                u.move_anchor = None;
                 let tile = u.tile;
                 self.log(Event::BlockadeLaid { player, unit, tile });
                 Ok(())
@@ -1532,6 +1582,7 @@ impl Game {
                 let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
                 u.blockade = Some(Blockade::Lifting { free_after });
                 u.ap = 0;
+                u.move_anchor = None;
                 let tile = u.tile;
                 self.log(Event::BlockadeLifting { player, unit, tile, free_after });
                 Ok(())
@@ -1688,6 +1739,10 @@ impl Game {
     }
 
     pub(super) fn end_turn(&mut self, rng: &mut Rng) {
+        let ending = self.current;
+        for unit in self.units.iter_mut().filter(|u| u.owner == ending) {
+            unit.move_anchor = None;
+        }
         let n = self.players.len();
         let mut idx = self.current.index();
         let mut wrapped = false;
@@ -1719,6 +1774,7 @@ impl Game {
             unit.attacked_this_turn = false;
             unit.cast_this_turn = false;
             unit.equipment_degraded = false;
+            unit.move_anchor = None;
         }
         for b in self.buildings.iter_mut().flatten().filter(|b| b.owner == player) {
             b.recruited_this_turn = false;

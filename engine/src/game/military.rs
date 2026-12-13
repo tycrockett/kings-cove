@@ -2,11 +2,13 @@
 //! flexible deterministic combat, final-settlement defense, elimination,
 //! conquest victory, defense towers, repair, and blockades.
 
+use std::collections::{BTreeMap, VecDeque};
+
 use crate::{
     balance,
     contracts::{BuildingCapacity, CombatPreview, CombatTargetClass, RecruitOrigin, RecruitSource},
     game::{
-        Answer, Blockade, Event, Game, RepairTarget, RuleError, Target, TileBuildingKind, Unit, UnitKind,
+        Answer, Blockade, Event, Game, MoveAnchor, RepairTarget, RuleError, Target, TileBuildingKind, Unit, UnitKind,
     },
     types::{EdgeId, PlayerId, Resources, RobberId, TileId, UnitId, VertexId},
 };
@@ -201,7 +203,7 @@ impl Game {
                 }
             }
         }
-        if self.occupied(tile) || self.item_at(tile).is_some() {
+        if !self.can_stack_unit_on(player, None, tile) || self.item_at(tile).is_some() {
             return Err(RuleError::TileOccupied);
         }
         self.require_funds(player, &cost)
@@ -257,22 +259,85 @@ impl Game {
         Ok(())
     }
 
-    pub fn can_move(&self, player: PlayerId, id: UnitId, to: TileId) -> Result<(), RuleError> {
-        let unit = self.free_unit(player, id)?;
-        if to.index() >= self.board.tiles.len() || !self.board.are_adjacent(unit.tile, to) {
-            return Err(RuleError::NotAdjacent);
+    fn movable_unit(&self, player: PlayerId, id: UnitId) -> Result<(&Unit, MoveAnchor), RuleError> {
+        self.require_turn(player)?;
+        let unit = self.unit(id).ok_or(RuleError::NoSuchUnit)?;
+        if unit.owner != player {
+            return Err(RuleError::NotYourUnit);
         }
-        if self.occupied(to) {
+        if unit.blockade.is_some() {
+            return Err(RuleError::Blockading);
+        }
+        let anchor = unit.move_anchor.unwrap_or(MoveAnchor { origin: unit.tile, ap_at_origin: unit.ap });
+        if anchor.ap_at_origin == 0 {
+            return Err(RuleError::UnitExhausted);
+        }
+        Ok((unit, anchor))
+    }
+
+    /// Shortest valid path distance from `unit`'s movement anchor to every reachable
+    /// tile within `anchor.ap_at_origin` steps (excluding `unit.tile` itself).
+    ///
+    /// Pathing respects non-moveable tiles (robbers, enemy units, or tiles already
+    /// holding [`balance::MAX_UNITS_PER_TILE`] other friendly units). Enemy wards and
+    /// collectable items may be landed on (locking in the move), but cannot be skipped
+    /// through without stopping.
+    pub fn move_distances(&self, player: PlayerId, id: UnitId) -> BTreeMap<TileId, u32> {
+        let Ok((unit, anchor)) = self.movable_unit(player, id) else {
+            return BTreeMap::new();
+        };
+        let can_collect = unit.kind.can_collect_items();
+        let mut seen: BTreeMap<TileId, u32> = BTreeMap::new();
+        let mut queue: VecDeque<(TileId, u32)> = VecDeque::new();
+        seen.insert(anchor.origin, 0);
+        queue.push_back((anchor.origin, 0));
+
+        while let Some((cur, d)) = queue.pop_front() {
+            if d >= anchor.ap_at_origin {
+                continue;
+            }
+            for &nb in &self.board.tile(cur).neighbors {
+                if seen.contains_key(&nb) {
+                    continue;
+                }
+                if !self.can_stack_unit_on(player, Some(id), nb) {
+                    continue;
+                }
+                let next_d = d + 1;
+                seen.insert(nb, next_d);
+                let stops = self.warded_against(nb, player) || (can_collect && self.item_at(nb).is_some());
+                if !stops {
+                    queue.push_back((nb, next_d));
+                }
+            }
+        }
+
+        // Remove the unit's current tile, and only allow returning to origin if origin has room.
+        seen.remove(&unit.tile);
+        if anchor.origin != unit.tile && !self.can_stack_unit_on(player, Some(id), anchor.origin) {
+            seen.remove(&anchor.origin);
+        }
+        seen
+    }
+
+    /// Valid movement step cost (distance from anchor origin) to move `id` to `to`.
+    pub fn move_distance(&self, player: PlayerId, id: UnitId, to: TileId) -> Result<u32, RuleError> {
+        let (unit, _) = self.movable_unit(player, id)?;
+        if to.index() >= self.board.tiles.len() || to == unit.tile {
+            return Err(RuleError::InvalidTarget);
+        }
+        if !self.can_stack_unit_on(player, Some(id), to) {
             return Err(RuleError::TileOccupied);
         }
-        Ok(())
+        self.move_distances(player, id).get(&to).copied().ok_or(RuleError::NotAdjacent)
+    }
+
+    pub fn can_move(&self, player: PlayerId, id: UnitId, to: TileId) -> Result<(), RuleError> {
+        self.move_distance(player, id, to).map(|_| ())
     }
 
     pub fn move_targets(&self, player: PlayerId, id: UnitId) -> Vec<TileId> {
-        let Some(unit) = self.unit(id) else {
-            return Vec::new();
-        };
-        self.board.tile(unit.tile).neighbors.iter().copied().filter(|&t| self.can_move(player, id, t).is_ok()).collect()
+        self.move_distances(player, id).into_keys().collect()
     }
 
     pub fn can_lay_blockade(&self, player: PlayerId, id: UnitId) -> Result<(), RuleError> {
@@ -292,7 +357,7 @@ impl Game {
     }
 
     pub fn blockaded(&self, tile: TileId) -> bool {
-        self.unit_at(tile).is_some_and(|u| u.blockade.is_some())
+        self.units_at(tile).any(|u| u.blockade.is_some())
     }
 
     pub(super) fn tick_blockades(&mut self) {
@@ -390,6 +455,7 @@ impl Game {
         self.can_repair(player, unit, target)?;
         let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
         u.ap = 0;
+        u.move_anchor = None;
         let hp = match target {
             RepairTarget::Building(v) => {
                 let max_hp = self.building_max_hp(v);
@@ -578,6 +644,7 @@ impl Game {
         if let Some(u) = self.units.iter_mut().find(|u| u.id == id) {
             u.ap = u.ap.saturating_sub(1);
             u.attacked_this_turn = true;
+            u.move_anchor = None;
         }
         match target {
             Target::Robber(rid) => {
@@ -620,7 +687,7 @@ impl Game {
         for from in towers {
             let neighbors = self.board.tile(from).neighbors.clone();
             for to in neighbors {
-                let has_enemy = self.unit_at(to).is_some_and(|u| u.owner != player) || self.robber_at(to).is_some();
+                let has_enemy = self.units_at(to).any(|u| u.owner != player) || self.robber_at(to).is_some();
                 if has_enemy {
                     self.log(Event::TowerFired { player, from, to, damage: balance::TOWER_DAMAGE });
                     self.damage_tile_occupant(player, to, balance::TOWER_DAMAGE);
@@ -630,7 +697,8 @@ impl Game {
     }
 
     pub(super) fn damage_tile_occupant(&mut self, attacker: PlayerId, tile: TileId, damage: u32) {
-        if let Some(uid) = self.unit_at(tile).filter(|u| u.owner != attacker).map(|u| u.id) {
+        let enemy_unit = self.units_at(tile).find(|u| u.owner != attacker).map(|u| u.id);
+        if let Some(uid) = enemy_unit {
             self.damage_unit(Some(attacker), uid, damage);
         } else if let Some(rid) = self.robber_at(tile).map(|r| r.id) {
             self.damage_robber(attacker, rid, damage);

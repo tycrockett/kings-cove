@@ -54,6 +54,9 @@ pub const fn unit_recruit_cost(kind: UnitKind) -> Option<Resources> {
     }
 }
 
+// Maximum number of friendly units allowed to stand on or pass through the same tile.
+pub const MAX_UNITS_PER_TILE: usize = 3;
+
 // Unit stats: hit points, action points per turn, and attack range (GAME_DESIGN.md §10.2).
 pub const VILLAGER_HP: u32 = 2;
 pub const VILLAGER_AP: u32 = 2;

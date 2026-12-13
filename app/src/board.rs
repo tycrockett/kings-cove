@@ -89,6 +89,45 @@ pub fn piece_pos(g: &Game, t: TileId) -> (f32, f32) {
     (x, y + 0.44 * S)
 }
 
+/// Visual position and scale `(pos, scale)` of unit `id` on its tile,
+/// fanning out cleanly when 2 or 3 friendly units share a tile.
+pub fn unit_slot(g: &Game, id: UnitId) -> Option<((f32, f32), f32)> {
+    let u = g.unit(id)?;
+    let tile = u.tile;
+    let mut slot = 0usize;
+    let mut total = 0usize;
+    for other in &g.units {
+        if other.tile == tile {
+            if other.id == id {
+                slot = total;
+            }
+            total += 1;
+        }
+    }
+    let (x, y) = tile_pos(g, tile);
+    let (pos, scale) = match total {
+        0 | 1 => ((x, y + 0.44 * S), 1.0),
+        2 => {
+            let dx = if slot == 0 { -0.25 * S } else { 0.25 * S };
+            ((x + dx, y + 0.42 * S), 0.82)
+        }
+        _ => {
+            let (dx, dy) = match slot {
+                0 => (-0.36 * S, 0.36 * S),
+                1 => (0.0, 0.50 * S),
+                _ => (0.36 * S, 0.36 * S),
+            };
+            ((x + dx, y + dy), 0.74)
+        }
+    };
+    Some((pos, scale))
+}
+
+/// World position of unit `id` on its tile (accounting for stacked unit slots).
+pub fn unit_pos(g: &Game, id: UnitId) -> Option<(f32, f32)> {
+    unit_slot(g, id).map(|(pos, _)| pos)
+}
+
 /// Where a structure stands on its tile: in the middle, a little above the
 /// spot a knight or bandit takes.
 pub fn structure_pos(g: &Game, t: TileId) -> (f32, f32) {
@@ -283,7 +322,7 @@ fn target_spot(g: &Game, target: Target) -> Option<Spot> {
 fn target_world_pos(g: &Game, target: Target) -> Option<(f32, f32)> {
     Some(match target {
         Target::Robber(r) => piece_pos(g, g.robber(r)?.tile),
-        Target::Unit(u) => piece_pos(g, g.unit(u)?.tile),
+        Target::Unit(u) => unit_pos(g, u)?,
         Target::Building(v) => vertex_pos(g, v),
         Target::Road(e) => edge_mid(g, e),
         Target::TileBuilding(t) => tile_building_pos(g, t),
@@ -500,19 +539,26 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
     }
     let my_move = g.is_active(seat) && matches!(g.phase, Phase::Playing);
     let tile = g.board.tile_ids().find(|&t| dist(tile_pos(g, t), p) <= 0.86 * S);
-    if let Some(t) = tile {
-        let near_piece = dist(piece_pos(g, t), p) <= 0.45 * S;
-        if my_move && near_piece {
-            if let Some(u) = g.unit_at(t).filter(|u| {
-                u.owner == seat && g.unit_context(seat, u.id).is_some_and(|ctx| ctx.has_remaining_actions)
-            }) {
-                let already = matches!(
-                    mode,
-                    Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
-                        if id == u.id
-                );
-                return Tap::Select(if already { Mode::Idle } else { Mode::Unit(u.id) });
-            }
+    if let Some(t) = tile
+        && my_move
+    {
+        let picked = g
+            .units_at(t)
+            .filter(|u| u.owner == seat && g.unit_context(seat, u.id).is_some_and(|ctx| ctx.can_interact()))
+            .filter_map(|u| {
+                let pos = unit_pos(g, u.id)?;
+                let d = dist(pos, p);
+                (d <= 0.45 * S).then_some((d, u.id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id);
+        if let Some(uid) = picked {
+            let already = matches!(
+                mode,
+                Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
+                    if id == uid
+            );
+            return Tap::Select(if already { Mode::Idle } else { Mode::Unit(uid) });
         }
     }
     Tap::Inspect(inspect_at(g, Some(seat), p))
@@ -1638,6 +1684,19 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         }
     }
 
+    // Origin anchor indicator when the selected unit has an uncommitted move this turn.
+    if let Mode::Unit(uid) | Mode::ConfirmAttack(uid, _) | Mode::ConfirmWardMove(uid, _) = s.mode
+        && let Some(origin) = g.unit(uid).and_then(|u| u.move_anchor.map(|a| a.origin))
+    {
+        let c = tile_pos(g, origin);
+        if on_screen(s, c, S) {
+            p = poly(p, &hex_points(c, S * 0.72))
+                .stroke_color(hexa(0xffffff, 0.85))
+                .line_width(2.4 * px1)
+                .stroke();
+        }
+    }
+
     // Tile outlines: the tile looked at, and a two-tile spell's first pick.
     // Under the roads and buildings, and set out past the roads on the
     // tile's sides so they stay in sight.
@@ -1911,7 +1970,8 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     }
     let my_turn = !s.spectating && g.is_active(s.seat) && matches!(g.phase, Phase::Playing);
     for u in &g.units {
-        let at = slide_pos(&Piece::Unit(u.id), piece_pos(g, u.tile));
+        let (base_pos, scale) = unit_slot(g, u.id).unwrap_or((piece_pos(g, u.tile), 1.0));
+        let at = slide_pos(&Piece::Unit(u.id), base_pos);
         if !on_screen(s, at, S) {
             continue;
         }
@@ -1924,37 +1984,37 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 p = palisade(p, g, u.tile, u.owner, b, px1);
             }
         }
-        p = art::unit_piece(p, at, u.kind, palette::player(u.owner), 0.25 * S, 2.0 * px1);
+        p = art::unit_piece(p, at, u.kind, palette::player(u.owner), 0.25 * scale * S, 2.0 * px1);
         // Compact HP pips beneath every unit (always visible for multi-HP or damaged units).
         if u.kind.max_hp() > 1 {
-            p = art::hp_pips(p, (at.0, at.1 + 0.30 * S), u.hp, u.kind.max_hp(), 0.052 * S);
+            p = art::hp_pips(p, (at.0, at.1 + 0.30 * scale * S), u.hp, u.kind.max_hp(), 0.052 * scale * S);
         }
         if u.kind == UnitKind::Mage && u.mage_level > 1 {
-            let badge = (at.0 - 0.26 * S, at.1 - 0.24 * S);
-            p = circle(p, badge, 0.1 * S)
+            let badge = (at.0 - 0.26 * scale * S, at.1 - 0.24 * scale * S);
+            p = circle(p, badge, 0.1 * scale * S)
                 .fill_color(hex(0x5c3cb8))
                 .fill()
                 .stroke_color(hex(0xffffff))
                 .line_width(1.2 * px1)
                 .stroke();
-            p = text_at(p, &u.mage_level.to_string(), badge, 0.12 * S, 0xffffff, 900, px1);
+            p = text_at(p, &u.mage_level.to_string(), badge, 0.12 * scale * S, 0xffffff, 900, px1);
         }
         // EquipmentDegraded indicator (-1 combat damage) on units whose Iron upkeep went unpaid.
         if u.equipment_degraded {
-            let deg = (at.0 + 0.26 * S, at.1 + 0.12 * S);
-            p = circle(p, deg, 0.11 * S)
+            let deg = (at.0 + 0.26 * scale * S, at.1 + 0.12 * scale * S);
+            p = circle(p, deg, 0.11 * scale * S)
                 .fill_color(hex(palette::DANGER))
                 .fill()
                 .stroke_color(hex(0xffffff))
                 .line_width(1.2 * px1)
                 .stroke();
-            p = text_at(p, "-1", (deg.0, deg.1 + 0.01 * S), 0.105 * S, 0xffffff, 900, px1);
+            p = text_at(p, "-1", (deg.0, deg.1 + 0.01 * scale * S), 0.105 * scale * S, 0xffffff, 900, px1);
         }
         if my_turn && u.owner == s.seat && u.ready() {
-            let step = if u.ap > 3 { 0.12 } else { 0.14 };
-            let start = 0.24_f32.max((u.ap as f32 - 1.0) * step * 0.5);
+            let step = (if u.ap > 3 { 0.12 } else { 0.14 }) * scale;
+            let start = (0.24 * scale).max((u.ap as f32 - 1.0) * step * 0.5);
             for k in 0..u.ap {
-                p = circle(p, (at.0 + (start - k as f32 * step) * S, at.1 - 0.24 * S), 0.075 * S)
+                p = circle(p, (at.0 + (start - k as f32 * step) * S, at.1 - 0.24 * scale * S), 0.075 * scale * S)
                     .fill_color(hex(palette::GOLD))
                     .fill()
                     .stroke_color(hex(palette::INK))
@@ -1967,7 +2027,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
                 if id == u.id
         ) {
-            p = circle(p, at, 0.38 * S).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
+            p = circle(p, at, 0.38 * scale * S).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
         }
     }
 
@@ -4517,5 +4577,62 @@ mod tests {
             }
             _ => panic!("expected tapping undefended enemy building tile to arm ConfirmAttack"),
         }
+    }
+
+    #[test]
+    fn stacked_units_have_distinct_slots_and_repositionable_unit_remains_selectable() {
+        let mut g = playing_game();
+        g.units.clear();
+        g.robbers.clear();
+        g.items.clear();
+        let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
+        let nb = g.board.tile(center).neighbors[0];
+        let far = g
+            .board
+            .tile(nb)
+            .neighbors
+            .iter()
+            .copied()
+            .find(|&t| t != center && !g.board.tile(center).neighbors.contains(&t))
+            .unwrap();
+
+        let u1 = UnitId(301);
+        let u2 = UnitId(302);
+        let u3 = UnitId(303);
+        for (id, kind) in [(u1, UnitKind::Villager), (u2, UnitKind::Knight), (u3, UnitKind::Archer)] {
+            let mut u = kings_cove_engine::Unit::new(id, PlayerId(0), kind, center);
+            u.ap = 2;
+            g.units.push(u);
+        }
+
+        // All 3 stacked units have distinct visual/hit positions.
+        let p1 = unit_pos(&g, u1).unwrap();
+        let p2 = unit_pos(&g, u2).unwrap();
+        let p3 = unit_pos(&g, u3).unwrap();
+        assert_ne!(p1, p2);
+        assert_ne!(p2, p3);
+        assert_ne!(p1, p3);
+
+        // Tapping each unit's slot selects that exact unit (including switching directly between stacked friendlies).
+        match resolve_tap(&g, PlayerId(0), Mode::Idle, p2) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, u2),
+            _ => panic!("expected selecting stacked unit u2"),
+        }
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(u2), p3) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, u3),
+            _ => panic!("expected switching selection to stacked unit u3"),
+        }
+
+        // Move u1 2 tiles to `far` (0 AP left, anchored at `center`): tapping u1 still selects it and exposes `center`!
+        let mut rng = kings_cove_engine::Rng::new(9);
+        g.apply(PlayerId(0), Action::MoveUnit { unit: u1, to: far }, &mut rng).unwrap();
+        assert_eq!(g.unit(u1).unwrap().ap, 0);
+        let p1_far = unit_pos(&g, u1).unwrap();
+        match resolve_tap(&g, PlayerId(0), Mode::Idle, p1_far) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, u1),
+            _ => panic!("expected exhausted unit with active move anchor to remain selectable"),
+        }
+        let opts = options(&g, PlayerId(0), Mode::Unit(u1));
+        assert!(opts.iter().any(|o| matches!(o.spot, Spot::Tile(t) if t == center)));
     }
 }

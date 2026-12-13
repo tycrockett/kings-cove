@@ -293,7 +293,7 @@ impl Game {
                 if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
                     return Err(RuleError::NotAdjacent);
                 }
-                let unit_hurt = self.unit_at(t).is_some_and(|u| u.owner == player && u.hp < u.kind.max_hp());
+                let unit_hurt = self.units_at(t).any(|u| u.owner == player && u.hp < u.kind.max_hp());
                 let tb_hurt = self.tile_building(t).is_some_and(|tb| tb.owner == player && tb.hp < tb.kind.max_hp());
                 if unit_hurt || tb_hurt { Ok(()) } else { Err(RuleError::NotDamaged) }
             }
@@ -321,14 +321,14 @@ impl Game {
                 if t.index() >= self.board.tiles.len() || !self.board.are_adjacent(unit.tile, t) {
                     return Err(RuleError::NotAdjacent);
                 }
-                let has_enemy = self.unit_at(t).is_some_and(|u| u.owner != player) || self.robber_at(t).is_some();
+                let has_enemy = self.units_at(t).any(|u| u.owner != player) || self.robber_at(t).is_some();
                 if has_enemy { Ok(()) } else { Err(RuleError::SpellTarget) }
             }
             (Spell::Shatter, MageSpellTarget::Tile(t)) => {
                 if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
                     return Err(RuleError::NotAdjacent);
                 }
-                let has_enemy = self.unit_at(t).is_some_and(|u| u.owner != player)
+                let has_enemy = self.units_at(t).any(|u| u.owner != player)
                     || self.robber_at(t).is_some()
                     || self.tile_building(t).is_some_and(|tb| tb.owner != player);
                 if has_enemy { Ok(()) } else { Err(RuleError::SpellTarget) }
@@ -351,7 +351,7 @@ impl Game {
                 if t.index() >= self.board.tiles.len() || !self.board.are_adjacent(unit.tile, t) {
                     return Err(RuleError::NotAdjacent);
                 }
-                if self.occupied(t) {
+                if !self.can_stack_unit_on(player, None, t) {
                     return Err(RuleError::TileOccupied);
                 }
                 Ok(())
@@ -399,6 +399,7 @@ impl Game {
         let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
         u.ap -= 1;
         u.cast_this_turn = true;
+        u.move_anchor = None;
         self.log(Event::MageSpellCast { player, unit, spell, target });
         self.award_xp(player, balance::XP_PER_ACTION);
 
@@ -418,9 +419,8 @@ impl Game {
 
         match (spell, target) {
             (Spell::Mend, MageSpellTarget::Tile(t)) => {
-                if let Some(target_id) =
-                    self.unit_at(t).filter(|u| u.owner == player && u.hp < u.kind.max_hp()).map(|u| u.id)
-                {
+                let target_id = self.units_at(t).find(|u| u.owner == player && u.hp < u.kind.max_hp()).map(|u| u.id);
+                if let Some(target_id) = target_id {
                     let u = self.units.iter_mut().find(|u| u.id == target_id).expect("exists");
                     u.hp = (u.hp + balance::MEND_HEAL).min(u.kind.max_hp());
                     let hp = u.hp;
@@ -453,7 +453,7 @@ impl Game {
                 self.damage_tile_occupant(player, t, balance::BOLT_DAMAGE);
             }
             (Spell::Shatter, MageSpellTarget::Tile(t)) => {
-                if self.unit_at(t).is_some_and(|u| u.owner != player) || self.robber_at(t).is_some() {
+                if self.units_at(t).any(|u| u.owner != player) || self.robber_at(t).is_some() {
                     self.damage_tile_occupant(player, t, balance::SHATTER_DAMAGE);
                 } else if self.tile_building(t).is_some_and(|tb| tb.owner != player) {
                     self.damage_tile_building(player, t, balance::SHATTER_DAMAGE);
@@ -502,7 +502,9 @@ impl Game {
                 self.log(Event::WardStruck { caster, tile: t, victim: None, damage: balance::WARD_DAMAGE });
                 self.damage_robber(caster, rid, balance::WARD_DAMAGE);
             }
-            if let Some((unit, owner)) = self.unit_at(t).filter(|u| u.owner != caster).map(|u| (u.id, u.owner)) {
+            let victims: Vec<(UnitId, PlayerId)> =
+                self.units_at(t).filter(|u| u.owner != caster).map(|u| (u.id, u.owner)).collect();
+            for (unit, owner) in victims {
                 self.log(Event::WardStruck { caster, tile: t, victim: Some(owner), damage: balance::WARD_DAMAGE });
                 self.damage_unit(Some(caster), unit, balance::WARD_DAMAGE);
             }

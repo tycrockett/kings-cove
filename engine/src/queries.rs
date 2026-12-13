@@ -102,6 +102,8 @@ pub struct TileContext {
     pub item: Option<Item>,
     pub robber: Option<Robber>,
     pub unit_id: Option<UnitId>,
+    #[serde(default)]
+    pub unit_ids: Vec<UnitId>,
     pub tile_building: Option<TileBuilding>,
     pub tile_building_upkeep: Option<Resources>,
     pub tile_building_capacity: Option<BuildingCapacity>,
@@ -149,6 +151,10 @@ pub struct UnitContext {
     pub max_ap: u32,
     pub upkeep: Resources,
     pub move_targets: Vec<TileId>,
+    /// Anchor origin tile when this unit has an uncommitted move this turn and may
+    /// freely reposition within its original movement bubble.
+    #[serde(default)]
+    pub move_origin: Option<TileId>,
     pub attack_previews: Vec<CombatPreview>,
     pub repair_targets: Vec<RepairTarget>,
     pub can_lay_blockade: bool,
@@ -159,6 +165,14 @@ pub struct UnitContext {
     pub mage_upgrade: Option<MageUpgradeContext>,
     /// True while this unit still has at least one meaningful legal action this turn.
     pub has_remaining_actions: bool,
+}
+
+impl UnitContext {
+    /// True when the player can interact with this unit on the board — either it has
+    /// unspent actions, or it has an uncommitted move that can still be repositioned.
+    pub fn can_interact(&self) -> bool {
+        self.has_remaining_actions || !self.move_targets.is_empty()
+    }
 }
 
 /// Compact HUD summary for `viewer` (no duplicated client math).
@@ -515,6 +529,7 @@ impl Game {
             item: self.item_at(tile).copied(),
             robber: self.robber_at(tile).cloned(),
             unit_id: self.unit_at(tile).map(|u| u.id),
+            unit_ids: self.units_at(tile).map(|u| u.id).collect(),
             tile_building: tb,
             tile_building_upkeep,
             tile_building_capacity,
@@ -747,7 +762,7 @@ impl Game {
         let has_remaining_actions = own
             && matches!(self.phase, Phase::Playing)
             && self.current == viewer
-            && (!move_targets.is_empty()
+            && ((unit.ap > 0 && !move_targets.is_empty())
                 || !attack_previews.is_empty()
                 || !repair_targets.is_empty()
                 || can_lay_blockade
@@ -755,12 +770,14 @@ impl Game {
                 || mage_spells.iter().any(|s| s.available)
                 || mage_upgrade.as_ref().is_some_and(|u| u.available));
 
+        let move_origin = own.then(|| unit.move_anchor.map(|a| a.origin)).flatten();
         Some(UnitContext {
             max_hp: unit.kind.max_hp(),
             max_ap: self.unit_max_ap(unit.kind),
             upkeep: self.unit_upkeep_effective(unit.kind),
             unit,
             move_targets,
+            move_origin,
             attack_previews,
             repair_targets,
             can_lay_blockade,

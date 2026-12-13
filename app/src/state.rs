@@ -2223,7 +2223,7 @@ impl AppState {
                     if !matches!(cur, Mode::Unit(_) | Mode::MageSpell(_, _)) {
                         self.mode.set(Mode::Unit(id));
                     }
-                } else if g.unit(id).is_none() || !matches!(cur, Mode::Unit(_)) {
+                } else {
                     self.mode.set(Mode::Idle);
                 }
             }

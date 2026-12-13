@@ -807,13 +807,23 @@ fn summoner_wolf_giant_max_one_replacement_and_ward_interaction() {
         tile: t1,
     }));
 
-    // Cannot summon onto occupied tile t1.
+    // Can stack up to MAX_UNITS_PER_TILE (3) friendly units on t1, then a 4th is rejected as TileOccupied.
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
     assert_eq!(
         g.can_cast_mage_spell(P0, mage, Spell::SummonGiant, MageSpellTarget::Tile(t1)),
+        Ok(())
+    );
+    let filler1 = UnitId(9001);
+    g.units.push(Unit::new(filler1, P0, UnitKind::Villager, t1));
+    let filler2 = UnitId(9002);
+    g.units.push(Unit::new(filler2, P0, UnitKind::Villager, t1));
+    assert_eq!(g.tile_unit_count(t1), balance::MAX_UNITS_PER_TILE);
+    assert_eq!(
+        g.can_cast_mage_spell(P0, mage, Spell::SummonGiant, MageSpellTarget::Tile(t1)),
         Err(RuleError::TileOccupied)
     );
+    g.units.retain(|u| u.id != filler1 && u.id != filler2);
 
     // 2) Summon Giant (5M) onto t2: dismisses previous Wolf (max 1 summon per Mage)!
     let seq = g.event_seq;

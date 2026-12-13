@@ -949,22 +949,26 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                     tb.kind.max_hp()
                 );
             }
-            if let Some(u) = ctx.unit_id.and_then(|id| g.unit(id)) {
-                let blockade = match u.blockade {
-                    None => String::new(),
-                    Some(Blockade::Holding) => " blockading".to_owned(),
-                    Some(Blockade::Lifting { free_after }) => format!(" packing up (free after round {free_after})"),
-                };
-                let lv = if u.kind == UnitKind::Mage { format!(" Lv {}", u.mage_level) } else { String::new() };
-                let deg = if u.equipment_degraded { " [degraded]" } else { "" };
-                s += &format!(
-                    " · {}'s {}{lv} ({}/{} HP){blockade}{deg}{}",
-                    n(u.owner),
-                    u.kind.name(),
-                    u.hp,
-                    u.kind.max_hp(),
-                    if u.ready() { "" } else { " (resting)" }
-                );
+            for &uid in &ctx.unit_ids {
+                if let Some(u) = g.unit(uid) {
+                    let blockade = match u.blockade {
+                        None => String::new(),
+                        Some(Blockade::Holding) => " blockading".to_owned(),
+                        Some(Blockade::Lifting { free_after }) => {
+                            format!(" packing up (free after round {free_after})")
+                        }
+                    };
+                    let lv = if u.kind == UnitKind::Mage { format!(" Lv {}", u.mage_level) } else { String::new() };
+                    let deg = if u.equipment_degraded { " [degraded]" } else { "" };
+                    s += &format!(
+                        " · {}'s {}{lv} ({}/{} HP){blockade}{deg}{}",
+                        n(u.owner),
+                        u.kind.name(),
+                        u.hp,
+                        u.kind.max_hp(),
+                        if u.ready() { "" } else { " (resting)" }
+                    );
+                }
             }
             if let Some(ref r) = ctx.robber {
                 s += &format!(" · bandit ({}/{} HP, blocks tile)", r.hp, balance::ROBBER_HP);
@@ -3106,7 +3110,9 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                 } else {
                     format!("Upkeep: {}/t", ctx.upkeep)
                 };
-                let hint = if ctx.unit.ap == 0 {
+                let hint = if ctx.unit.ap == 0 && !ctx.move_targets.is_empty() {
+                    format!("Tap glowing tile to reposition · {upkeep_txt}")
+                } else if ctx.unit.ap == 0 {
                     format!("Resting · {upkeep_txt}")
                 } else if held {
                     format!("Holding · {upkeep_txt}")
@@ -3744,18 +3750,21 @@ fn units_tray_bar(app: AppState, vertical: bool) -> View {
                 .iter()
                 .filter(|u| u.owner == seat)
                 .map(|u| {
-                    let can_act = my_move && g.unit_context(seat, u.id).is_some_and(|ctx| ctx.has_remaining_actions);
+                    let ctx = my_move.then(|| g.unit_context(seat, u.id)).flatten();
+                    let can_act = ctx.as_ref().is_some_and(|c| c.has_remaining_actions);
+                    let can_select = ctx.as_ref().is_some_and(|c| c.can_interact());
                     let held = can_act && held_units.contains(&u.id);
-                    (u, can_act, held)
+                    (u, can_act, can_select, held)
                 })
                 .collect();
 
-            entries.sort_by_key(|(u, can_act, held)| {
+            entries.sort_by_key(|(u, can_act, can_select, held)| {
                 let has_ap = u.ap > 0;
                 (
                     !(has_ap && *can_act && !*held),
                     !(*can_act && !*held),
                     !(*can_act && *held),
+                    !*can_select,
                     !has_ap,
                     std::cmp::Reverse(u.ap),
                     unit_kind_order(u.kind),
@@ -3764,7 +3773,7 @@ fn units_tray_bar(app: AppState, vertical: bool) -> View {
             });
 
             let mut cards: Vec<View> = Vec::new();
-            for (u, can_act, held) in entries {
+            for (u, can_act, can_select, held) in entries {
                 let unit_id = u.id;
                 let tile = u.tile;
                 let dimmed = u.ap == 0 || held;
@@ -3782,7 +3791,7 @@ fn units_tray_bar(app: AppState, vertical: bool) -> View {
                     unit_chip_title(u.kind).to_owned(),
                     view().child(label(sub, 10.0, sub_col)),
                     false,
-                    can_act && !busy,
+                    can_select && !busy,
                     can_act && !dimmed,
                     vertical,
                     move || {
@@ -4684,7 +4693,7 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
             let Some(g) = view_.game.as_ref() else { return (false, false) };
             let stale = match mode {
                 Mode::Unit(u) | Mode::MageSpell(u, _) | Mode::ConfirmAttack(u, _) | Mode::ConfirmWardMove(u, _) => {
-                    g.unit_context(view_.seat, u).is_none_or(|ctx| !ctx.has_remaining_actions)
+                    g.unit_context(view_.seat, u).is_none_or(|ctx| !ctx.can_interact())
                 }
                 Mode::Road => !g.is_active(view_.seat) || !g.has_road_spot(view_.seat),
                 Mode::Outpost => !g.is_active(view_.seat) || !g.has_outpost_spot(view_.seat),

@@ -127,7 +127,9 @@ impl Game {
     }
 
     pub(super) fn arrived(&mut self, player: PlayerId, unit: UnitId, tile: TileId) {
-        if let Some(kind) = self.structure_at(tile).filter(|_| self.structure_holder(tile) == Some(player)) {
+        if self.units_at(tile).all(|u| u.id == unit)
+            && let Some(kind) = self.structure_at(tile).filter(|_| self.structure_holder(tile) == Some(player))
+        {
             self.log(Event::StructureTaken { player, unit, tile, kind });
         }
     }

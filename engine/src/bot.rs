@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Action, Answer, Blockade, BuildingKind, EdgeId, Event, Game, MageBranch, MageSpellTarget, Phase, PlayerId,
     Resource, Resources, Rng, RuleError, SetupPlacing, Spell, StructureKind, Target, TileBuildingKind, TileId, Unit,
-    UnitKind, VertexId, balance,
+    UnitId, UnitKind, VertexId, balance,
 };
 
 const UPGRADE_BONUS: u32 = 3;
@@ -685,10 +685,16 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
     }
 
     let stay = if unit.kind.can_blockade() { stakes.harm(g, unit.tile) } else { 0 };
-    let routes = routes(g, unit.owner, unit.tile);
+    let routes = routes(g, unit.owner, unit.id, unit.tile);
+    let spent_so_far = unit.move_anchor.map_or(0, |a| a.ap_at_origin.saturating_sub(unit.ap));
     let walk = goals(g, stakes, unit)
         .into_iter()
-        .filter_map(|(t, bonus)| routes[t.index()].map(|(dist, step)| (bonus - STEP_COST * i64::from(dist), step)))
+        .filter_map(|(t, bonus)| {
+            let (dist, step) = routes[t.index()]?;
+            // Ensure each bot move strictly spends AP (never oscillates within an anchor bubble).
+            let step_cost = g.move_distance(unit.owner, unit.id, step).ok()?;
+            (step_cost > spent_so_far).then_some((bonus - STEP_COST * i64::from(dist), step))
+        })
         .max_by_key(|&(score, _)| score)
         .filter(|&(score, _)| score > 0);
     match walk {
@@ -787,14 +793,14 @@ fn goals(g: &Game, stakes: &Stakes, unit: &Unit) -> Vec<(TileId, i64)> {
         let mut any_open = false;
         let unit_range = unit.kind.attack_range();
         for &t in &g.board.vertex(v).tiles {
-            if !g.occupied(t) {
+            if g.can_stack_unit_on(stakes.me, Some(unit.id), t) {
                 list.push((t, bonus));
                 any_open = true;
             }
             // Ranged units (Archers) can also fire from tiles 1 step outside the building's adjacent tiles.
             if unit_range > 1 {
                 for &n in &g.board.tile(t).neighbors {
-                    if !g.occupied(n) {
+                    if g.can_stack_unit_on(stakes.me, Some(unit.id), n) {
                         list.push((n, bonus + 4));
                         any_open = true;
                     }
@@ -805,7 +811,7 @@ fn goals(g: &Game, stakes: &Stakes, unit: &Unit) -> Vec<(TileId, i64)> {
         if !any_open {
             for &t in &g.board.vertex(v).tiles {
                 for &n in &g.board.tile(t).neighbors {
-                    if !g.occupied(n) {
+                    if g.can_stack_unit_on(stakes.me, Some(unit.id), n) {
                         list.push((n, bonus - 16));
                     }
                 }
@@ -825,7 +831,7 @@ fn goals(g: &Game, stakes: &Stakes, unit: &Unit) -> Vec<(TileId, i64)> {
             }
             let worth = 28 + w * 2 + if enemy.kind.is_military() { 14 } else { 0 };
             for t in g.board.tiles_in_range(enemy.tile, range) {
-                if !g.occupied(t) {
+                if g.can_stack_unit_on(stakes.me, Some(unit.id), t) {
                     let ranged_pref = if range > 1 && g.board.tile_hex_distance(enemy.tile, t) == range { 6 } else { 0 };
                     list.push((t, worth + ranged_pref));
                 }
@@ -845,7 +851,7 @@ fn goals(g: &Game, stakes: &Stakes, unit: &Unit) -> Vec<(TileId, i64)> {
             let tile = TileId(t_idx as u16);
             let worth = 35 + w * 2;
             for &n in &g.board.tile(tile).neighbors {
-                if !g.occupied(n) {
+                if g.can_stack_unit_on(stakes.me, Some(unit.id), n) {
                     list.push((n, worth));
                 }
             }
@@ -874,8 +880,8 @@ fn goals(g: &Game, stakes: &Stakes, unit: &Unit) -> Vec<(TileId, i64)> {
     list
 }
 
-fn routes(g: &Game, owner: PlayerId, from: TileId) -> Vec<Option<(u32, TileId)>> {
-    let open = |t: TileId| !g.occupied(t) && !g.warded_against(t, owner);
+fn routes(g: &Game, owner: PlayerId, unit_id: UnitId, from: TileId) -> Vec<Option<(u32, TileId)>> {
+    let open = |t: TileId| g.can_stack_unit_on(owner, Some(unit_id), t) && !g.warded_against(t, owner);
     let mut routes = vec![None; g.board.tiles.len()];
     let mut queue = std::collections::VecDeque::new();
     for &n in &g.board.tile(from).neighbors {
