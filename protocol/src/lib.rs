@@ -56,9 +56,6 @@ pub struct CreateRequest {
 pub struct ConfigureRequest {
     pub code: String,
     pub token: String,
-    /// One of `balance::VICTORY_POINT_GOALS`.
-    #[serde(default)]
-    pub victory_points: Option<u32>,
     #[serde(default)]
     pub map_size: Option<MapSize>,
     #[serde(default)]
@@ -73,12 +70,6 @@ pub struct ConfigureRequest {
     /// players, and nobody knows them before.
     #[serde(default)]
     pub random: Option<bool>,
-    /// Tournament qualifier victory-point goal.
-    #[serde(default)]
-    pub qualifier_victory_points: Option<u32>,
-    /// Tournament final victory-point goal.
-    #[serde(default)]
-    pub final_victory_points: Option<u32>,
     /// Updated display name for the host seat before the game starts.
     #[serde(default)]
     pub host_name: Option<String>,
@@ -90,15 +81,12 @@ impl ConfigureRequest {
         ConfigureRequest {
             code,
             token,
-            victory_points: None,
             map_size: None,
             map_shape: None,
             shrines: None,
             mines: None,
             mills: None,
             random: None,
-            qualifier_victory_points: None,
-            final_victory_points: None,
             host_name: None,
         }
     }
@@ -231,8 +219,8 @@ pub struct MatchView {
     /// The host ended the match; it takes no more actions.
     #[serde(default)]
     pub ended: bool,
-    /// Victory points, island size/shape and structures, known from the
-    /// lobby on (drawn at the start when `random`).
+    /// Island size/shape and structures, known from the lobby on (drawn at
+    /// the start when `random`).
     #[serde(flatten)]
     pub settings: Settings,
     /// The settings are drawn when the match starts; until then the ones
@@ -271,7 +259,11 @@ pub struct PodPlayerView {
     pub name: String,
     #[serde(default)]
     pub bot: Option<Style>,
-    pub points: u32,
+    /// Remaining corner buildings (Outposts + Towns + Castles).
+    #[serde(default, alias = "points")]
+    pub buildings: u32,
+    #[serde(default)]
+    pub eliminated: bool,
     #[serde(default)]
     pub forfeited: bool,
     #[serde(default)]

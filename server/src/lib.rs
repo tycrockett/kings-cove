@@ -580,18 +580,6 @@ impl Store {
             if t.started {
                 return Err("The tournament has already started".to_owned());
             }
-            if let Some(goal) = change.qualifier_victory_points {
-                if !balance::VICTORY_POINT_GOALS.contains(&goal) {
-                    return Err(format!("Play to one of {:?} victory points", balance::VICTORY_POINT_GOALS));
-                }
-                t.config.qualifier_victory_points = goal;
-            }
-            if let Some(goal) = change.final_victory_points {
-                if !balance::VICTORY_POINT_GOALS.contains(&goal) {
-                    return Err(format!("Play to one of {:?} victory points", balance::VICTORY_POINT_GOALS));
-                }
-                t.config.final_victory_points = goal;
-            }
             if let Some(shape) = change.map_shape {
                 t.config.map_shape = shape;
             }
@@ -623,12 +611,6 @@ impl Store {
         }
         if m.game.is_some() {
             return Err("The match has already started".to_owned());
-        }
-        if let Some(goal) = change.victory_points {
-            if !balance::VICTORY_POINT_GOALS.contains(&goal) {
-                return Err(format!("Play to one of {:?} victory points", balance::VICTORY_POINT_GOALS));
-            }
-            m.settings.victory_points = goal;
         }
         if let Some(size) = change.map_size {
             m.settings.map_size = size;
@@ -889,10 +871,7 @@ mod tests {
         let mut store = Store::new(7);
         let host = store.create("Ada").unwrap();
         let lobby = store.view(&host.code, &host.token).unwrap();
-        assert_eq!(
-            (lobby.settings.victory_points, lobby.settings.map_size),
-            (balance::DEFAULT_VICTORY_POINTS, MapSize::default())
-        );
+        assert_eq!(lobby.settings.map_size, MapSize::default());
         let guest = store.join(&host.code.to_lowercase(), "Bo").unwrap();
         assert_eq!(guest.seat, PlayerId(1));
         assert!(store.start(&host.code, &guest.token).is_err(), "only the host starts");
@@ -900,7 +879,6 @@ mod tests {
         let view = store.start(&host.code, &host.token).unwrap();
         let game = view.game.unwrap();
         assert!(matches!(game.phase, Phase::Setup { .. }));
-        assert_eq!(game.victory_points, balance::DEFAULT_VICTORY_POINTS);
         assert_eq!(game.board.tiles.len(), MapSize::default().tiles());
         assert!(store.join(&host.code, "Cy").is_err(), "no joining a started match");
 
@@ -944,14 +922,13 @@ mod tests {
         let mut store = Store::new(5);
         let host = store.create("Ada").unwrap();
         let guest = store.join(&host.code, "Bo").unwrap();
-        let goal = |token: &str, goal: u32| change(&host.code, token, |c| c.victory_points = Some(goal));
-        assert!(store.configure(&goal(&guest.token, 30)).is_err(), "only the host");
-        assert!(store.configure(&goal(&host.token, 12)).is_err(), "only the offered goals");
+        let set_size = |token: &str, size: MapSize| change(&host.code, token, |c| c.map_size = Some(size));
+        assert!(store.configure(&set_size(&guest.token, MapSize::Large)).is_err(), "only the host");
         let before = store.version(&host.code).unwrap();
-        let view = store.configure(&goal(&host.token, 30)).unwrap();
+        let view = store.configure(&set_size(&host.token, MapSize::Small)).unwrap();
         assert_eq!(
-            (view.settings.victory_points, view.settings.map_size),
-            (30, MapSize::default()),
+            (view.settings.map_size, view.settings.map_shape),
+            (MapSize::Small, MapShape::default()),
             "absent fields stay"
         );
         assert_eq!(store.version(&host.code).unwrap(), before + 1, "waiting polls wake");
@@ -963,11 +940,10 @@ mod tests {
                 c.mines = Some(Amount::Few);
             }))
             .unwrap();
-        assert_eq!((view.settings.victory_points, view.settings.map_size), (30, MapSize::Large));
+        assert_eq!(view.settings.map_size, MapSize::Large);
         let seen = store.view(&host.code, &guest.token).unwrap();
         assert_eq!(
             (
-                seen.settings.victory_points,
                 seen.settings.map_size,
                 seen.settings.map_shape,
                 seen.settings.shrines,
@@ -975,17 +951,17 @@ mod tests {
                 seen.settings.mills,
                 seen.random
             ),
-            (30, MapSize::Large, MapShape::Wild, Amount::Many, Amount::Few, Amount::Off, false)
+            (MapSize::Large, MapShape::Wild, Amount::Many, Amount::Few, Amount::Off, false)
         );
         let started = store.start(&host.code, &host.token).unwrap().game.unwrap();
-        assert_eq!((started.victory_points, started.board.tiles.len()), (30, MapSize::Large.tiles()));
+        assert_eq!(started.board.tiles.len(), MapSize::Large.tiles());
         let tiles = MapSize::Large.tiles();
         assert_eq!(started.structures.len(), Amount::Many.count(tiles) + Amount::Few.count(tiles));
-        assert!(store.configure(&goal(&host.token, 10)).is_err(), "not after the start");
+        assert!(store.configure(&set_size(&host.token, MapSize::ExtraSmall)).is_err(), "not after the start");
 
         let other = store.create("Cy").unwrap();
         store.end(&other.code, &other.token).unwrap();
-        let late = change(&other.code, &other.token, |c| c.victory_points = Some(10));
+        let late = change(&other.code, &other.token, |c| c.map_size = Some(MapSize::ExtraSmall));
         assert!(store.configure(&late).is_err(), "not once ended");
     }
 
@@ -1003,11 +979,7 @@ mod tests {
                 let game = view.game.as_ref().unwrap();
                 assert!(view.random);
                 assert!(MapSize::for_players(players).contains(&view.settings.map_size), "{players} players");
-                assert!(view.settings.map_size.fitting_goals().contains(&view.settings.victory_points));
-                assert_eq!(
-                    (game.victory_points, game.board.tiles.len()),
-                    (view.settings.victory_points, view.settings.map_size.tiles())
-                );
+                assert_eq!(game.board.tiles.len(), view.settings.map_size.tiles());
                 let tiles = game.board.tiles.len();
                 let structures = view.settings.shrines.count(tiles)
                     + view.settings.mines.count(tiles)
@@ -1051,7 +1023,6 @@ mod tests {
         let host = store.create("Ada").unwrap();
         store
             .configure(&change(&host.code, &host.token, |c| {
-                c.victory_points = Some(30);
                 c.map_size = Some(MapSize::Small);
                 c.map_shape = Some(MapShape::Wild);
                 c.shrines = Some(Amount::Few);
@@ -1326,15 +1297,11 @@ mod tests {
         for name in ["Bo", "Cy", "Di", "Ed", "Fi"] {
             sessions.push(store.join(&host.code, name).unwrap());
         }
-        // Host configures qualifier vs final VP goals.
+        // Host configures map shape.
         let mut cfg = ConfigureRequest::new(host.code.clone(), host.token.clone());
-        cfg.qualifier_victory_points = Some(10);
-        cfg.final_victory_points = Some(20);
         cfg.map_shape = Some(MapShape::Wild);
         let lobby = store.configure(&cfg).unwrap();
         let tv = lobby.tournament.as_ref().unwrap();
-        assert_eq!(tv.config.qualifier_victory_points, 10);
-        assert_eq!(tv.config.final_victory_points, 20);
         assert_eq!(tv.config.map_shape, MapShape::Wild);
 
         let started = store.start(&host.code, &host.token).unwrap();
@@ -1344,11 +1311,10 @@ mod tests {
         assert_eq!(tv.rounds[0].pods.len(), 3);
         assert_eq!(tv.rounds[1].pods.len(), 1);
         assert!(!tv.can_start_next_round);
-        // Each Round 1 pod is 2 players on ExtraSmall (10 VP qualifier).
+        // Each Round 1 pod is 2 players on ExtraSmall.
         for pod in &tv.rounds[0].pods {
             assert_eq!(pod.players.len(), 2);
             let s = pod.settings.unwrap();
-            assert_eq!(s.victory_points, 10);
             assert_eq!(s.map_size, MapSize::ExtraSmall);
         }
 
@@ -1385,7 +1351,6 @@ mod tests {
         let final_pod = &ftv.rounds[1].pods[0];
         assert_eq!(final_pod.players.len(), 3);
         let fs = final_pod.settings.unwrap();
-        assert_eq!(fs.victory_points, 20);
         assert_eq!(fs.map_size, MapSize::Medium);
         let actual_finalists: Vec<PlayerId> = final_pod.players.iter().map(|p| p.seat).collect();
         assert_eq!(actual_finalists, expected_finalists);

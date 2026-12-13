@@ -98,15 +98,16 @@ impl Pod {
             .map(|(local_i, &entrant)| {
                 let seat = &seats[entrant.index()];
                 let local = PlayerId(local_i as u8);
-                let (points, forfeited) = match self.game.as_ref() {
-                    Some(g) => (g.points(local), g.is_forfeited(local)),
-                    None => (0, false),
+                let (buildings, eliminated, forfeited) = match self.game.as_ref() {
+                    Some(g) => (g.player_corner_buildings(local), g.is_eliminated(local), g.is_forfeited(local)),
+                    None => (0, false, false),
                 };
                 PodPlayerView {
                     seat: entrant,
                     name: seat.name.clone(),
                     bot: (seat.bot && !seat.passive).then_some(seat.style),
-                    points,
+                    buildings,
+                    eliminated,
                     forfeited,
                     winner: winner == Some(entrant),
                 }
