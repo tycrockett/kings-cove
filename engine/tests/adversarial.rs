@@ -181,8 +181,7 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
     g.players[1].resources = Resources { wood: 10, stone: 10, food: 10, iron: 10, mana: 0 };
 
     let far = g.board.tiles.last().unwrap().clone();
-    let mut bob_villager = Unit::new(UnitId(50), p1, UnitKind::Villager, far.neighbors[0]);
-    bob_villager.relics = 2;
+    let bob_villager = Unit::new(UnitId(50), p1, UnitKind::Villager, far.neighbors[0]);
     g.units.push(bob_villager);
     g.enchantments.push(kings_cove_engine::Enchantment {
         tile: tile_a,
@@ -201,7 +200,6 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
 
     // Step 1: Alice destroys v1 -> Bob drops to 1 building (v0) -> Final Stand activates (+2 HP -> 5/5 HP).
     g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v1) }, &mut rng).unwrap();
-    assert_eq!(g.points(p0), 1, "destroying enemy Outpost must grant 0 conquest VP");
     let b0 = g.building(v0).unwrap();
     assert!(b0.final_stand_granted);
     assert_eq!(b0.hp, balance::OUTPOST_HP + balance::FINAL_SETTLEMENT_BONUS_HP);
@@ -238,12 +236,11 @@ fn final_stand_recovery_prevents_infinite_bonus_hp_farming_and_elimination_clean
     assert_eq!(kill_preview.eliminates_player, Some(p1));
     g.apply(p0, Action::Attack { unit: UnitId(10), target: Target::Building(v0) }, &mut rng).unwrap();
 
-    // Verify full elimination cleanup (including ghost Ward enchantments and dropped relics).
+    // Verify full elimination cleanup (including ghost Ward enchantments).
     assert!(g.is_eliminated(p1));
     assert!(g.units.iter().all(|u| u.owner != p1));
     assert!(g.roads.iter().flatten().all(|r| r.owner != p1));
     assert!(g.enchantments.iter().all(|e| e.caster != p1), "eliminated player's Ward must fade immediately");
-    assert!(g.items.iter().any(|it| it.kind == Some(ItemKind::Relic) && it.revealed && it.count == 2));
     // 3-player game stays Playing because Alice and Cara remain.
     assert_eq!(g.phase, Phase::Playing);
     assert_eq!(g.apply(p1, Action::EndTurn, &mut rng), Err(RuleError::PlayerEliminated));
@@ -442,35 +439,12 @@ fn mage_shatter_on_own_tile_building_and_mage_death_dismisses_summon() {
 }
 
 #[test]
-fn build_outpost_adjacent_to_relic_carrier_banks_relic_immediately() {
-    let (mut g, mut rng) = playing_game(&["Alice", "Bob"], 107);
-    let p0 = PlayerId(0);
-    let t0 = find_clear_tile(&g, None);
-    let v0 = g.board.tile(t0).vertices[0];
-    let v1 = g.board.tile(t0).vertices[1];
-    let e0 = g.board.tile(t0).edges[0];
-    // Existing Outpost at v0, road along e0 to v1; Villager with Relic on tile touching v1 (not v0).
-    let far_tile = g.board.vertex(v1).tiles.iter().copied().find(|&t| !g.board.vertex(v0).tiles.contains(&t)).unwrap();
-    g.buildings[v0.index()] = Some(Building::new(p0, BuildingKind::Outpost));
-    g.roads[e0.index()] = Some(Road { owner: p0, hp: balance::ROAD_HP });
-    let mut v = Unit::new(UnitId(1), p0, UnitKind::Villager, far_tile);
-    v.relics = 1;
-    g.units.push(v);
-    g.players[0].resources = balance::OUTPOST_COST;
-
-    g.apply(p0, Action::BuildOutpost(v1), &mut rng).unwrap();
-    assert_eq!(g.players[0].banked_relics, 1, "relic must bank immediately when new Outpost touches carrier");
-    assert_eq!(g.unit(UnitId(1)).unwrap().relics, 0);
-}
-
-#[test]
 fn serialization_round_trip_redaction_ui_engine_parity_and_determinism() {
     let mut rng_a = Rng::new(777);
     let mut rng_b = Rng::new(777);
     let names = vec!["Alice".into(), "Bob".into()];
     let settings = Settings {
         map_size: MapSize::Small,
-        victory_points: 15,
         ..Settings::default()
     };
     let mut ga = Game::new(&names, &settings, &mut rng_a);
@@ -509,11 +483,11 @@ fn serialization_round_trip_redaction_ui_engine_parity_and_determinism() {
     let clear = find_clear_tile(&ga, None);
     let clear2 = ga.board.tile(clear).neighbors[0];
     ga.items.retain(|i| i.tile != clear && i.tile != clear2);
-    ga.items.push(Item { tile: clear, kind: Some(ItemKind::Relic), revealed: false, count: 1, last_round: 20 });
-    ga.items.push(Item { tile: clear2, kind: Some(ItemKind::Relic), revealed: true, count: 1, last_round: 20 });
+    ga.items.push(Item { tile: clear, kind: Some(ItemKind::IronOre), revealed: false, count: 1, last_round: 20 });
+    ga.items.push(Item { tile: clear2, kind: Some(ItemKind::IronOre), revealed: true, count: 1, last_round: 20 });
 
     let mut redacted = ga.clone();
     redacted.hide_items();
     assert_eq!(redacted.item_at(clear).unwrap().kind, None, "unrevealed item must be redacted");
-    assert_eq!(redacted.item_at(clear2).unwrap().kind, Some(ItemKind::Relic), "revealed item stays visible");
+    assert_eq!(redacted.item_at(clear2).unwrap().kind, Some(ItemKind::IronOre), "revealed item stays visible");
 }

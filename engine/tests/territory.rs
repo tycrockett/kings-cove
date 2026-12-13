@@ -17,7 +17,6 @@ fn blank_playing_game(board: Board) -> Game {
     g.phase = Phase::Playing;
     g.round = 1;
     g.current = P0;
-    g.victory_points = 50;
     for p in &mut g.players {
         p.resources = balance::res(50, 50, 50, 50);
     }
@@ -397,7 +396,12 @@ fn overlapping_influence_same_player_and_multi_player_exclusive_placement() {
     assert_eq!(s0.owner_tiers, vec![(P0, BuildingKind::Town), (P1, BuildingKind::City)]);
     assert_eq!(
         s0.unlocked_for_viewer,
-        vec![TileBuildingKind::Market, TileBuildingKind::Armory, TileBuildingKind::Tower]
+        vec![
+            TileBuildingKind::Market,
+            TileBuildingKind::Armory,
+            TileBuildingKind::ArcheryRange,
+            TileBuildingKind::Tower,
+        ]
     );
 
     let s1 = g.influence_at(center, P1);

@@ -83,11 +83,11 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
     g.roads[e_conn.index()] = Some(Road { owner: P0, hp: balance::ROAD_HP });
     g.players[0].resources = balance::res_mana(10, 10, 10, 10, 5);
 
-    // Tile context under Town influence: shows all 5 special buildings; Town-tier (Market, Armory,
-    // Tower) are available while Castle-tier (Arcanum, Siegeworks) are locked with NoLocalInfluence.
+    // Tile context under Town influence: shows all 6 special buildings; Town-tier (Market, Armory,
+    // ArcheryRange, Tower) are available while Castle-tier (Arcanum, Siegeworks) are locked with NoLocalInfluence.
     let tc = g.tile_context(P0, center);
     assert_eq!(tc.build_options.len(), TileBuildingKind::ALL.len());
-    assert_eq!(tc.build_options.iter().filter(|o| o.available && o.blocker.is_none()).count(), 3);
+    assert_eq!(tc.build_options.iter().filter(|o| o.available && o.blocker.is_none()).count(), 4);
     assert_eq!(
         tc.build_options
             .iter()

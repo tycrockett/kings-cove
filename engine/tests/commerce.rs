@@ -29,7 +29,6 @@ fn custom_game(player_count: usize) -> Game {
     g.phase = Phase::Playing;
     g.round = 1;
     g.current = P0;
-    g.victory_points = 50;
     g.robbers.clear();
     g.items.clear();
     g.structures.clear();
@@ -966,7 +965,7 @@ fn economy_projection_reflects_recurring_trades_and_matches_actual_round_transit
     assert_eq!(g.unit(UnitId(1)).unwrap().hp, UnitKind::Villager.max_hp());
 
     // Sanity check Game::new setup flow initializes commerce fields cleanly.
-    let settings = Settings { map_size: MapSize::ExtraSmall, victory_points: 10, ..Settings::default() };
+    let settings = Settings { map_size: MapSize::ExtraSmall, ..Settings::default() };
     let fresh = Game::new(&names(2), &settings, &mut rng);
     assert!(fresh.recurring_trades.is_empty());
     assert!(fresh.pending_recurring_trade.is_none());
@@ -1020,7 +1019,7 @@ fn recurring_trade_phase_inactive_guards_and_turn_change_clears_pending() {
     assert_eq!(g.apply(P0, Action::CancelRecurringTrade { id }, &mut rng), Err(RuleError::SetupInProgress));
 
     // Finished phase rejects Accept, Decline, Cancel, and Propose.
-    g.phase = Phase::Finished { winner: P0, reason: kings_cove_engine::VictoryReason::VictoryPoints };
+    g.phase = Phase::Finished { winner: P0, reason: kings_cove_engine::VictoryReason::LastSurvivor };
     assert_eq!(g.apply(P2, Action::AcceptRecurringTrade, &mut rng), Err(RuleError::GameOver));
     assert_eq!(g.apply(P2, Action::DeclineRecurringTrade, &mut rng), Err(RuleError::GameOver));
     assert_eq!(g.apply(P0, Action::CancelRecurringTrade { id }, &mut rng), Err(RuleError::GameOver));

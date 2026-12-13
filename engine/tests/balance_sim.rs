@@ -101,11 +101,15 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                     bank_toward(g, cost, rng);
                     did = g.apply(p, Action::UpgradeTown(v), rng).is_ok();
                 }
-                if !did && let Some(v) = best_outpost_vertex(g, p) {
+                if !did && g.player_corner_buildings(p) < 5 && let Some(v) = best_outpost_vertex(g, p) {
                     bank_toward(g, g.outpost_cost(), rng);
                     did = g.apply(p, Action::BuildOutpost(v), rng).is_ok();
                 }
-                if !did && best_outpost_vertex(g, p).is_none() && let Some(e) = ring_or_expand_road(g, p) {
+                if !did
+                    && g.player_corner_buildings(p) < 5
+                    && best_outpost_vertex(g, p).is_none()
+                    && let Some(e) = ring_or_expand_road(g, p)
+                {
                     bank_toward(g, g.road_cost(), rng);
                     did = g.apply(p, Action::BuildRoad(e), rng).is_ok();
                 }
@@ -149,7 +153,7 @@ fn play_archetype_turn(g: &mut Game, p: PlayerId, arch: Archetype, rng: &mut Rng
                     bank_toward(g, balance::TOWN_UPGRADE_COST, rng);
                     did = g.apply(p, Action::UpgradeTown(v), rng).is_ok();
                 }
-                if !did && let Some(v) = best_outpost_vertex(g, p) {
+                if !did && g.player_corner_buildings(p) < 5 && let Some(v) = best_outpost_vertex(g, p) {
                     bank_toward(g, balance::OUTPOST_COST, rng);
                     did = g.apply(p, Action::BuildOutpost(v), rng).is_ok();
                 }
@@ -434,7 +438,6 @@ struct MatchMetrics {
     buildings_unfunded: u32,
     mana_generated: u32,
     spells_cast: u32,
-    relics_banked: u32,
     eliminations: u32,
 }
 
@@ -531,7 +534,6 @@ fn simulate_match(archetypes: &[Archetype], settings: Settings, seed: u64, max_r
                 }
                 Event::ManaGenerated { amount, .. } => m.mana_generated += *amount,
                 Event::SpellCast { .. } | Event::MageSpellCast { .. } => m.spells_cast += 1,
-                Event::RelicBanked { count, .. } => m.relics_banked += *count,
                 Event::PlayerEliminated { .. } => m.eliminations += 1,
                 _ => {}
             }
@@ -561,7 +563,6 @@ fn avg(vals: &[u32]) -> f64 {
 #[test]
 fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
     let settings_4p = Settings {
-        victory_points: 15,
         map_size: MapSize::Small,
         shrines: Amount::Few,
         mines: Amount::Few,
@@ -582,7 +583,6 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
     let mut wins: HashMap<Archetype, u32> = HashMap::new();
     let mut appearances: HashMap<Archetype, u32> = HashMap::new();
     let mut finished = 0u32;
-    let mut vp_wins = 0u32;
     let mut elim_wins = 0u32;
     let mut total_rounds = Vec::new();
     let mut t1_total = 0u32;
@@ -602,7 +602,6 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
     let mut unfunded_b = 0u32;
     let mut mana_gen = 0u32;
     let mut spells = 0u32;
-    let mut relics = 0u32;
     let mut elims = 0u32;
 
     for (pod_i, pod) in pods.iter().enumerate() {
@@ -611,13 +610,12 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
             for &a in pod {
                 *appearances.entry(a).or_default() += 1;
             }
-            let m = simulate_match(pod, settings_4p, seed, 60);
+            let m = simulate_match(pod, settings_4p, seed, 90);
             if let Some(w) = m.winner_arch {
                 finished += 1;
                 *wins.entry(w).or_default() += 1;
                 total_rounds.push(m.rounds);
                 match m.victory_reason {
-                    Some(VictoryReason::VictoryPoints) => vp_wins += 1,
                     Some(VictoryReason::LastSurvivor) => elim_wins += 1,
                     None => {}
                 }
@@ -639,7 +637,6 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
             unfunded_b += m.buildings_unfunded;
             mana_gen += m.mana_generated;
             spells += m.spells_cast;
-            relics += m.relics_banked;
             elims += m.eliminations;
         }
     }
@@ -647,8 +644,8 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
     let t1_rate = t1_active as f64 / t1_total.max(1) as f64 * 100.0;
     let actions_per_turn = actions_sum as f64 / turns_sum.max(1) as f64;
 
-    println!("\n=== KING'S COVE PHASE 5 BALANCE SIMULATION (18 x 4P Small 15-VP Matches) ===");
-    println!("Completed: {finished}/18 (VP: {vp_wins}, LastSurvivor: {elim_wins}) | Avg rounds to win: {:.1}", avg(&total_rounds));
+    println!("\n=== KING'S COVE CONQUEST BALANCE SIMULATION (18 x 4P Small Conquest Matches) ===");
+    println!("Completed: {finished}/18 (LastSurvivor: {elim_wins}) | Avg rounds to win: {:.1}", avg(&total_rounds));
     println!("Turn-1 meaningful action rate: {t1_active}/{t1_total} ({t1_rate:.1}%) | Avg actions/turn: {actions_per_turn:.2}");
     println!(
         "Milestones (avg round): TownUpgrade={:.1} (n={}), Castle={:.1} (n={}), Market={:.1} (n={}), Armory={:.1} (n={}), Arcanum={:.1} (n={}), Ring={:.1} (n={})",
@@ -660,7 +657,7 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
         avg(&ring_rounds), ring_rounds.len(),
     );
     println!("Economy & Combat: Bank 2:1={trades_2_1}, 4:1={trades_4_1} | Recruited={recruited}, Deficits={deficits}, UnfundedBldgs={unfunded_b}");
-    println!("Magic & Exploration: ManaGen={mana_gen}, SpellsCast={spells}, RelicsBanked={relics}, Eliminations={elims}");
+    println!("Magic & Conquest: ManaGen={mana_gen}, SpellsCast={spells}, Eliminations={elims}");
     println!("Archetype Win Rates:");
     for a in Archetype::ALL {
         let w = wins.get(&a).copied().unwrap_or(0);
@@ -673,7 +670,7 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
     let trials = 10u64;
     for seed in 9000..9000 + trials {
         let mut rng = Rng::new(seed);
-        let mut g = Game::new(&["Victim".into(), "Rival".into()], &Settings { map_size: MapSize::Small, victory_points: 15, ..Settings::default() }, &mut rng);
+        let mut g = Game::new(&["Victim".into(), "Rival".into()], &Settings { map_size: MapSize::Small, ..Settings::default() }, &mut rng);
         // Complete setup via balanced bot.
         while matches!(g.phase, Phase::Setup { .. }) {
             let cur = g.current;
@@ -684,20 +681,24 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
         if let Some(town_idx) = g.buildings.iter().position(|b| b.is_some_and(|b| b.owner == PlayerId(0) && b.kind == BuildingKind::Town)) {
             g.buildings[town_idx] = None;
         }
-        // Play 10 rounds and verify P0 stabilizes with positive net income & grows VP/buildings rather than death-spiraling.
+        // Play 10 rounds and verify P0 stabilizes with positive net income & rebuilds rather than death-spiraling.
         let start_round = g.round;
         while g.winner().is_none() && g.round < start_round + 10 {
             let cur = g.current;
-            play_archetype_turn(&mut g, cur, Archetype::EconomicExpansion, &mut rng);
+            if cur == PlayerId(0) {
+                play_archetype_turn(&mut g, cur, Archetype::EconomicExpansion, &mut rng);
+            } else {
+                let _ = g.apply(cur, Action::EndTurn, &mut rng);
+            }
         }
         let eco = g.economy_projection(PlayerId(0));
         let net_sum = eco.net_income.wood + eco.net_income.stone + eco.net_income.food + eco.net_income.iron;
         let bldgs = g.player_corner_buildings(PlayerId(0));
-        let pts = g.points(PlayerId(0));
-        if !g.is_eliminated(PlayerId(0)) && net_sum > 0 && (pts >= 1 || bldgs >= 2) {
+        let towns_or_castles = g.player_settlements(PlayerId(0));
+        if !g.is_eliminated(PlayerId(0)) && net_sum > 0 && (towns_or_castles >= 1 || bldgs >= 2) {
             recovered += 1;
         } else {
-            println!("  Recovery miss seed={seed}: elim={} bldgs={bldgs} pts={pts} net={net_sum} res={:?} round={}", g.is_eliminated(PlayerId(0)), g.players[0].resources, g.round);
+            println!("  Recovery miss seed={seed}: elim={} bldgs={bldgs} towns={towns_or_castles} net={net_sum} res={:?} round={}", g.is_eliminated(PlayerId(0)), g.players[0].resources, g.round);
         }
     }
     println!("Deficit & Territorial-Loss Recovery: {recovered}/{trials} stabilized and rebuilt within 10 rounds");
@@ -709,7 +710,7 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
     for seed in 7000..7010u64 {
         let m = simulate_match(
             &[Archetype::MilitaryAggression, Archetype::EconomicExpansion],
-            Settings { victory_points: 10, map_size: MapSize::ExtraSmall, shrines: Amount::Few, ..Settings::default() },
+            Settings { map_size: MapSize::ExtraSmall, shrines: Amount::Few, ..Settings::default() },
             seed,
             50,
         );
@@ -721,10 +722,10 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
         }
         duel_rounds.push(m.rounds);
     }
-    println!("2P XS 10-VP Military vs Economic: Military wins={mil_wins}/10 (LastSurvivor={mil_elims}/10), avg rounds={:.1}\n", avg(&duel_rounds));
+    println!("2P XS Conquest Military vs Economic: Military wins={mil_wins}/10 (LastSurvivor={mil_elims}/10), avg rounds={:.1}\n", avg(&duel_rounds));
 
     // Core structural health assertions:
-    assert!(finished >= 16, "at least 16/18 simulated matches should finish within 60 rounds, got {finished}");
+    assert!(finished >= 16, "at least 16/18 simulated matches should finish within 90 rounds, got {finished}");
     assert!(t1_rate >= 95.0, "Turn-1 meaningful action rate should be >=95%, got {t1_rate:.1}%");
     assert!(recovered >= 8, "at least 8/10 shocked players should recover from deficit/loss, got {recovered}");
 }

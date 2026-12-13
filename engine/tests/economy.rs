@@ -1,6 +1,6 @@
 use kings_cove_engine::{
     Action, Blockade, Board, Building, BuildingKind, EconomyProjection, Enchantment, Event, Game, InactiveReason,
-    ItemKind, Phase, PlayerId, Resource, ResourceDelta, Resources, Rng, Road, Robber, RobberId, Season, Spell,
+    Phase, PlayerId, Resource, ResourceDelta, Resources, Rng, Road, Robber, RobberId, Season, Spell,
     Structure, StructureKind, TileBuilding, TileBuildingKind, TileId, Unit, UnitDeficit, UnitId, UnitKind, VertexId,
     balance::{self, MapSize, Settings},
 };
@@ -81,7 +81,7 @@ fn starting_resources_and_base_yields_match_spec() {
 #[test]
 fn round_one_harvests_all_adjacent_tiles_immediately_after_setup() {
     let mut rng = Rng::new(42);
-    let settings = Settings { map_size: MapSize::ExtraSmall, victory_points: 10, ..Settings::default() };
+    let settings = Settings { map_size: MapSize::ExtraSmall, ..Settings::default() };
     let mut g = Game::new(&names(2), &settings, &mut rng);
 
     while matches!(g.phase, Phase::Setup { .. }) {
@@ -363,23 +363,29 @@ fn held_neutral_structures_pay_income_and_project_accurately() {
     g.players[1].resources = balance::res(0, 0, 3, 0);
 
     let proj = g.economy_projection(P1);
-    // LumberMill Wood is deterministic (+1 Wood); passive Mana (+1); Mine is listed with resource: None; Shrine omitted.
-    assert_eq!(proj.production.total, balance::res_mana(balance::MILL_YIELD, 0, 0, 0, balance::BASE_MANA_INCOME));
-    assert_eq!(proj.production.structures.len(), 2);
+    // LumberMill Wood (+1 Wood), passive Mana (+1) + Shrine Mana (+1), and Mine listed with resource: None.
+    assert_eq!(
+        proj.production.total,
+        balance::res_mana(balance::MILL_YIELD, 0, 0, 0, balance::BASE_MANA_INCOME + balance::SHRINE_YIELD)
+    );
+    assert_eq!(proj.production.structures.len(), 3);
     assert_eq!(proj.production.structures[0].kind, StructureKind::LumberMill);
     assert_eq!(proj.production.structures[0].resource, Some(Resource::Wood));
     assert_eq!(proj.production.structures[1].kind, StructureKind::Mine);
     assert_eq!(proj.production.structures[1].resource, None);
+    assert_eq!(proj.production.structures[2].kind, StructureKind::Shrine);
+    assert_eq!(proj.production.structures[2].resource, Some(Resource::Mana));
 
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs = events_since(&g, seq);
 
-    // LumberMill paid Wood, Mine paid either Iron or Stone, Shrine paid nothing.
+    // LumberMill paid Wood, Mine paid either Iron or Stone, Shrine paid Mana.
     assert_eq!(g.players[1].resources.wood, balance::MILL_YIELD);
     assert_eq!(g.players[1].resources.food, 0);
     assert_eq!(g.players[1].resources.stone + g.players[1].resources.iron, balance::MINE_YIELD);
-    assert_eq!(evs.iter().filter(|e| matches!(e, Event::StructurePaid { .. })).count(), 2);
+    assert_eq!(g.players[1].resources.mana, balance::BASE_MANA_INCOME + balance::SHRINE_YIELD);
+    assert_eq!(evs.iter().filter(|e| matches!(e, Event::StructurePaid { .. })).count(), 3);
 }
 
 #[test]
@@ -566,18 +572,17 @@ fn deficit_resolution_follows_deterministic_priority_and_never_underflows() {
 }
 
 #[test]
-fn unit_starvation_kills_and_drops_relics_and_degradation_resets_when_funded() {
+fn unit_starvation_kills_and_degradation_resets_when_funded() {
     let mut g = custom_game();
     let mut rng = Rng::new(37);
     for t in &mut g.board.tiles {
         t.barren = true;
     }
 
-    // Villager with 1 HP carrying 2 relics -> starves to 0 HP, dies, drops relics!
+    // Villager with 1 HP -> starves to 0 HP and dies!
     let dying_v = spawn_unit(&mut g, 1, P1, UnitKind::Villager, TileId(0));
     if let Some(u) = g.units.iter_mut().find(|u| u.id == dying_v) {
         u.hp = 1;
-        u.relics = 2;
     }
     // Mage with full HP -> survives starvation with -1 HP.
     let mage = spawn_unit(&mut g, 2, P1, UnitKind::Mage, TileId(1));
@@ -588,7 +593,7 @@ fn unit_starvation_kills_and_drops_relics_and_degradation_resets_when_funded() {
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     let evs = events_since(&g, seq);
 
-    // Villager died and dropped 2 revealed relics on TileId(0).
+    // Villager died from starvation.
     assert!(g.unit(dying_v).is_none());
     assert!(evs.contains(&Event::UnitUpkeepDeficit {
         unit: dying_v,
@@ -601,10 +606,6 @@ fn unit_starvation_kills_and_drops_relics_and_degradation_resets_when_funded() {
         unit: dying_v,
         tile: TileId(0),
         kind: UnitKind::Villager,
-    }));
-    assert!(evs.contains(&Event::RelicDropped { player: P1, tile: TileId(0), count: 2 }));
-    assert!(g.items.iter().any(|it| {
-        it.tile == TileId(0) && it.kind == Some(ItemKind::Relic) && it.revealed && it.count == 2
     }));
 
     // Mage took 1 starvation damage.

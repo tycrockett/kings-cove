@@ -34,7 +34,6 @@ fn playing_game(players: usize) -> Game {
     g.phase = Phase::Playing;
     g.round = 1;
     g.current = P0;
-    g.victory_points = 50;
     g.robbers.clear();
     g.items.clear();
     g.structures.clear();
@@ -73,7 +72,7 @@ fn season_cycle_repeats_with_random_4_to_8_round_durations_and_approaching_signa
 
     for seed in 1..=12u64 {
         let mut rng = Rng::new(seed * 97 + 13);
-        let settings = Settings { map_size: MapSize::ExtraSmall, victory_points: 50, ..Settings::default() };
+        let settings = Settings { map_size: MapSize::ExtraSmall, ..Settings::default() };
         let mut g = Game::new(&names(3), &settings, &mut rng);
         while matches!(g.phase, Phase::Setup { .. }) {
             let p = g.current;
@@ -695,7 +694,7 @@ fn winter_bandits_spawn_more_raid_harvested_tiles_respect_hard_cap_and_pay_bount
 
 #[test]
 fn deterministic_and_synchronized_across_clients() {
-    let settings = Settings { map_size: MapSize::ExtraSmall, victory_points: 50, ..Settings::default() };
+    let settings = Settings { map_size: MapSize::ExtraSmall, ..Settings::default() };
     let mut rng_a = Rng::new(2026);
     let mut rng_b = Rng::new(2026);
     let mut g_a = Game::new(&names(3), &settings, &mut rng_a);

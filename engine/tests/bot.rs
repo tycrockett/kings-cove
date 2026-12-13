@@ -42,7 +42,6 @@ fn bots_of_every_style_play_a_match_to_a_winner_with_trades_units_spells_and_str
         for players in balance::MIN_PLAYERS..=balance::MAX_PLAYERS {
             let mut rng = Rng::new(seed as u64 * 10 + players as u64);
             let settings = Settings {
-                victory_points: 10,
                 map_size: size,
                 map_shape: MapShape::ALL[(seed + players) % MapShape::ALL.len()],
                 shrines: Amount::ALL[(seed + players) % Amount::ALL.len()],
@@ -53,7 +52,8 @@ fn bots_of_every_style_play_a_match_to_a_winner_with_trades_units_spells_and_str
             let styles: Vec<Style> = (0..players).map(|i| Style::ALL[(i + seed) % Style::ALL.len()]).collect();
             play_out(&mut g, &styles, &mut rng, &mut seen);
             let winner = g.winner().unwrap();
-            assert!(g.points(winner) >= g.victory_points);
+            assert!(g.player_corner_buildings(winner) > 0, "winner holds surviving buildings");
+            assert_eq!(g.active_players(), vec![winner], "winner is the sole surviving player");
         }
     }
     let count = |f: fn(&Event) -> bool| seen.iter().filter(|e| f(e)).count();

@@ -122,7 +122,6 @@ fn town_and_castle_unlock_tile_buildings_locally_and_rings_boost_production_only
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Arcanum, tile: castle_outer }, &mut rng).unwrap();
     assert_eq!(g.tile_building(castle_outer).unwrap().kind, TileBuildingKind::Arcanum);
 
-    let vp_before = g.points(P0);
     let t = g.board.tile(adj_tile).clone();
     for &v in &t.vertices {
         if g.building(v).is_none() {
@@ -133,7 +132,6 @@ fn town_and_castle_unlock_tile_buildings_locally_and_rings_boost_production_only
         g.roads[e.index()] = Some(Road { owner: P0, hp: balance::ROAD_HP });
     }
     assert_eq!(g.ring_owner(adj_tile), Some(P0));
-    assert_eq!(g.points(P0), vp_before, "production rings grant 0 VP");
 }
 
 #[test]
@@ -217,7 +215,7 @@ fn combat_has_no_retaliation_and_orphaned_roads_remain() {
 }
 
 #[test]
-fn ram_destroys_castle_for_zero_vp_and_eliminates_final_settlement_for_conquest_win() {
+fn ram_destroys_castle_and_eliminates_final_settlement_for_conquest_win() {
     let mut rng = Rng::new(31);
     let mut g = Game::with_board(&names(2), Board::hexagon(2));
     g.phase = Phase::Playing;
@@ -236,10 +234,9 @@ fn ram_destroys_castle_for_zero_vp_and_eliminates_final_settlement_for_conquest_
     ram.ap = 1;
     g.units.push(ram);
 
-    // Destroying P1's castle gives 0 VP (+1 XP) and triggers Final Stand (+2 HP -> 4 HP) on v_last_town!
+    // Destroying P1's castle gives +1 XP and triggers Final Stand (+2 HP -> 4 HP) on v_last_town!
     g.apply(P0, Action::Attack { unit: UnitId(1), target: Target::Building(v_castle) }, &mut rng).unwrap();
     assert!(g.building(v_castle).is_none());
-    assert_eq!(g.points(P0), 0, "no permanent VP for destroying enemy buildings");
     assert_eq!(g.players[0].xp, 1);
     assert_eq!(g.building(v_last_town).unwrap().hp, 2 + balance::FINAL_SETTLEMENT_BONUS_HP);
 
@@ -274,42 +271,6 @@ fn villager_repairs_damaged_friendly_building() {
     g.apply(P0, Action::Repair { unit: UnitId(1), target: RepairTarget::Building(v0) }, &mut rng).unwrap();
     assert_eq!(g.building(v0).unwrap().hp, 3);
     assert_eq!(g.unit(UnitId(1)).unwrap().ap, 0);
-}
-
-#[test]
-fn relics_bank_when_unit_reaches_own_building_and_award_vp() {
-    let mut rng = Rng::new(41);
-    let mut g = Game::with_board(&names(2), Board::hexagon(2));
-    g.phase = Phase::Playing;
-    g.round = 2;
-    g.current = P0;
-    let home_tile = TileId(0);
-    let v_home = g.board.tile(home_tile).vertices[0];
-    g.buildings[v_home.index()] = Some(Building::new(P0, BuildingKind::Outpost));
-    let mid = g
-        .board
-        .tile(home_tile)
-        .neighbors
-        .iter()
-        .copied()
-        .find(|&t| !g.board.tile(t).vertices.contains(&v_home))
-        .unwrap();
-    let start = g.board.tile(mid).neighbors.iter().copied().find(|&t| t != home_tile).unwrap();
-    let mut unit = Unit::new(UnitId(1), P0, UnitKind::Mage, start);
-    unit.ap = 2;
-    g.units.push(unit);
-    g.items.push(Item { tile: mid, kind: Some(ItemKind::Relic), revealed: true, count: 1, last_round: 10 });
-
-    g.apply(P0, Action::MoveUnit { unit: UnitId(1), to: mid }, &mut rng).unwrap();
-    assert_eq!(g.unit(UnitId(1)).unwrap().relics, 1);
-    assert_eq!(g.points(P0), 0, "unbanked relic gives 0 VP");
-    assert_eq!(g.players[0].xp, 1);
-
-    g.apply(P0, Action::MoveUnit { unit: UnitId(1), to: home_tile }, &mut rng).unwrap();
-    assert_eq!(g.unit(UnitId(1)).unwrap().relics, 0);
-    assert_eq!(g.players[0].banked_relics, 1);
-    assert_eq!(g.points(P0), balance::RELIC_POINTS);
-    assert!(g.events.iter().any(|e| matches!(e.event, Event::RelicBanked { player: P0, count: 1, .. })));
 }
 
 #[test]
@@ -436,7 +397,7 @@ fn trading_bank_market_blockade_and_forfeit_work() {
 }
 
 #[test]
-fn structures_work_for_any_unit() {
+fn structures_work_for_any_unit_and_shrine_pays_mana() {
     let mut rng = Rng::new(97);
     let mut g = Game::with_board(&names(2), Board::hexagon(1));
     g.phase = Phase::Playing;
@@ -446,15 +407,26 @@ fn structures_work_for_any_unit() {
     let t1 = g.board.tile(t0).neighbors[0];
     g.structures.push(Structure { kind: StructureKind::Shrine, tile: t1 });
     g.board.tiles[t1.index()].barren = true;
+    g.players[0].resources = balance::res(0, 0, 5, 0);
     let mut vil = Unit::new(UnitId(1), P0, UnitKind::Villager, t0);
     vil.ap = 1;
     g.units.push(vil);
     g.apply(P0, Action::MoveUnit { unit: UnitId(1), to: t1 }, &mut rng).unwrap();
-    assert_eq!(g.points(P0), balance::SHRINE_POINTS);
+    assert_eq!(g.structure_holder(t1), Some(P0));
+    let proj = g.economy_projection(P0);
+    assert_eq!(proj.production.total.mana, balance::BASE_MANA_INCOME + balance::SHRINE_YIELD);
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.players[0].resources.mana, balance::BASE_MANA_INCOME + balance::SHRINE_YIELD);
+    assert!(g.events.iter().any(|e| matches!(
+        e.event,
+        Event::StructurePaid { player: P0, kind: StructureKind::Shrine, resource: Resource::Mana, amount, .. }
+            if amount == balance::SHRINE_YIELD
+    )));
 }
 
 #[test]
-fn items_and_dropped_relics_expire_after_two_rounds() {
+fn items_expire_after_two_rounds() {
     assert_eq!(balance::ITEM_ROUNDS, 2);
 
     let (mut g, mut rng) = started_game(101);
@@ -463,43 +435,15 @@ fn items_and_dropped_relics_expire_after_two_rounds() {
     assert!(!g.items.is_empty());
     assert!(g.items.iter().all(|it| it.last_round == 2));
 
-    // Clear robbers so they cannot steal our dropped relic, and pick an adjacent unoccupied item-free pair.
+    let tracked_tile = g.items[0].tile;
     g.robbers.clear();
-    let (t0, t1) = g
-        .board
-        .tile_ids()
-        .find_map(|a| {
-            if g.occupied(a) || g.item_at(a).is_some() {
-                return None;
-            }
-            g.board.tile(a).neighbors.iter().copied().find(|&b| !g.occupied(b) && g.item_at(b).is_none()).map(|b| (a, b))
-        })
-        .expect("pair of free adjacent tiles");
-
-    // Drop a relic by killing a relic-carrying villager on round 1 -> last_round == 1 + 2 = 3.
-    let mut carrier = Unit::new(UnitId(100), P1, UnitKind::Villager, t1);
-    carrier.hp = 1;
-    carrier.relics = 1;
-    let mut knight = Unit::new(UnitId(101), P0, UnitKind::Knight, t0);
-    knight.ap = balance::KNIGHT_AP;
-    g.units.push(carrier);
-    g.units.push(knight);
-    g.apply(P0, Action::Attack { unit: UnitId(101), target: Target::Unit(UnitId(100)) }, &mut rng).unwrap();
-    let dropped = g.item_at(t1).expect("dropped relic appears on tile");
-    assert_eq!(dropped.kind, Some(ItemKind::Relic));
-    assert!(dropped.revealed);
-    assert_eq!(dropped.last_round, 1 + balance::ITEM_ROUNDS);
-
-    // End round 1 and round 2: dropped relic survives through round 2 end, vanishes at round 3 end.
+    g.robbers_quiet_until = 99;
     g.end_round(&mut rng);
     g.round += 1; // round 2
-    assert!(g.item_at(t1).is_some_and(|it| it.revealed && it.kind == Some(ItemKind::Relic)));
-    g.end_round(&mut rng);
-    g.round += 1; // round 3
-    assert!(g.item_at(t1).is_some_and(|it| it.revealed && it.kind == Some(ItemKind::Relic)));
+    assert!(g.item_at(tracked_tile).is_some(), "item survives through round 2");
     g.end_round(&mut rng);
     assert!(
-        g.items.iter().all(|it| !(it.tile == t1 && it.revealed && it.kind == Some(ItemKind::Relic))),
-        "dropped relic must expire after ITEM_ROUNDS (2) rounds"
+        g.items.iter().all(|it| !(it.tile == tracked_tile && it.last_round == 2)),
+        "initial items must expire after ITEM_ROUNDS (2) rounds"
     );
 }

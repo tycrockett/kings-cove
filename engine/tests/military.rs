@@ -377,7 +377,7 @@ fn recruit_rejects_inactive_buildings_occupied_tiles_items_and_non_adjacent() {
         .copied()
         .find(|&t| !g.occupied(t))
         .expect("free neighbor");
-    g.items.push(Item { tile: adj_free, kind: Some(ItemKind::Relic), revealed: true, count: 1, last_round: 10 });
+    g.items.push(Item { tile: adj_free, kind: Some(ItemKind::IronOre), revealed: true, count: 1, last_round: 10 });
     assert_eq!(
         g.can_recruit(P0, UnitKind::Knight, RecruitSource::TileBuilding(active_tile), adj_free),
         Err(RuleError::TileOccupied)
@@ -477,10 +477,9 @@ fn recruit_triggers_enemy_ward_and_neutral_structure_capture() {
     place_building(&mut g, v_town, P0, BuildingKind::Town);
     g.players[0].resources = balance::res(20, 20, 20, 20);
 
-    // Put a Shrine on an adjacent tile of the Town and recruit a Villager onto it -> captures Shrine (+2 VP).
+    // Put a Shrine on an adjacent tile of the Town and recruit a Villager onto it -> captures Shrine (+1 Mana/turn).
     let shrine_tile = g.board.vertex(v_town).tiles.iter().copied().find(|&t| t != center).unwrap();
     g.structures.push(Structure { kind: StructureKind::Shrine, tile: shrine_tile });
-    let vp_before = g.points(P0);
     let seq = g.event_seq;
     g.apply(
         P0,
@@ -488,7 +487,8 @@ fn recruit_triggers_enemy_ward_and_neutral_structure_capture() {
         &mut rng,
     )
     .unwrap();
-    assert_eq!(g.points(P0), vp_before + balance::SHRINE_POINTS);
+    assert_eq!(g.structure_holder(shrine_tile), Some(P0));
+    assert_eq!(g.economy_projection(P0).production.total.mana, balance::BASE_MANA_INCOME + balance::SHRINE_YIELD);
     assert!(events_since(&g, seq).iter().any(|e| matches!(
         e,
         Event::StructureTaken { player, tile, kind: StructureKind::Shrine, .. }
@@ -817,7 +817,6 @@ fn final_stand_activates_once_reduces_damage_min_one_and_is_destructible_with_ze
     let town_tile = g.board.vertex(v_p1_town).tiles.iter().copied().find(|&t| t != center).unwrap();
     let knight = spawn_unit(&mut g, P0, UnitKind::Knight, town_tile, 10);
 
-    let vp_before = g.points(P0);
     let seq = g.event_seq;
 
     // Ram destroys P1's Outpost (3 HP -> 0 HP) -> triggers Final Stand on P1's sole remaining Town!
@@ -827,9 +826,6 @@ fn final_stand_activates_once_reduces_damage_min_one_and_is_destructible_with_ze
     assert_eq!(preview_outpost.eliminates_player, None);
     assert_eq!(preview_outpost.final_stand_reduction, 0);
     assert_preview_matches_attack(&mut g, P0, ram, Target::Building(v_p1_outpost));
-
-    // Zero conquest VP gained!
-    assert_eq!(g.points(P0), vp_before, "destroying enemy buildings must grant 0 VP");
 
     // Final Stand activated on P1's Town: +2 bonus HP (5 -> 7), final_stand_granted = true.
     let town = g.building(v_p1_town).expect("town still stands");
@@ -901,13 +897,12 @@ fn final_stand_activates_once_reduces_damage_min_one_and_is_destructible_with_ze
     assert_eq!(lethal.xp_gained, balance::XP_PER_ACTION);
     assert_preview_matches_attack(&mut g, P0, ram, Target::Building(v_p1_town));
 
-    assert_eq!(g.points(P0), vp_before, "destroying enemy Town/Castle grants 0 permanent VP");
     assert!(g.is_eliminated(P1));
     assert_eq!(g.phase, Phase::Finished { winner: P0, reason: VictoryReason::LastSurvivor });
 }
 
 #[test]
-fn elimination_cleans_up_assets_drops_relics_cancels_trades_skips_turns_and_wins_last_survivor() {
+fn elimination_cleans_up_assets_cancels_trades_skips_turns_and_wins_last_survivor() {
     let mut g = custom_game(3);
     let mut rng = Rng::new(19);
     let center = center_tile(&g);
@@ -923,12 +918,11 @@ fn elimination_cleans_up_assets_drops_relics_cancels_trades_skips_turns_and_wins
     g.buildings[v_p1.index()].as_mut().unwrap().hp = 1;
     g.buildings[v_p2.index()].as_mut().unwrap().hp = 1;
 
-    // P1 owns a Villager carrying 2 relics, a Mage with a Wolf summon, roads, tile buildings, and an open trade.
+    // P1 owns a Villager, a Mage with a Wolf summon, roads, tile buildings, and an open trade.
     let p1_villager_tile = nbs[0];
     let p1_mage_tile = nbs[1];
     let p1_wolf_tile = nbs[2];
-    let p1_villager = spawn_unit(&mut g, P1, UnitKind::Villager, p1_villager_tile, 1);
-    g.units.iter_mut().find(|u| u.id == p1_villager).unwrap().relics = 2;
+    let _p1_villager = spawn_unit(&mut g, P1, UnitKind::Villager, p1_villager_tile, 1);
     let p1_mage = spawn_unit(&mut g, P1, UnitKind::Mage, p1_mage_tile, 2);
     let p1_wolf = spawn_unit(&mut g, P1, UnitKind::Wolf, p1_wolf_tile, 2);
     g.units.iter_mut().find(|u| u.id == p1_wolf).unwrap().summoner = Some(p1_mage);
@@ -950,29 +944,21 @@ fn elimination_cleans_up_assets_drops_relics_cancels_trades_skips_turns_and_wins
     .unwrap();
     assert!(g.trade.is_some());
 
-    // P0 destroys P1's final Castle -> P1 eliminated, 0 conquest VP, P2 still active so game continues!
+    // P0 destroys P1's final Castle -> P1 eliminated, P2 still active so game continues!
     let ram = spawn_unit(&mut g, P0, UnitKind::BatteringRam, center, 5);
-    let vp_p0_before = g.points(P0);
     let seq = g.event_seq;
     assert_preview_matches_attack(&mut g, P0, ram, Target::Building(v_p1));
 
-    assert_eq!(g.points(P0), vp_p0_before, "destroying enemy Castle must grant 0 VP");
     assert!(g.is_eliminated(P1));
     assert_eq!(g.phase, Phase::Playing, "match continues while P0 and P2 remain active");
 
-    // All P1 units (villager, mage, wolf), roads, tile buildings removed; carried relics dropped as revealed item.
+    // All P1 units (villager, mage, wolf), roads, tile buildings removed; open trade cancelled.
     assert!(g.units.iter().all(|u| u.owner != P1));
     assert!(g.roads.iter().flatten().all(|r| r.owner != P1));
     assert!(g.tile_buildings.iter().flatten().all(|tb| tb.owner != P1));
     assert!(g.trade.is_none(), "open trade targeting eliminated player must be cancelled");
 
-    let dropped = g.item_at(p1_villager_tile).expect("relics dropped on map");
-    assert_eq!(dropped.kind, Some(ItemKind::Relic));
-    assert!(dropped.revealed);
-    assert_eq!(dropped.count, 2);
-
     let evs = events_since(&g, seq);
-    assert!(evs.contains(&Event::RelicDropped { player: P1, tile: p1_villager_tile, count: 2 }));
     assert!(evs.contains(&Event::PlayerEliminated { player: P1, by: Some(P0) }));
 
     // Eliminated P1 cannot act, and EndTurn skips P1 to P2!
@@ -989,7 +975,7 @@ fn elimination_cleans_up_assets_drops_relics_cancels_trades_skips_turns_and_wins
     assert_eq!(g.phase, Phase::Finished { winner: P0, reason: VictoryReason::LastSurvivor });
     let evs2 = events_since(&g, seq2);
     assert!(evs2.contains(&Event::PlayerEliminated { player: P2, by: Some(P0) }));
-    assert!(evs2.contains(&Event::Won { player: P0, points: g.points(P0), reason: VictoryReason::LastSurvivor }));
+    assert!(evs2.contains(&Event::Won { player: P0, reason: VictoryReason::LastSurvivor }));
 }
 
 // ============================================================================
@@ -1130,32 +1116,21 @@ fn villager_relic_pickup_banking_dropping_and_structure_holding() {
         .unwrap();
     place_building(&mut g, v_p0, P0, BuildingKind::Town);
 
-    // Place a Relic on `nb` and move Villager from `far` -> `nb` -> `center` (banks relic!).
-    g.items.push(Item { tile: nb, kind: Some(ItemKind::Relic), revealed: true, count: 1, last_round: 10 });
+    // Place an IronOre item on `nb` and move Villager from `far` -> `nb` -> `center`.
+    g.items.push(Item { tile: nb, kind: Some(ItemKind::IronOre), revealed: true, count: 1, last_round: 10 });
     let villager = spawn_unit(&mut g, P0, UnitKind::Villager, far, 2);
-    let vp_before = g.points(P0);
 
     g.apply(P0, Action::MoveUnit { unit: villager, to: nb }, &mut rng).unwrap();
-    assert_eq!(g.unit(villager).unwrap().relics, 1);
-    assert_eq!(g.points(P0), vp_before);
+    assert_eq!(g.players[0].resources.iron, balance::IRON_ORE_FIND.iron);
 
     g.apply(P0, Action::MoveUnit { unit: villager, to: center }, &mut rng).unwrap();
-    assert_eq!(g.unit(villager).unwrap().relics, 0);
-    assert_eq!(g.players[0].banked_relics, 1);
-    assert_eq!(g.points(P0), vp_before + balance::RELIC_POINTS);
+    assert_eq!(g.unit(villager).unwrap().tile, center);
 
-    // Carrying another relic and dying in combat drops it as a revealed item.
-    g.units.iter_mut().find(|u| u.id == villager).unwrap().relics = 2;
+    // Enemy Knight defeats Villager cleanly.
     let enemy_knight = spawn_unit(&mut g, P1, UnitKind::Knight, nb, 1);
     g.current = P1;
-    let seq = g.event_seq;
     assert_preview_matches_attack(&mut g, P1, enemy_knight, Target::Unit(villager));
     assert!(g.unit(villager).is_none());
-    let dropped = g.item_at(center).expect("relic dropped on death");
-    assert_eq!(dropped.kind, Some(ItemKind::Relic));
-    assert!(dropped.revealed);
-    assert_eq!(dropped.count, 2);
-    assert!(events_since(&g, seq).contains(&Event::RelicDropped { player: P0, tile: center, count: 2 }));
 }
 
 #[test]
@@ -1532,6 +1507,8 @@ fn settlement_upgrade_preserves_unit_associations_and_expands_capacity() {
 
     // Recruit 2 more Villagers -> reaches 4/4, then 5th is blocked.
     g.items.clear();
+    g.robbers.clear();
+    let v_tiles = g.board.vertex(v_town).tiles.clone();
     for _ in 0..2 {
         g.players[0].resources = balance::res(30, 30, 30, 30);
         let spawn = g.recruit_tiles(P0, UnitKind::Villager, RecruitSource::Settlement(v_town))[0];
@@ -1542,8 +1519,10 @@ fn settlement_upgrade_preserves_unit_associations_and_expands_capacity() {
         )
         .unwrap();
         next_own_turn(&mut g, P0, &mut rng);
+        g.robbers.clear();
         let uid = g.unit_at(spawn).unwrap().id;
-        if let Some(&to) = g.move_targets(P0, uid).first() {
+        let targets = g.move_targets(P0, uid);
+        if let Some(&to) = targets.iter().find(|t| !v_tiles.contains(t)).or_else(|| targets.first()) {
             g.apply(P0, Action::MoveUnit { unit: uid, to }, &mut rng).unwrap();
         }
     }
@@ -1551,8 +1530,10 @@ fn settlement_upgrade_preserves_unit_associations_and_expands_capacity() {
         g.building_capacity(RecruitSource::Settlement(v_town)),
         Some(BuildingCapacity { unit_kind: UnitKind::Villager, occupied: 4, max: 4 })
     );
+    g.items.clear();
+    g.robbers.clear();
     g.players[0].resources = balance::res(30, 30, 30, 30);
-    let free_adj = g.board.vertex(v_town).tiles.iter().copied().find(|&t| !g.occupied(t) && g.item_at(t).is_none()).unwrap();
+    let free_adj = v_tiles.iter().copied().find(|&t| !g.occupied(t) && g.item_at(t).is_none()).unwrap();
     assert_eq!(
         g.can_recruit(P0, UnitKind::Villager, RecruitSource::Settlement(v_town), free_adj),
         Err(RuleError::BuildingCapacityFull)
@@ -1923,4 +1904,139 @@ fn inactivity_preserves_associations_and_summons_and_item_recruits_bypass_capaci
         .expect("free villager spawned by ItemKind::Recruit");
     assert_eq!(item_villager.recruit_origin, None);
     assert_eq!(g.building_capacity(RecruitSource::Settlement(v_castle)).unwrap().occupied, 0);
+}
+
+#[test]
+fn archer_recruits_from_archery_range_matches_knight_speed_and_attacks_up_to_two_tiles_away() {
+    let mut g = Game::with_board(&names(2), Board::hexagon(3));
+    g.phase = Phase::Playing;
+    g.round = 2;
+    g.current = P0;
+    // Verify speed matches Knight in both Spring (base 3 AP) and Summer (+1 AP -> 4 AP).
+    assert_eq!(g.unit_max_ap(UnitKind::Archer), g.unit_max_ap(UnitKind::Knight));
+    g.set_season(kings_cove_engine::Season::Summer, 100);
+    assert_eq!(g.unit_max_ap(UnitKind::Archer), g.unit_max_ap(UnitKind::Knight));
+    for t in &mut g.board.tiles {
+        t.barren = false;
+        t.plains = false;
+    }
+    let mut rng = Rng::new(91);
+
+    // Speed equals Knight across base stats and seasonal modifiers.
+    assert_eq!(UnitKind::Archer.max_ap(), UnitKind::Knight.max_ap());
+    assert_eq!(balance::ARCHER_AP, balance::KNIGHT_AP);
+    assert_eq!(g.unit_max_ap(UnitKind::Archer), g.unit_max_ap(UnitKind::Knight));
+    assert_eq!(UnitKind::Archer.attack_range(), 2);
+    assert_eq!(UnitKind::Knight.attack_range(), 1);
+    assert_eq!(UnitKind::Archer.max_hp(), 2);
+
+    let center = g.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;
+    let v_town = g.board.tile(center).vertices[0];
+    place_building(&mut g, v_town, P0, BuildingKind::Town);
+    g.players[0].resources = balance::res(30, 30, 30, 30);
+
+    // Build Town-tier Archery Range on `center` and recruit an Archer (spawns with 0 AP).
+    g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::ArcheryRange, tile: center }, &mut rng).unwrap();
+    let src = RecruitSource::TileBuilding(center);
+    assert_eq!(
+        g.building_capacity(src),
+        Some(BuildingCapacity { unit_kind: UnitKind::Archer, occupied: 0, max: balance::ARCHERY_RANGE_ARCHER_CAPACITY })
+    );
+    g.apply(P0, Action::Recruit { kind: UnitKind::Archer, source: src, tile: center }, &mut rng).unwrap();
+    let archer = g.unit_at(center).expect("archer recruited").id;
+    assert_eq!(g.unit(archer).unwrap().kind, UnitKind::Archer);
+    assert_eq!(g.unit(archer).unwrap().ap, 0);
+    assert_eq!(g.building_capacity(src).unwrap().occupied, 1);
+
+    // Find tiles at exact hex distances 1, 2, and 3 from `center`.
+    let dist1 = g.board.tile_ids().find(|&t| g.board.tile_hex_distance(center, t) == 1).unwrap();
+    let dist2_tiles: Vec<TileId> =
+        g.board.tile_ids().filter(|&t| g.board.tile_hex_distance(center, t) == 2).collect();
+    let dist2_a = dist2_tiles[0];
+    let dist2_b = dist2_tiles[1];
+    let dist2_c = dist2_tiles[2];
+    let dist3 = g.board.tile_ids().find(|&t| g.board.tile_hex_distance(center, t) == 3).unwrap();
+
+    // Place enemy units at distances 1, 2, and 3; a bandit at distance 2; and a tile building at distance 2.
+    let enemy_d1 = spawn_unit(&mut g, P1, UnitKind::Knight, dist1, 0);
+    let enemy_d2 = spawn_unit(&mut g, P1, UnitKind::Knight, dist2_a, 0);
+    let enemy_d3 = spawn_unit(&mut g, P1, UnitKind::Knight, dist3, 0);
+    let robber_d2 = RobberId(g.next_piece_id);
+    g.next_piece_id += 1;
+    g.robbers.push(Robber { id: robber_d2, tile: dist2_b, hp: balance::ROBBER_HP, frozen_through_round: 99 });
+    place_tile_building(&mut g, dist2_c, P1, TileBuildingKind::Armory, None);
+
+    // Enemy Town on a vertex touching `dist1` (but NOT `center`) -> in range (distance 2)!
+    let v_ranged_town = g
+        .board
+        .tile(dist1)
+        .vertices
+        .iter()
+        .copied()
+        .find(|&v| !g.board.tile(center).vertices.contains(&v))
+        .unwrap();
+    place_building(&mut g, v_ranged_town, P1, BuildingKind::Town);
+
+    // Enemy Outpost on a vertex touching ONLY `dist3` (not `center` or any dist-1 tile) -> out of range!
+    let v_far_outpost = g
+        .board
+        .tile(dist3)
+        .vertices
+        .iter()
+        .copied()
+        .find(|&v| g.board.vertex(v).tiles.iter().all(|&t| g.board.tile_hex_distance(center, t) >= 2))
+        .unwrap();
+    place_building(&mut g, v_far_outpost, P1, BuildingKind::Outpost);
+
+    // Enemy Road on an edge touching `dist1` (not `center`) -> in range!
+    let e_ranged_road = g
+        .board
+        .tile(dist1)
+        .edges
+        .iter()
+        .copied()
+        .find(|&e| !g.board.tile(center).edges.contains(&e))
+        .unwrap();
+    g.roads[e_ranged_road.index()] = Some(Road { owner: P1, hp: balance::ROAD_HP });
+
+    // Ready the Archer with plenty of AP to test each target class cleanly.
+    g.units.iter_mut().find(|u| u.id == archer).unwrap().ap = 10;
+
+    let targets = g.attack_targets(P0, archer);
+    assert!(targets.contains(&Target::Unit(enemy_d1)), "unit at distance 1 must be in range");
+    assert!(targets.contains(&Target::Unit(enemy_d2)), "unit at distance 2 must be in range");
+    assert!(!targets.contains(&Target::Unit(enemy_d3)), "unit at distance 3 must be out of range");
+    assert!(targets.contains(&Target::Robber(robber_d2)), "bandit at distance 2 must be in range");
+    assert!(targets.contains(&Target::TileBuilding(dist2_c)), "tile building at distance 2 must be in range");
+    assert!(targets.contains(&Target::Building(v_ranged_town)), "town touching dist-1 tile must be in range");
+    assert!(!targets.contains(&Target::Building(v_far_outpost)), "building beyond range 2 must be out of range");
+    assert!(targets.contains(&Target::Road(e_ranged_road)), "road touching dist-1 tile must be in range");
+
+    assert_eq!(g.can_attack(P0, archer, Target::Unit(enemy_d3)), Err(RuleError::NotAdjacent));
+    assert_eq!(g.can_attack(P0, archer, Target::Building(v_far_outpost)), Err(RuleError::NotAdjacent));
+
+    // Verify exact deterministic damages and preview parity for Archer at distance 2.
+    let p_unit = g.combat_preview(archer, Target::Unit(enemy_d2)).unwrap();
+    assert_eq!(p_unit.damage, 2);
+    assert_preview_matches_attack(&mut g, P0, archer, Target::Unit(enemy_d2));
+    assert_eq!(g.unit(enemy_d2).unwrap().hp, balance::KNIGHT_HP - 2);
+
+    g.units.iter_mut().find(|u| u.id == archer).unwrap().attacked_this_turn = false;
+    let p_town = g.combat_preview(archer, Target::Building(v_ranged_town)).unwrap();
+    assert_eq!(p_town.damage, 1);
+    assert_preview_matches_attack(&mut g, P0, archer, Target::Building(v_ranged_town));
+    assert_eq!(g.building(v_ranged_town).unwrap().hp, balance::TOWN_HP - 1);
+
+    g.units.iter_mut().find(|u| u.id == archer).unwrap().attacked_this_turn = false;
+    let p_tb = g.combat_preview(archer, Target::TileBuilding(dist2_c)).unwrap();
+    assert_eq!(p_tb.damage, 1);
+    assert_preview_matches_attack(&mut g, P0, archer, Target::TileBuilding(dist2_c));
+    assert_eq!(g.tile_building(dist2_c).unwrap().hp, balance::TILE_BUILDING_HP - 1);
+
+    // Meanwhile, a melee Knight on `center` still cannot hit distance-2 targets.
+    g.units.retain(|u| u.id != archer);
+    let knight = spawn_unit(&mut g, P0, UnitKind::Knight, center, 3);
+    assert_eq!(g.can_attack(P0, knight, Target::Unit(enemy_d2)), Err(RuleError::NotAdjacent));
+    assert_eq!(g.can_attack(P0, knight, Target::Building(v_ranged_town)), Err(RuleError::NotAdjacent));
+    assert_eq!(g.can_attack(P0, knight, Target::TileBuilding(dist2_c)), Err(RuleError::NotAdjacent));
 }
