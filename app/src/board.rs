@@ -525,10 +525,11 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
         return match &o.then {
             Then::Pick(next) => Tap::Select(*next),
             Then::Send(action) => {
-                let next_mode = match mode {
-                    Mode::Road => Mode::Road,
-                    Mode::Outpost => Mode::Outpost,
-                    Mode::Unit(u) | Mode::MageSpell(u, _) | Mode::ConfirmAttack(u, _) | Mode::ConfirmWardMove(u, _) => {
+                let next_mode = match (mode, action) {
+                    (_, Action::MoveUnit { .. } | Action::Attack { .. }) => Mode::Idle,
+                    (Mode::Road, _) => Mode::Road,
+                    (Mode::Outpost, _) => Mode::Outpost,
+                    (Mode::Unit(u) | Mode::MageSpell(u, _) | Mode::ConfirmAttack(u, _) | Mode::ConfirmWardMove(u, _), _) => {
                         Mode::Unit(u)
                     }
                     _ => Mode::Idle,
@@ -4547,9 +4548,10 @@ mod tests {
             Mode::ConfirmAttack(ram_id, Target::TileBuilding(nb)),
             tile_building_pos(&g, nb),
         ) {
-            Tap::Act(Action::Attack { unit, target }, _) => {
+            Tap::Act(Action::Attack { unit, target }, next_mode) => {
                 assert_eq!(unit, ram_id);
                 assert_eq!(target, Target::TileBuilding(nb));
+                assert_eq!(next_mode, Mode::Idle);
             }
             _ => panic!("expected executing Attack on tile building"),
         }
@@ -4621,6 +4623,16 @@ mod tests {
         match resolve_tap(&g, PlayerId(0), Mode::Unit(u2), p3) {
             Tap::Select(Mode::Unit(id)) => assert_eq!(id, u3),
             _ => panic!("expected switching selection to stacked unit u3"),
+        }
+
+        // Tapping a reachable move tile (even with AP remaining) returns Mode::Idle once the move fires.
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(u1), tile_pos(&g, nb)) {
+            Tap::Act(Action::MoveUnit { unit, to }, next_mode) => {
+                assert_eq!(unit, u1);
+                assert_eq!(to, nb);
+                assert_eq!(next_mode, Mode::Idle);
+            }
+            _ => panic!("expected MoveUnit to return Mode::Idle"),
         }
 
         // Move u1 2 tiles to `far` (0 AP left, anchored at `center`): tapping u1 still selects it and exposes `center`!

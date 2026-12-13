@@ -2785,15 +2785,7 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                 .gap(px(6.0))
                 .child(pill("Attack", palette::DANGER, 0xffffff, !busy, move || {
                     app.send(Action::Attack { unit: u, target });
-                    let keep = app
-                        .view
-                        .with_untracked(|v| {
-                            let mv = v.as_ref()?;
-                            let g = mv.game.as_ref()?;
-                            g.unit_context(mv.seat, u).map(|ctx| ctx.has_remaining_actions)
-                        })
-                        .unwrap_or(false);
-                    app.mode.set(if keep { Mode::Unit(u) } else { Mode::Idle });
+                    app.mode.set(Mode::Idle);
                 }));
             if let Some((to, warded)) = can_move_tile {
                 btns = btns.child(pill("Move", palette::GOLD, palette::INK, !busy, move || {
@@ -2801,15 +2793,7 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                         app.mode.set(Mode::ConfirmWardMove(u, to));
                     } else {
                         app.send(Action::MoveUnit { unit: u, to });
-                        let keep = app
-                            .view
-                            .with_untracked(|v| {
-                                let mv = v.as_ref()?;
-                                let g = mv.game.as_ref()?;
-                                g.unit_context(mv.seat, u).map(|ctx| ctx.has_remaining_actions)
-                            })
-                            .unwrap_or(false);
-                        app.mode.set(if keep { Mode::Unit(u) } else { Mode::Idle });
+                        app.mode.set(Mode::Idle);
                     }
                 }));
             }
@@ -2841,12 +2825,7 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                 .gap(px(6.0))
                 .child(pill("Move", palette::DANGER, 0xffffff, !busy, move || {
                     app.send(Action::MoveUnit { unit: u, to });
-                    let keep = app.view.with_untracked(|v| {
-                        let mv = v.as_ref()?;
-                        let g = mv.game.as_ref()?;
-                        g.unit_context(mv.seat, u).map(|ctx| ctx.has_remaining_actions)
-                    }).unwrap_or(false);
-                    app.mode.set(if keep { Mode::Unit(u) } else { Mode::Idle });
+                    app.mode.set(Mode::Idle);
                 }))
                 .child(pill("Cancel", palette::PAPER_DIM, palette::INK, true, move || {
                     app.mode.set(Mode::Unit(u));
@@ -2900,15 +2879,7 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                     vertical,
                     move || {
                         app.send(Action::Attack { unit: unit_id, target });
-                        let keep = app
-                            .view
-                            .with_untracked(|v| {
-                                let mv = v.as_ref()?;
-                                let g = mv.game.as_ref()?;
-                                g.unit_context(mv.seat, unit_id).map(|c| c.has_remaining_actions)
-                            })
-                            .unwrap_or(false);
-                        app.mode.set(if keep { Mode::Unit(unit_id) } else { Mode::Idle });
+                        app.mode.set(Mode::Idle);
                     },
                 ));
             }
