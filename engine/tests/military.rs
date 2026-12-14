@@ -2239,3 +2239,94 @@ fn friendly_stacking_up_to_three_units_per_tile_and_pass_through() {
     assert!(g.unit(f1).is_none(), "stacked 2-HP Villager should die to 2 Ward damage");
     assert_eq!(g.unit(f3).unwrap().hp, balance::KNIGHT_HP - balance::WARD_DAMAGE);
 }
+
+#[test]
+fn move_units_moves_all_unit_kinds_atomically_and_rejects_partial_failure() {
+    let mut g = custom_game(2);
+    let mut rng = Rng::new(91);
+    let origin = center_tile(&g);
+    let nbs = g.board.tile(origin).neighbors.clone();
+    let dest = nbs[0];
+    let other = nbs[1];
+    g.items.clear();
+    g.robbers.clear();
+
+    // 1. Two Archers move together as a single atomic, undoable, predictable action.
+    let a1 = spawn_unit(&mut g, P0, UnitKind::Archer, origin, 2);
+    let a2 = spawn_unit(&mut g, P0, UnitKind::Archer, origin, 2);
+    let group_move = Action::MoveUnits { units: vec![a1, a2], to: dest };
+    assert!(group_move.is_undoable_kind());
+    assert!(g.can_predict_action(P0, &group_move));
+
+    let before_seq = g.event_seq;
+    g.apply(P0, group_move.clone(), &mut rng).unwrap();
+    let fresh: Vec<Event> = g.events.iter().filter(|e| e.seq > before_seq).map(|e| e.event.clone()).collect();
+    assert!(group_move.undoable(&fresh));
+    assert_eq!(g.unit(a1).unwrap().tile, dest);
+    assert_eq!(g.unit(a2).unwrap().tile, dest);
+    assert_eq!(g.unit(a1).unwrap().ap, 1);
+    assert_eq!(g.unit(a2).unwrap().ap, 1);
+
+    // 2. Empty list and duplicate unit IDs are rejected without mutation.
+    assert_eq!(g.apply(P0, Action::MoveUnits { units: vec![], to: other }, &mut rng), Err(RuleError::InvalidTarget));
+    assert_eq!(
+        g.apply(P0, Action::MoveUnits { units: vec![a1, a1], to: other }, &mut rng),
+        Err(RuleError::InvalidTarget)
+    );
+
+    // 3. Atomicity: if the 2nd unit cannot fit on `other` (only 1 open slot), NEITHER unit moves.
+    let _b1 = spawn_unit(&mut g, P0, UnitKind::Knight, other, 2);
+    let _b2 = spawn_unit(&mut g, P0, UnitKind::Villager, other, 2);
+    let before_units = g.units.clone();
+    assert_eq!(
+        g.apply(P0, Action::MoveUnits { units: vec![a1, a2], to: other }, &mut rng),
+        Err(RuleError::TileOccupied)
+    );
+    assert_eq!(g.units, before_units, "failed MoveUnits must not leave earlier units partially moved");
+
+    // 4. Works uniformly across mixed unit kinds (Villager, Scout, Knight, Archer, Mage, BatteringRam, Wolf, Giant).
+    for (idx, pair) in [
+        (UnitKind::Villager, UnitKind::Scout),
+        (UnitKind::Knight, UnitKind::Mage),
+        (UnitKind::BatteringRam, UnitKind::Wolf),
+        (UnitKind::Giant, UnitKind::Archer),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut gg = custom_game(2);
+        gg.items.clear();
+        gg.robbers.clear();
+        let u1 = spawn_unit(&mut gg, P0, pair.0, origin, 2);
+        let u2 = spawn_unit(&mut gg, P0, pair.1, origin, 2);
+        let act = Action::MoveUnits { units: vec![u1, u2], to: dest };
+        let seq = gg.event_seq;
+        gg.apply(P0, act.clone(), &mut rng).unwrap_or_else(|e| panic!("pair {idx} ({pair:?}) failed: {e}"));
+        let evs: Vec<Event> = gg.events.iter().filter(|e| e.seq > seq).map(|e| e.event.clone()).collect();
+        assert!(act.undoable(&evs), "plain group move for {pair:?} should be undoable");
+        assert_eq!(gg.unit(u1).unwrap().tile, dest);
+        assert_eq!(gg.unit(u2).unwrap().tile, dest);
+    }
+
+    // 5. Moving a group onto an item tile is neither client-predictable nor undoable.
+    let mut gi = custom_game(2);
+    gi.items.clear();
+    gi.robbers.clear();
+    gi.items.push(Item {
+        tile: dest,
+        kind: Some(ItemKind::IronOre),
+        revealed: false,
+        count: 1,
+        last_round: 10,
+    });
+    let i1 = spawn_unit(&mut gi, P0, UnitKind::Archer, origin, 2);
+    let i2 = spawn_unit(&mut gi, P0, UnitKind::Archer, origin, 2);
+    let item_move = Action::MoveUnits { units: vec![i1, i2], to: dest };
+    assert!(!gi.can_predict_action(P0, &item_move), "group move onto item must not be optimistically predicted");
+    let seq = gi.event_seq;
+    gi.apply(P0, item_move.clone(), &mut rng).unwrap();
+    let evs: Vec<Event> = gi.events.iter().filter(|e| e.seq > seq).map(|e| e.event.clone()).collect();
+    assert!(!item_move.undoable(&evs), "group move that collects an item must not be undoable");
+    assert_eq!(gi.unit(i1).unwrap().tile, dest);
+    assert_eq!(gi.unit(i2).unwrap().tile, dest);
+}

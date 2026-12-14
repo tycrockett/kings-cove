@@ -912,7 +912,7 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                 None => "Tap target again to attack".to_owned(),
             },
             Mode::ConfirmGroupWardMove(tile, to) => {
-                let count = crate::board::plan_group_move(g, seat, tile, to).len();
+                let count = crate::board::plan_group_move_units(g, seat, tile, to).len();
                 format!(
                     "Enemy ward: {count} {} take {} dmg each — tap again to confirm",
                     if count == 1 { "unit will" } else { "units will" },
@@ -2949,7 +2949,7 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                     })
                     .unwrap_or_default();
                 let can_move_tile = match target {
-                    Target::TileBuilding(to) if !crate::board::plan_group_move(g, mv.seat, tile, to).is_empty() => {
+                    Target::TileBuilding(to) if crate::board::plan_group_move(g, mv.seat, tile, to).is_some() => {
                         Some((to, g.warded_against(to, mv.seat)))
                     }
                     _ => None,
@@ -3016,10 +3016,11 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                 btns = btns.child(pill("Move", palette::GOLD, palette::INK, !busy, move || {
                     if warded {
                         app.mode.set(Mode::ConfirmGroupWardMove(tile, to));
-                    } else if let Some((g, seat)) = app.game().zip(app.seat()) {
-                        let moves = crate::board::plan_group_move(&g, seat, tile, to);
+                    } else if let Some((g, seat)) = app.game().zip(app.seat())
+                        && let Some(action) = crate::board::plan_group_move(&g, seat, tile, to)
+                    {
                         app.mode.set(Mode::Idle);
-                        app.send_batch(moves);
+                        app.send(action);
                     }
                 }));
             }
@@ -3040,18 +3041,13 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
             })
         }
         Mode::ConfirmGroupWardMove(tile, to) => {
-            let moves = app
-                .view
-                .with(|v| {
-                    let mv = v.as_ref()?;
-                    let g = mv.game.as_ref()?;
-                    Some(crate::board::plan_group_move(g, mv.seat, tile, to))
-                })
-                .unwrap_or_default();
-            if moves.is_empty() {
-                return None;
-            }
-            let count = moves.len();
+            let (action, count) = app.view.with(|v| {
+                let mv = v.as_ref()?;
+                let g = mv.game.as_ref()?;
+                let count = crate::board::plan_group_move_units(g, mv.seat, tile, to).len();
+                let action = crate::board::plan_group_move(g, mv.seat, tile, to)?;
+                Some((action, count))
+            })?;
             let info = view()
                 .flex_1()
                 .gap(px(1.0))
@@ -3067,7 +3063,7 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                 .gap(px(6.0))
                 .child(pill(format!("Move ({count})"), palette::DANGER, 0xffffff, !busy, move || {
                     app.mode.set(Mode::Idle);
-                    app.send_batch(moves.clone());
+                    app.send(action.clone());
                 }))
                 .child(pill("Cancel", palette::PAPER_DIM, palette::INK, true, move || {
                     app.mode.set(Mode::TileUnits(tile));

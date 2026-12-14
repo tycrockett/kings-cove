@@ -1438,6 +1438,61 @@ mod tests {
     }
 
     #[test]
+    fn undo_after_group_move_restores_all_moved_units() {
+        use kings_cove_engine::{Unit, UnitId, UnitKind};
+
+        let (mut store, me, _) = ready_practice(5);
+        let (origin, dest, u1, u2, u3) = {
+            let g = store.matches.get_mut(&me.code).unwrap().game.as_mut().unwrap();
+            g.items.clear();
+            g.robbers.clear();
+            let origin = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
+            let dest = g.board.tile(origin).neighbors[0];
+            g.units.retain(|u| u.tile != origin && u.tile != dest);
+
+            let mut a1 = Unit::new(UnitId(901), PlayerId(0), UnitKind::Archer, origin);
+            a1.ap = 2;
+            let mut a2 = Unit::new(UnitId(902), PlayerId(0), UnitKind::Archer, origin);
+            a2.ap = 2;
+            let mut k1 = Unit::new(UnitId(903), PlayerId(0), UnitKind::Knight, origin);
+            k1.ap = 2;
+            g.units.push(a1);
+            g.units.push(a2);
+            g.units.push(k1);
+            (origin, dest, UnitId(901), UnitId(902), UnitId(903))
+        };
+
+        // Move 2 archers together, then undo: BOTH archers must return to `origin` with original AP.
+        let moved_archers =
+            store.act(&me.code, &me.token, Action::MoveUnits { units: vec![u1, u2], to: dest }).unwrap();
+        assert!(moved_archers.can_undo);
+        let g_after = moved_archers.game.unwrap();
+        assert_eq!(g_after.unit(u1).unwrap().tile, dest);
+        assert_eq!(g_after.unit(u2).unwrap().tile, dest);
+        assert_eq!(g_after.unit(u3).unwrap().tile, origin);
+
+        let undone = store.undo(&me.code, &me.token).unwrap();
+        assert!(!undone.can_undo);
+        let g_back = undone.game.unwrap();
+        assert_eq!(g_back.unit(u1).unwrap().tile, origin);
+        assert_eq!(g_back.unit(u2).unwrap().tile, origin);
+        assert_eq!(g_back.unit(u1).unwrap().ap, 2);
+        assert_eq!(g_back.unit(u2).unwrap().ap, 2);
+        assert_eq!(g_back.unit(u1).unwrap().move_anchor, None);
+        assert_eq!(g_back.unit(u2).unwrap().move_anchor, None);
+
+        // Also works for a 3-unit mixed stack (2 Archers + 1 Knight) -> all 3 undo together.
+        let moved_all =
+            store.act(&me.code, &me.token, Action::MoveUnits { units: vec![u1, u2, u3], to: dest }).unwrap();
+        assert!(moved_all.can_undo);
+        let undone_all = store.undo(&me.code, &me.token).unwrap().game.unwrap();
+        assert_eq!(undone_all.unit(u1).unwrap().tile, origin);
+        assert_eq!(undone_all.unit(u2).unwrap().tile, origin);
+        assert_eq!(undone_all.unit(u3).unwrap().tile, origin);
+        assert_eq!(undone_all.unit(u3).unwrap().ap, 2);
+    }
+
+    #[test]
     fn handoff_moves_a_seat_rotates_its_token_and_is_single_use() {
         let mut store = Store::new(23);
         let host = store.create("Ada").unwrap();

@@ -889,6 +889,7 @@ pub enum Action {
     /// Pause or queue-resume an owned spawner tile building (Armory, ArcheryRange, Arcanum, Siegeworks).
     SetTileBuildingPaused { tile: TileId, paused: bool },
     MoveUnit { unit: UnitId, to: TileId },
+    MoveUnits { units: Vec<UnitId>, to: TileId },
     Attack { unit: UnitId, target: Target },
     Repair { unit: UnitId, target: RepairTarget },
     UpgradeMage { unit: UnitId, branch: Option<MageBranch> },
@@ -1171,7 +1172,8 @@ impl Action {
             | Action::TradeAtMarket { .. }
             | Action::LayBlockade { .. }
             | Action::LiftBlockade { .. }
-            | Action::MoveUnit { .. } => true,
+            | Action::MoveUnit { .. }
+            | Action::MoveUnits { .. } => true,
             Action::CastSpell { spell, .. } => *spell != Spell::Lure,
             Action::CastMageSpell { spell, .. } => {
                 matches!(spell, Spell::Frost | Spell::Bounty | Spell::Mend)
@@ -1716,31 +1718,8 @@ impl Game {
                 Ok(())
             }
             Action::SetTileBuildingPaused { tile, paused } => self.set_tile_building_paused(player, tile, paused),
-            Action::MoveUnit { unit, to } => {
-                let dist = self.move_distance(player, unit, to)?;
-                let (from, new_anchor, new_ap, can_collect) = {
-                    let u = self.unit(unit).expect("checked");
-                    let anchor = u.move_anchor.unwrap_or(MoveAnchor { origin: u.tile, ap_at_origin: u.ap });
-                    let new_ap = anchor.ap_at_origin - dist;
-                    let new_anchor = if to == anchor.origin { None } else { Some(anchor) };
-                    (u.tile, new_anchor, new_ap, u.kind.can_collect_items())
-                };
-                let locks_move = self.warded_against(to, player) || (can_collect && self.item_at(to).is_some());
-                let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
-                u.tile = to;
-                u.ap = new_ap;
-                u.move_anchor = if locks_move { None } else { new_anchor };
-                self.clear_abandoned_capture(from, player);
-                self.log(Event::UnitMoved { player, unit, from, to });
-                if !self.ward_hits_unit(player, unit, to) {
-                    return Ok(());
-                }
-                self.pick_up(player, unit, to, rng);
-                if self.unit(unit).is_some() {
-                    self.arrived(player, unit, to);
-                }
-                Ok(())
-            }
+            Action::MoveUnit { unit, to } => self.move_unit(player, unit, to, rng),
+            Action::MoveUnits { units, to } => self.move_units(player, &units, to, rng),
             Action::Attack { unit, target } => self.attack(player, unit, target),
             Action::Repair { unit, target } => self.repair(player, unit, target),
             Action::UpgradeMage { unit, branch } => self.upgrade_mage(player, unit, branch),
@@ -1788,6 +1767,51 @@ impl Game {
             }
             Action::Forfeit => self.forfeit(player, rng),
         }
+    }
+
+    fn move_unit(&mut self, player: PlayerId, unit: UnitId, to: TileId, rng: &mut Rng) -> Result<(), RuleError> {
+        let dist = self.move_distance(player, unit, to)?;
+        let (from, new_anchor, new_ap, can_collect) = {
+            let u = self.unit(unit).expect("checked");
+            let anchor = u.move_anchor.unwrap_or(MoveAnchor { origin: u.tile, ap_at_origin: u.ap });
+            let new_ap = anchor.ap_at_origin - dist;
+            let new_anchor = if to == anchor.origin { None } else { Some(anchor) };
+            (u.tile, new_anchor, new_ap, u.kind.can_collect_items())
+        };
+        let locks_move = self.warded_against(to, player) || (can_collect && self.item_at(to).is_some());
+        let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
+        u.tile = to;
+        u.ap = new_ap;
+        u.move_anchor = if locks_move { None } else { new_anchor };
+        self.clear_abandoned_capture(from, player);
+        self.log(Event::UnitMoved { player, unit, from, to });
+        if !self.ward_hits_unit(player, unit, to) {
+            return Ok(());
+        }
+        self.pick_up(player, unit, to, rng);
+        if self.unit(unit).is_some() {
+            self.arrived(player, unit, to);
+        }
+        Ok(())
+    }
+
+    fn move_units(&mut self, player: PlayerId, units: &[UnitId], to: TileId, rng: &mut Rng) -> Result<(), RuleError> {
+        if units.is_empty() {
+            return Err(RuleError::InvalidTarget);
+        }
+        for (i, &u) in units.iter().enumerate() {
+            if units[..i].contains(&u) {
+                return Err(RuleError::InvalidTarget);
+            }
+        }
+        let mut trial = self.clone();
+        let mut trial_rng = rng.clone();
+        for &unit in units {
+            trial.move_unit(player, unit, to, &mut trial_rng)?;
+        }
+        *self = trial;
+        *rng = trial_rng;
+        Ok(())
     }
 
     fn forfeit(&mut self, player: PlayerId, rng: &mut Rng) -> Result<(), RuleError> {

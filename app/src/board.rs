@@ -492,9 +492,9 @@ pub fn tile_group_units(g: &Game, seat: PlayerId, tile: TileId) -> Vec<UnitId> {
         .collect()
 }
 
-/// Plans sequential `MoveUnit` actions for all eligible units on `from` moving
-/// to `to`, respecting destination tile stacking capacity (`MAX_UNITS_PER_TILE`).
-pub fn plan_group_move(g: &Game, seat: PlayerId, from: TileId, to: TileId) -> Vec<Action> {
+/// Eligible units on `from` that can move to `to`, respecting destination tile
+/// stacking capacity (`MAX_UNITS_PER_TILE`).
+pub fn plan_group_move_units(g: &Game, seat: PlayerId, from: TileId, to: TileId) -> Vec<UnitId> {
     if from == to || to.index() >= g.board.tiles.len() {
         return Vec::new();
     }
@@ -506,8 +506,19 @@ pub fn plan_group_move(g: &Game, seat: PlayerId, from: TileId, to: TileId) -> Ve
         .into_iter()
         .filter(|&uid| g.can_move(seat, uid, to).is_ok())
         .take(open_slots)
-        .map(|unit| Action::MoveUnit { unit, to })
         .collect()
+}
+
+/// Plans a single atomic move action (`Action::MoveUnit` for 1 unit or
+/// `Action::MoveUnits` for 2+ units) for all eligible units on `from` moving
+/// to `to`, so group moves apply and undo together.
+pub fn plan_group_move(g: &Game, seat: PlayerId, from: TileId, to: TileId) -> Option<Action> {
+    let units = plan_group_move_units(g, seat, from, to);
+    match units.as_slice() {
+        [] => None,
+        [unit] => Some(Action::MoveUnit { unit: *unit, to }),
+        _ => Some(Action::MoveUnits { units, to }),
+    }
 }
 
 /// Summary & exact action batch for a multi-unit attack from `from` onto `target`.
@@ -621,16 +632,13 @@ fn tile_group_options(
     }
 
     let moves = move_tiles.into_iter().filter_map(|to| {
-        let actions = plan_group_move(g, seat, tile, to);
-        if actions.is_empty() {
-            return None;
-        }
+        let action = plan_group_move(g, seat, tile, to)?;
         let warded = g.warded_against(to, seat);
         let confirming = warded && confirm_ward == Some(to);
         let then = if warded && !confirming {
             Then::Pick(Mode::ConfirmGroupWardMove(tile, to))
         } else {
-            Then::SendMany(actions)
+            Then::Send(action)
         };
         Some(Opt {
             spot: Spot::Tile(to),
@@ -5244,17 +5252,24 @@ mod tests {
             _ => panic!("expected switching selection to stacked unit u3"),
         }
 
-        // Multi-select move: tapping a reachable neighbor tile in Mode::TileUnits moves ALL 3 stacked units!
+        // Multi-select move: tapping a reachable neighbor tile in Mode::TileUnits moves ALL 3 stacked units atomically!
         match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center), tile_pos(&g, nb)) {
-            Tap::ActMany(actions, next_mode) => {
+            Tap::Act(Action::MoveUnits { units, to }, next_mode) => {
                 assert_eq!(next_mode, Mode::Idle);
-                assert_eq!(actions.len(), 3);
-                assert!(actions.contains(&Action::MoveUnit { unit: u1, to: nb }));
-                assert!(actions.contains(&Action::MoveUnit { unit: u2, to: nb }));
-                assert!(actions.contains(&Action::MoveUnit { unit: u3, to: nb }));
+                assert_eq!(to, nb);
+                assert_eq!(units.len(), 3);
+                assert!(units.contains(&u1));
+                assert!(units.contains(&u2));
+                assert!(units.contains(&u3));
             }
-            _ => panic!("expected multi-select move to return Tap::ActMany for all 3 units"),
+            _ => panic!("expected multi-select move to return Tap::Act(Action::MoveUnits) for all 3 units"),
         }
+
+        // When only 1 unit on a stacked tile can reach a destination, plan_group_move emits a single MoveUnit.
+        let mut g_partial = g.clone();
+        g_partial.units.iter_mut().find(|u| u.id == u2).unwrap().ap = 0;
+        g_partial.units.iter_mut().find(|u| u.id == u3).unwrap().ap = 0;
+        assert_eq!(plan_group_move(&g_partial, PlayerId(0), center, nb), Some(Action::MoveUnit { unit: u1, to: nb }));
 
         // Tapping a reachable move tile (even with AP remaining) returns Mode::Idle once the move fires.
         match resolve_tap(&g, PlayerId(0), Mode::Unit(u1), tile_pos(&g, nb)) {

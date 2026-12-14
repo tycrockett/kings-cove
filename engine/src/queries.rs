@@ -262,6 +262,10 @@ impl Game {
                 let collects = self.unit(*unit).is_some_and(|u| u.kind.can_collect_items());
                 !collects || self.item_at(*to).is_none()
             }
+            Action::MoveUnits { units, to } => {
+                let collects = units.iter().any(|u| self.unit(*u).is_some_and(|u| u.kind.can_collect_items()));
+                !collects || self.item_at(*to).is_none()
+            }
             // All other actions (build, upgrade, recruit, attack, repair, spells, trades, blockades) are deterministic.
             _ => !self.is_inactive_player(player),
         }

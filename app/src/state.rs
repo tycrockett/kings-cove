@@ -1888,7 +1888,7 @@ impl AppState {
         }
         self.economy_preview.set(None);
         self.dismiss_briefing();
-        match action {
+        match &action {
             Action::EndTurn => {
                 self.confirm_end_turn.set(false);
         self.victory_dismissed.set(false);
@@ -1906,7 +1906,12 @@ impl AppState {
             | Action::LiftBlockade { unit }
             | Action::CastMageSpell { unit, .. }
             | Action::UpgradeMage { unit, .. } => {
-                self.unhold_unit(unit);
+                self.unhold_unit(*unit);
+            }
+            Action::MoveUnits { units, .. } => {
+                for &unit in units {
+                    self.unhold_unit(unit);
+                }
             }
             _ => {}
         }
