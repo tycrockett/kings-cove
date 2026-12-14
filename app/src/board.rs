@@ -9,6 +9,7 @@ use kings_cove_engine::{
     MageSpellTarget, Phase, PlayerId, RepairTarget, Resource, Resources, RobberId, Season, SeasonalEvent,
     SetupPlacing, Spell, StructureKind, Target, TileId, UnitId, UnitKind, VertexId, balance,
 };
+use kings_cove_protocol::{ActivityKind, TurnActivity};
 use nsh_core::{
     TouchPhase,
     canvas::{CanvasGradient, LineCap, LineJoin},
@@ -388,6 +389,95 @@ fn unit_options(
     moves.chain(repairs).chain(attacks).collect()
 }
 
+/// Maps our local `(Mode, Option<Inspect>)` to the wire `ActivityKind`
+/// broadcast to other players during our turn.
+pub fn local_activity_kind(mode: Mode, inspect: Option<Inspect>) -> ActivityKind {
+    match mode {
+        Mode::Road => ActivityKind::Road,
+        Mode::Outpost => ActivityKind::Outpost,
+        Mode::Cast(spell, first) => ActivityKind::Cast { spell, first },
+        Mode::MageSpell(unit, spell) => ActivityKind::MageSpell { unit, spell },
+        Mode::Unit(unit) => ActivityKind::Unit(unit),
+        Mode::ConfirmAttack(unit, target) => ActivityKind::ConfirmAttack { unit, target },
+        Mode::ConfirmWardMove(unit, tile) => ActivityKind::ConfirmWardMove { unit, tile },
+        Mode::Idle => match inspect {
+            Some(Inspect::Tile(t)) => ActivityKind::InspectTile(t),
+            Some(Inspect::Vertex(v)) => ActivityKind::InspectVertex(v),
+            Some(Inspect::Edge(e)) => ActivityKind::InspectEdge(e),
+            None => ActivityKind::Idle,
+        },
+    }
+}
+
+/// Resolves the remote active player's selection/highlights to display when
+/// Spectator mode is enabled and another player is taking their turn.
+pub fn spectator_overlay(
+    g: &Game,
+    seat: PlayerId,
+    spectating: bool,
+    spectator_on: bool,
+    activity: Option<&TurnActivity>,
+) -> Option<(PlayerId, Mode, Option<Inspect>)> {
+    if !spectator_on {
+        return None;
+    }
+    let act = activity?;
+    if !g.is_active(act.seat) || (!spectating && act.seat == seat) {
+        return None;
+    }
+    let (mode, inspect) = match act.kind {
+        ActivityKind::Idle => (Mode::Idle, None),
+        ActivityKind::Road => (Mode::Road, None),
+        ActivityKind::Outpost => (Mode::Outpost, None),
+        ActivityKind::Cast { spell, first } => (Mode::Cast(spell, first), None),
+        ActivityKind::MageSpell { unit, spell } => (Mode::MageSpell(unit, spell), None),
+        ActivityKind::Unit(u) => (Mode::Unit(u), None),
+        ActivityKind::ConfirmAttack { unit, target } => (Mode::ConfirmAttack(unit, target), None),
+        ActivityKind::ConfirmWardMove { unit, tile } => (Mode::ConfirmWardMove(unit, tile), None),
+        ActivityKind::InspectTile(t) => (Mode::Idle, Some(Inspect::Tile(t))),
+        ActivityKind::InspectVertex(v) => (Mode::Idle, Some(Inspect::Vertex(v))),
+        ActivityKind::InspectEdge(e) => (Mode::Idle, Some(Inspect::Edge(e))),
+    };
+    Some((act.seat, mode, inspect))
+}
+
+/// The tile the camera should pan toward for a remote player's live `TurnActivity`.
+pub fn activity_focus_tile(g: &Game, act: &TurnActivity) -> Option<TileId> {
+    if let Some(t) = act.focus
+        && t.index() < g.board.tiles.len()
+    {
+        return Some(t);
+    }
+    match act.kind {
+        ActivityKind::Unit(u)
+        | ActivityKind::MageSpell { unit: u, .. }
+        | ActivityKind::ConfirmAttack { unit: u, .. } => g.unit(u).map(|u| u.tile),
+        ActivityKind::ConfirmWardMove { tile, .. } | ActivityKind::InspectTile(tile) => {
+            (tile.index() < g.board.tiles.len()).then_some(tile)
+        }
+        ActivityKind::Cast { first: Some(tile), .. } => (tile.index() < g.board.tiles.len()).then_some(tile),
+        ActivityKind::InspectVertex(v) => g.board.vertices.get(v.index()).and_then(|v| v.tiles.first().copied()),
+        ActivityKind::InspectEdge(e) => g.board.edges.get(e.index()).and_then(|e| e.tiles.first().copied()),
+        _ => None,
+    }
+}
+
+/// World-space tap point and ripple radius for a remote player's live `TurnActivity`.
+pub fn activity_world_pos(g: &Game, act: &TurnActivity) -> Option<((f32, f32), f32)> {
+    match act.kind {
+        ActivityKind::ConfirmAttack { target, .. } => target_world_pos(g, target).map(|p| (p, 0.48 * S)),
+        ActivityKind::ConfirmWardMove { tile, .. } => Some((piece_pos(g, tile), 0.55 * S)),
+        ActivityKind::Unit(u) | ActivityKind::MageSpell { unit: u, .. } => unit_pos(g, u).map(|p| (p, 0.48 * S)),
+        ActivityKind::InspectVertex(v) => (v.index() < g.board.vertices.len()).then(|| (vertex_pos(g, v), 0.44 * S)),
+        ActivityKind::InspectEdge(e) => (e.index() < g.board.edges.len()).then(|| (edge_mid(g, e), 0.36 * S)),
+        ActivityKind::InspectTile(t) => (t.index() < g.board.tiles.len()).then(|| (tile_pos(g, t), 0.72 * S)),
+        ActivityKind::Cast { first: Some(t), .. } => {
+            (t.index() < g.board.tiles.len()).then(|| (tile_pos(g, t), 0.72 * S))
+        }
+        _ => act.focus.filter(|t| t.index() < g.board.tiles.len()).map(|t| (tile_pos(g, t), 0.68 * S)),
+    }
+}
+
 /// Legal targets for the seat in the current mode, driven strictly by engine queries.
 pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
     let opt = |spot, action, kind| Opt { spot, then: Then::Send(action), kind, confirming: false };
@@ -667,8 +757,12 @@ pub enum AnimKind {
     Pop { at: (f32, f32), color: u32 },
     /// A burst: combat.
     Burst { at: (f32, f32) },
-    /// A piece sliding to where it now stands.
-    Slide { piece: Piece, from: (f32, f32) },
+    /// A piece sliding from `from` to `to` (each leg of a multi-step move slides in order).
+    Slide { piece: Piece, from: (f32, f32), to: (f32, f32) },
+    /// Holds back rendering a newly spawned/summoned unit until its spawn animation starts.
+    UnitAppear { unit: UnitId },
+    /// Crisp expanding ripple ring showing where another player or bot tapped/acted.
+    SpectatorFocus { at: (f32, f32), color: u32, radius: f32 },
     /// A ringed tile with a castle just completed: a magic flash races around
     /// the hex underneath the roads from `castle_corner`, then a beam of light
     /// shoots into the sky from the tile with a thicker beam over the castle.
@@ -951,11 +1045,17 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             a(800.0, AnimKind::Pop { at: piece_pos(g, tile), color: 0x222222 }),
             a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: 0x2b2b2e, label: "A bandit!".to_owned() }),
         ],
-        Event::UnitMoved { unit, from, .. } => {
-            vec![a(200.0, AnimKind::Slide { piece: Piece::Unit(unit), from: piece_pos(g, from) })]
+        Event::UnitMoved { unit, from, to, .. } => {
+            vec![a(
+                200.0,
+                AnimKind::Slide { piece: Piece::Unit(unit), from: piece_pos(g, from), to: piece_pos(g, to) },
+            )]
         }
-        Event::RobberWandered { robber, from, .. } | Event::RobberRelocated { robber, from, .. } => {
-            vec![a(280.0, AnimKind::Slide { piece: Piece::Robber(robber), from: piece_pos(g, from) })]
+        Event::RobberWandered { robber, from, to } | Event::RobberRelocated { robber, from, to, .. } => {
+            vec![a(
+                280.0,
+                AnimKind::Slide { piece: Piece::Robber(robber), from: piece_pos(g, from), to: piece_pos(g, to) },
+            )]
         }
         Event::UnitDied { tile, .. } | Event::RobberKilled { tile, .. } => {
             vec![a(650.0, AnimKind::Burst { at: piece_pos(g, tile) })]
@@ -1152,6 +1252,8 @@ pub struct Scene<'a> {
     pub anims: &'a [Anim],
     pub now: f64,
     pub spectating: bool,
+    /// When Spectator mode is displaying the active player's live selection/highlights.
+    pub spectator_actor: Option<PlayerId>,
     pub theme: palette::SeasonTheme,
     /// Optional precomputed buildable-territory perimeter loops so `draw_spells`
     /// does not rebuild hex boundary topology on every animation frame.
@@ -1174,6 +1276,7 @@ impl<'a> Scene<'a> {
             anims: &[],
             now: 0.0,
             spectating: false,
+            spectator_actor: None,
             theme,
             perimeter: None,
         }
@@ -1754,6 +1857,9 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         p = poly(p, &outline(t)).stroke_color(hex(0xffffff)).line_width(2.0 * px1).stroke();
     }
     if let Some(Inspect::Tile(t)) = s.inspect {
+        if let Some(actor) = s.spectator_actor {
+            p = poly(p, &outline(t)).stroke_color(hex(palette::player_in(g, actor))).line_width(6.0 * px1).stroke();
+        }
         p = poly(p, &outline(t)).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
     }
 
@@ -2014,15 +2120,17 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     }
 
     // Units and robbers (sliding when they just moved).
-    let slide_pos = |piece: &Piece, to: (f32, f32)| {
+    let slide_pos = |piece: &Piece, final_pos: (f32, f32)| {
         s.anims
             .iter()
             .filter(|a| a.now_or_pending(s.now))
             .find_map(|a| match &a.kind {
-                AnimKind::Slide { piece: q, from } if q == piece => Some(lerp(*from, to, ease_out(a.t(s.now)))),
+                AnimKind::Slide { piece: q, from, to } if q == piece => {
+                    Some(lerp(*from, *to, ease_out(a.t(s.now))))
+                }
                 _ => None,
             })
-            .unwrap_or(to)
+            .unwrap_or(final_pos)
     };
     for r in &g.robbers {
         // Hold back a bandit waiting on a dramatic ambush entrance.
@@ -2042,6 +2150,12 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     }
     let my_turn = !s.spectating && g.is_active(s.seat) && matches!(g.phase, Phase::Playing);
     for u in &g.units {
+        let waiting_spawn = s.anims.iter().any(|a| {
+            s.now < a.start && matches!(a.kind, AnimKind::UnitAppear { unit } if unit == u.id)
+        });
+        if waiting_spawn {
+            continue;
+        }
         let (base_pos, scale) = unit_slot(g, u.id).unwrap_or((piece_pos(g, u.tile), 1.0));
         let at = slide_pos(&Piece::Unit(u.id), base_pos);
         if !on_screen(s, at, S) {
@@ -2120,6 +2234,12 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
                 if id == u.id
         ) {
+            if let Some(actor) = s.spectator_actor {
+                p = circle(p, at, 0.43 * scale * S)
+                    .stroke_color(hex(palette::player_in(g, actor)))
+                    .line_width(4.5 * px1)
+                    .stroke();
+            }
             p = circle(p, at, 0.38 * scale * S).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
         }
     }
@@ -2151,6 +2271,12 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         Some(Inspect::Tile(_)) | None => None,
     };
     if let Some((at, r)) = ring {
+        if let Some(actor) = s.spectator_actor {
+            p = circle(p, at, r + 3.0 * px1)
+                .stroke_color(hex(palette::player_in(g, actor)))
+                .line_width(4.5 * px1)
+                .stroke();
+        }
         p = circle(p, at, r).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
     }
 
@@ -2222,12 +2348,28 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             AnimKind::ItemHeist { tile } => item_heist(p, g, *tile, t, px1),
             AnimKind::ItemFade { tile } => item_fade(p, g, *tile, t, px1),
             AnimKind::ArrowShot { from, to, color } => arrow_shot_anim(p, g, *from, *to, *color, t, px1),
+            AnimKind::SpectatorFocus { at, color, radius } => {
+                let e = ease_out(t);
+                let fade = 1.0 - phase(t, 0.35, 1.0);
+                let r = (*radius * (0.65 + 0.75 * e)).max(0.22 * S);
+                let p = circle(p, *at, r)
+                    .fill_color(hexa(*color, 0.18 * fade))
+                    .fill()
+                    .stroke_color(hexa(*color, 0.95 * fade))
+                    .line_width(4.5 * px1)
+                    .stroke();
+                circle(p, *at, r * 0.72)
+                    .stroke_color(hexa(0xffffff, 0.9 * fade))
+                    .line_width(2.2 * px1)
+                    .stroke()
+            }
             AnimKind::Jelly { .. }
             | AnimKind::TileRumble { .. }
             | AnimKind::WindfallWave
             | AnimKind::RoadBuild { .. }
             | AnimKind::BuildDrop { .. }
-            | AnimKind::Slide { .. } => p,
+            | AnimKind::Slide { .. }
+            | AnimKind::UnitAppear { .. } => p,
         };
     }
     p.restore()
@@ -4157,6 +4299,15 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             untracked(fly);
         }
     });
+    // Broadcast our live tap/selection state during our own turn so other
+    // seats with Spectator mode on can follow along in real time.
+    effect(move || {
+        let mode = app.mode.get();
+        let inspect = app.inspect.get();
+        let focus = app.focus.get();
+        let kind = local_activity_kind(mode, inspect);
+        app.broadcast_activity(focus, kind);
+    });
 
     let tap = move |sx: f32, sy: f32| {
         app.economy_resource.set(None);
@@ -4198,6 +4349,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                 }
             }
             Tap::Inspect(i) => {
+                app.cancel_spectator_pans();
                 if !matches!(
                     app.mode.get_untracked(),
                     Mode::Road | Mode::Outpost | Mode::Cast(..)
@@ -4246,6 +4398,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                 let (dx, dy) = (c1.0 - c0.0, c1.1 - c0.1);
                 gs.travelled += dx.abs() + dy.abs();
                 if gs.travelled > 8.0 || gs.multi {
+                    app.cancel_spectator_pans();
                     cam.update(|c| {
                         if let Some(c) = c {
                             c.x += dx;
@@ -4366,20 +4519,36 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     .absolute()
     .inset_0()
     .pointer_events(PointerEvents::None);
-    // The highlighted places, worked out again only when the game or the
-    // player's mode changes.
+    // The highlighted places, worked out again only when the game, our mode,
+    // or the remote active player's live Spectator selection changes.
     let opts = computed(move || {
-        if app.is_spectating() {
-            return Vec::new();
-        }
+        let spectating = app.is_spectating();
         let mode = app.mode.get();
-        app.view.with(|v| v.as_ref().and_then(|v| Some(options(v.game.as_ref()?, v.seat, mode)))).unwrap_or_default()
+        let local_inspect = app.inspect.get();
+        let spectator_on = app.spectator_on.get();
+        app.view
+            .with(|v| {
+                let v = v.as_ref()?;
+                let g = v.game.as_ref()?;
+                if !spectating && g.is_active(v.seat) {
+                    return Some(options(g, v.seat, mode));
+                }
+                if local_inspect.is_none()
+                    && let Some((actor, remote_mode, _)) =
+                        spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
+                {
+                    return Some(options(g, actor, remote_mode));
+                }
+                Some(Vec::new())
+            })
+            .unwrap_or_default()
     });
     let pieces = canvas(move || {
         let size = size.get();
         let mode = app.mode.get();
         let inspect = app.inspect.get();
         let spectating = app.is_spectating();
+        let spectator_on = app.spectator_on.get();
         let transitioning = app.season_transition.get().is_some();
         app.anims.with(|anims| {
             let has_piece_anims = anims
@@ -4392,7 +4561,27 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                     let g = v.game.as_ref()?;
                     let theme = app.current_season_theme(g.season.current, now);
                     let base = Scene::bare(g, v.seat, drawn.get()?, size);
-                    Some(draw_pieces(&Scene { opts, mode, inspect, anims, now, spectating, theme, ..base }))
+                    let (draw_mode, draw_inspect, spectator_actor) = if !spectating && g.is_active(v.seat) {
+                        (mode, inspect, None)
+                    } else if inspect.is_none()
+                        && let Some((actor, remote_mode, remote_inspect)) =
+                            spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
+                    {
+                        (remote_mode, remote_inspect, Some(actor))
+                    } else {
+                        (mode, inspect, None)
+                    };
+                    Some(draw_pieces(&Scene {
+                        opts,
+                        mode: draw_mode,
+                        inspect: draw_inspect,
+                        anims,
+                        now,
+                        spectating,
+                        spectator_actor,
+                        theme,
+                        ..base
+                    }))
                 })
             })
             .unwrap_or_default()
@@ -4806,6 +4995,43 @@ mod tests {
             }
             _ => panic!("expected Repair to return Mode::Idle"),
         }
+    }
+
+    #[test]
+    fn spectator_overlay_shows_active_opponent_selection_only_when_enabled() {
+        let mut g = playing_game();
+        g.current = PlayerId(1);
+        let tile = TileId(0);
+        let uid = kings_cove_engine::UnitId(301);
+        let mut knight = kings_cove_engine::Unit::new(uid, PlayerId(1), kings_cove_engine::UnitKind::Knight, tile);
+        knight.ap = 2;
+        g.units.push(knight);
+
+        let act = TurnActivity {
+            seat: PlayerId(1),
+            seq: 1,
+            focus: Some(tile),
+            kind: ActivityKind::Unit(uid),
+        };
+
+        // Spectator ON for Player 0 watching Player 1 -> exposes Player 1's selected unit & highlights!
+        assert_eq!(
+            spectator_overlay(&g, PlayerId(0), false, true, Some(&act)),
+            Some((PlayerId(1), Mode::Unit(uid), None))
+        );
+        assert!(!options(&g, PlayerId(1), Mode::Unit(uid)).is_empty());
+        assert_eq!(activity_focus_tile(&g, &act), Some(tile));
+        assert!(activity_world_pos(&g, &act).is_some());
+
+        // Spectator OFF -> hidden.
+        assert_eq!(spectator_overlay(&g, PlayerId(0), false, false, Some(&act)), None);
+
+        // Own seat (when not tournament-spectating) -> not treated as remote spectator overlay.
+        assert_eq!(spectator_overlay(&g, PlayerId(1), false, true, Some(&act)), None);
+
+        // Inactive seat's stale activity -> ignored.
+        let stale = TurnActivity { seat: PlayerId(0), seq: 2, focus: Some(tile), kind: ActivityKind::Road };
+        assert_eq!(spectator_overlay(&g, PlayerId(1), false, true, Some(&stale)), None);
     }
 
     #[test]

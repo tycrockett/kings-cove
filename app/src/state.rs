@@ -10,14 +10,14 @@ use std::{
 };
 
 use kings_cove_engine::{
-    Action, ActionEconomyImpact, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, Resource, Resources, Rng,
-    Season, Spell, StructureKind, Target, Team, TileId, UnitId, bot::Style,
+    Action, ActionEconomyImpact, BuildingKind, Event, Game, ItemKind, MageSpellTarget, Phase, PlayerId, RepairTarget,
+    Resource, Resources, Rng, Season, Spell, StructureKind, Target, Team, TileId, UnitId, bot::Style,
 };
 use kings_cove_protocol::{
-    AccountView, ActionRequest, AddBotRequest, AdminGrantRequest, AuthSessionView, AuthStartRequest, AuthVerifyRequest,
-    CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest,
-    ErrorBody, Handoff, JoinRequest, MatchView, OkResponse, ReactRequest, Reaction, ResendGiftRequest, SentReaction,
-    Session, SessionRequest, SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
+    AccountView, ActionRequest, ActivityKind, ActivityRequest, AddBotRequest, AdminGrantRequest, AuthSessionView,
+    AuthStartRequest, AuthVerifyRequest, CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest,
+    ConfigureRequest, CreateRequest, ErrorBody, Handoff, JoinRequest, MatchView, OkResponse, ReactRequest, Reaction,
+    ResendGiftRequest, SentReaction, Session, SessionRequest, SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
 };
 use nsh_core::{prelude::*, share::ShareRequest, storage::Storage};
 use serde::{Serialize, de::DeserializeOwned};
@@ -34,9 +34,18 @@ use nsh_core::platform::Lifecycle;
 /// How far behind the game queued effects may fall before they are dropped:
 /// room for a turn passing, played move by move, and the next one's banner.
 const MAX_BACKLOG_MS: f64 = 10_000.0;
+/// Larger backlog budget when Spectator mode replays slowed-down bot turns.
+const MAX_BACKLOG_SPECTATOR_MS: f64 = 45_000.0;
 /// The longest one of another player's moves (or a bandit's, as the round
 /// ends) holds the board before the next one plays (ms).
 const MOVE_STEP_MS: f64 = 220.0;
+/// Pacing between consecutive bot actions when Spectator mode is enabled (ms),
+/// giving the camera and viewer time to follow each move, build, and attack.
+const BOT_MOVE_STEP_MS: f64 = 900.0;
+/// Duration multiplier applied to bot piece/combat/build animations in Spectator mode.
+const BOT_ANIM_SCALE: f64 = 1.75;
+/// Duration of the tap/selection focus ripple shown to spectators (ms).
+const SPECTATOR_TAP_MS: f64 = 720.0;
 /// The pause between the board settling and the next turn's banner (ms).
 const SETTLE_MS: f64 = 120.0;
 /// A roll's tiles light up one after another in an order drawn for the roll:
@@ -74,6 +83,7 @@ const NAME_KEY: &str = "name";
 const EFFECTS_KEY: &str = "sound-effects";
 const MUSIC_KEY: &str = "music";
 const TIPS_KEY: &str = "tips";
+const SPECTATOR_KEY: &str = "spectator";
 const DOCK_SIDE_KEY: &str = "dock-side";
 /// The server a fresh install talks to: `KC_SERVER_URL` when the app was
 /// built (the published web build sets it), else this machine.
@@ -523,6 +533,15 @@ pub struct AppState {
     pub music_on: Signal<bool>,
     /// Whether tips pop up over the dock.
     pub tips_on: Signal<bool>,
+    /// Whether Spectator mode follows other players' taps/highlights/camera
+    /// during their turns and slows down bot turn animations (default: on).
+    pub spectator_on: Signal<bool>,
+    /// Last observed `TurnActivity::seq` from another active player.
+    last_activity_seq: Stored<u64>,
+    /// Last `(focus, kind)` sent via `POST /activity` to avoid duplicate posts.
+    last_sent_activity: Stored<Option<(Option<TileId>, ActivityKind)>>,
+    /// Generation counter for scheduled spectator camera-follow pans.
+    spectator_pan_gen: Stored<u64>,
     /// The tip showing over the dock, if any.
     pub nudge: Signal<Option<Nudge>>,
     /// Where the tips' anchors were laid out.
@@ -646,6 +665,10 @@ impl AppState {
             effects_on: signal(Storage::get_item(EFFECTS_KEY).as_deref() != Some("off")),
             music_on: signal(Storage::get_item(MUSIC_KEY).as_deref() != Some("off")),
             tips_on: signal(Storage::get_item(TIPS_KEY).as_deref() != Some("off")),
+            spectator_on: signal(Storage::get_item(SPECTATOR_KEY).as_deref() != Some("off")),
+            last_activity_seq: stored(0),
+            last_sent_activity: stored(None),
+            spectator_pan_gen: stored(0),
             nudge: signal(None),
             spots: signal(Spots::default()),
             anchors: Anchors::new(),
@@ -1677,6 +1700,9 @@ impl AppState {
         self.roll_gains.set(RollGains::default());
         self.settled.set(true);
         self.last_seq.replace(None);
+        self.last_activity_seq.replace(0);
+        self.last_sent_activity.replace(None);
+        self.cancel_spectator_pans();
         sound::hush();
     }
 
@@ -1714,6 +1740,56 @@ impl AppState {
             self.pending_nudges.replace(Vec::new());
         }
         let _ = Storage::set_item(TIPS_KEY, if on { "on" } else { "off" });
+    }
+
+    pub fn set_spectator(&self, on: bool) {
+        self.spectator_on.set(on);
+        if !on {
+            self.cancel_spectator_pans();
+        }
+        let _ = Storage::set_item(SPECTATOR_KEY, if on { "on" } else { "off" });
+    }
+
+    /// Cancels any queued spectator camera pans (e.g. when the user grabs the map).
+    pub fn cancel_spectator_pans(&self) {
+        self.spectator_pan_gen.with(|g| *g += 1);
+    }
+
+    /// Broadcasts our current board focus/selection during our active turn so
+    /// other seats with Spectator mode on can follow along live. Fire-and-forget.
+    pub fn broadcast_activity(&self, focus: Option<TileId>, kind: ActivityKind) {
+        let Some(sess) = self.session.get_untracked() else {
+            return;
+        };
+        let is_my_active_turn = !self.is_spectating()
+            && self.view.with_untracked(|v| {
+                v.as_ref().and_then(|mv| mv.game.as_ref()).is_some_and(|g| g.winner().is_none() && g.is_active(sess.seat))
+            });
+        if !is_my_active_turn {
+            return;
+        }
+        let payload = (focus, kind.clone());
+        let should_send = self.last_sent_activity.with(|last| {
+            // Do not fire an initial all-idle broadcast before the player touches anything.
+            if last.is_none() && focus.is_none() && kind == ActivityKind::Idle {
+                return false;
+            }
+            if last.as_ref() == Some(&payload) {
+                return false;
+            }
+            *last = Some(payload);
+            true
+        });
+        if !should_send {
+            return;
+        }
+        let base = self.base();
+        let body = ActivityRequest { code: sess.code, token: sess.token, focus, kind };
+        self.root.run(|| {
+            spawn(async move {
+                let _ = post::<_, OkResponse>(&base, "/activity", &body).await;
+            })
+        });
     }
 
     pub fn set_dock_side(&self, side: DockSide) {
@@ -1843,7 +1919,7 @@ impl AppState {
         }
         let fresh: Vec<Event> = after.events.iter().filter(|e| e.seq > before_seq).map(|e| e.event.clone()).collect();
         self.follow_trade(Some(&before), &after);
-        self.animate(Some(&before), &after, seat, &mv.players, &fresh, false);
+        self.animate(Some(&before), &after, seat, &mv.players, &mv.bots, &fresh, false);
         self.follow_trade_events(Some(&before), &after, seat, &fresh);
         self.follow_nudges(Some(&before), &after, seat, &fresh);
         self.last_seq.replace(Some(after.event_seq));
@@ -2208,6 +2284,9 @@ impl AppState {
             if prev_pod != watching {
                 self.last_seq.replace(None);
                 self.last_reaction.replace(None);
+                self.last_activity_seq.replace(0);
+                self.last_sent_activity.replace(None);
+                self.cancel_spectator_pans();
                 self.anims.set(Vec::new());
                 self.fx.set(Vec::new());
                 self.fx_cursor.replace(0.0);
@@ -2239,6 +2318,9 @@ impl AppState {
             });
             if board_changed {
                 self.last_seq.replace(None);
+                self.last_activity_seq.replace(0);
+                self.last_sent_activity.replace(None);
+                self.cancel_spectator_pans();
                 self.anims.set(Vec::new());
                 self.fx.set(Vec::new());
                 self.fx_cursor.replace(0.0);
@@ -2246,19 +2328,22 @@ impl AppState {
                 self.inspect.set(None);
                 self.focus.set(None);
             }
+            let game_changed = previous.as_ref().is_none_or(|p| {
+                p.event_seq != game.event_seq || p.phase != game.phase || p.current != game.current
+            });
             self.follow_trade(previous.as_ref(), game);
             let latest = game.event_seq;
             match self.last_seq.get() {
                 // First sight of this match: show it as it is, animate nothing
                 // old, but say whose turn it is while the island is set up.
                 None if matches!(game.phase, Phase::Setup { .. }) => {
-                    self.animate(None, game, view.seat, &view.players, &[], spectating)
+                    self.animate(None, game, view.seat, &view.players, &view.bots, &[], spectating)
                 }
                 None => {}
                 Some(seen) => {
                     let fresh: Vec<Event> =
                         game.events.iter().filter(|e| e.seq > seen).map(|e| e.event.clone()).collect();
-                    self.animate(previous.as_ref(), game, view.seat, &view.players, &fresh, spectating);
+                    self.animate(previous.as_ref(), game, view.seat, &view.players, &view.bots, &fresh, spectating);
                     if !spectating {
                         self.follow_trade_events(previous.as_ref(), game, view.seat, &fresh);
                         self.follow_nudges(previous.as_ref(), game, view.seat, &fresh);
@@ -2269,7 +2354,8 @@ impl AppState {
             if spectating || !game.is_active(view.seat) {
                 self.mode.set(Mode::Idle);
                 self.clear_held_units();
-            } else {
+                self.last_sent_activity.replace(None);
+            } else if game_changed {
                 if previous.as_ref().is_some_and(|p| p.round != game.round || p.current != game.current) {
                     self.clear_held_units();
                 } else if self.held_units.with_untracked(|h| !h.is_empty()) {
@@ -2285,6 +2371,7 @@ impl AppState {
                 || (!self.is_spectating() && g.is_active(view.seat) && !g.tile_building_zone(view.seat).is_empty())
         });
         self.show_reactions(&view.reactions);
+        self.follow_remote_activity(&view, spectating);
         self.view.set(Some(view));
         // Spells on the board shimmer for as long as they last.
         if enchanted {
@@ -2349,6 +2436,82 @@ impl AppState {
         }
     }
 
+    /// Pans the camera and pulses a tap highlight when another active player
+    /// broadcasts a fresh `TurnActivity` while Spectator mode is on.
+    fn follow_remote_activity(&self, view: &MatchView, spectating: bool) {
+        if !self.spectator_on.get_untracked() {
+            return;
+        }
+        let Some(game) = view.game.as_ref() else {
+            return;
+        };
+        let Some(act) = view.activity.as_ref() else {
+            return;
+        };
+        if !game.is_active(act.seat) || (!spectating && act.seat == view.seat) {
+            return;
+        }
+        if act.seq <= self.last_activity_seq.get() {
+            return;
+        }
+        self.last_activity_seq.replace(act.seq);
+        // Do not yank the camera while the observer is inspecting something themselves.
+        if self.inspect.get_untracked().is_some() {
+            return;
+        }
+        if let Some(tile) = board::activity_focus_tile(game, act) {
+            self.cancel_spectator_pans();
+            self.look_at(Some(tile));
+        }
+        if let Some((at, radius)) = board::activity_world_pos(game, act) {
+            let now = now_ms();
+            let color = palette::player_in(game, act.seat);
+            self.anims.update(|a| {
+                a.push(Anim { start: now, dur: SPECTATOR_TAP_MS, kind: AnimKind::SpectatorFocus { at, color, radius } });
+            });
+            self.run_clock();
+        }
+    }
+
+    /// Schedules smooth camera pans synced to a replay timeline (e.g. a bot's
+    /// slowed-down turn or another player's action burst).
+    fn schedule_spectator_pans(&self, steps: Vec<(f64, Option<TileId>)>) {
+        if steps.is_empty() || !self.spectator_on.get_untracked() {
+            return;
+        }
+        let pan_gen = self.spectator_pan_gen.with(|g| {
+            *g += 1;
+            *g
+        });
+        let now = now_ms();
+        let mut last_sent: Option<(f64, Option<TileId>)> = None;
+        for (at, tile) in steps {
+            if let Some((prev_at, prev_tile)) = last_sent
+                && prev_tile == tile
+                && (at - prev_at).abs() < 350.0
+            {
+                continue;
+            }
+            last_sent = Some((at, tile));
+            let delay = (at - now).max(0.0);
+            let this = *self;
+            let pan = move || {
+                if this.spectator_pan_gen.get() != pan_gen || !this.spectator_on.get_untracked() {
+                    return;
+                }
+                if tile.is_some() && this.inspect.get_untracked().is_some() {
+                    return;
+                }
+                this.look_at(tile);
+            };
+            if delay <= 1.0 {
+                pan();
+            } else {
+                self.root.run(|| set_timeout(Duration::from_secs_f64(delay / 1000.0), pan));
+            }
+        }
+    }
+
     /// Schedules what `events` show, one beat after another: turn-start harvests,
     /// upkeep/deficits, each move on the board, and only once the board has
     /// settled, the next turn's banner.
@@ -2358,16 +2521,21 @@ impl AppState {
         after: &Game,
         seat: PlayerId,
         names: &[String],
+        bots: &[Option<Style>],
         events: &[Event],
         spectating: bool,
     ) {
         let now = now_ms();
-        // Catching up on several turns at once, only the latest is worth showing.
+        let spectator = self.spectator_on.get_untracked();
+        // Catching up on several turns at once: keep a full round of turns when
+        // Spectator mode is on so multi-bot turns all replay visibly.
         let turns: Vec<usize> =
             events.iter().enumerate().filter(|(_, e)| matches!(e, Event::TurnStarted { .. })).map(|(i, _)| i).collect();
-        let events = &events[turns.len().checked_sub(2).map_or(0, |i| turns[i] + 1)..];
+        let keep_turns = if spectator { after.players.len().max(2) + 1 } else { 2 };
+        let events = &events[turns.len().checked_sub(keep_turns).map_or(0, |i| turns[i] + 1)..];
         let name = |p: PlayerId| crate::rules::player_name(names, p);
         let is_mine = |player: PlayerId| !spectating && player == seat;
+        let is_bot_seat = |player: PlayerId| bots.get(player.index()).is_some_and(Option::is_some);
         let banner = |player: PlayerId, round: u32, start: f64| {
             let mine = is_mine(player);
             let subtitle = match after.phase {
@@ -2393,6 +2561,8 @@ impl AppState {
         let (mut anims, mut effects) = (Vec::new(), Vec::new());
         // The sounds that go with them, and when.
         let mut cues: Vec<(f64, (Cue, f32, f32))> = Vec::new();
+        // Camera follow waypoints when Spectator mode is enabled.
+        let mut camera_steps: Vec<(f64, Option<TileId>)> = Vec::new();
         let turn_cue = |player: PlayerId| {
             if is_mine(player) { (Cue::Horn, 0.25, 1.0) } else { (Cue::TurnOther, 0.5, 1.0) }
         };
@@ -2406,13 +2576,22 @@ impl AppState {
         // Effects play one after another, after those already queued; when
         // the queue falls far behind the game, what is stale is dropped.
         let mut cursor = if starts_mine { now } else { now.max(self.fx_cursor.get()) };
-        if cursor - now > MAX_BACKLOG_MS {
+        let max_backlog = if spectator { MAX_BACKLOG_SPECTATOR_MS } else { MAX_BACKLOG_MS };
+        if cursor - now > max_backlog {
             self.anims.update(|a| a.retain(|x| x.start <= now));
             self.fx.update(|f| f.retain(|x| x.start <= now));
             self.mana_until.replace(now);
             self.roll_gains_gen.with(|g| g.cancel += 1);
             cursor = now;
         }
+        let mut turn_actor = before.map_or(after.current, |b| b.current);
+        let advance_cursor = |cursor: &mut f64, dur: f64, slow_bot: bool| {
+            if slow_bot {
+                *cursor += dur.max(BOT_MOVE_STEP_MS);
+            } else {
+                *cursor += dur.min(MOVE_STEP_MS);
+            }
+        };
         // A turn's banner waits for the board to settle, so it hides none of it.
         let queued = self.anims.with_untracked(|a| a.iter().map(Anim::end).fold(0.0, f64::max));
         let calm = |anims: &[Anim]| anims.iter().map(Anim::end).fold(queued, f64::max) + SETTLE_MS;
@@ -2432,6 +2611,26 @@ impl AppState {
         // When Lure is cast, delay the bandit's slide briefly so the hook casts out before reeling it in.
         let mut pending_lure_reel: Option<f64> = None;
         for event in events {
+            let actor = event_actor(event).unwrap_or(turn_actor);
+            let slow_bot = spectator && !own && is_bot_seat(actor);
+            if spectator && !own {
+                if let Some(tile) = event_focus_tile(after, event) {
+                    camera_steps.push((cursor - 120.0, Some(tile)));
+                }
+                if slow_bot
+                    && let Some((at, radius, who)) = event_focus_spot(after, event)
+                {
+                    anims.push(Anim {
+                        start: cursor,
+                        dur: SPECTATOR_TAP_MS,
+                        kind: AnimKind::SpectatorFocus {
+                            at,
+                            color: palette::player_in(after, who.unwrap_or(actor)),
+                            radius,
+                        },
+                    });
+                }
+            }
             match *event {
                 Event::Produced { player, tile, resource, amount } => {
                     let of =
@@ -2479,6 +2678,7 @@ impl AppState {
                     anims.push(anim);
                 }
                 Event::TurnStarted { player, round } => {
+                    turn_actor = player;
                     if let Some(prev) = cur_roll.take() {
                         pending_roll_gains.push(prev);
                     }
@@ -2490,6 +2690,9 @@ impl AppState {
                     wave.clear();
                     badges.clear();
                     cur_roll = Some((harvest, Resources::ZERO));
+                    if spectator && is_mine(player) {
+                        camera_steps.push((b.start, None));
+                    }
                     cues.push((b.start, turn_cue(player)));
                     effects.push(b);
                 }
@@ -2625,7 +2828,10 @@ impl AppState {
                 }
                 Event::SeasonalEventEnded { .. } => {}
                 Event::RobberKilled { by, tile, bounty, .. } => {
-                    let shown = board::anims_for(after, event, cursor);
+                    let mut shown = board::anims_for(after, event, cursor);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
                     if let Some(cue) = sound::cue_for(event) {
                         cues.push((shown.first().map_or(cursor, |a| a.start), cue));
                     }
@@ -2641,7 +2847,7 @@ impl AppState {
                         });
                     }
                     if !own && let Some(lead) = shown.first() {
-                        cursor += lead.dur.min(MOVE_STEP_MS);
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
                     }
                     anims.extend(shown);
                 }
@@ -2690,14 +2896,15 @@ impl AppState {
                         .unit(unit)
                         .or_else(|| before.and_then(|b| b.unit(unit)))
                         .is_some_and(|u| u.kind.attack_range() > 1);
-                    if is_ranged {
+                    let attack_dur = if is_ranged {
+                        let d = if slow_bot { board::ARROW_SHOT_MS * BOT_ANIM_SCALE } else { board::ARROW_SHOT_MS };
                         anims.push(Anim {
                             start: cursor,
-                            dur: board::ARROW_SHOT_MS,
+                            dur: d,
                             kind: AnimKind::ArrowShot { from, to, color: palette::player_in(after, attacker) },
                         });
                         anims.push(Anim {
-                            start: cursor + board::ARROW_SHOT_MS * 0.65,
+                            start: cursor + d * 0.65,
                             dur: 1100.0,
                             kind: AnimKind::Float {
                                 at: board::piece_pos(after, to),
@@ -2705,11 +2912,13 @@ impl AppState {
                                 label: format!("-{damage} HP"),
                             },
                         });
+                        d
                     } else {
+                        let d = if slow_bot { board::CLASH_MS * BOT_ANIM_SCALE } else { board::CLASH_MS };
                         let defender_color = before.and_then(|b| b.unit_at(to)).map(|u| palette::player_in(after, u.owner));
                         anims.push(Anim {
                             start: cursor,
-                            dur: board::CLASH_MS,
+                            dur: d,
                             kind: AnimKind::Clash {
                                 from,
                                 to,
@@ -2718,7 +2927,7 @@ impl AppState {
                             },
                         });
                         anims.push(Anim {
-                            start: cursor + 220.0,
+                            start: cursor + if slow_bot { 340.0 } else { 220.0 },
                             dur: 1100.0,
                             kind: AnimKind::Float {
                                 at: board::piece_pos(after, to),
@@ -2726,12 +2935,13 @@ impl AppState {
                                 label: format!("-{damage} HP"),
                             },
                         });
-                    }
+                        d
+                    };
                     if let Some(cue) = sound::cue_for(event) {
                         cues.push((cursor + 160.0, cue));
                     }
                     if !own {
-                        cursor += board::CLASH_MS.min(MOVE_STEP_MS);
+                        advance_cursor(&mut cursor, attack_dur, slow_bot);
                     }
                 }
                 Event::WindfallPaid { player, gained } => {
@@ -2911,29 +3121,34 @@ impl AppState {
                         cues.push((cursor, cue));
                     }
                     if !own {
-                        cursor += board::WARD_ZAP_MS.min(MOVE_STEP_MS);
+                        advance_cursor(&mut cursor, board::WARD_ZAP_MS, slow_bot);
                     }
                 }
                 Event::SpellCast { spell: Spell::Lure, .. } => {
-                    let shown = board::anims_for(after, event, cursor);
+                    let mut shown = board::anims_for(after, event, cursor);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
                     if let Some(cue) = sound::cue_for(event) {
                         cues.push((cursor, cue));
                     }
-                    pending_lure_reel = Some(cursor + 260.0);
+                    pending_lure_reel = Some(cursor + if slow_bot { 420.0 } else { 260.0 });
                     anims.extend(shown);
                 }
-                Event::RobberRelocated { robber, from, .. } if pending_lure_reel.is_some() => {
+                Event::RobberRelocated { robber, from, to, .. } if pending_lure_reel.is_some() => {
                     let reel_start = pending_lure_reel.take().unwrap();
+                    let reel_dur = if slow_bot { 720.0 } else { 460.0 };
                     anims.push(Anim {
                         start: reel_start,
-                        dur: 460.0,
+                        dur: reel_dur,
                         kind: AnimKind::Slide {
                             piece: board::Piece::Robber(robber),
                             from: board::piece_pos(after, from),
+                            to: board::piece_pos(after, to),
                         },
                     });
                     if !own {
-                        cursor = cursor.max(reel_start + 460.0);
+                        cursor = cursor.max(reel_start + reel_dur + if slow_bot { 200.0 } else { 0.0 });
                     }
                 }
                 Event::BankTraded { player, get, .. } => {
@@ -2949,25 +3164,39 @@ impl AppState {
                     }
                 }
                 Event::UnitMoved { to, .. } => {
-                    let shown = board::anims_for(after, event, cursor);
+                    let mut shown = board::anims_for(after, event, cursor);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
                     if let Some(cue) = sound::cue_for(event) {
                         cues.push((shown.first().map_or(cursor, |a| a.start), cue));
                     }
                     if let Some(lead) = shown.first() {
                         last_unit_move = Some((to, lead.end()));
                         if !own {
-                            cursor += lead.dur.min(MOVE_STEP_MS);
+                            advance_cursor(&mut cursor, lead.dur, slow_bot);
                         }
                     }
                     anims.extend(shown);
                 }
                 _ => {
-                    let shown = board::anims_for(after, event, cursor);
+                    let mut shown = board::anims_for(after, event, cursor);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if !own {
+                        match *event {
+                            Event::UnitSpawned { unit, .. } | Event::Summoned { unit, .. } => {
+                                anims.push(Anim { start: cursor, dur: 1.0, kind: AnimKind::UnitAppear { unit } });
+                            }
+                            _ => {}
+                        }
+                    }
                     if let Some(cue) = sound::cue_for(event) {
                         cues.push((shown.first().map_or(cursor, |a| a.start), cue));
                     }
                     if !own && let Some(lead) = shown.first() {
-                        cursor += lead.dur.min(MOVE_STEP_MS);
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
                     }
                     anims.extend(shown);
                 }
@@ -3008,6 +3237,9 @@ impl AppState {
         if matches!(after.phase, Phase::Setup { .. }) && before.is_none_or(|b| b.current != after.current) {
             let b = banner(after.current, 0, (cursor + 250.0).max(calm(&anims)));
             cursor = b.end() - 300.0;
+            if spectator && is_mine(after.current) {
+                camera_steps.push((b.start, None));
+            }
             cues.push((b.start, turn_cue(after.current)));
             effects.push(b);
         }
@@ -3021,6 +3253,7 @@ impl AppState {
         for (show_at, gained) in pending_roll_gains {
             self.schedule_roll_gains(show_at, gained);
         }
+        self.schedule_spectator_pans(camera_steps);
         if anims.is_empty() && effects.is_empty() {
             return;
         }
@@ -3266,6 +3499,145 @@ fn decode_status<R: DeserializeOwned>(response: HttpResponse) -> Result<R, (u16,
     }
 }
 
+/// Scales animation durations for slowed-down bot replay in Spectator mode so
+/// players can easily watch each unit move, combat strike, build, and spell.
+fn scale_for_bot_anims(anims: &mut [Anim]) {
+    for a in anims {
+        match a.kind {
+            AnimKind::Slide { .. } => a.dur = (a.dur * 2.6).max(580.0),
+            AnimKind::RoadBuild { .. } => a.dur = (a.dur * 2.0).max(480.0),
+            AnimKind::BuildDrop { .. } => a.dur = (a.dur * 1.8).max(640.0),
+            AnimKind::Clash { .. }
+            | AnimKind::ArrowShot { .. }
+            | AnimKind::Cast { .. }
+            | AnimKind::Pop { .. }
+            | AnimKind::Burst { .. }
+            | AnimKind::BlockadeAnim { .. }
+            | AnimKind::LureHook { .. }
+            | AnimKind::WardZap { .. } => a.dur *= BOT_ANIM_SCALE,
+            _ => {}
+        }
+    }
+}
+
+/// Identifies the acting seat for an event when explicitly encoded (important
+/// during `Phase::Setup` where `TurnStarted` is not emitted between seats).
+fn event_actor(event: &Event) -> Option<PlayerId> {
+    match *event {
+        Event::TurnStarted { player, .. }
+        | Event::SpellCast { player, .. }
+        | Event::MageSpellCast { player, .. }
+        | Event::ItemFound { player, .. }
+        | Event::BlockadeLaid { player, .. }
+        | Event::BlockadeLifting { player, .. }
+        | Event::BuiltRoad { player, .. }
+        | Event::Built { player, .. }
+        | Event::Upgraded { player, .. }
+        | Event::TileBuildingBuilt { player, .. }
+        | Event::UnitPromoted { player, .. }
+        | Event::MageUpgraded { player, .. }
+        | Event::Summoned { player, .. }
+        | Event::UnitMoved { player, .. }
+        | Event::Repaired { player, .. }
+        | Event::UnitHealed { player, .. }
+        | Event::RobberRelocated { player, .. }
+        | Event::StructureTaken { player, .. }
+        | Event::BankTraded { player, .. } => Some(player),
+        Event::UnitSpawned { owner, .. } => Some(owner),
+        Event::UnitAttacked { attacker, .. }
+        | Event::BuildingDestroyed { attacker, .. }
+        | Event::RoadDestroyed { attacker, .. }
+        | Event::TileBuildingDestroyed { attacker, .. } => Some(attacker),
+        Event::RobberKilled { by, .. } => Some(by),
+        _ => None,
+    }
+}
+
+/// Focal tile for smooth Spectator camera following on a board event.
+fn event_focus_tile(g: &Game, event: &Event) -> Option<TileId> {
+    match event {
+        Event::Built { vertex, .. }
+        | Event::Upgraded { vertex, .. }
+        | Event::BuildingDamaged { vertex, .. }
+        | Event::BuildingDestroyed { vertex, .. }
+        | Event::FinalStandActivated { vertex, .. } => {
+            g.board.vertices.get(vertex.index()).and_then(|v| v.tiles.first().copied())
+        }
+        Event::BuiltRoad { edge, .. } | Event::RoadDamaged { edge, .. } | Event::RoadDestroyed { edge, .. } => {
+            g.board.edges.get(edge.index()).and_then(|e| e.tiles.first().copied())
+        }
+        Event::TileBuildingBuilt { tile, .. }
+        | Event::TileBuildingDestroyed { tile, .. }
+        | Event::UnitSpawned { tile, .. }
+        | Event::Summoned { tile, .. }
+        | Event::ItemFound { tile, .. }
+        | Event::BlockadeLaid { tile, .. }
+        | Event::BlockadeLifting { tile, .. }
+        | Event::RobberKilled { tile, .. }
+        | Event::RobberSpawned { tile, .. }
+        | Event::StructureTaken { tile, .. }
+        | Event::StructureSeized { tile, .. }
+        | Event::WardStruck { tile, .. }
+        | Event::UnitHealed { tile, .. } => Some(*tile),
+        Event::UnitMoved { to, .. }
+        | Event::UnitAttacked { to, .. }
+        | Event::RobberWandered { to, .. }
+        | Event::RobberRelocated { to, .. } => Some(*to),
+        Event::SpellCast { tiles, .. } => tiles.last().or(tiles.first()).copied(),
+        Event::MageSpellCast { target, .. } => match *target {
+            MageSpellTarget::Tile(t) => Some(t),
+            MageSpellTarget::Building(v) => g.board.vertices.get(v.index()).and_then(|v| v.tiles.first().copied()),
+            MageSpellTarget::Road(e) => g.board.edges.get(e.index()).and_then(|e| e.tiles.first().copied()),
+        },
+        Event::Repaired { target, .. } => match *target {
+            RepairTarget::Building(v) => g.board.vertices.get(v.index()).and_then(|v| v.tiles.first().copied()),
+            RepairTarget::Road(e) => g.board.edges.get(e.index()).and_then(|e| e.tiles.first().copied()),
+            RepairTarget::TileBuilding(t) => Some(t),
+        },
+        Event::MageUpgraded { unit, .. } => g.unit(*unit).map(|u| u.tile),
+        _ => None,
+    }
+}
+
+/// World-space tap highlight spot for slowed-down bot actions in Spectator mode.
+fn event_focus_spot(g: &Game, event: &Event) -> Option<((f32, f32), f32, Option<PlayerId>)> {
+    let s = board::S;
+    match event {
+        Event::Built { player, vertex, .. } | Event::Upgraded { player, vertex, .. } => {
+            Some((board::vertex_pos(g, *vertex), 0.44 * s, Some(*player)))
+        }
+        Event::BuiltRoad { player, edge } => Some((board::edge_mid(g, *edge), 0.36 * s, Some(*player))),
+        Event::TileBuildingBuilt { player, tile, .. } => Some((board::tile_pos(g, *tile), 0.70 * s, Some(*player))),
+        Event::UnitSpawned { owner, tile, .. } => Some((board::piece_pos(g, *tile), 0.48 * s, Some(*owner))),
+        Event::Summoned { player, tile, .. } => Some((board::piece_pos(g, *tile), 0.48 * s, Some(*player))),
+        Event::UnitMoved { player, from, .. } => Some((board::piece_pos(g, *from), 0.48 * s, Some(*player))),
+        Event::UnitAttacked { attacker, to, .. } => Some((board::piece_pos(g, *to), 0.52 * s, Some(*attacker))),
+        Event::Repaired { player, target, .. } => {
+            let (at, r) = match *target {
+                RepairTarget::Building(v) => (board::vertex_pos(g, v), 0.44 * s),
+                RepairTarget::Road(e) => (board::edge_mid(g, e), 0.36 * s),
+                RepairTarget::TileBuilding(t) => (board::tile_pos(g, t), 0.60 * s),
+            };
+            Some((at, r, Some(*player)))
+        }
+        Event::SpellCast { player, tiles, .. } => {
+            tiles.last().or(tiles.first()).map(|&t| (board::tile_pos(g, t), 0.72 * s, Some(*player)))
+        }
+        Event::MageSpellCast { player, target, .. } => {
+            let (at, r) = match *target {
+                MageSpellTarget::Tile(t) => (board::tile_pos(g, t), 0.68 * s),
+                MageSpellTarget::Building(v) => (board::vertex_pos(g, v), 0.44 * s),
+                MageSpellTarget::Road(e) => (board::edge_mid(g, e), 0.36 * s),
+            };
+            Some((at, r, Some(*player)))
+        }
+        Event::BlockadeLaid { player, tile, .. } | Event::StructureTaken { player, tile, .. } => {
+            Some((board::piece_pos(g, *tile), 0.56 * s, Some(*player)))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3289,5 +3661,51 @@ mod tests {
         assert_eq!(refresh_url(Some("http://localhost:8080/"), 99).as_deref(), Some("http://localhost:8080/?_r=99"));
         assert_eq!(refresh_url(Some("kingscove://open"), 1), None);
         assert_eq!(refresh_url(None, 1), None);
+    }
+
+    #[test]
+    fn bot_spectator_scaling_slows_animations_and_locates_events() {
+        let mut rng = Rng::new(42);
+        let g = Game::new(&["Alice".into(), "Bot 1".into()], &kings_cove_engine::balance::Settings::default(), &mut rng);
+        let t0 = TileId(0);
+        let t1 = g.board.tile(t0).neighbors[0];
+        let v0 = g.board.tile(t0).vertices[0];
+        let e0 = g.board.tile(t0).edges[0];
+
+        let mut anims = vec![
+            Anim {
+                start: 100.0,
+                dur: 200.0,
+                kind: AnimKind::Slide {
+                    piece: board::Piece::Unit(UnitId(1)),
+                    from: board::piece_pos(&g, t0),
+                    to: board::piece_pos(&g, t1),
+                },
+            },
+            Anim {
+                start: 100.0,
+                dur: board::CLASH_MS,
+                kind: AnimKind::Clash { from: t0, to: t1, attacker_color: 0xff0000, defender_color: None },
+            },
+            Anim {
+                start: 100.0,
+                dur: board::ROAD_BUILD_MS,
+                kind: AnimKind::RoadBuild { edge: e0, from_vertex: v0, color: 0x0000ff },
+            },
+        ];
+        scale_for_bot_anims(&mut anims);
+        assert!(anims[0].dur >= 580.0, "bot slide should be slowed to >= 580ms, got {}", anims[0].dur);
+        assert!(anims[1].dur > board::CLASH_MS * 1.5, "bot clash should be slowed");
+        assert!(anims[2].dur >= 480.0, "bot road build should be slowed");
+
+        let move_ev = Event::UnitMoved { player: PlayerId(1), unit: UnitId(1), from: t0, to: t1 };
+        assert_eq!(event_actor(&move_ev), Some(PlayerId(1)));
+        assert_eq!(event_focus_tile(&g, &move_ev), Some(t1));
+        assert!(event_focus_spot(&g, &move_ev).is_some());
+
+        let build_ev = Event::Built { player: PlayerId(1), vertex: v0, kind: BuildingKind::Town };
+        assert_eq!(event_actor(&build_ev), Some(PlayerId(1)));
+        assert!(event_focus_tile(&g, &build_ev).is_some());
+        assert!(event_focus_spot(&g, &build_ev).is_some());
     }
 }

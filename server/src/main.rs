@@ -18,10 +18,10 @@ use std::{
 };
 
 use kings_cove_protocol::{
-    ActionRequest, AddBotRequest, AdminGrantRequest, AuthStartRequest, AuthVerifyRequest, CheckoutGiftRequest,
-    CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest,
-    OkResponse, POLL_SECONDS, ReactRequest, ResendGiftRequest, SessionRequest, SetBotStyleRequest, SetTeamRequest,
-    UpdateGiftRequest,
+    ActionRequest, ActivityRequest, AddBotRequest, AdminGrantRequest, AuthStartRequest, AuthVerifyRequest,
+    CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest,
+    ErrorBody, JoinRequest, OkResponse, POLL_SECONDS, ReactRequest, ResendGiftRequest, SessionRequest,
+    SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
 };
 use kings_cove_server::{
     Store,
@@ -537,6 +537,11 @@ fn dispatch(
         (Method::Post, "/action") => with_body(body, |r: ActionRequest| {
             mutate(shared, |s| s.act(&r.code, &r.token, r.action).map(|v| (v.code.clone(), v.version, v)))
         }),
+        (Method::Post, "/activity") => with_body(body, |r: ActivityRequest| {
+            mutate_ephemeral(shared, |s| {
+                s.set_activity(&r.code, &r.token, r.focus, r.kind).map(|(code, ver)| (code, ver, OkResponse { ok: true }))
+            })
+        }),
         (Method::Post, "/undo") => with_body(body, |r: SessionRequest| {
             mutate(shared, |s| s.undo(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
         }),
@@ -665,6 +670,19 @@ fn mutate<T: Serialize>(shared: &Shared, f: impl FnOnce(&mut Store) -> Result<(S
         f(&mut store).map_err(|e| (409, e))?
     };
     shared.mark_dirty();
+    shared.notify_room(&code, version);
+    ok_json(&value)
+}
+
+/// Ephemeral presence update: wakes pollers in the room without queuing a disk save.
+fn mutate_ephemeral<T: Serialize>(
+    shared: &Shared,
+    f: impl FnOnce(&mut Store) -> Result<(String, u64, T), String>,
+) -> Answer {
+    let (code, version, value) = {
+        let mut store = shared.store.lock().expect("store lock");
+        f(&mut store).map_err(|e| (409, e))?
+    };
     shared.notify_room(&code, version);
     ok_json(&value)
 }

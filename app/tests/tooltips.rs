@@ -40,6 +40,7 @@ fn match_view(version: u64, seat: PlayerId, game: Game, can_undo: bool) -> Match
         bots: vec![None, None],
         can_undo,
         tournament: None,
+        activity: None,
     }
 }
 

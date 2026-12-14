@@ -11,13 +11,14 @@ pub mod tournament;
 use std::collections::BTreeMap;
 
 use kings_cove_engine::{
-    Action, Event, Game, Phase, PlayerId, Rng, Team, balance,
+    Action, Event, Game, Phase, PlayerId, Rng, Team, TileId, balance,
     balance::Settings,
     bot::{self, Style},
     tournament as tourney,
 };
 use kings_cove_protocol::{
-    ConfigureRequest, HANDOFF_SECONDS, Handoff, MatchView, RECENT_REACTIONS, Reaction, SentReaction, Session,
+    ActivityKind, ConfigureRequest, HANDOFF_SECONDS, Handoff, MatchView, RECENT_REACTIONS, Reaction, SentReaction,
+    Session, TurnActivity,
 };
 use serde::{Deserialize, Serialize};
 use tournament::Tournament;
@@ -105,6 +106,11 @@ pub struct Match {
     /// seat may still take it back. Not saved: a restart forgets it.
     #[serde(skip)]
     undo: Option<Undo>,
+    /// Live tap/selection presence of the active player for spectator mode.
+    #[serde(skip)]
+    activity: Option<TurnActivity>,
+    #[serde(skip)]
+    activity_seq: u64,
 }
 
 /// What `POST /undo` puts back.
@@ -153,6 +159,11 @@ impl Match {
     }
 
     pub fn view(&self, seat: PlayerId) -> MatchView {
+        let activity = self
+            .activity
+            .as_ref()
+            .filter(|a| self.game.as_ref().is_some_and(|g| g.winner().is_none() && g.is_active(a.seat)))
+            .cloned();
         MatchView {
             code: self.code.clone(),
             version: self.version,
@@ -171,6 +182,7 @@ impl Match {
             bots: self.seats.iter().map(|s| (s.bot && !s.passive).then_some(s.style)).collect(),
             can_undo: self.undo.as_ref().is_some_and(|u| u.seat == seat),
             tournament: None,
+            activity,
         }
     }
 
@@ -375,6 +387,8 @@ impl Store {
                 reaction_seq: 0,
                 bot_offer: None,
                 undo: None,
+                activity: None,
+                activity_seq: 0,
             },
         );
         code
@@ -675,6 +689,7 @@ impl Store {
         let quiet = game.event_seq == after_apply;
         let mine = matches!(game.phase, Phase::Playing) && game.current == seat;
         m.undo = if undo_ok && quiet && mine { maybe_undo.map(|(game, rng)| Undo { seat, game, rng }) } else { None };
+        m.activity = None;
         m.bump();
         Ok(m.view(seat))
     }
@@ -703,8 +718,38 @@ impl Store {
         let Undo { game, rng, .. } = undo;
         m.game = Some(Game { event_seq: seq, ..game });
         m.rng = rng;
+        m.activity = None;
         m.bump();
         Ok(m.view(seat))
+    }
+
+    /// The active player broadcasts their current tap focus and targeting/selection
+    /// state so other seats with Spectator mode enabled can follow along live.
+    pub fn set_activity(
+        &mut self,
+        code: &str,
+        token: &str,
+        focus: Option<TileId>,
+        kind: ActivityKind,
+    ) -> Result<(String, u64), String> {
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let seat = t.seat_of(token)?;
+            let ver = t.set_activity(seat, focus, kind)?;
+            return Ok((t.code.clone(), ver));
+        }
+        let m = self.matches.get_mut(code).ok_or("No match with that code")?;
+        let seat = m.seat_of(token)?;
+        if m.ended {
+            return Err(ENDED.to_owned());
+        }
+        let game = m.game.as_ref().ok_or("The match has not started")?;
+        if game.winner().is_some() || !game.is_active(seat) {
+            return Ok((m.code.clone(), m.version));
+        }
+        m.activity_seq += 1;
+        m.activity = Some(TurnActivity { seat, seq: m.activity_seq, focus, kind });
+        m.bump();
+        Ok((m.code.clone(), m.version))
     }
 
     /// The host changes the settings before the game starts; absent fields stay.
@@ -1712,5 +1757,42 @@ mod tests {
         assert_eq!(tv.bots[1], Some(Style::Balanced));
         let tv = store.set_bot_style(&thost.code, &thost.token, PlayerId(1), Style::Ruthless).unwrap();
         assert_eq!(tv.bots[1], Some(Style::Ruthless));
+    }
+
+    #[test]
+    fn active_player_broadcasts_ephemeral_activity_for_spectators() {
+        let mut store = Store::new(91);
+        let host = store.create("Alice").unwrap();
+        let guest = store.join(&host.code, "Bob").unwrap();
+        store.start(&host.code, &host.token).unwrap();
+
+        let v_before = store.view(&host.code, &guest.token).unwrap();
+        assert_eq!(v_before.activity, None);
+
+        // Active seat (Alice = PlayerId(0)) broadcasts tapping tile 0 in Road mode.
+        let (_, ver) = store
+            .set_activity(&host.code, &host.token, Some(TileId(0)), ActivityKind::Road)
+            .unwrap();
+        assert!(ver > v_before.version);
+
+        // Guest (Bob) receives Alice's live activity immediately on poll/view.
+        let v_guest = store.view(&host.code, &guest.token).unwrap();
+        let act = v_guest.activity.expect("guest should see active player's activity");
+        assert_eq!(act.seat, PlayerId(0));
+        assert_eq!(act.seq, 1);
+        assert_eq!(act.focus, Some(TileId(0)));
+        assert_eq!(act.kind, ActivityKind::Road);
+
+        // Non-active seat (Bob) calling set_activity is ignored without bumping version.
+        let (_, ver_noop) = store
+            .set_activity(&host.code, &guest.token, Some(TileId(1)), ActivityKind::Outpost)
+            .unwrap();
+        assert_eq!(ver_noop, ver);
+        assert_eq!(store.view(&host.code, &host.token).unwrap().activity.unwrap().seat, PlayerId(0));
+
+        // Taking an action clears stale activity.
+        let setup_v = store.view(&host.code, &host.token).unwrap().game.unwrap().setup_vertices(PlayerId(0))[0];
+        let v_after = store.act(&host.code, &host.token, Action::SetupBuilding(setup_v)).unwrap();
+        assert_eq!(v_after.activity, None);
     }
 }

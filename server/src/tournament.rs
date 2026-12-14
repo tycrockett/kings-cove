@@ -3,14 +3,14 @@
 //! advancement.
 
 use kings_cove_engine::{
-    Action, Event, Game, Phase, PlayerId, Rng,
+    Action, Event, Game, Phase, PlayerId, Rng, TileId,
     balance::Settings,
     bot::{self, Style},
     tournament::{self, TournamentConfig},
 };
 use kings_cove_protocol::{
-    MatchView, PodPlayerView, PodStatus, PodSummary, RECENT_REACTIONS, Reaction, RoundSummary, SentReaction,
-    TournamentView,
+    ActivityKind, MatchView, PodPlayerView, PodStatus, PodSummary, RECENT_REACTIONS, Reaction, RoundSummary,
+    SentReaction, TournamentView, TurnActivity,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,10 @@ pub struct Pod {
     pub bot_offer: Option<(u64, u64)>,
     #[serde(skip)]
     pub(crate) undo: Option<Undo>,
+    #[serde(skip)]
+    pub activity: Option<TurnActivity>,
+    #[serde(skip)]
+    pub activity_seq: u64,
 }
 
 impl Pod {
@@ -58,6 +62,8 @@ impl Pod {
             reaction_seq: 0,
             bot_offer: None,
             undo: None,
+            activity: None,
+            activity_seq: 0,
         }
     }
 
@@ -399,6 +405,7 @@ impl Tournament {
         let mine = matches!(game.phase, Phase::Playing) && game.current == local_seat;
         pod.undo =
             if undo_ok && quiet && mine { maybe_undo.map(|(game, rng)| Undo { seat: local_seat, game, rng }) } else { None };
+        pod.activity = None;
         self.bump();
         Ok(())
     }
@@ -420,6 +427,7 @@ impl Tournament {
         let Undo { game, rng, .. } = undo;
         pod.game = Some(Game { event_seq: seq, ..game });
         pod.rng = rng;
+        pod.activity = None;
         self.bump();
         Ok(())
     }
@@ -437,6 +445,24 @@ impl Tournament {
         }
         self.bump();
         Ok(())
+    }
+
+    pub fn set_activity(&mut self, entrant: PlayerId, focus: Option<TileId>, kind: ActivityKind) -> Result<u64, String> {
+        if self.ended {
+            return Err(ENDED.to_owned());
+        }
+        let pod = self.my_current_pod_mut(entrant).ok_or("You are not playing in the current round")?;
+        let local_seat = pod.local_seat(entrant).ok_or("You are not seated in this map")?;
+        let Some(game) = pod.game.as_ref() else {
+            return Err("This map has not started".to_owned());
+        };
+        if game.winner().is_some() || !game.is_active(local_seat) {
+            return Ok(self.version);
+        }
+        pod.activity_seq += 1;
+        pod.activity = Some(TurnActivity { seat: local_seat, seq: pod.activity_seq, focus, kind });
+        self.bump();
+        Ok(self.version)
     }
 
     /// A player leaves the tournament. In the lobby: removes a non-host seat,
@@ -543,7 +569,7 @@ impl Tournament {
         let entrants: Vec<String> = self.seats.iter().map(|s| s.name.clone()).collect();
         let entrant_bots: Vec<Option<Style>> = self.seats.iter().map(|s| (s.bot && !s.passive).then_some(s.style)).collect();
 
-        let (seat, players, bots, game, settings, reactions, can_undo, watching_pod, spectating) =
+        let (seat, players, bots, game, settings, reactions, can_undo, watching_pod, spectating, activity) =
             if let Some(pod) = selected {
                 let local = pod.local_seat(entrant);
                 let is_spectator = local.is_none() || pod.round != self.current_round;
@@ -558,6 +584,11 @@ impl Tournament {
                         (s.bot && !s.passive).then_some(s.style)
                     })
                     .collect();
+                let pod_activity = pod
+                    .activity
+                    .as_ref()
+                    .filter(|a| pod.game.as_ref().is_some_and(|g| g.winner().is_none() && g.is_active(a.seat)))
+                    .cloned();
                 let pod_game = pod.game.clone().map(|mut g| {
                     g.redact_for_client();
                     g
@@ -574,6 +605,7 @@ impl Tournament {
                     undo,
                     Some(pod.id),
                     is_spectator,
+                    pod_activity,
                 )
             } else {
                 (
@@ -586,6 +618,7 @@ impl Tournament {
                     false,
                     None,
                     false,
+                    None,
                 )
             };
 
@@ -623,6 +656,7 @@ impl Tournament {
             bots,
             can_undo,
             tournament: Some(tv),
+            activity,
         }
     }
 }

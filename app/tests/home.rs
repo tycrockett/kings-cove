@@ -46,6 +46,7 @@ fn lobby_view(code: &str, players: &[&str]) -> MatchView {
         bots: vec![None; players.len()],
         can_undo: false,
         tournament: None,
+        activity: None,
     }
 }
 

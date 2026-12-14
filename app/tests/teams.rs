@@ -33,6 +33,7 @@ fn lobby_view(version: u64, teams: Vec<Team>) -> MatchView {
         bots: vec![None, Some(Style::Balanced)],
         can_undo: false,
         tournament: None,
+        activity: None,
     }
 }
 
@@ -117,6 +118,7 @@ fn lobby_add_bot_button_and_inline_bot_difficulty_picker() {
         bots: vec![None],
         can_undo: false,
         tournament: None,
+        activity: None,
     };
     let state = Arc::new(Mutex::new(initial));
     let style_reqs: Arc<Mutex<Vec<SetBotStyleRequest>>> = Arc::new(Mutex::new(Vec::new()));

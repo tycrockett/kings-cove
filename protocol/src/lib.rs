@@ -11,6 +11,7 @@
 //! | `POST /set-team` | [`SetTeamRequest`] (in the lobby) | [`MatchView`], seat team colour updated |
 //! | `POST /start` | [`SessionRequest`] | [`MatchView`] |
 //! | `POST /action` | [`ActionRequest`] | [`MatchView`] |
+//! | `POST /activity` | [`ActivityRequest`] (active player's live tap/selection) | [`OkResponse`] |
 //! | `POST /react` | [`ReactRequest`] | [`MatchView`] |
 //! | `POST /undo` | [`SessionRequest`] | [`MatchView`], the seat's last action taken back (when `can_undo`) |
 //! | `POST /handoff` | [`SessionRequest`] | [`Handoff`], a single-use code to move this seat to another device |
@@ -31,7 +32,7 @@
 //! Failures answer a 4xx status with an [`ErrorBody`].
 
 use kings_cove_engine::{
-    Action, Game, PlayerId, Team,
+    Action, EdgeId, Game, PlayerId, Spell, Target, Team, TileId, UnitId, VertexId,
     balance::{Amount, MapShape, MapSize, Settings},
     bot::Style,
     tournament::TournamentConfig,
@@ -226,6 +227,47 @@ pub struct ActionRequest {
     pub action: Action,
 }
 
+/// What targeting mode or selection the active player currently has open.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActivityKind {
+    #[default]
+    Idle,
+    Road,
+    Outpost,
+    Cast { spell: Spell, first: Option<TileId> },
+    MageSpell { unit: UnitId, spell: Spell },
+    Unit(UnitId),
+    ConfirmAttack { unit: UnitId, target: Target },
+    ConfirmWardMove { unit: UnitId, tile: TileId },
+    InspectTile(TileId),
+    InspectVertex(VertexId),
+    InspectEdge(EdgeId),
+}
+
+/// Live focus and selection broadcast by the active player so other seats with
+/// Spectator mode on can follow their taps, highlights, and moves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnActivity {
+    pub seat: PlayerId,
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub focus: Option<TileId>,
+    #[serde(default)]
+    pub kind: ActivityKind,
+}
+
+/// Active player updates their live tap/selection presence for spectators.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActivityRequest {
+    pub code: String,
+    pub token: String,
+    #[serde(default)]
+    pub focus: Option<TileId>,
+    #[serde(default)]
+    pub kind: ActivityKind,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ErrorBody {
     pub error: String,
@@ -269,6 +311,9 @@ pub struct MatchView {
     /// Present when this room is a tournament.
     #[serde(default)]
     pub tournament: Option<TournamentView>,
+    /// Ephemeral live selection/tap activity of the currently active player.
+    #[serde(default)]
+    pub activity: Option<TurnActivity>,
 }
 
 /// Lifecycle of one bracket pod.

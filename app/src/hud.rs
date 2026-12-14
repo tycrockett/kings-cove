@@ -71,7 +71,24 @@ pub fn sound_settings(app: AppState) -> impl IntoElement {
                 }))
                 .child(crate::choice("Tips", &[true, false], app.tips_on.get(), true, text, move |on| {
                     app.set_tips(on)
-                })),
+                }))
+                .child(
+                    view()
+                        .gap(px(4.0))
+                        .child(crate::choice(
+                            "Spectator",
+                            &[true, false],
+                            app.spectator_on.get(),
+                            true,
+                            text,
+                            move |on| app.set_spectator(on),
+                        ))
+                        .child(label(
+                            "Follow other players' turns & slow bot moves",
+                            11.5,
+                            palette::MUTED,
+                        )),
+                ),
         )
     })
 }
@@ -4505,7 +4522,7 @@ fn menu_button(app: AppState, wide: bool) -> View {
     if wide {
         compact_button(move || app.menu.set(Menu::Open)).child(gear).child(bold("Menu", 13.0, palette::INK))
     } else {
-        round_button(move || app.menu.set(Menu::Open)).child(gear)
+        round_button(move || app.menu.set(Menu::Open)).label("Menu").child(gear)
     }
 }
 

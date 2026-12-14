@@ -86,6 +86,7 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
         bots: vec![None, None],
         can_undo: false,
         tournament: None,
+        activity: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
@@ -188,6 +189,7 @@ fn side_dock_anchors_to_right_and_left_on_landscape() {
         bots: vec![None, None],
         can_undo: false,
         tournament: None,
+        activity: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
@@ -292,6 +294,7 @@ fn turn_queue_sits_in_a_row_to_the_right_of_active_player_and_undo_sits_right_of
         bots: vec![None, None, None, None],
         can_undo: true,
         tournament: None,
+        activity: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
@@ -404,6 +407,7 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
         bots: vec![None, None],
         can_undo: false,
         tournament: None,
+        activity: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
@@ -480,6 +484,7 @@ fn trade_proposal_is_prominent_with_large_resource_icons() {
         bots: vec![None, None],
         can_undo: false,
         tournament: None,
+        activity: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
@@ -583,6 +588,7 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
         bots: vec![None, None],
         can_undo: false,
         tournament: None,
+        activity: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
@@ -710,6 +716,7 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
         bots: vec![None, None],
         can_undo: false,
         tournament: None,
+        activity: None,
     };
 
     let narrow = Size { width: Points(360.0), height: Points(760.0) };
@@ -913,6 +920,7 @@ fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
         bots: vec![None, None],
         can_undo: ver > 1,
         tournament: None,
+        activity: None,
     };
 
     let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());

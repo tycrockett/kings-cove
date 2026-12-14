@@ -41,6 +41,7 @@ fn six_player_lobby_view() -> MatchView {
         reactions: vec![],
         bots: vec![None; 6],
         can_undo: false,
+        activity: None,
         tournament: Some(TournamentView {
             config: TournamentConfig::default(),
             started: false,
@@ -182,6 +183,7 @@ fn tournament_bracket_opens_spectate_mode_and_shows_start_next_round() {
         reactions: vec![],
         bots: vec![None, None],
         can_undo: false,
+        activity: None,
         tournament: Some(TournamentView {
             config: TournamentConfig::default(),
             started: true,
@@ -212,6 +214,7 @@ fn tournament_bracket_opens_spectate_mode_and_shows_start_next_round() {
         reactions: vec![],
         bots: vec![None; 6],
         can_undo: false,
+        activity: None,
         tournament: Some(TournamentView {
             config: TournamentConfig::default(),
             started: true,
@@ -242,6 +245,7 @@ fn tournament_bracket_opens_spectate_mode_and_shows_start_next_round() {
         reactions: vec![],
         bots: vec![None, None],
         can_undo: false,
+        activity: None,
         tournament: Some(TournamentView {
             config: TournamentConfig::default(),
             started: true,

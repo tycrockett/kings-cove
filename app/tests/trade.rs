@@ -40,6 +40,7 @@ fn match_view(game: Game) -> MatchView {
         bots: vec![None, None],
         can_undo: false,
         tournament: None,
+        activity: None,
     }
 }
 

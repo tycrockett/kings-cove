@@ -42,6 +42,7 @@ fn match_view(version: u64, seat: PlayerId) -> MatchView {
         bots: vec![None, None],
         can_undo: false,
         tournament: None,
+        activity: None,
     }
 }
 
