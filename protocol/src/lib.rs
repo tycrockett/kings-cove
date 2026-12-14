@@ -7,6 +7,7 @@
 //! | `POST /join` | [`JoinRequest`] | [`Session`] |
 //! | `POST /configure` | [`ConfigureRequest`] (the host's, in the lobby) | [`MatchView`] |
 //! | `POST /add-bot` | [`AddBotRequest`] (the host's, in the lobby) | [`MatchView`], a bot the server plays seated |
+//! | `POST /set-bot-style` | [`SetBotStyleRequest`] (the host's, in the lobby) | [`MatchView`], bot difficulty updated |
 //! | `POST /set-team` | [`SetTeamRequest`] (in the lobby) | [`MatchView`], seat team colour updated |
 //! | `POST /start` | [`SessionRequest`] | [`MatchView`] |
 //! | `POST /action` | [`ActionRequest`] | [`MatchView`] |
@@ -103,6 +104,15 @@ pub struct AddBotRequest {
     /// Optional team colour for the new bot; defaults to the first unused team colour.
     #[serde(default)]
     pub team: Option<Team>,
+}
+
+/// The host changes a bot seat's difficulty (`Style`) in the lobby before starting.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetBotStyleRequest {
+    pub code: String,
+    pub token: String,
+    pub seat: PlayerId,
+    pub style: Style,
 }
 
 /// Assign a team colour to a seat in the lobby before the match starts.

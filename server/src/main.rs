@@ -20,7 +20,8 @@ use std::{
 use kings_cove_protocol::{
     ActionRequest, AddBotRequest, AdminGrantRequest, AuthStartRequest, AuthVerifyRequest, CheckoutGiftRequest,
     CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest,
-    OkResponse, POLL_SECONDS, ReactRequest, ResendGiftRequest, SessionRequest, SetTeamRequest, UpdateGiftRequest,
+    OkResponse, POLL_SECONDS, ReactRequest, ResendGiftRequest, SessionRequest, SetBotStyleRequest, SetTeamRequest,
+    UpdateGiftRequest,
 };
 use kings_cove_server::{
     Store,
@@ -526,6 +527,9 @@ fn dispatch(
         }),
         (Method::Post, "/add-bot") => with_body(body, |r: AddBotRequest| {
             mutate(shared, |s| s.add_bot_on_team(&r.code, &r.token, r.style, r.team).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/set-bot-style") => with_body(body, |r: SetBotStyleRequest| {
+            mutate(shared, |s| s.set_bot_style(&r.code, &r.token, r.seat, r.style).map(|v| (v.code.clone(), v.version, v)))
         }),
         (Method::Post, "/set-team") => with_body(body, |r: SetTeamRequest| {
             mutate(shared, |s| s.set_team(&r.code, &r.token, r.seat, r.team).map(|v| (v.code.clone(), v.version, v)))

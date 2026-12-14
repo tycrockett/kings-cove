@@ -505,6 +505,53 @@ impl Store {
         Ok(m.view(seat))
     }
 
+    /// The host updates a seated bot's difficulty (`Style`) before the match or tournament starts.
+    pub fn set_bot_style(
+        &mut self,
+        code: &str,
+        token: &str,
+        target: PlayerId,
+        style: Style,
+    ) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let caller = t.seat_of(token)?;
+            if caller != t.host_seat() {
+                return Err("Only the host can change bot difficulty".to_owned());
+            }
+            if t.ended {
+                return Err(ENDED.to_owned());
+            }
+            if t.started {
+                return Err("The tournament has already started".to_owned());
+            }
+            let seat = t.seats.get_mut(target.index()).ok_or("No such seat")?;
+            if !seat.bot || seat.passive {
+                return Err("That seat is not a bot".to_owned());
+            }
+            seat.style = style;
+            t.bump();
+            return Ok(t.view(caller, None));
+        }
+        let m = self.matches.get_mut(code).ok_or("No match with that code")?;
+        let caller = m.seat_of(token)?;
+        if caller != PlayerId(0) {
+            return Err("Only the host can change bot difficulty".to_owned());
+        }
+        if m.ended {
+            return Err(ENDED.to_owned());
+        }
+        if m.game.is_some() {
+            return Err("The match has already started".to_owned());
+        }
+        let seat = m.seats.get_mut(target.index()).ok_or("No such seat")?;
+        if !seat.bot || seat.passive {
+            return Err("That seat is not a bot".to_owned());
+        }
+        seat.style = style;
+        m.bump();
+        Ok(m.view(caller))
+    }
+
     /// Assigns `team` to `target_seat` (defaulting to the caller's own seat) before a match starts.
     /// Players may pick their own team colour; the host may assign any seat, including bots.
     pub fn set_team(
@@ -1634,5 +1681,36 @@ mod tests {
 
         // Cannot change teams once the match has started.
         assert!(store.set_team(&host.code, &host.token, Some(PlayerId(0)), Team::Purple).is_err());
+    }
+
+    #[test]
+    fn host_can_change_bot_difficulty_inline_in_match_and_tournament_lobbies() {
+        let mut store = Store::new(83);
+        let host = store.create("Alice").unwrap();
+        let guest = store.join(&host.code, "Bob").unwrap();
+
+        let v = store.add_bot(&host.code, &host.token, Style::Balanced).unwrap();
+        assert_eq!(v.bots[2], Some(Style::Balanced));
+
+        // Non-host cannot change bot difficulty, and host cannot change a human seat.
+        assert!(store.set_bot_style(&host.code, &guest.token, PlayerId(2), Style::Ruthless).is_err());
+        assert!(store.set_bot_style(&host.code, &host.token, PlayerId(1), Style::Ruthless).is_err());
+
+        // Host updates Bot 1 to Ruthless, then Friendly.
+        let v = store.set_bot_style(&host.code, &host.token, PlayerId(2), Style::Ruthless).unwrap();
+        assert_eq!(v.bots[2], Some(Style::Ruthless));
+        let v = store.set_bot_style(&host.code, &host.token, PlayerId(2), Style::Friendly).unwrap();
+        assert_eq!(v.bots[2], Some(Style::Friendly));
+
+        // Cannot change difficulty after starting.
+        store.start(&host.code, &host.token).unwrap();
+        assert!(store.set_bot_style(&host.code, &host.token, PlayerId(2), Style::Balanced).is_err());
+
+        // Also works in tournament lobbies.
+        let thost = store.create_tournament("Ada").unwrap();
+        let tv = store.add_bot(&thost.code, &thost.token, Style::Balanced).unwrap();
+        assert_eq!(tv.bots[1], Some(Style::Balanced));
+        let tv = store.set_bot_style(&thost.code, &thost.token, PlayerId(1), Style::Ruthless).unwrap();
+        assert_eq!(tv.bots[1], Some(Style::Ruthless));
     }
 }

@@ -17,7 +17,7 @@ use kings_cove_protocol::{
     AccountView, ActionRequest, AddBotRequest, AdminGrantRequest, AuthSessionView, AuthStartRequest, AuthVerifyRequest,
     CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest,
     ErrorBody, Handoff, JoinRequest, MatchView, OkResponse, ReactRequest, Reaction, ResendGiftRequest, SentReaction,
-    Session, SessionRequest, SetTeamRequest, UpdateGiftRequest,
+    Session, SessionRequest, SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
 };
 use nsh_core::{prelude::*, share::ShareRequest, storage::Storage};
 use serde::{Serialize, de::DeserializeOwned};
@@ -1507,6 +1507,19 @@ impl AppState {
         let (this, base) = (*self, self.base());
         let body = AddBotRequest { code: s.code, token: s.token, style, team: None };
         self.request(async move { post::<_, MatchView>(&base, "/add-bot", &body).await }, move |v| this.receive(v));
+    }
+
+    /// The host changes a bot's difficulty (`Style`) in the lobby.
+    pub fn set_bot_style(&self, seat: PlayerId, style: Style) {
+        let Some(s) = self.session.get_untracked() else {
+            return;
+        };
+        let (this, base) = (*self, self.base());
+        let body = SetBotStyleRequest { code: s.code, token: s.token, seat, style };
+        self.request(
+            async move { post::<_, MatchView>(&base, "/set-bot-style", &body).await },
+            move |v| this.receive(v),
+        );
     }
 
     /// Assigns `team` to `seat` (or our own seat when `None`) in the lobby.

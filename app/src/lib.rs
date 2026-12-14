@@ -773,7 +773,8 @@ fn lobby(app: AppState) -> impl IntoElement {
                         .enumerate()
                         .map(|(i, n)| {
                             let seat_id = PlayerId(i as u8);
-                            let is_bot = view_.bots.get(i).is_some_and(Option::is_some);
+                            let bot_style = view_.bots.get(i).copied().flatten();
+                            let is_bot = bot_style.is_some();
                             let seat_team = seat_teams[i];
                             let can_pick_team = !is_tournament && (host || i == view_.seat.index());
                             let team_control: Option<View> = if is_tournament {
@@ -824,37 +825,86 @@ fn lobby(app: AppState) -> impl IntoElement {
                                         .child(bold(seat_team.name(), 11.0, palette::ink_on(col))),
                                 )
                             };
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
+                            let difficulty_row: Option<View> = bot_style.map(|cur_style| {
+                                if host {
+                                    let chips: Vec<View> = Style::ALL
+                                        .into_iter()
+                                        .map(|st| {
+                                            let on = st == cur_style;
+                                            let chip = view()
+                                                .flex_1()
+                                                .items_center()
+                                                .py(px(5.0))
+                                                .rounded(px(9.0))
+                                                .bg(hex(if on { palette::INK } else { palette::PAPER_DIM }))
+                                                .opacity(if on || !busy { 1.0 } else { 0.5 })
+                                                .test_id(&format!("bot-style-{i}-{}", st.label().to_ascii_lowercase()))
+                                                .child(bold(
+                                                    st.label(),
+                                                    11.5,
+                                                    if on { 0xffffff } else { palette::INK },
+                                                ));
+                                            if on || busy {
+                                                chip
+                                            } else {
+                                                chip.active(|s| s.opacity(0.75).scale(0.97)).on_press(move || {
+                                                    sound::play(Cue::Tap, 0.3, 1.0);
+                                                    app.set_bot_style(seat_id, st);
+                                                })
+                                            }
+                                        })
+                                        .collect();
+                                    view().pl(px(26.0)).flex_row().gap(px(5.0)).child(chips)
+                                } else {
                                     view()
-                                        .flex_1()
+                                        .pl(px(26.0))
                                         .flex_row()
-                                        .items_center()
-                                        .gap(px(10.0))
                                         .child(
                                             view()
-                                                .size(px(16.0))
+                                                .px(px(8.0))
+                                                .py(px(2.5))
                                                 .rounded(px(8.0))
-                                                .bg(hex(palette::seat_in(view_, seat_id)))
-                                                .border_1()
-                                                .border_color(hex(palette::INK)),
+                                                .bg(hex(palette::PAPER_DIM))
+                                                .child(bold(cur_style.label(), 11.0, palette::MUTED)),
                                         )
-                                        .child(bold(
-                                            format!(
-                                                "{n}{}{}{}",
-                                                if i == 0 { " · host" } else { "" },
-                                                if is_bot { " · bot" } else { "" },
-                                                if i == view_.seat.index() { " (you)" } else { "" }
-                                            ),
-                                            15.0,
-                                            palette::INK,
-                                        )),
+                                }
+                            });
+                            view()
+                                .gap(px(5.0))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            view()
+                                                .flex_1()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(10.0))
+                                                .child(
+                                                    view()
+                                                        .size(px(16.0))
+                                                        .rounded(px(8.0))
+                                                        .bg(hex(palette::seat_in(view_, seat_id)))
+                                                        .border_1()
+                                                        .border_color(hex(palette::INK)),
+                                                )
+                                                .child(bold(
+                                                    format!(
+                                                        "{n}{}{}{}",
+                                                        if i == 0 { " · host" } else { "" },
+                                                        if is_bot { " · bot" } else { "" },
+                                                        if i == view_.seat.index() { " (you)" } else { "" }
+                                                    ),
+                                                    15.0,
+                                                    palette::INK,
+                                                )),
+                                        )
+                                        .child(team_control),
                                 )
-                                .child(team_control)
+                                .child(difficulty_row)
                         })
                         .collect();
                     let teams_ok = is_tournament || distinct_teams >= 2;
@@ -1037,16 +1087,8 @@ fn lobby(app: AppState) -> impl IntoElement {
                             }))
                             .child(players)
                             .child((host && count < max_players).then(|| {
-                                // A press adds one: no chip stays picked.
-                                let styles = Style::ALL.map(Some);
-                                choice(
-                                    "Add a bot",
-                                    &styles,
-                                    None,
-                                    !busy,
-                                    |style| style.map_or_else(String::new, |s| s.label().to_owned()),
-                                    move |style| app.add_bot(style.unwrap_or_default()),
-                                )
+                                secondary_action("Add bot", false, !busy, move || app.add_bot(Style::Balanced))
+                                    .test_id("add-bot-button")
                             }))
                             .child(if host {
                                 pill(
