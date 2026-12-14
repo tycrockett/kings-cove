@@ -476,7 +476,7 @@ fn contextual_queries_report_authoritative_local_capacity_and_spawner_status() {
     g.tile_buildings[armory_tile.index()] = Some(TileBuilding::new(P0, TileBuildingKind::Armory));
     g.players[0].resources = Resources::ZERO;
 
-    // Initial capacity: Town 0/1 Villagers, Armory 0/3 Knights.
+    // Initial capacity: Town 0/1 Villagers, Armory 0/2 Knights.
     let vc0 = g.vertex_context(P0, v_town);
     assert_eq!(vc0.building_capacity, Some(BuildingCapacity { unit_kind: UnitKind::Villager, occupied: 0, max: 1 }));
     let st_v = vc0.spawner_status.unwrap();
@@ -485,18 +485,18 @@ fn contextual_queries_report_authoritative_local_capacity_and_spawner_status() {
     let tc0 = g.tile_context(P0, armory_tile);
     assert_eq!(
         tc0.tile_building_capacity,
-        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 3 })
+        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 2 })
     );
     let st_k = tc0.spawner_status.unwrap();
-    assert_eq!(st_k.capacity, BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 3 });
+    assert_eq!(st_k.capacity, BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 2 });
     assert!(!st_k.paused);
     assert!(tc0.toggle_pause.unwrap().available);
 
-    // Bind 1 Villager to v_town (1/1 full) and 3 Knights to armory_tile (3/3 full).
+    // Bind 1 Villager to v_town (1/1 full) and 2 Knights to armory_tile (2/2 full).
     let mut v = Unit::new(UnitId(10), P0, UnitKind::Villager, nbs[0]);
     v.recruit_origin = Some(RecruitOrigin::Settlement(v_town));
     g.units.push(v);
-    for i in 0..3 {
+    for i in 0..2 {
         let mut k = Unit::new(UnitId(20 + i), P0, UnitKind::Knight, nbs[1 + i as usize]);
         k.recruit_origin = Some(RecruitOrigin::TileBuilding(armory_tile));
         g.units.push(k);

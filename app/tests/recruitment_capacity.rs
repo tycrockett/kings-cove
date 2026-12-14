@@ -165,17 +165,15 @@ fn main_hud_hides_capacity_and_selecting_armory_shows_spawner_status_and_pause_t
     g.buildings[v_town.index()] = Some(Building::new(PlayerId(0), BuildingKind::Town));
     g.tile_buildings[center.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Armory));
 
-    // Bind 2 Knights to the Armory on `center` -> 2/3 Knights (spawns next end of turn).
-    for i in 0..2 {
-        let mut k = Unit::new(UnitId(10 + i), PlayerId(0), UnitKind::Knight, nbs[i as usize]);
-        k.recruit_origin = Some(RecruitOrigin::TileBuilding(center));
-        g.units.push(k);
-    }
+    // Bind 1 Knight to the Armory on `center` -> 1/2 Knights (spawns next end of turn).
+    let mut k1 = Unit::new(UnitId(10), PlayerId(0), UnitKind::Knight, nbs[0]);
+    k1.recruit_origin = Some(RecruitOrigin::TileBuilding(center));
+    g.units.push(k1);
 
     let mut app = start_game_ui(g.clone());
 
     // 1. Main HUD must NOT display any capacity indicators while idle!
-    for forbidden in ["2/3 Knights", "0/1 Villagers", "/3 Knights", "/1 Villagers"] {
+    for forbidden in ["1/2 Knights", "0/1 Villagers", "/2 Knights", "/1 Villagers"] {
         assert!(
             !has_text_containing(&app, forbidden),
             "main HUD must not show capacity indicator {forbidden:?}, texts: {:?}",
@@ -183,15 +181,15 @@ fn main_hud_hides_capacity_and_selecting_armory_shows_spawner_status_and_pause_t
         );
     }
 
-    // 2. Selecting the Armory tile displays `2/3 Knights` status and Pause Spawner button.
+    // 2. Selecting the Armory tile displays `1/2 Knights` status and Pause Spawner button.
     let pt = tile_screen_point(&app, &g, center);
     app.press_at("board", pt).unwrap();
     app.wait_for("Pause Spawner").unwrap();
     app.settle();
 
     assert!(
-        has_text(&app, "2/3 Knights"),
-        "Armory status should display 2/3 Knights, texts: {:?}",
+        has_text(&app, "1/2 Knights"),
+        "Armory status should display 1/2 Knights, texts: {:?}",
         app.screen().texts()
     );
     assert!(
@@ -202,13 +200,13 @@ fn main_hud_hides_capacity_and_selecting_armory_shows_spawner_status_and_pause_t
     assert!(by_test_id(&app.screen().layout_nodes(), "spawner-status-tile").is_some());
     assert!(by_test_id(&app.screen().layout_nodes(), "toggle-spawner-pause").is_some());
 
-    // 3. With 3/3 Knights bound to the Armory, selecting it displays `3/3 Knights` + `Full (3/3 Knights)`.
-    let mut k3 = Unit::new(UnitId(12), PlayerId(0), UnitKind::Knight, nbs[2]);
-    k3.recruit_origin = Some(RecruitOrigin::TileBuilding(center));
-    g.units.push(k3);
+    // 3. With 2/2 Knights bound to the Armory, selecting it displays `2/2 Knights` + `Full (2/2 Knights)`.
+    let mut k2 = Unit::new(UnitId(11), PlayerId(0), UnitKind::Knight, nbs[1]);
+    k2.recruit_origin = Some(RecruitOrigin::TileBuilding(center));
+    g.units.push(k2);
 
     let mut app_full = start_game_ui(g.clone());
-    assert!(!has_text_containing(&app_full, "3/3 Knights"));
+    assert!(!has_text_containing(&app_full, "2/2 Knights"));
 
     let pt_full = tile_screen_point(&app_full, &g, center);
     app_full.press_at("board", pt_full).unwrap();
@@ -216,12 +214,12 @@ fn main_hud_hides_capacity_and_selecting_armory_shows_spawner_status_and_pause_t
     app_full.settle();
 
     assert!(
-        has_text(&app_full, "3/3 Knights"),
-        "full Armory should display 3/3 Knights, texts: {:?}",
+        has_text(&app_full, "2/2 Knights"),
+        "full Armory should display 2/2 Knights, texts: {:?}",
         app_full.screen().texts()
     );
     assert!(
-        has_text_containing(&app_full, "Full (3/3 Knights)"),
+        has_text_containing(&app_full, "Full (2/2 Knights)"),
         "full Armory should display Full status, texts: {:?}",
         app_full.screen().texts()
     );

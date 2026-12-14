@@ -231,13 +231,13 @@ fn auto_spawn_specialists_from_spawners_and_skip_market_and_inactive_buildings()
     place_tile_building(&mut g, market_tile, P0, TileBuildingKind::Market, None);
     place_tile_building(&mut g, inactive_tile, P0, TileBuildingKind::Armory, Some(InactiveReason::Paused));
 
-    // End 3 P0 turns with plenty of upkeep resources -> Armory fills to 3, Range to 3, Arcanum to 2, Siegeworks to 2,
+    // End 3 P0 turns with plenty of upkeep resources -> all 4 military spawners cap at 2 in Summer,
     // Market spawns 0, Paused Armory spawns 0!
     for round in 1..=3 {
         g.players[0].resources = balance::res_mana(50, 50, 50, 50, 50);
         g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-        assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, round);
-        assert_eq!(g.building_capacity(RecruitSource::TileBuilding(range_tile)).unwrap().occupied, round);
+        assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, round.min(2));
+        assert_eq!(g.building_capacity(RecruitSource::TileBuilding(range_tile)).unwrap().occupied, round.min(2));
         assert_eq!(g.building_capacity(RecruitSource::TileBuilding(arcanum_tile)).unwrap().occupied, round.min(2));
         assert_eq!(g.building_capacity(RecruitSource::TileBuilding(siege_tile)).unwrap().occupied, round.min(2));
         assert_eq!(g.building_capacity(RecruitSource::TileBuilding(inactive_tile)).unwrap().occupied, 0);
@@ -273,9 +273,9 @@ fn respawn_cooldown_waits_one_full_owner_turn_for_both_own_turn_and_opponent_tur
         .filter(|&t| t != armory_tile && !g.board.are_adjacent(armory_tile, t))
         .collect();
 
-    // Fill Armory to 3/3 Knights on far tiles.
+    // Fill Armory to 2/2 Knights on far tiles.
     let mut knights = Vec::new();
-    for i in 0..3 {
+    for i in 0..2 {
         let kid = spawn_unit(&mut g, P0, UnitKind::Knight, far_tiles[i], 2);
         g.units.iter_mut().find(|u| u.id == kid).unwrap().recruit_origin =
             Some(RecruitOrigin::TileBuilding(armory_tile));
@@ -300,15 +300,15 @@ fn respawn_cooldown_waits_one_full_owner_turn_for_both_own_turn_and_opponent_tur
     g.apply(P1, Action::Attack { unit: p1_killer, target: Target::Unit(k0) }, &mut rng).unwrap();
     assert!(g.unit(k0).is_none());
     assert_eq!(g.tile_building(armory_tile).unwrap().spawn_cooldown, 0, "death on opponent turn leaves cooldown 0");
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, 2);
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, 1);
 
-    // P0 starts its turn DOWN 1 Knight (2/3), plays its full turn at 2/3, then replacement spawns at END of P0's turn!
+    // P0 starts its turn DOWN 1 Knight (1/2), plays its full turn at 1/2, then replacement spawns at END of P0's turn!
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, 2);
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, 1);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied,
-        3,
+        2,
         "replacement spawns at end of owner's full turn following opponent-turn death"
     );
 
@@ -329,18 +329,18 @@ fn respawn_cooldown_waits_one_full_owner_turn_for_both_own_turn_and_opponent_tur
     assert_eq!(g.tile_building(armory_tile).unwrap().spawn_cooldown, 0);
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied,
-        2,
+        1,
         "must NOT respawn on the same turn the unit died"
     );
 
-    // Owner plays next full turn down 1 Knight (2/3), then replacement spawns at end of THAT turn!
+    // Owner plays next full turn down 1 Knight (1/2), then replacement spawns at end of THAT turn!
     g.players[0].resources = balance::res(20, 20, 20, 20);
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, 2);
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, 1);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied,
-        3,
+        2,
         "replacement spawns at end of the full owner turn after own-turn death"
     );
 }
@@ -380,7 +380,8 @@ fn adjacent_enemies_do_not_block_spawning_or_cooldown_ticks() {
 #[test]
 fn tile_building_auto_spawns_onto_own_tile_up_to_stack_limit_then_spills_to_neighbor() {
     let mut g = custom_game(2);
-    g.set_season(kings_cove_engine::Season::Summer, 100);
+    // Use Spring so Armory has 3 Knight capacity (matching the 3-unit tile stack limit).
+    g.set_season(kings_cove_engine::Season::Spring, 100);
     g.robbers_quiet_until = 99;
     let mut rng = Rng::new(14);
     let center = center_tile(&g);
@@ -1355,15 +1356,15 @@ fn capacity_constants_local_enforcement_and_no_global_pooling() {
     // 1. Verify centralized initial capacity constants.
     assert_eq!(balance::TOWN_VILLAGER_CAPACITY, 1);
     assert_eq!(balance::CASTLE_VILLAGER_CAPACITY, 1);
-    assert_eq!(balance::ARMORY_KNIGHT_CAPACITY, 3);
-    assert_eq!(balance::ARCHERY_RANGE_ARCHER_CAPACITY, 3);
+    assert_eq!(balance::ARMORY_KNIGHT_CAPACITY, 2);
+    assert_eq!(balance::ARCHERY_RANGE_ARCHER_CAPACITY, 2);
     assert_eq!(balance::ARCANUM_MAGE_CAPACITY, 2);
     assert_eq!(balance::SIEGEWORKS_RAM_CAPACITY, 2);
     assert_eq!(balance::settlement_recruit_capacity(BuildingKind::Outpost), 0);
     assert_eq!(balance::settlement_recruit_capacity(BuildingKind::Town), 1);
     assert_eq!(balance::settlement_recruit_capacity(BuildingKind::City), 1);
-    assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::Armory), 3);
-    assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::ArcheryRange), 3);
+    assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::Armory), 2);
+    assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::ArcheryRange), 2);
     assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::Arcanum), 2);
     assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::Siegeworks), 2);
     assert_eq!(balance::tile_building_recruit_capacity(TileBuildingKind::Market), 0);
@@ -1420,11 +1421,11 @@ fn capacity_constants_local_enforcement_and_no_global_pooling() {
     );
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(armory_a)),
-        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 3, max: 3 })
+        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 2, max: 2 })
     );
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(armory_b)),
-        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 3 })
+        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 2 })
     );
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(arcanum_t)),
@@ -1451,29 +1452,30 @@ fn unit_death_frees_capacity_only_at_originating_building_and_free_movement() {
     place_tile_building(&mut g, armory_a, P0, TileBuildingKind::Armory, None);
     place_tile_building(&mut g, armory_b, P0, TileBuildingKind::Armory, None);
 
-    // Fill Armory A (3/3) and Armory B (1/3).
+    // Fill Armory A (2/2) and Armory B (1/2) in Summer.
+    g.set_season(kings_cove_engine::Season::Summer, 100);
     let far_tiles: Vec<TileId> = g
         .board
         .tile_ids()
         .filter(|&t| t != armory_a && t != armory_b && !g.board.are_adjacent(armory_a, t))
         .collect();
     let mut k_a_ids = Vec::new();
-    for i in 0..3 {
+    for i in 0..2 {
         let id = spawn_unit(&mut g, P0, UnitKind::Knight, far_tiles[i], 1);
         g.units.iter_mut().find(|u| u.id == id).unwrap().recruit_origin = Some(RecruitOrigin::TileBuilding(armory_a));
         k_a_ids.push(id);
     }
-    let k_b = spawn_unit(&mut g, P0, UnitKind::Knight, far_tiles[3], 1);
+    let k_b = spawn_unit(&mut g, P0, UnitKind::Knight, far_tiles[2], 1);
     g.units.iter_mut().find(|u| u.id == k_b).unwrap().recruit_origin = Some(RecruitOrigin::TileBuilding(armory_b));
 
-    // Knights far across the map can still move freely without proximity restriction and occupy Armory A (3/3).
+    // Knights far across the map can still move freely without proximity restriction and occupy Armory A (2/2).
     let k0 = k_a_ids[0];
     let move_to = g.move_targets(P0, k0)[0];
     g.apply(P0, Action::MoveUnit { unit: k0, to: move_to }, &mut rng).unwrap();
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_a)).unwrap().occupied, 3);
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_a)).unwrap().occupied, 2);
     assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_b)).unwrap().occupied, 1);
 
-    // Kill k_b (from Armory B) -> frees capacity ONLY at Armory B (1 -> 0); Armory A remains 3/3!
+    // Kill k_b (from Armory B) -> frees capacity ONLY at Armory B (1 -> 0); Armory A remains 2/2!
     let killer_tile = g.board.tile(g.unit(k_b).unwrap().tile).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
     let enemy = spawn_unit(&mut g, P1, UnitKind::Knight, killer_tile, 2);
     g.units.iter_mut().find(|u| u.id == k_b).unwrap().hp = 1;
@@ -1481,9 +1483,9 @@ fn unit_death_frees_capacity_only_at_originating_building_and_free_movement() {
     g.apply(P1, Action::Attack { unit: enemy, target: Target::Unit(k_b) }, &mut rng).unwrap();
     assert!(g.unit(k_b).is_none());
     assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_b)).unwrap().occupied, 0);
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_a)).unwrap().occupied, 3);
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_a)).unwrap().occupied, 2);
 
-    // Kill k_a_ids[1] (from Armory A) -> Armory A drops from 3/3 to 2/3 and can recruit again!
+    // Kill k_a_ids[1] (from Armory A) -> Armory A drops from 2/2 to 1/2 and can respawn again!
     let k1 = k_a_ids[1];
     let k1_tile = g.unit(k1).unwrap().tile;
     let killer2_tile = g.board.tile(k1_tile).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
@@ -1491,13 +1493,13 @@ fn unit_death_frees_capacity_only_at_originating_building_and_free_movement() {
     g.units.iter_mut().find(|u| u.id == k1).unwrap().hp = 1;
     g.apply(P1, Action::Attack { unit: enemy2, target: Target::Unit(k1) }, &mut rng).unwrap();
     assert!(g.unit(k1).is_none());
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_a)).unwrap().occupied, 2);
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_a)).unwrap().occupied, 1);
 
-    // Ending P0's turn auto-respawns Armory A back to 3/3!
+    // Ending P0's turn auto-respawns Armory A back to 2/2!
     g.current = P0;
     g.players[0].resources = balance::res(20, 20, 20, 20);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_a)).unwrap().occupied, 3);
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_a)).unwrap().occupied, 2);
 }
 
 #[test]
@@ -1554,15 +1556,15 @@ fn destroyed_building_leaves_units_alive_and_prevents_same_and_cross_tile_rebuil
     // Also place an untouched Armory at t4 with 1/3 Knights to verify no spillover.
     place_tile_building(&mut g, t4, P0, TileBuildingKind::Armory, None);
 
-    // Populate 3 Knights from Armory at t1, and 1 Knight from Armory at t4, positioned safely outside `zone`.
+    // Populate 2 Knights from Armory at t1, and 1 Knight from Armory at t4, positioned safely outside `zone`.
     let safe_tiles: Vec<TileId> = g.board.tile_ids().filter(|t| !zone.contains(t)).collect();
     let mut t1_knights = Vec::new();
-    for i in 0..3 {
+    for i in 0..2 {
         let id = spawn_unit(&mut g, P0, UnitKind::Knight, safe_tiles[i], 1);
         g.units.iter_mut().find(|u| u.id == id).unwrap().recruit_origin = Some(RecruitOrigin::TileBuilding(t1));
         t1_knights.push(id);
     }
-    let t4_knight = spawn_unit(&mut g, P0, UnitKind::Knight, safe_tiles[3], 1);
+    let t4_knight = spawn_unit(&mut g, P0, UnitKind::Knight, safe_tiles[2], 1);
     g.units.iter_mut().find(|u| u.id == t4_knight).unwrap().recruit_origin = Some(RecruitOrigin::TileBuilding(t4));
 
     // Enemy Battering Ram destroys Armory at t1 (set hp to 2 so 1 attack destroys it).
@@ -1581,7 +1583,7 @@ fn destroyed_building_leaves_units_alive_and_prevents_same_and_cross_tile_rebuil
     g.apply(P1, Action::Attack { unit: ram, target: Target::TileBuilding(t1) }, &mut rng).unwrap();
     assert!(g.tile_building(t1).is_none(), "Armory at t1 destroyed");
 
-    // 1. All 3 Knights remain alive, Unsupplied, and marked Orphaned; Armory at t4 is unaffected (1/3).
+    // 1. Both Knights remain alive, Unsupplied, and marked Orphaned; Armory at t4 is unaffected (1/2).
     for &kid in &t1_knights {
         let u = g.unit(kid).expect("knight survives building destruction");
         assert_eq!(u.hp, balance::KNIGHT_HP);
@@ -1608,12 +1610,12 @@ fn destroyed_building_leaves_units_alive_and_prevents_same_and_cross_tile_rebuil
     g.apply(P0, Action::MoveUnit { unit: mover, to: step }, &mut rng).unwrap();
     assert_eq!(g.unit(mover).unwrap().tile, step, "orphaned unit remains fully functional");
 
-    // 2. Anti-exploit (SAME-TILE rebuild): rebuilding Armory at t1 adopts all 3 orphans -> 3/3 (0 new slots) and restores supply!
+    // 2. Anti-exploit (SAME-TILE rebuild): rebuilding Armory at t1 adopts both orphans -> 2/2 (0 new slots) and restores supply!
     g.players[0].resources = balance::res_mana(50, 50, 50, 50, 50);
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: t1 }, &mut rng).unwrap();
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(t1)),
-        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 3, max: 3 })
+        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 2, max: 2 })
     );
     assert!(g.building_capacity(RecruitSource::TileBuilding(t1)).unwrap().is_full());
     for &kid in &t1_knights {
@@ -1642,22 +1644,22 @@ fn destroyed_building_leaves_units_alive_and_prevents_same_and_cross_tile_rebuil
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: t2 }, &mut rng).unwrap();
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(t2)),
-        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 3, max: 3 }),
+        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 2, max: 2 }),
         "building an Armory on a different tile must adopt orphaned Knights and grant 0 exploit capacity"
     );
     assert!(g.building_capacity(RecruitSource::TileBuilding(t2)).unwrap().is_full());
 
-    // 4. Legitimate expansion: building a brand new additional Armory on t3 (while t2 holds the 3 Knights) starts at 0/3!
+    // 4. Legitimate expansion: building a brand new additional Armory on t3 (while t2 holds the 2 Knights) starts at 0/2!
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: t3 }, &mut rng).unwrap();
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(t3)),
-        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 3 })
+        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 2 })
     );
     // Confirm t4 never gained orphans.
     assert_eq!(g.building_capacity(RecruitSource::TileBuilding(t4)).unwrap().occupied, 1);
 
     // 5. Different building kind & different owner edge cases:
-    // Destroy t2 (3 orphans). Build Arcanum on t1 -> Arcanum starts 0/2 Mages; Knights stay Orphaned!
+    // Destroy t2 (2 orphans). Build Arcanum on t1 -> Arcanum starts 0/2 Mages; Knights stay Orphaned!
     g.tile_buildings[t2.index()].as_mut().unwrap().hp = 1;
     let ram2_tile = g
         .board
@@ -1689,11 +1691,11 @@ fn destroyed_building_leaves_units_alive_and_prevents_same_and_cross_tile_rebuil
     g.apply(P1, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: t2 }, &mut rng).unwrap();
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(t2)),
-        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 3 })
+        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 0, max: 2 })
     );
 
     // 6. Death of one orphaned Knight reduces orphan adoption count when P0 rebuilds!
-    let doomed = t1_knights[2];
+    let doomed = t1_knights[1];
     let doomed_tile = g.unit(doomed).unwrap().tile;
     let k_killer_tile = g.board.tile(doomed_tile).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
     let p1_killer = spawn_unit(&mut g, P1, UnitKind::Knight, k_killer_tile, 1);
@@ -1701,17 +1703,16 @@ fn destroyed_building_leaves_units_alive_and_prevents_same_and_cross_tile_rebuil
     g.apply(P1, Action::Attack { unit: p1_killer, target: Target::Unit(doomed) }, &mut rng).unwrap();
     assert!(g.unit(doomed).is_none());
 
-    // Now P0 builds a new Armory on zone[4]: adopts only the 2 surviving orphans -> 2/3 Knights!
+    // Now P0 builds a new Armory on zone[4]: adopts only the 1 surviving orphan -> 1/2 Knights!
     let t5 = zone[4];
     g.current = P0;
     g.players[0].resources = balance::res(20, 20, 20, 20);
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: t5 }, &mut rng).unwrap();
     assert_eq!(
         g.building_capacity(RecruitSource::TileBuilding(t5)),
-        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 2, max: 3 })
+        Some(BuildingCapacity { unit_kind: UnitKind::Knight, occupied: 1, max: 2 })
     );
     assert_eq!(g.unit(t1_knights[0]).unwrap().recruit_origin, Some(RecruitOrigin::TileBuilding(t5)));
-    assert_eq!(g.unit(t1_knights[1]).unwrap().recruit_origin, Some(RecruitOrigin::TileBuilding(t5)));
     let _ = nbs;
 }
 
@@ -1778,28 +1779,28 @@ fn castle_destruction_tier_mismatch_and_multi_building_orphan_adoption() {
     );
     assert_eq!(g.unit(vid).unwrap().recruit_origin, Some(RecruitOrigin::Settlement(v_rebuild)));
 
-    // Also verify multiple destroyed Armories (2x3 = 6 orphans) require rebuilding 2 Armories before a 3rd opens fresh slots.
+    // Also verify multiple destroyed Armories (2x2 = 4 orphans) require rebuilding 2 Armories before a 3rd opens fresh slots.
     let zone = g.tile_building_zone_for(P0, TileBuildingKind::Armory);
     let (a1, a2, a3) = (zone[0], zone[1], zone[2]);
     let non_zone: Vec<TileId> = g.board.tile_ids().filter(|t| !zone.contains(t) && !g.occupied(*t)).collect();
-    let mut six_knights = Vec::new();
-    for i in 0..6 {
+    let mut four_knights = Vec::new();
+    for i in 0..4 {
         let id = spawn_unit(&mut g, P0, UnitKind::Knight, non_zone[i], 1);
         g.units.iter_mut().find(|u| u.id == id).unwrap().recruit_origin = Some(RecruitOrigin::Orphaned);
-        six_knights.push(id);
+        four_knights.push(id);
     }
     g.players[0].resources = balance::res(50, 50, 50, 50);
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: a1 }, &mut rng).unwrap();
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(a1)).unwrap().occupied, 3);
-    for &kid in &six_knights[0..3] {
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(a1)).unwrap().occupied, 2);
+    for &kid in &four_knights[0..2] {
         assert_eq!(g.unit(kid).unwrap().recruit_origin, Some(RecruitOrigin::TileBuilding(a1)));
     }
-    for &kid in &six_knights[3..6] {
+    for &kid in &four_knights[2..4] {
         assert_eq!(g.unit(kid).unwrap().recruit_origin, Some(RecruitOrigin::Orphaned));
     }
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: a2 }, &mut rng).unwrap();
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(a2)).unwrap().occupied, 3);
-    for &kid in &six_knights[3..6] {
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(a2)).unwrap().occupied, 2);
+    for &kid in &four_knights[2..4] {
         assert_eq!(g.unit(kid).unwrap().recruit_origin, Some(RecruitOrigin::TileBuilding(a2)));
     }
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: a3 }, &mut rng).unwrap();

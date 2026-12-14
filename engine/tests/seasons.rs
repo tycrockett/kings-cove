@@ -206,15 +206,15 @@ fn spring_modifiers_and_safe_expiration_without_removing_existing_units() {
     assert!(spring_castle.total() < balance::CITY_UPGRADE_COST.total());
     assert!(spring_road.wood >= 1 && spring_road.stone >= 1);
 
-    // 3. Spring temporary capacity +25%: Town stays 1 Villager (1 * 1.25 -> 1), Armory rises 3 -> 4 Knights!
+    // 3. Spring temporary capacity +25%: Town stays 1 Villager (1 * 1.25 -> 1), Armory rises 2 -> 3 Knights!
     let town_cap = g.building_capacity(RecruitSource::Settlement(v_town)).unwrap();
     assert_eq!(town_cap.max, 1, "Town capacity stays 1 Villager in Spring");
     let armory_cap = g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap();
-    assert_eq!(armory_cap.max, 4, "Armory capacity should rise from 3 to 4 in Spring");
+    assert_eq!(armory_cap.max, 3, "Armory capacity should rise from 2 to 3 in Spring");
 
-    // Auto-spawn 4 Knights from Armory over 4 Spring turns (filling the temporary bonus slot).
+    // Auto-spawn 3 Knights from Armory over 3 Spring turns (filling the temporary bonus slot).
     let mut spawned_knights = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..3 {
         g.players[0].resources = balance::res(50, 50, 50, 50);
         g.set_season(Season::Spring, 10);
         g.apply(P0, Action::EndTurn, &mut rng).unwrap();
@@ -234,7 +234,7 @@ fn spring_modifiers_and_safe_expiration_without_removing_existing_units() {
         g.units.iter_mut().find(|u| u.id == new_k).unwrap().tile = far;
     }
 
-    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, 4);
+    assert_eq!(g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap().occupied, 3);
 
     // 4. Transition Spring -> Summer: temporary modifiers expire!
     g.players[0].resources = balance::res(100, 100, 100, 100);
@@ -250,10 +250,10 @@ fn spring_modifiers_and_safe_expiration_without_removing_existing_units() {
         assert_eq!(u.recruit_origin, Some(RecruitOrigin::TileBuilding(armory_tile)));
     }
 
-    // Capacity reverts to normal (4/3 Knights), pausing further spawning until below normal cap.
+    // Capacity reverts to normal (3/2 Knights), pausing further spawning until below normal cap.
     let armory_cap_summer = g.building_capacity(RecruitSource::TileBuilding(armory_tile)).unwrap();
-    assert_eq!(armory_cap_summer.occupied, 4);
-    assert_eq!(armory_cap_summer.max, 3);
+    assert_eq!(armory_cap_summer.occupied, 3);
+    assert_eq!(armory_cap_summer.max, 2);
     assert!(armory_cap_summer.is_full());
     assert_eq!(armory_cap_summer.remaining(), 0);
 

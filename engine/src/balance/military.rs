@@ -8,8 +8,8 @@ use crate::{
 // Local per-building auto-spawn unit capacities.
 pub const TOWN_VILLAGER_CAPACITY: u32 = 1;
 pub const CASTLE_VILLAGER_CAPACITY: u32 = 1;
-pub const ARMORY_KNIGHT_CAPACITY: u32 = 3;
-pub const ARCHERY_RANGE_ARCHER_CAPACITY: u32 = 3;
+pub const ARMORY_KNIGHT_CAPACITY: u32 = 2;
+pub const ARCHERY_RANGE_ARCHER_CAPACITY: u32 = 2;
 pub const ARCANUM_MAGE_CAPACITY: u32 = 2;
 pub const SIEGEWORKS_RAM_CAPACITY: u32 = 2;
 

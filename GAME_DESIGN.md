@@ -206,10 +206,10 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 | Building | Local Unlock Tier | Direct Capability | Upkeep `[PROVISIONAL]` |
 |---|---|---|---|
 | **Market** | Town | Grants 2:1 bank sell rate for underlying tile's resource (non-stacking) + unlocks recurring player trade agreements | `0` |
-| **Armory** | Town | Auto-spawns up to **3 Knights** (1/turn at end of turn) | `2 Food, 2 Iron` |
-| **Archery Range** | Town | Auto-spawns up to **3 Archers** (1/turn at end of turn) | `2 Wood, 2 Food` |
-| **Arcanum** | Castle | Auto-spawns up to **2 Mages** (1/turn at end of turn) + `+1 Mana/turn` | `2 Food` |
-| **Siegeworks** | Castle | Auto-spawns up to **2 Battering Rams** (1/turn at end of turn) | `3 Wood, 1 Iron` |
+| **Armory** | Town | Auto-spawns up to **2 Knights** (3 in Spring; 1/turn at end of turn) | `2 Food, 2 Iron` |
+| **Archery Range** | Town | Auto-spawns up to **2 Archers** (3 in Spring; 1/turn at end of turn) | `2 Wood, 2 Food` |
+| **Arcanum** | Castle | Auto-spawns up to **2 Mages** (3 in Spring; 1/turn at end of turn) + `+1 Mana/turn` | `2 Food` |
+| **Siegeworks** | Castle | Auto-spawns up to **2 Battering Rams** (3 in Spring; 1/turn at end of turn) | `3 Wood, 1 Iron` |
 
 ---
 
@@ -221,10 +221,10 @@ Special buildings **directly provide** their capabilities whenever `Active` (sup
 - **Spawner Capacities (`engine/src/balance/military.rs`):**
   - **Town:** `1` Villager (`TOWN_VILLAGER_CAPACITY`, `STARTING_VILLAGERS = 1`)
   - **Castle:** `1` Villager (`CASTLE_VILLAGER_CAPACITY`)
-  - **Armory:** `3` Knights (`ARMORY_KNIGHT_CAPACITY`)
-  - **Archery Range:** `3` Archers (`ARCHERY_RANGE_ARCHER_CAPACITY`)
-  - **Arcanum:** `2` Mages (`ARCANUM_MAGE_CAPACITY`)
-  - **Siegeworks:** `2` Battering Rams (`SIEGEWORKS_RAM_CAPACITY`)
+  - **Armory:** `2` Knights (`ARMORY_KNIGHT_CAPACITY`; `3` in Spring)
+  - **Archery Range:** `2` Archers (`ARCHERY_RANGE_ARCHER_CAPACITY`; `3` in Spring)
+  - **Arcanum:** `2` Mages (`ARCANUM_MAGE_CAPACITY`; `3` in Spring)
+  - **Siegeworks:** `2` Battering Rams (`SIEGEWORKS_RAM_CAPACITY`; `3` in Spring)
 - **Spawning cadence & Respawn Cooldown:**
   - Every active, unpaused spawner below capacity produces **1 unit** at the end of each owner turn. Special spawner buildings stack spawned units directly onto their own tile (up to `MAX_UNITS_PER_TILE = 3`), spilling out to an adjacent tile only if the building's tile is full or blocked. Spawned units start ready on the owner's next turn.
   - **1-turn Respawn Cooldown:** When a unit dies, its owner plays **one full turn down that slot** before a replacement spawns at the end of that turn (`spawn_cooldown` is set to `1` if the unit died during its own owner's turn; `0` if it died on an opponent's turn so the owner plays their upcoming turn down 1 unit and respawns at its end).
@@ -453,8 +453,8 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 |---|---|---:|---:|---|---:|---:|---:|
 | **Villager** | Town / Castle (auto, cap 1) | 2 | 3 | `0` | 0 | 0 | 0 |
 | **Scout** | Exploration `Recruit` item | 2 | 4 | `0` | 0 | 0 | 0 |
-| **Knight** | Armory (auto, cap 3) | 5 | 2 | `0` *(Armory `2F,2I`)* | 2 | 2 | 1 |
-| **Archer** | Archery Range (auto, cap 3) | 2 | 3 | `0` *(Range `2W,2F`)* | 2 | 1 | 1 |
+| **Knight** | Armory (auto, cap 2) | 5 | 2 | `0` *(Armory `2F,2I`)* | 2 | 2 | 1 |
+| **Archer** | Archery Range (auto, cap 2) | 2 | 3 | `0` *(Range `2W,2F`)* | 2 | 1 | 1 |
 | **Mage** | Arcanum (auto, cap 2) | 2 | 2 | `0` *(Arcanum `2F`)* | 0 *(spells)* | 0 *(spells)* | 0 *(spells)* |
 | **Battering Ram** | Siegeworks (auto, cap 2) | 7 | 1 | `0` *(Siege `3W,1I`)* | 1 | 3 | 3 |
 | **Wolf** | Summon (`2M` spell) | 1 | 3 | `1M` | 1 | 1 | 0 |
@@ -480,8 +480,8 @@ All values below live exclusively in `engine/src/balance.rs` (zero hardcoded cop
 | `MARKET_TRADE_RATE` | `2` |
 | `TOWN_VILLAGER_CAPACITY` | `1` Villager per Town |
 | `CASTLE_VILLAGER_CAPACITY` | `1` Villager per Castle |
-| `ARMORY_KNIGHT_CAPACITY` | `3` Knights per Armory |
-| `ARCHERY_RANGE_ARCHER_CAPACITY` | `3` Archers per Archery Range |
+| `ARMORY_KNIGHT_CAPACITY` | `2` Knights per Armory (`3` in Spring) |
+| `ARCHERY_RANGE_ARCHER_CAPACITY` | `2` Archers per Archery Range (`3` in Spring) |
 | `ARCANUM_MAGE_CAPACITY` | `2` Mages per Arcanum |
 | `SIEGEWORKS_RAM_CAPACITY` | `2` Battering Rams per Siegeworks |
 
