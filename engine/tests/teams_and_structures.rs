@@ -6,7 +6,8 @@ use kings_cove_engine::{
     Action, Building, BuildingKind, Enchantment, Event, Game, MageBranch, MageSpellTarget, Phase, PlayerId,
     RepairTarget, Resources, Rng, Road, Robber, RobberId, RuleError, Spell, Structure, StructureKind, Target,
     Team, TileBuilding, TileBuildingKind, TileId, Unit, UnitId, UnitKind,
-    balance::{self, Settings},
+    balance::{self, Amount, MapSize, Settings},
+    bot::{self, Style},
 };
 
 const P0: PlayerId = PlayerId(0);
@@ -327,4 +328,47 @@ fn team_victory_requires_eliminating_all_opposing_teams() {
     assert!(g.is_winner(P1), "eliminated Red teammate shares team victory");
     assert!(!g.is_winner(P2));
     assert!(!g.is_winner(P3));
+}
+
+#[test]
+fn bot_2v2_team_match_runs_cleanly_without_friendly_fire() {
+    let mut rng = Rng::new(1234);
+    let names = vec!["Red 1".into(), "Red 2".into(), "Blue 1".into(), "Blue 2".into()];
+    let teams = [Team::Red, Team::Red, Team::Blue, Team::Blue];
+    let settings = Settings {
+        map_size: MapSize::ExtraSmall,
+        shrines: Amount::Few,
+        mines: Amount::Few,
+        mills: Amount::Few,
+        ..Settings::default()
+    };
+    let mut g = Game::new_with_teams(&names, &teams, &settings, &mut rng);
+
+    let mut took_structure = false;
+    for _ in 0..400 {
+        if g.winner().is_some() {
+            break;
+        }
+        let p = g.current;
+        let seq_before = g.event_seq;
+        // Let any bot answer open trades first.
+        for other in [P0, P1, P2, P3] {
+            if !g.is_inactive_player(other) {
+                bot::answer_trade(&mut g, other, Style::Balanced, &mut rng);
+            }
+        }
+        let _ = bot::play_turn(&mut g, p, Style::Balanced, &mut rng);
+        for ev in g.events.iter().filter(|e| e.seq > seq_before) {
+            match ev.event {
+                Event::BuildingDestroyed { attacker, owner, .. }
+                | Event::RoadDestroyed { attacker, owner, .. }
+                | Event::TileBuildingDestroyed { attacker, owner, .. } => {
+                    assert!(!g.are_allies(attacker, owner), "bots must never destroy allied structures");
+                }
+                Event::StructureTaken { .. } => took_structure = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(took_structure || g.winner().is_some(), "bots should capture structures or finish the game");
 }

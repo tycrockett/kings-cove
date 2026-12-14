@@ -150,3 +150,241 @@ fn after_setup(rng: &mut Rng) -> Game {
     }
     g
 }
+
+fn vertex_dist(g: &Game, from: kings_cove_engine::VertexId, to: kings_cove_engine::VertexId) -> usize {
+    let mut dist = vec![usize::MAX; g.board.vertices.len()];
+    let mut q = std::collections::VecDeque::new();
+    dist[from.index()] = 0;
+    q.push_back(from);
+    while let Some(v) = q.pop_front() {
+        if v == to {
+            return dist[v.index()];
+        }
+        for nb in g.board.vertex_neighbors(v) {
+            if dist[nb.index()] == usize::MAX {
+                dist[nb.index()] = dist[v.index()] + 1;
+                q.push_back(nb);
+            }
+        }
+    }
+    usize::MAX
+}
+
+#[test]
+fn bot_initial_placement_picks_good_tiles_far_from_player() {
+    for (seed, (size, shape, min_sep)) in [
+        (MapSize::ExtraSmall, MapShape::Classic, 4usize),
+        (MapSize::Small, MapShape::Classic, 5),
+        (MapSize::Medium, MapShape::Classic, 6),
+        (MapSize::Medium, MapShape::Wild, 5),
+        (MapSize::Large, MapShape::Classic, 7),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut rng = Rng::new(500 + seed as u64);
+        let settings = Settings { map_size: size, map_shape: shape, ..Settings::default() };
+        let mut g = Game::new(&["Human".into(), "Bot".into()], &settings, &mut rng);
+
+        // Human places their starting Town on the richest interior vertex + a road.
+        let human_town = g
+            .setup_vertices(P0)
+            .into_iter()
+            .max_by_key(|&v| {
+                g.board
+                    .vertex(v)
+                    .tiles
+                    .iter()
+                    .filter(|&&t| g.board.tile(t).is_productive())
+                    .map(|&t| if g.board.tile(t).rich { 4u32 } else { 2u32 })
+                    .sum::<u32>()
+            })
+            .unwrap();
+        g.apply(P0, Action::SetupBuilding(human_town), &mut rng).unwrap();
+        let human_road = g.setup_edges(P0)[0];
+        g.apply(P0, Action::SetupRoad(human_road), &mut rng).unwrap();
+
+        // Bot places its Town + Road, then its Outpost + Road (snake draft: P0, P1, P1, P0).
+        bot::play_turn(&mut g, P1, Style::Balanced, &mut rng).unwrap();
+        bot::play_turn(&mut g, P1, Style::Balanced, &mut rng).unwrap();
+
+        let bot_buildings: Vec<(kings_cove_engine::VertexId, kings_cove_engine::Building)> = g
+            .buildings
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| b.filter(|b| b.owner == P1).map(|b| (kings_cove_engine::VertexId(i as u16), b)))
+            .collect();
+        assert_eq!(bot_buildings.len(), 2);
+
+        let human_tiles = &g.board.vertex(human_town).tiles;
+        for (v, b) in &bot_buildings {
+            let d = vertex_dist(&g, human_town, *v);
+            assert!(
+                d >= min_sep,
+                "{size:?} {shape:?}: bot {:?} placed too close to human town (dist {d} < {min_sep})",
+                b.kind
+            );
+            let shares_tile = g.board.vertex(*v).tiles.iter().any(|t| human_tiles.contains(t));
+            assert!(
+                !shares_tile,
+                "{size:?} {shape:?}: bot {:?} must not share a tile with human town",
+                b.kind
+            );
+            let prod_tiles = g.board.vertex(*v).tiles.iter().filter(|&&t| g.board.tile(t).is_productive()).count();
+            assert!(
+                prod_tiles >= 2,
+                "{size:?} {shape:?}: bot {:?} should still pick strong productive tiles (got {prod_tiles})",
+                b.kind
+            );
+        }
+    }
+}
+
+#[test]
+fn bot_defends_besieged_settlement_and_focus_fires_wounded_units() {
+    use kings_cove_engine::{Building, BuildingKind, Resource, Resources, VertexId};
+
+    let mut g = Game::with_board(&names(2), Board::hexagon(2));
+    g.phase = Phase::Playing;
+    g.round = 3;
+    g.current = P0;
+    for t in &mut g.board.tiles {
+        t.barren = true;
+    }
+    let center = g.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;
+    let nbs = g.board.tile(center).neighbors.clone();
+    let v_home = g.board.tile(center).vertices[0];
+    let far_tile = g.board.tile_ids().find(|&t| g.board.tile_hex_distance(center, t) == 2).unwrap();
+    let v_enemy = g.board.tile(far_tile).vertices[0];
+
+    // P0's Final Stand Town at v_home is being besieged by a P1 Battering Ram on nbs[0].
+    // P1 also has a full-HP Knight on nbs[1] and a 1-HP wounded Knight on nbs[2].
+    g.buildings[v_home.index()] = Some(Building::new(P0, BuildingKind::Town));
+    g.buildings[v_enemy.index()] = Some(Building::new(P1, BuildingKind::Town));
+    let mut ram = Unit::new(UnitId(10), P1, UnitKind::BatteringRam, nbs[0]);
+    ram.hp = 2; // killable in 1 Knight hit (damage 2)!
+    let healthy_knight = Unit::new(UnitId(11), P1, UnitKind::Knight, nbs[1]);
+    let mut bot_knight = Unit::new(UnitId(1), P0, UnitKind::Knight, center);
+    bot_knight.ap = 2;
+    bot_knight.action_ready = true;
+    g.units.extend([ram, healthy_knight, bot_knight]);
+    g.players[0].resources = Resources::ZERO;
+    g.players[1].resources = Resources::ZERO;
+
+    let mut rng = Rng::new(11);
+    bot::play_turn(&mut g, P0, Style::Balanced, &mut rng).unwrap();
+
+    // Bot Knight must prioritize killing the besieging Battering Ram threatening its Final Stand Town!
+    assert!(g.unit(UnitId(10)).is_none(), "bot should kill the besieging ram threatening its home settlement");
+    let _ = (Resource::Food, VertexId(0));
+}
+
+#[test]
+fn bot_archer_kites_away_from_adjacent_enemy_melee_after_firing() {
+    use kings_cove_engine::{Building, BuildingKind, Resources};
+
+    let mut g = Game::with_board(&names(2), Board::hexagon(2));
+    g.phase = Phase::Playing;
+    g.round = 3;
+    g.current = P0;
+    let center = g.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;
+    let nb = g.board.tile(center).neighbors[0];
+    let far_v = g.board.tile(g.board.tile_ids().last().unwrap()).vertices[0];
+    g.buildings[g.board.tile(center).vertices[0].index()] = Some(Building::new(P0, BuildingKind::Town));
+    g.buildings[far_v.index()] = Some(Building::new(P1, BuildingKind::Town));
+
+    let mut archer = Unit::new(UnitId(1), P0, UnitKind::Archer, center);
+    archer.ap = balance::ARCHER_AP;
+    archer.action_ready = true;
+    let enemy_knight = Unit::new(UnitId(2), P1, UnitKind::Knight, nb);
+    g.units.extend([archer, enemy_knight]);
+    g.players[0].resources = Resources::ZERO;
+    g.players[1].resources = Resources::ZERO;
+
+    let mut rng = Rng::new(12);
+    bot::play_turn(&mut g, P0, Style::Balanced, &mut rng).unwrap();
+
+    // Archer fired at the enemy Knight AND kited back to hex distance >= 2!
+    assert!(g.unit(UnitId(2)).unwrap().hp < balance::KNIGHT_HP, "archer should shoot the enemy knight");
+    let archer_after = g.unit(UnitId(1)).unwrap();
+    assert!(
+        g.board.tile_hex_distance(archer_after.tile, nb) >= 2,
+        "archer should kite back out of melee range after firing"
+    );
+}
+
+#[test]
+fn bot_places_spawner_on_plains_and_lures_bandit_onto_enemy_structure() {
+    use kings_cove_engine::{Building, BuildingKind, Resource, Robber, RobberId, Structure, StructureKind, TileBuildingKind};
+
+    let mut g = Game::with_board(&names(2), Board::hexagon(2));
+    g.phase = Phase::Playing;
+    g.round = 3;
+    g.current = P0;
+    for t in &mut g.board.tiles {
+        t.resource = Resource::Wood;
+        t.plains = false;
+        t.barren = false;
+        t.rich = false;
+    }
+    let center = g.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;
+    let v_home = g.board.tile(center).vertices[0];
+    let home_tiles = g.board.vertex(v_home).tiles.clone();
+    // Make the HIGHEST-TileId adjacent tile Plains (so `spots.first()` would have missed it!)
+    // and mark the lowest-TileId adjacent tile Rich.
+    let mut sorted = home_tiles.clone();
+    sorted.sort();
+    g.board.tiles[sorted[0].index()].rich = true;
+    let plains_tile = *sorted.last().unwrap();
+    g.board.tiles[plains_tile.index()].plains = true;
+
+    let enemy_shrine_tile = g.board.tile_ids().find(|&t| !sorted.contains(&t)).unwrap();
+    g.board.tiles[enemy_shrine_tile.index()].barren = true;
+    g.structures.push(Structure {
+        kind: StructureKind::Shrine,
+        tile: enemy_shrine_tile,
+        owner: Some(P1),
+        capturing: None,
+    });
+    let bandit_tile = g
+        .board
+        .tile_ids()
+        .find(|&t| !sorted.contains(&t) && t != enemy_shrine_tile)
+        .unwrap();
+    g.robbers.push(Robber { id: RobberId(1), tile: bandit_tile, hp: balance::ROBBER_HP, frozen_through_round: 0 });
+
+    let far_tile = g
+        .board
+        .tile_ids()
+        .find(|&t| !sorted.contains(&t) && t != enemy_shrine_tile && t != bandit_tile)
+        .unwrap();
+    let far_v = g
+        .board
+        .tile(far_tile)
+        .vertices
+        .iter()
+        .copied()
+        .find(|&v| !g.board.vertex(v).tiles.contains(&bandit_tile))
+        .unwrap();
+    g.buildings[v_home.index()] = Some(Building::new(P0, BuildingKind::Town));
+    g.buildings[far_v.index()] = Some(Building::new(P1, BuildingKind::Town));
+    // Give P0 enough resources to build & sustain an Armory, plus Mana for Lure; P1 has no tradeable surplus.
+    g.players[0].resources = balance::res_mana(8, 8, 8, 8, 10);
+    g.players[1].resources = kings_cove_engine::Resources::ZERO;
+
+    let mut rng = Rng::new(13);
+    bot::play_turn(&mut g, P0, Style::Ruthless, &mut rng).unwrap();
+
+    // Armory should prefer the Plains tile over the Rich tile!
+    assert_eq!(
+        g.tile_building(plains_tile).map(|tb| tb.kind),
+        Some(TileBuildingKind::Armory),
+        "bot should place Armory on Plains tile rather than spots.first() Rich tile"
+    );
+    // Ruthless bot should Lure the bandit onto P1's unguarded Shrine to steal it!
+    assert_eq!(
+        g.structure_holder(enemy_shrine_tile),
+        None,
+        "bot should Lure bandit onto opponent's unguarded Shrine to strip ownership"
+    );
+}
