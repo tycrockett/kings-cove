@@ -248,6 +248,12 @@ pub enum Mode {
     ConfirmAttack(UnitId, Target),
     /// Inline 2-tap confirmation for stepping into an enemy ward.
     ConfirmWardMove(UnitId, TileId),
+    /// Multi-selected all interactive friendly units stacked on a tile.
+    TileUnits(TileId),
+    /// Inline 2-tap attack confirmation for a stacked group of units on a tile.
+    ConfirmGroupAttack(TileId, Target),
+    /// Inline 2-tap ward-entry confirmation for a stacked group of units on a tile.
+    ConfirmGroupWardMove(TileId, TileId),
 }
 
 /// Active tab inside the trade composer drawer.
@@ -1861,6 +1867,14 @@ impl AppState {
         self.send(Action::EndTurn);
     }
 
+    /// Submits a sequential batch of actions (e.g., moving or attacking with
+    /// multiple selected units stacked on one tile) in FIFO order.
+    pub fn send_batch(&self, actions: Vec<Action>) {
+        for action in actions {
+            self.send(action);
+        }
+    }
+
     pub fn send(&self, action: Action) {
         if self.session.get_untracked().is_none() || self.is_spectating() {
             return;
@@ -2412,6 +2426,18 @@ impl AppState {
                 if g.unit_context(seat, id).is_some_and(|ctx| ctx.has_remaining_actions) {
                     if !matches!(cur, Mode::Unit(_) | Mode::MageSpell(_, _)) {
                         self.mode.set(Mode::Unit(id));
+                    }
+                } else {
+                    self.mode.set(Mode::Idle);
+                }
+            }
+            Mode::TileUnits(tile) | Mode::ConfirmGroupAttack(tile, _) | Mode::ConfirmGroupWardMove(tile, _) => {
+                let any_ready = g
+                    .units_at(tile)
+                    .any(|u| u.owner == seat && g.unit_context(seat, u.id).is_some_and(|ctx| ctx.has_remaining_actions));
+                if any_ready {
+                    if !matches!(cur, Mode::TileUnits(_)) {
+                        self.mode.set(Mode::TileUnits(tile));
                     }
                 } else {
                     self.mode.set(Mode::Idle);

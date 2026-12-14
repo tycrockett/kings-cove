@@ -900,6 +900,30 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
             Mode::ConfirmWardMove(_, _) => {
                 format!("Enemy ward: takes {} dmg on entry — tap again to confirm", balance::WARD_DAMAGE)
             }
+            Mode::ConfirmGroupAttack(tile, target) => match crate::board::plan_group_attack(g, seat, tile, target) {
+                Some(plan) => {
+                    let suffix = if plan.kills {
+                        format!("{}× · -{} HP · KILL", plan.attackers, plan.total_damage)
+                    } else {
+                        format!("{}× · -{} HP ({}→{})", plan.attackers, plan.total_damage, plan.hp_before, plan.hp_after)
+                    };
+                    format!("Tap again to attack {} ({suffix})", rules::target_label(g, names, target))
+                }
+                None => "Tap target again to attack".to_owned(),
+            },
+            Mode::ConfirmGroupWardMove(tile, to) => {
+                let count = crate::board::plan_group_move(g, seat, tile, to).len();
+                format!(
+                    "Enemy ward: {count} {} take {} dmg each — tap again to confirm",
+                    if count == 1 { "unit will" } else { "units will" },
+                    balance::WARD_DAMAGE
+                )
+            }
+            Mode::TileUnits(tile) => {
+                let units = crate::board::tile_group_units(g, seat, tile);
+                let count = units.len();
+                format!("{count} units selected · Gold: move all · Red: attack together · Tap a unit below for solo")
+            }
             Mode::Unit(u) => match g.unit_context(seat, u) {
                 Some(ctx) => match ctx.unit.blockade {
                     Some(Blockade::Holding) => "Knight holds a blockade: lift it below to free the unit".to_owned(),
@@ -2890,11 +2914,163 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                 .items_center()
                 .gap(px(6.0))
                 .child(pill("Move", palette::DANGER, 0xffffff, !busy, move || {
-                    app.send(Action::MoveUnit { unit: u, to });
                     app.mode.set(Mode::Idle);
+                    app.send(Action::MoveUnit { unit: u, to });
                 }))
                 .child(pill("Cancel", palette::PAPER_DIM, palette::INK, true, move || {
                     app.mode.set(Mode::Unit(u));
+                }));
+            let bar = view()
+                .rounded(px(14.0))
+                .bg(hex(0xfff4f2))
+                .border_2()
+                .border_color(hex(palette::DANGER))
+                .p(px(8.0))
+                .gap(px(8.0));
+            Some(if vertical {
+                bar.child(info).child(btns)
+            } else {
+                bar.flex_row().items_center().child(info).child(btns)
+            })
+        }
+        Mode::ConfirmGroupAttack(tile, target) => {
+            let (target_name, plan, tile_choices, can_move_tile) = app.view.with(|v| {
+                let mv = v.as_ref()?;
+                let g = mv.game.as_ref()?;
+                let plan = crate::board::plan_group_attack(g, mv.seat, tile, target)?;
+                let tile_choices: Vec<(Target, String)> = attack_target_tile(g, target)
+                    .map(|t_tile| {
+                        let choices: Vec<(Target, String)> = crate::board::tile_group_attack_targets(g, mv.seat, tile)
+                            .into_iter()
+                            .filter(|(t, _)| attack_target_tile(g, *t) == Some(t_tile))
+                            .map(|(t, p)| (t, format!("{} ({}× -{})", short_tile_target_label(g, t), p.attackers, p.total_damage)))
+                            .collect();
+                        if choices.len() > 1 { choices } else { Vec::new() }
+                    })
+                    .unwrap_or_default();
+                let can_move_tile = match target {
+                    Target::TileBuilding(to) if !crate::board::plan_group_move(g, mv.seat, tile, to).is_empty() => {
+                        Some((to, g.warded_against(to, mv.seat)))
+                    }
+                    _ => None,
+                };
+                Some((rules::target_label(g, &mv.players, target), plan, tile_choices, can_move_tile))
+            })?;
+            let badge = if plan.kills {
+                format!(
+                    "{} {} · -{} HP · Destroys target!",
+                    plan.attackers,
+                    if plan.attackers == 1 { "unit" } else { "units" },
+                    plan.total_damage
+                )
+            } else {
+                format!(
+                    "{} {} · -{} HP ({} → {} HP)",
+                    plan.attackers,
+                    if plan.attackers == 1 { "unit" } else { "units" },
+                    plan.total_damage,
+                    plan.hp_before,
+                    plan.hp_after
+                )
+            };
+            let switcher = (!tile_choices.is_empty()).then(|| {
+                let mut row = view().flex_row().flex_wrap().items_center().gap(px(5.0)).pt(px(2.0));
+                for (choice, choice_label) in tile_choices {
+                    let active = choice == target;
+                    let mut chip = view()
+                        .px(px(9.0))
+                        .py(px(4.0))
+                        .rounded(px(12.0))
+                        .bg(hex(if active { palette::DANGER } else { palette::PAPER_DIM }))
+                        .active(|s| s.opacity(0.75).scale(0.96))
+                        .on_press(move || {
+                            sound::play(Cue::Tap, 0.25, 1.0);
+                            app.mode.set(Mode::ConfirmGroupAttack(tile, choice));
+                        })
+                        .child(bold(choice_label, 11.0, if active { 0xffffff } else { palette::INK }));
+                    if !active {
+                        chip = chip.border_1().border_color(hexa(palette::INK, 0.16));
+                    }
+                    row = row.child(chip);
+                }
+                row
+            });
+            let info = view()
+                .flex_1()
+                .gap(px(2.0))
+                .child(bold(format!("Attack {target_name}"), 12.5, palette::INK))
+                .child(bold(badge, 11.5, palette::DANGER))
+                .child(switcher);
+            let actions = plan.actions.clone();
+            let mut btns = view().flex_row().items_center().gap(px(6.0)).child(pill(
+                format!("Attack ({})", plan.attackers),
+                palette::DANGER,
+                0xffffff,
+                !busy,
+                move || {
+                    app.mode.set(Mode::Idle);
+                    app.send_batch(actions.clone());
+                },
+            ));
+            if let Some((to, warded)) = can_move_tile {
+                btns = btns.child(pill("Move", palette::GOLD, palette::INK, !busy, move || {
+                    if warded {
+                        app.mode.set(Mode::ConfirmGroupWardMove(tile, to));
+                    } else if let Some((g, seat)) = app.game().zip(app.seat()) {
+                        let moves = crate::board::plan_group_move(&g, seat, tile, to);
+                        app.mode.set(Mode::Idle);
+                        app.send_batch(moves);
+                    }
+                }));
+            }
+            btns = btns.child(pill("Cancel", palette::PAPER_DIM, palette::INK, true, move || {
+                app.mode.set(Mode::TileUnits(tile));
+            }));
+            let bar = view()
+                .rounded(px(14.0))
+                .bg(hex(0xfff4f2))
+                .border_2()
+                .border_color(hex(palette::DANGER))
+                .p(px(8.0))
+                .gap(px(8.0));
+            Some(if vertical {
+                bar.child(info).child(btns)
+            } else {
+                bar.flex_row().items_center().child(info).child(btns)
+            })
+        }
+        Mode::ConfirmGroupWardMove(tile, to) => {
+            let moves = app
+                .view
+                .with(|v| {
+                    let mv = v.as_ref()?;
+                    let g = mv.game.as_ref()?;
+                    Some(crate::board::plan_group_move(g, mv.seat, tile, to))
+                })
+                .unwrap_or_default();
+            if moves.is_empty() {
+                return None;
+            }
+            let count = moves.len();
+            let info = view()
+                .flex_1()
+                .gap(px(1.0))
+                .child(bold(
+                    format!("Move {count} {} into enemy ward?", if count == 1 { "unit" } else { "units" }),
+                    12.5,
+                    palette::INK,
+                ))
+                .child(bold(format!("Each takes {} dmg on entry", balance::WARD_DAMAGE), 11.0, palette::DANGER));
+            let btns = view()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(pill(format!("Move ({count})"), palette::DANGER, 0xffffff, !busy, move || {
+                    app.mode.set(Mode::Idle);
+                    app.send_batch(moves.clone());
+                }))
+                .child(pill("Cancel", palette::PAPER_DIM, palette::INK, true, move || {
+                    app.mode.set(Mode::TileUnits(tile));
                 }));
             let bar = view()
                 .rounded(px(14.0))
@@ -3836,6 +4012,117 @@ fn units_tray_bar(app: AppState, vertical: bool) -> View {
     }))
 }
 
+/// Contextual actions for a multi-selected stack of friendly units on `tile`:
+/// group attack volleys, solo unit chips to command one unit individually,
+/// optional tile-building inspection, and Hold All.
+fn contextual_tile_units_actions(app: AppState, tile: TileId, vertical: bool) -> View {
+    view().child(dynamic(move || {
+        let busy = app.busy.get();
+        app.view.with(|v| {
+            let mv = v.as_ref()?;
+            let g = mv.game.as_ref()?;
+            let seat = mv.seat;
+            let units = crate::board::tile_group_units(g, seat, tile);
+            if units.is_empty() {
+                return None;
+            }
+            let color = palette::player_in(g, seat);
+            let mut cards: Vec<View> = Vec::new();
+
+            // Quick group-attack cards for targets in range.
+            for (target, plan) in crate::board::tile_group_attack_targets(g, seat, tile) {
+                let t_label = rules::target_label(g, &mv.players, target);
+                let badge = if plan.kills {
+                    format!("{}× · -{} HP · KILL", plan.attackers, plan.total_damage)
+                } else {
+                    format!("{}× · -{} HP ({}→{})", plan.attackers, plan.total_damage, plan.hp_before, plan.hp_after)
+                };
+                let actions = plan.actions.clone();
+                let icon_kind = g.unit(units[0]).map_or(UnitKind::Knight, |u| u.kind);
+                cards.push(action_card(
+                    Glyph::Unit(icon_kind),
+                    palette::DANGER,
+                    format!("Hit {t_label}"),
+                    view().child(bold(badge, 10.5, palette::DANGER)),
+                    false,
+                    !busy,
+                    true,
+                    vertical,
+                    move || {
+                        app.mode.set(Mode::Idle);
+                        app.send_batch(actions.clone());
+                    },
+                ));
+            }
+
+            // Individual unit chips so the player can command any single unit solo (e.g. repair, blockade, mage spells).
+            for &uid in &units {
+                if let Some(u) = g.unit(uid) {
+                    let sub = format!("{} AP · Tap for solo", u.ap);
+                    cards.push(action_card(
+                        Glyph::Unit(u.kind),
+                        color,
+                        rules::unit_title(u.kind).to_owned(),
+                        view().child(label(sub, 10.0, palette::MUTED)),
+                        false,
+                        !busy,
+                        false,
+                        vertical,
+                        move || {
+                            app.mode.set(Mode::Unit(uid));
+                        },
+                    ));
+                }
+            }
+
+            // Allow inspecting a tile building underneath the unit stack.
+            if let Some(tb) = g.tile_building(tile) {
+                cards.push(action_card(
+                    Glyph::TileBuilding(tb.kind),
+                    palette::player_in(g, tb.owner),
+                    format!("Inspect {}", rules::tile_building_title(tb.kind)),
+                    view().child(label("Building details", 10.0, palette::MUTED)),
+                    false,
+                    !busy,
+                    false,
+                    vertical,
+                    move || {
+                        app.mode.set(Mode::Idle);
+                        app.inspect.set(Some(Inspect::Tile(tile)));
+                    },
+                ));
+            }
+
+            // Hold all stacked units for this turn.
+            let hold_ids = units.clone();
+            cards.push(action_card(
+                Glyph::Hold,
+                palette::MUTED,
+                "Hold all".to_owned(),
+                view().child(label("Skip this turn", 10.0, palette::MUTED)),
+                false,
+                !busy,
+                false,
+                vertical,
+                move || {
+                    for &uid in &hold_ids {
+                        app.hold_unit(uid);
+                    }
+                    app.mode.set(Mode::Idle);
+                    app.units_open.set(false);
+                    app.look_at(None);
+                },
+            ));
+
+            Some(if vertical {
+                view().gap(px(5.0)).child(cards)
+            } else {
+                view().flex_row().items_stretch().gap(px(6.0)).child(cards)
+            })
+        })
+    }))
+}
+
 fn selected_unit_id(mode: Mode) -> Option<UnitId> {
     match mode {
         Mode::Unit(id) | Mode::MageSpell(id, _) => Some(id),
@@ -3864,6 +4151,32 @@ fn tray(app: AppState, side: DockSide) -> impl IntoElement {
             return Some(confirm);
         }
         let mode = app.mode.get();
+        if let Mode::TileUnits(tile) = mode {
+            let count = app
+                .view
+                .with(|v| {
+                    let mv = v.as_ref()?;
+                    let g = mv.game.as_ref()?;
+                    Some(crate::board::tile_group_units(g, mv.seat, tile).len())
+                })
+                .unwrap_or(0);
+            let title = format!("{count} units");
+            let back = back_button(title, vertical, move || {
+                app.mode.set(Mode::Idle);
+                app.look_at(None);
+            });
+            let actions = contextual_tile_units_actions(app, tile, vertical);
+            return Some(if vertical {
+                view().gap(px(5.0)).child(back).child(actions)
+            } else {
+                view()
+                    .flex_row()
+                    .items_stretch()
+                    .gap(px(6.0))
+                    .child(back)
+                    .child(scroll().flex_1().min_w(px(0.0)).horizontal().child(actions))
+            });
+        }
         if let Some(uid) = selected_unit_id(mode) {
             let title = selected_unit_header(app, uid);
             let back = back_button(title, vertical, move || {
@@ -4706,6 +5019,9 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
             let stale = match mode {
                 Mode::Unit(u) | Mode::MageSpell(u, _) | Mode::ConfirmAttack(u, _) | Mode::ConfirmWardMove(u, _) => {
                     g.unit_context(view_.seat, u).is_none_or(|ctx| !ctx.can_interact())
+                }
+                Mode::TileUnits(t) | Mode::ConfirmGroupAttack(t, _) | Mode::ConfirmGroupWardMove(t, _) => {
+                    crate::board::tile_group_units(g, view_.seat, t).is_empty()
                 }
                 Mode::Road => !g.is_active(view_.seat) || !g.has_road_spot(view_.seat),
                 Mode::Outpost => !g.is_active(view_.seat) || !g.has_outpost_spot(view_.seat),

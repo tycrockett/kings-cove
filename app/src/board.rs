@@ -295,6 +295,9 @@ pub enum Spot {
 pub enum Then {
     /// Sends the action to the server.
     Send(Action),
+    /// Sends a sequential batch of actions (e.g. moving or attacking with a
+    /// multi-selected group of units stacked on a tile).
+    SendMany(Vec<Action>),
     /// Picks this place and goes on choosing (a two-tile spell's first tile,
     /// or inline 2-tap attack / ward-move confirmation).
     Pick(Mode),
@@ -400,6 +403,9 @@ pub fn local_activity_kind(mode: Mode, inspect: Option<Inspect>) -> ActivityKind
         Mode::Unit(unit) => ActivityKind::Unit(unit),
         Mode::ConfirmAttack(unit, target) => ActivityKind::ConfirmAttack { unit, target },
         Mode::ConfirmWardMove(unit, tile) => ActivityKind::ConfirmWardMove { unit, tile },
+        Mode::TileUnits(tile) | Mode::ConfirmGroupAttack(tile, _) | Mode::ConfirmGroupWardMove(tile, _) => {
+            ActivityKind::InspectTile(tile)
+        }
         Mode::Idle => match inspect {
             Some(Inspect::Tile(t)) => ActivityKind::InspectTile(t),
             Some(Inspect::Vertex(v)) => ActivityKind::InspectVertex(v),
@@ -476,6 +482,185 @@ pub fn activity_world_pos(g: &Game, act: &TurnActivity) -> Option<((f32, f32), f
         }
         _ => act.focus.filter(|t| t.index() < g.board.tiles.len()).map(|t| (tile_pos(g, t), 0.68 * S)),
     }
+}
+
+/// Interactive friendly units currently stacked on `tile`.
+pub fn tile_group_units(g: &Game, seat: PlayerId, tile: TileId) -> Vec<UnitId> {
+    g.units_at(tile)
+        .filter(|u| u.owner == seat && g.unit_context(seat, u.id).is_some_and(|ctx| ctx.can_interact()))
+        .map(|u| u.id)
+        .collect()
+}
+
+/// Plans sequential `MoveUnit` actions for all eligible units on `from` moving
+/// to `to`, respecting destination tile stacking capacity (`MAX_UNITS_PER_TILE`).
+pub fn plan_group_move(g: &Game, seat: PlayerId, from: TileId, to: TileId) -> Vec<Action> {
+    if from == to || to.index() >= g.board.tiles.len() {
+        return Vec::new();
+    }
+    let open_slots = balance::MAX_UNITS_PER_TILE.saturating_sub(g.units_at(to).count());
+    if open_slots == 0 {
+        return Vec::new();
+    }
+    tile_group_units(g, seat, from)
+        .into_iter()
+        .filter(|&uid| g.can_move(seat, uid, to).is_ok())
+        .take(open_slots)
+        .map(|unit| Action::MoveUnit { unit, to })
+        .collect()
+}
+
+/// Summary & exact action batch for a multi-unit attack from `from` onto `target`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupAttackPlan {
+    pub actions: Vec<Action>,
+    pub attackers: usize,
+    pub total_damage: u32,
+    pub hp_before: u32,
+    pub hp_after: u32,
+    pub kills: bool,
+    pub eliminates_player: Option<PlayerId>,
+}
+
+/// Dry-runs eligible units on `from` attacking `target` in priority order,
+/// stopping automatically as soon as `target` is destroyed so no unit wastes its action.
+pub fn plan_group_attack(g: &Game, seat: PlayerId, from: TileId, target: Target) -> Option<GroupAttackPlan> {
+    let mut candidates: Vec<UnitId> = tile_group_units(g, seat, from)
+        .into_iter()
+        .filter(|&uid| g.combat_preview(uid, target).is_ok())
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by_key(|&uid| {
+        let primary = g.combat_preview(uid, target).map_or(0, |p| p.damage);
+        let range = g.unit(uid).map_or(0, |u| u.kind.attack_range());
+        (std::cmp::Reverse(primary), std::cmp::Reverse(range), uid.0)
+    });
+
+    let mut sim = g.clone();
+    let mut rng = kings_cove_engine::Rng::new(0);
+    let mut actions = Vec::new();
+    let mut total_damage = 0u32;
+    let mut hp_before = 0u32;
+    let mut hp_after = 0u32;
+    let mut kills = false;
+    let mut eliminates_player = None;
+
+    for uid in candidates {
+        let Ok(preview) = sim.combat_preview(uid, target) else {
+            break;
+        };
+        if actions.is_empty() {
+            hp_before = preview.target_hp_before;
+        }
+        total_damage += preview.damage;
+        hp_after = preview.target_hp_after;
+        kills = preview.destroys_target;
+        if preview.eliminates_player.is_some() {
+            eliminates_player = preview.eliminates_player;
+        }
+        let act = Action::Attack { unit: uid, target };
+        if sim.apply(seat, act.clone(), &mut rng).is_err() {
+            break;
+        }
+        actions.push(act);
+        if kills {
+            break;
+        }
+    }
+
+    if actions.is_empty() {
+        return None;
+    }
+    let attackers = actions.len();
+    Some(GroupAttackPlan { actions, attackers, total_damage, hp_before, hp_after, kills, eliminates_player })
+}
+
+/// Deduplicated attack targets reachable by at least one interactive unit on `tile`.
+pub fn tile_group_attack_targets(g: &Game, seat: PlayerId, tile: TileId) -> Vec<(Target, GroupAttackPlan)> {
+    let mut targets: Vec<Target> = Vec::new();
+    for uid in tile_group_units(g, seat, tile) {
+        if let Some(ctx) = g.unit_context(seat, uid) {
+            for p in ctx.attack_previews {
+                if !targets.contains(&p.target) {
+                    targets.push(p.target);
+                }
+            }
+        }
+    }
+    targets.into_iter().filter_map(|t| plan_group_attack(g, seat, tile, t).map(|plan| (t, plan))).collect()
+}
+
+fn tile_group_options(
+    g: &Game,
+    seat: PlayerId,
+    tile: TileId,
+    confirm_attack: Option<Target>,
+    confirm_ward: Option<TileId>,
+) -> Vec<Opt> {
+    let units = tile_group_units(g, seat, tile);
+    if units.is_empty() {
+        return Vec::new();
+    }
+    let mut move_tiles: Vec<TileId> = Vec::new();
+    let mut repair_opts: Vec<(RepairTarget, UnitId)> = Vec::new();
+    for &uid in &units {
+        if let Some(ctx) = g.unit_context(seat, uid) {
+            for t in ctx.move_targets {
+                if !move_tiles.contains(&t) {
+                    move_tiles.push(t);
+                }
+            }
+            for rt in ctx.repair_targets {
+                if !repair_opts.iter().any(|(existing, _)| *existing == rt) {
+                    repair_opts.push((rt, uid));
+                }
+            }
+        }
+    }
+
+    let moves = move_tiles.into_iter().filter_map(|to| {
+        let actions = plan_group_move(g, seat, tile, to);
+        if actions.is_empty() {
+            return None;
+        }
+        let warded = g.warded_against(to, seat);
+        let confirming = warded && confirm_ward == Some(to);
+        let then = if warded && !confirming {
+            Then::Pick(Mode::ConfirmGroupWardMove(tile, to))
+        } else {
+            Then::SendMany(actions)
+        };
+        Some(Opt {
+            spot: Spot::Tile(to),
+            then,
+            kind: if warded { OptKind::Attack } else { OptKind::Move },
+            confirming,
+        })
+    });
+
+    let repairs = repair_opts.into_iter().map(|(target, unit)| {
+        let spot = match target {
+            RepairTarget::Building(v) => Spot::Vertex(v),
+            RepairTarget::Road(e) => Spot::Edge(e),
+            RepairTarget::TileBuilding(t) => Spot::Tile(t),
+        };
+        Opt { spot, then: Then::Send(Action::Repair { unit, target }), kind: OptKind::Repair, confirming: false }
+    });
+
+    let attacks = tile_group_attack_targets(g, seat, tile).into_iter().filter_map(|(target, plan)| {
+        let spot = target_spot(g, target)?;
+        let confirming = confirm_attack == Some(target);
+        let then = if confirming {
+            Then::SendMany(plan.actions)
+        } else {
+            Then::Pick(Mode::ConfirmGroupAttack(tile, target))
+        };
+        Some(Opt { spot, then, kind: OptKind::Attack, confirming })
+    });
+
+    moves.chain(repairs).chain(attacks).collect()
 }
 
 /// Legal targets for the seat in the current mode, driven strictly by engine queries.
@@ -571,11 +756,15 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
         Mode::Unit(unit) => unit_options(g, seat, unit, None, None),
         Mode::ConfirmAttack(unit, target) => unit_options(g, seat, unit, Some(target), None),
         Mode::ConfirmWardMove(unit, tile) => unit_options(g, seat, unit, None, Some(tile)),
+        Mode::TileUnits(tile) => tile_group_options(g, seat, tile, None, None),
+        Mode::ConfirmGroupAttack(tile, target) => tile_group_options(g, seat, tile, Some(target), None),
+        Mode::ConfirmGroupWardMove(tile, to) => tile_group_options(g, seat, tile, None, Some(to)),
     }
 }
 
 pub enum Tap {
     Act(Action, Mode),
+    ActMany(Vec<Action>, Mode),
     Select(Mode),
     Inspect(Option<Inspect>),
 }
@@ -590,8 +779,12 @@ fn spot_distance(g: &Game, spot: Spot, p: (f32, f32)) -> f32 {
 
 fn opt_attack_target(opt: &Opt) -> Option<Target> {
     match &opt.then {
-        Then::Pick(Mode::ConfirmAttack(_, target)) => Some(*target),
+        Then::Pick(Mode::ConfirmAttack(_, target) | Mode::ConfirmGroupAttack(_, target)) => Some(*target),
         Then::Send(Action::Attack { target, .. }) => Some(*target),
+        Then::SendMany(actions) => match actions.first() {
+            Some(Action::Attack { target, .. }) => Some(*target),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -625,6 +818,7 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
                 };
                 Tap::Act(action.clone(), next_mode)
             }
+            Then::SendMany(actions) => Tap::ActMany(actions.clone(), Mode::Idle),
         };
     }
     let my_move = g.is_active(seat) && matches!(g.phase, Phase::Playing);
@@ -632,23 +826,60 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
     if let Some(t) = tile
         && my_move
     {
-        let picked = g
-            .units_at(t)
-            .filter(|u| u.owner == seat && g.unit_context(seat, u.id).is_some_and(|ctx| ctx.can_interact()))
-            .filter_map(|u| {
-                let pos = unit_pos(g, u.id)?;
-                let d = dist(pos, p);
-                (d <= 0.45 * S).then_some((d, u.id))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, id)| id);
-        if let Some(uid) = picked {
-            let already = matches!(
+        let group = tile_group_units(g, seat, t);
+        if group.len() >= 2 {
+            // While already in single-unit mode on this tile, tapping another stacked unit
+            // switches to it (or deselects the same unit); tapping tile space selects all.
+            if let Mode::Unit(cur) | Mode::MageSpell(cur, _) | Mode::ConfirmAttack(cur, _) | Mode::ConfirmWardMove(cur, _) = mode
+                && group.contains(&cur)
+            {
+                let picked = group
+                    .iter()
+                    .copied()
+                    .filter_map(|uid| {
+                        let pos = unit_pos(g, uid)?;
+                        let d = dist(pos, p);
+                        (d <= 0.45 * S).then_some((d, uid))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, id)| id);
+                if let Some(uid) = picked {
+                    return Tap::Select(if uid == cur { Mode::Idle } else { Mode::Unit(uid) });
+                }
+                return Tap::Select(Mode::TileUnits(t));
+            }
+            // While already multi-selecting this tile, tapping directly on one unit picks
+            // that individual unit; tapping elsewhere on the tile deselects.
+            if matches!(
                 mode,
-                Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
-                    if id == uid
-            );
-            return Tap::Select(if already { Mode::Idle } else { Mode::Unit(uid) });
+                Mode::TileUnits(cur_t) | Mode::ConfirmGroupAttack(cur_t, _) | Mode::ConfirmGroupWardMove(cur_t, _)
+                    if cur_t == t
+            ) {
+                let picked = group
+                    .iter()
+                    .copied()
+                    .filter_map(|uid| {
+                        let pos = unit_pos(g, uid)?;
+                        let d = dist(pos, p);
+                        (d <= 0.28 * S).then_some((d, uid))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, id)| id);
+                return Tap::Select(picked.map_or(Mode::Idle, Mode::Unit));
+            }
+            // Tapping a tile with multiple stacked friendly units selects ALL of them!
+            return Tap::Select(Mode::TileUnits(t));
+        }
+        if let Some(&uid) = group.first() {
+            let near_unit = unit_pos(g, uid).is_some_and(|pos| dist(pos, p) <= 0.45 * S);
+            if near_unit {
+                let already = matches!(
+                    mode,
+                    Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
+                        if id == uid
+                );
+                return Tap::Select(if already { Mode::Idle } else { Mode::Unit(uid) });
+            }
         }
     }
     Tap::Inspect(inspect_at(g, Some(seat), p))
@@ -1444,6 +1675,27 @@ fn combat_preview_pill(p: Painter, at: (f32, f32), preview: &CombatPreview, px1:
     text_at(p, &label, (at.0, y + 0.5 * px1), 13.0 * px1, 0xffffff, 900, px1)
 }
 
+fn group_combat_preview_pill(p: Painter, at: (f32, f32), plan: &GroupAttackPlan, px1: f32) -> Painter {
+    let label = if plan.kills {
+        format!("{}× · -{} HP · KILL", plan.attackers, plan.total_damage)
+    } else {
+        format!("{}× · -{} HP ({}→{})", plan.attackers, plan.total_damage, plan.hp_before, plan.hp_after)
+    };
+    let y = at.1 - 0.52 * S;
+    let w = (label.chars().count() as f32 * 8.2 + 24.0) * px1;
+    let h = 26.0 * px1;
+    let fill = if plan.eliminates_player.is_some() { 0x8f1814 } else { palette::DANGER };
+    let p = art::shadow(p, 0.48, 8.0, 2.0);
+    let p = art::rrect(p, (at.0, y), w, h, 13.0 * px1)
+        .fill_color(hex(fill))
+        .fill()
+        .stroke_color(hex(palette::GOLD))
+        .line_width(2.0 * px1)
+        .stroke();
+    let p = art::no_shadow(p);
+    text_at(p, &label, (at.0, y + 0.5 * px1), 13.0 * px1, 0xffffff, 900, px1)
+}
+
 /// Floating warning badge over a warded tile when awaiting 2-tap ward move confirmation.
 fn ward_confirm_pill(p: Painter, at: (f32, f32), px1: f32) -> Painter {
     let label = format!("Ward! -{} HP", balance::WARD_DAMAGE);
@@ -1856,6 +2108,10 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         p = poly(p, &outline(t)).stroke_color(hex(glow)).line_width(5.0 * px1).stroke();
         p = poly(p, &outline(t)).stroke_color(hex(0xffffff)).line_width(2.0 * px1).stroke();
     }
+    if let Mode::TileUnits(t) | Mode::ConfirmGroupAttack(t, _) | Mode::ConfirmGroupWardMove(t, _) = s.mode {
+        p = poly(p, &outline(t)).stroke_color(hex(palette::GOLD)).line_width(5.0 * px1).stroke();
+        p = poly(p, &outline(t)).stroke_color(hex(0xffffff)).line_width(2.2 * px1).stroke();
+    }
     if let Some(Inspect::Tile(t)) = s.inspect {
         if let Some(actor) = s.spectator_actor {
             p = poly(p, &outline(t)).stroke_color(hex(palette::player_in(g, actor))).line_width(6.0 * px1).stroke();
@@ -2229,11 +2485,20 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 }
             }
         }
-        if matches!(
+        let selected_in_group = matches!(
             s.mode,
-            Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
-                if id == u.id
-        ) {
+            Mode::TileUnits(t) | Mode::ConfirmGroupAttack(t, _) | Mode::ConfirmGroupWardMove(t, _)
+                if u.tile == t
+                    && u.owner == s.seat
+                    && g.unit_context(s.seat, u.id).is_some_and(|ctx| ctx.can_interact())
+        );
+        if selected_in_group
+            || matches!(
+                s.mode,
+                Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
+                    if id == u.id
+            )
+        {
             if let Some(actor) = s.spectator_actor {
                 p = circle(p, at, 0.43 * scale * S)
                     .stroke_color(hex(palette::player_in(g, actor)))
@@ -2258,7 +2523,19 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 p = combat_preview_pill(p, at, &preview, px1);
             }
         }
-        Mode::ConfirmWardMove(_, tile) => {
+        Mode::ConfirmGroupAttack(tile, target) => {
+            if let (Some(plan), Some(at)) = (plan_group_attack(g, s.seat, tile, target), target_world_pos(g, target)) {
+                let r = match target {
+                    Target::Road(_) => 0.26 * S,
+                    Target::TileBuilding(_) => 0.34 * S,
+                    _ => 0.38 * S,
+                };
+                p = circle(p, at, r + 2.0 * px1).stroke_color(hex(palette::GOLD)).line_width(3.0 * px1).stroke();
+                p = circle(p, at, r).stroke_color(hex(palette::DANGER)).line_width(2.5 * px1).stroke();
+                p = group_combat_preview_pill(p, at, &plan, px1);
+            }
+        }
+        Mode::ConfirmWardMove(_, tile) | Mode::ConfirmGroupWardMove(_, tile) => {
             p = ward_confirm_pill(p, piece_pos(g, tile), px1);
         }
         _ => {}
@@ -4340,10 +4617,21 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                     }
                 }
             }
+            Tap::ActMany(actions, next) => {
+                app.inspect.set(None);
+                app.mode.set(next);
+                app.send_batch(actions);
+            }
             Tap::Select(mode) => {
                 app.inspect.set(None);
                 app.mode.set(mode);
-                if !matches!(mode, Mode::ConfirmAttack(..) | Mode::ConfirmWardMove(..)) {
+                if !matches!(
+                    mode,
+                    Mode::ConfirmAttack(..)
+                        | Mode::ConfirmWardMove(..)
+                        | Mode::ConfirmGroupAttack(..)
+                        | Mode::ConfirmGroupWardMove(..)
+                ) {
                     // Tapping the selected unit again lets it go: back out.
                     app.look_at(if mode == Mode::Idle { None } else { tile_under(&g, p) });
                 }
@@ -4940,14 +5228,32 @@ mod tests {
         assert_ne!(p2, p3);
         assert_ne!(p1, p3);
 
-        // Tapping each unit's slot selects that exact unit (including switching directly between stacked friendlies).
-        match resolve_tap(&g, PlayerId(0), Mode::Idle, p2) {
+        // Tapping a tile with multiple stacked units from Mode::Idle selects ALL units on the tile!
+        match resolve_tap(&g, PlayerId(0), Mode::Idle, tile_pos(&g, center)) {
+            Tap::Select(Mode::TileUnits(t)) => assert_eq!(t, center),
+            _ => panic!("expected tapping stacked tile to select all units via Mode::TileUnits"),
+        }
+        // Tapping a specific unit's slot while in Mode::TileUnits narrows to that single unit,
+        // and switching directly between stacked friendlies in Mode::Unit still works.
+        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center), p2) {
             Tap::Select(Mode::Unit(id)) => assert_eq!(id, u2),
-            _ => panic!("expected selecting stacked unit u2"),
+            _ => panic!("expected narrowing selection to stacked unit u2"),
         }
         match resolve_tap(&g, PlayerId(0), Mode::Unit(u2), p3) {
             Tap::Select(Mode::Unit(id)) => assert_eq!(id, u3),
             _ => panic!("expected switching selection to stacked unit u3"),
+        }
+
+        // Multi-select move: tapping a reachable neighbor tile in Mode::TileUnits moves ALL 3 stacked units!
+        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center), tile_pos(&g, nb)) {
+            Tap::ActMany(actions, next_mode) => {
+                assert_eq!(next_mode, Mode::Idle);
+                assert_eq!(actions.len(), 3);
+                assert!(actions.contains(&Action::MoveUnit { unit: u1, to: nb }));
+                assert!(actions.contains(&Action::MoveUnit { unit: u2, to: nb }));
+                assert!(actions.contains(&Action::MoveUnit { unit: u3, to: nb }));
+            }
+            _ => panic!("expected multi-select move to return Tap::ActMany for all 3 units"),
         }
 
         // Tapping a reachable move tile (even with AP remaining) returns Mode::Idle once the move fires.
@@ -5032,6 +5338,62 @@ mod tests {
         // Inactive seat's stale activity -> ignored.
         let stale = TurnActivity { seat: PlayerId(0), seq: 2, focus: Some(tile), kind: ActivityKind::Road };
         assert_eq!(spectator_overlay(&g, PlayerId(1), false, true, Some(&stale)), None);
+    }
+
+    #[test]
+    fn multi_select_group_attack_combines_damage_and_avoids_overkill() {
+        let mut g = playing_game();
+        let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
+        let nb = g.board.tile(center).neighbors[0];
+        let v_town = g.board.tile(center).vertices[0];
+
+        // Stack 3 Knights (2 dmg each vs units & buildings) on `center`.
+        for id in [UnitId(401), UnitId(402), UnitId(403)] {
+            let mut k = kings_cove_engine::Unit::new(id, PlayerId(0), UnitKind::Knight, center);
+            k.ap = 2;
+            k.action_ready = true;
+            g.units.push(k);
+        }
+
+        // Enemy Town with 3 HP at `v_town` (plus another enemy Town elsewhere so Final Stand doesn't trigger)
+        // and a fragile enemy Scout (2 HP) on `nb`.
+        let mut enemy_town = kings_cove_engine::Building::new(PlayerId(1), kings_cove_engine::BuildingKind::Town);
+        enemy_town.hp = 3;
+        g.buildings[v_town.index()] = Some(enemy_town);
+        let far_v = g.board.tile(TileId(g.board.tiles.len() as u16 - 1)).vertices[0];
+        if far_v != v_town {
+            g.buildings[far_v.index()] = Some(kings_cove_engine::Building::new(PlayerId(1), kings_cove_engine::BuildingKind::Town));
+        }
+        let scout_id = UnitId(501);
+        let mut enemy_scout = kings_cove_engine::Unit::new(scout_id, PlayerId(1), UnitKind::Scout, nb);
+        enemy_scout.hp = 2;
+        g.units.push(enemy_scout);
+
+        // 1. Attacking 3-HP enemy Town: 1st tap arms ConfirmGroupAttack, 2nd tap fires all 3 Knights!
+        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center), vertex_pos(&g, v_town)) {
+            Tap::Select(Mode::ConfirmGroupAttack(t, Target::Building(v))) => {
+                assert_eq!(t, center);
+                assert_eq!(v, v_town);
+            }
+            _ => panic!("expected 1st tap to arm ConfirmGroupAttack on enemy town"),
+        }
+        let town_plan = plan_group_attack(&g, PlayerId(0), center, Target::Building(v_town)).unwrap();
+        assert_eq!(town_plan.attackers, 3);
+        assert_eq!(town_plan.total_damage, 3);
+        assert!(town_plan.kills);
+        match resolve_tap(&g, PlayerId(0), Mode::ConfirmGroupAttack(center, Target::Building(v_town)), vertex_pos(&g, v_town)) {
+            Tap::ActMany(actions, next_mode) => {
+                assert_eq!(next_mode, Mode::Idle);
+                assert_eq!(actions.len(), 3);
+            }
+            _ => panic!("expected 2nd tap to execute 3-Knight volley"),
+        }
+
+        // 2. Attacking 2-HP enemy Scout: only 1 Knight attacks (other 2 Knights are not wasted on overkill!).
+        let scout_plan = plan_group_attack(&g, PlayerId(0), center, Target::Unit(scout_id)).unwrap();
+        assert_eq!(scout_plan.attackers, 1, "should stop volley once target dies");
+        assert_eq!(scout_plan.total_damage, 2);
+        assert!(scout_plan.kills);
     }
 
     #[test]
