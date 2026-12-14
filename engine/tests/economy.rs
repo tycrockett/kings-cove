@@ -355,9 +355,9 @@ fn held_neutral_structures_pay_income_and_project_accurately() {
     let t_mill = TileId(0);
     let t_mine = TileId(1);
     let t_shrine = TileId(2);
-    g.structures.push(Structure { kind: StructureKind::LumberMill, tile: t_mill });
-    g.structures.push(Structure { kind: StructureKind::Mine, tile: t_mine });
-    g.structures.push(Structure { kind: StructureKind::Shrine, tile: t_shrine });
+    g.structures.push(Structure { kind: StructureKind::LumberMill, tile: t_mill, owner: Some(P1), capturing: None });
+    g.structures.push(Structure { kind: StructureKind::Mine, tile: t_mine, owner: Some(P1), capturing: None });
+    g.structures.push(Structure { kind: StructureKind::Shrine, tile: t_shrine, owner: Some(P1), capturing: None });
 
     // Place P1 villagers on each structure (Villagers have 0 upkeep).
     spawn_unit(&mut g, 1, P1, UnitKind::Villager, t_mill);
@@ -729,7 +729,7 @@ fn economy_projection_matches_actual_begin_turn_execution_bit_for_bit() {
     g.enchantments.push(Enchantment { tile: TileId(2), spell: Spell::Frost, caster: P0, last_round: 10 });
 
     // Held LumberMill on barren TileId(4) (+1 Wood).
-    g.structures.push(Structure { kind: StructureKind::LumberMill, tile: TileId(4) });
+    g.structures.push(Structure { kind: StructureKind::LumberMill, tile: TileId(4), owner: Some(P1), capturing: None });
     let mill_villager = spawn_unit(&mut g, 50, P1, UnitKind::Villager, TileId(4));
 
     // Special buildings:

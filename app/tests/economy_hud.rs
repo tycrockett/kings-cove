@@ -221,7 +221,7 @@ fn selecting_resource_card_shows_contextual_breakdown_trades_runway_and_conseque
         .unwrap()
         .id;
     game.board.tiles[mill_tile.index()].barren = true;
-    game.structures.push(Structure { kind: StructureKind::LumberMill, tile: mill_tile });
+    game.structures.push(Structure { kind: StructureKind::LumberMill, tile: mill_tile, owner: Some(PlayerId(0)), capturing: None });
 
     game.buildings[v0.index()] = Some(Building::new(PlayerId(0), BuildingKind::City));
     game.tile_buildings[center.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Market));

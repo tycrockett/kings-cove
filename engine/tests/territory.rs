@@ -337,7 +337,7 @@ fn placement_blockers_barren_structure_robber_units_and_funds() {
     );
 
     // Neutral structure on tile.
-    g.structures.push(Structure { kind: StructureKind::Shrine, tile: tiles[1] });
+    g.structures.push(Structure::new(StructureKind::Shrine, tiles[1]));
     assert_eq!(
         g.can_build_tile_building(P0, TileBuildingKind::Armory, tiles[1]),
         Err(RuleError::InvalidTileBuildingSpot)

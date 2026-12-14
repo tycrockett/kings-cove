@@ -188,8 +188,8 @@ fn resource_breakdown_reports_sources_trades_runway_and_consequences() {
     g.board.tiles[food_tile.index()].resource = Resource::Food;
     g.board.tiles[mill_tile.index()].barren = true;
     g.board.tiles[mine_tile.index()].barren = true;
-    g.structures.push(Structure { kind: StructureKind::LumberMill, tile: mill_tile });
-    g.structures.push(Structure { kind: StructureKind::Mine, tile: mine_tile });
+    g.structures.push(Structure { kind: StructureKind::LumberMill, tile: mill_tile, owner: Some(P0), capturing: None });
+    g.structures.push(Structure { kind: StructureKind::Mine, tile: mine_tile, owner: Some(P0), capturing: None });
 
     // Castle on vertex touching center (Wood, Rich) + neighbors, plus Market + Armory.
     let v0 = g.board.tile(center).vertices[0];

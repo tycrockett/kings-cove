@@ -96,6 +96,8 @@ pub struct TileContext {
     pub plains: bool,
     pub structure: Option<StructureKind>,
     pub structure_holder: Option<PlayerId>,
+    #[serde(default)]
+    pub structure_capturer: Option<PlayerId>,
     pub enchantment: Option<Enchantment>,
     pub item: Option<Item>,
     pub robber: Option<Robber>,
@@ -496,6 +498,7 @@ impl Game {
             plains: info.plains,
             structure: self.structure_at(tile),
             structure_holder: self.structure_holder(tile),
+            structure_capturer: self.structure_capturer(tile),
             enchantment: self.enchantment_at(tile).copied(),
             item: self.item_at(tile).copied(),
             robber: self.robber_at(tile).cloned(),

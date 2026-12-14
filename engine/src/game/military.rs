@@ -970,6 +970,14 @@ impl Game {
                 *slot = None;
             }
         }
+        for st in &mut self.structures {
+            if st.owner == Some(victim) {
+                st.owner = None;
+            }
+            if st.capturing == Some(victim) {
+                st.capturing = None;
+            }
+        }
         while let Some(i) = self.enchantments.iter().position(|e| e.caster == victim) {
             self.lift(i);
         }
@@ -1066,6 +1074,7 @@ impl Game {
                 _ => {}
             }
         }
+        self.clear_abandoned_capture(unit.tile, unit.owner);
         self.log(Event::UnitDied { player: unit.owner, unit: unit.id, tile: unit.tile, kind: unit.kind });
         if unit.kind == UnitKind::Mage {
             self.dismiss_summons_of(unit.id);

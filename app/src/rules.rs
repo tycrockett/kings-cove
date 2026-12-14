@@ -733,7 +733,7 @@ pub fn rulebook() -> Vec<Section> {
     pages.push(page("Exploration Items", Some(Glyph::Chest), None, items));
 
     let mut structs = vec![
-        "Barren structure tiles serve whichever player has a unit standing on them, and draw wandering bandits while empty.".to_owned(),
+        "Stand a unit on a Shrine, Mine, or Lumber Mill for 1 full turn to capture it. Once captured, your unit is free to move away while you keep its turn-start production until another player captures it or a bandit seizes it.".to_owned(),
     ];
     structs.extend(StructureKind::ALL.into_iter().map(|kind| format!("• {}: {}", structure_title(kind), structure_rule(kind))));
     pages.push(page("Shrines, Mines & Mills", Some(Glyph::Shrine), None, structs));

@@ -118,18 +118,66 @@ impl Game {
             self.items.remove(i);
             self.log(Event::ItemStolen { tile });
         }
-        if let Some(kind) = self.structure_at(tile)
-            && let Some(robber) = self.robber_at(tile).map(|r| r.id)
+        if let Some(robber) = self.robber_at(tile).map(|r| r.id)
+            && let Some(st) = self.structures.iter_mut().find(|s| s.tile == tile)
         {
+            let kind = st.kind;
+            st.owner = None;
+            st.capturing = None;
             self.log(Event::StructureSeized { robber, tile, kind });
         }
     }
 
-    pub(super) fn arrived(&mut self, player: PlayerId, unit: UnitId, tile: TileId) {
-        if self.units_at(tile).all(|u| u.id == unit)
-            && let Some(kind) = self.structure_at(tile).filter(|_| self.structure_holder(tile) == Some(player))
+    pub(super) fn arrived(&mut self, _player: PlayerId, _unit: UnitId, _tile: TileId) {
+        // Structure capture completes after standing on the tile for 1 full turn
+        // (see `begin_structure_captures` / `complete_structure_captures`).
+    }
+
+    pub(super) fn clear_abandoned_capture(&mut self, tile: TileId, player: PlayerId) {
+        if !self.units_at(tile).any(|u| u.owner == player)
+            && let Some(st) = self.structures.iter_mut().find(|s| s.tile == tile)
+            && st.capturing == Some(player)
         {
-            self.log(Event::StructureTaken { player, unit, tile, kind });
+            st.capturing = None;
+        }
+    }
+
+    /// Marks structures where `player` ends their turn with a unit standing on the tile
+    /// (unless already owned by `player` or an ally) so capture completes at `player`'s next turn start.
+    pub(super) fn begin_structure_captures(&mut self, player: PlayerId) {
+        for i in 0..self.structures.len() {
+            let tile = self.structures[i].tile;
+            let owner = self.structures[i].owner;
+            let has_unit = self.units_at(tile).any(|u| u.owner == player);
+            let ally_owned = owner.is_some_and(|o| self.are_allies(o, player));
+            if has_unit && !ally_owned {
+                self.structures[i].capturing = Some(player);
+            } else if self.structures[i].capturing == Some(player) {
+                self.structures[i].capturing = None;
+            }
+        }
+    }
+
+    /// Completes 1-turn structure captures for `player` at the start of `player`'s turn
+    /// (before harvesting), awarding persistent ownership and emitting [`Event::StructureTaken`].
+    pub(super) fn complete_structure_captures(&mut self, player: PlayerId) {
+        let mut indices: Vec<usize> = (0..self.structures.len())
+            .filter(|&i| self.structures[i].capturing == Some(player))
+            .collect();
+        indices.sort_by_key(|&i| self.structures[i].tile);
+        for i in indices {
+            let tile = self.structures[i].tile;
+            let kind = self.structures[i].kind;
+            let owner = self.structures[i].owner;
+            self.structures[i].capturing = None;
+            let ally_owned = owner.is_some_and(|o| self.are_allies(o, player));
+            let unit = (!ally_owned)
+                .then(|| self.units_at(tile).find(|u| u.owner == player).map(|u| u.id))
+                .flatten();
+            if let Some(unit) = unit {
+                self.structures[i].owner = Some(player);
+                self.log(Event::StructureTaken { player, unit, tile, kind });
+            }
         }
     }
 
@@ -322,7 +370,7 @@ impl Game {
         }
         rng.shuffle(&mut kinds);
         let layout = best.expect("at least one layout").1;
-        self.structures = layout.into_iter().zip(kinds).map(|(tile, kind)| Structure { kind, tile }).collect();
+        self.structures = layout.into_iter().zip(kinds).map(|(tile, kind)| Structure::new(kind, tile)).collect();
     }
 
     fn structure_draws(&self) -> Vec<(RobberId, TileId)> {
@@ -334,14 +382,15 @@ impl Game {
         if movable.is_empty() {
             return Vec::new();
         }
-        let mut pairs: Vec<(usize, TileId, RobberId)> = Vec::new();
-        for target in self.structures.iter().map(|s| s.tile).filter(|&t| !self.occupied(t)) {
-            let distances = self.tile_distances(&[target]);
-            pairs.extend(movable.iter().map(|r| (distances[r.tile.index()], target, r.id)));
+        let mut pairs: Vec<(usize, u8, TileId, RobberId)> = Vec::new();
+        for s in self.structures.iter().filter(|s| !self.occupied(s.tile)) {
+            let owned_rank = if s.owner.is_some() { 0 } else { 1 };
+            let distances = self.tile_distances(&[s.tile]);
+            pairs.extend(movable.iter().map(|r| (distances[r.tile.index()], owned_rank, s.tile, r.id)));
         }
         pairs.sort();
         let mut drawn: Vec<(RobberId, TileId)> = Vec::new();
-        for (_, target, robber) in pairs {
+        for (_, _, target, robber) in pairs {
             if !drawn.iter().any(|&(r, t)| r == robber || t == target) {
                 drawn.push((robber, target));
             }

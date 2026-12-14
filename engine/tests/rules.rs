@@ -397,19 +397,25 @@ fn structures_work_for_any_unit_and_shrine_pays_mana() {
     g.current = P0;
     let t0 = TileId(0);
     let t1 = g.board.tile(t0).neighbors[0];
-    g.structures.push(Structure { kind: StructureKind::Shrine, tile: t1 });
+    g.structures.push(Structure::new(StructureKind::Shrine, t1));
     g.board.tiles[t1.index()].barren = true;
     g.players[0].resources = balance::res(0, 0, 5, 0);
     let mut vil = Unit::new(UnitId(1), P0, UnitKind::Villager, t0);
     vil.ap = 1;
     g.units.push(vil);
     g.apply(P0, Action::MoveUnit { unit: UnitId(1), to: t1 }, &mut rng).unwrap();
-    assert_eq!(g.structure_holder(t1), Some(P0));
+    assert_eq!(g.structure_holder(t1), None);
+    assert_eq!(g.structure_capturer(t1), Some(P0));
     let proj = g.economy_projection(P0);
     assert_eq!(proj.production.total.mana, balance::BASE_MANA_INCOME + balance::SHRINE_YIELD);
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.structure_holder(t1), Some(P0));
     assert_eq!(g.players[0].resources.mana, balance::BASE_MANA_INCOME + balance::SHRINE_YIELD);
+    assert!(g.events.iter().any(|e| matches!(
+        e.event,
+        Event::StructureTaken { player: P0, kind: StructureKind::Shrine, .. }
+    )));
     assert!(g.events.iter().any(|e| matches!(
         e.event,
         Event::StructurePaid { player: P0, kind: StructureKind::Shrine, resource: Resource::Mana, amount, .. }

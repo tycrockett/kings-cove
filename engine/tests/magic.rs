@@ -880,8 +880,8 @@ fn summoner_wolf_giant_max_one_replacement_and_ward_interaction() {
         tile: t2,
     }));
 
-    // 3) Summoning Giant onto an enemy-warded Shrine tile takes Ward damage (6 -> 4) and captures Shrine!
-    g.structures.push(Structure { kind: StructureKind::Shrine, tile: t3 });
+    // 3) Summoning Giant onto an enemy-warded Shrine tile takes Ward damage (6 -> 4) and begins 1-turn capture!
+    g.structures.push(Structure::new(StructureKind::Shrine, t3));
     g.enchantments.push(kings_cove_engine::Enchantment {
         tile: t3,
         spell: Spell::Ward,
@@ -891,7 +891,6 @@ fn summoner_wolf_giant_max_one_replacement_and_ward_interaction() {
     g.units.iter_mut().find(|u| u.id == mage).unwrap().cast_this_turn = false;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().action_ready = true;
     g.units.iter_mut().find(|u| u.id == mage).unwrap().ap = 2;
-    let seq = g.event_seq;
     g.apply(
         P0,
         Action::CastMageSpell { unit: mage, spell: Spell::SummonGiant, target: MageSpellTarget::Tile(t3) },
@@ -899,11 +898,19 @@ fn summoner_wolf_giant_max_one_replacement_and_ward_interaction() {
     )
     .unwrap();
     let warded_giant = g.unit_at(t3).unwrap();
+    let giant_id = warded_giant.id;
     assert_eq!(warded_giant.hp, balance::GIANT_HP - balance::WARD_DAMAGE);
+    assert_eq!(g.structure_holder(t3), None);
+    assert_eq!(g.structure_capturer(t3), Some(P0));
+    // Give P0 enough Mana to cover Giant upkeep across turn start, then pass 1 full turn to finish capture.
+    g.players[0].resources.mana = 20;
+    let seq = g.event_seq;
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(g.structure_holder(t3), Some(P0));
     assert!(events_since(&g, seq).contains(&Event::StructureTaken {
         player: P0,
-        unit: warded_giant.id,
+        unit: giant_id,
         tile: t3,
         kind: StructureKind::Shrine,
     }));

@@ -533,6 +533,19 @@ impl StructureKind {
 pub struct Structure {
     pub kind: StructureKind,
     pub tile: TileId,
+    /// Player who captured and owns this structure (keeps producing after units leave
+    /// until another player captures it, a bandit seizes it, or the owner is eliminated).
+    #[serde(default)]
+    pub owner: Option<PlayerId>,
+    /// Player whose unit ended their turn here to complete a 1-turn capture at their next turn start.
+    #[serde(default)]
+    pub capturing: Option<PlayerId>,
+}
+
+impl Structure {
+    pub const fn new(kind: StructureKind, tile: TileId) -> Structure {
+        Structure { kind, tile, owner: None, capturing: None }
+    }
 }
 
 /// Exploration items appearing on the island.
@@ -1467,13 +1480,41 @@ impl Game {
         }
     }
 
-    pub fn structure_at(&self, tile: TileId) -> Option<StructureKind> {
-        self.structures.iter().find(|s| s.tile == tile).map(|s| s.kind)
+    pub fn structure_entry(&self, tile: TileId) -> Option<&Structure> {
+        self.structures.iter().find(|s| s.tile == tile)
     }
 
+    pub fn structure_at(&self, tile: TileId) -> Option<StructureKind> {
+        self.structure_entry(tile).map(|s| s.kind)
+    }
+
+    /// Persistent owner of the structure on `tile`, if any.
     pub fn structure_holder(&self, tile: TileId) -> Option<PlayerId> {
-        self.structure_at(tile)?;
-        self.unit_at(tile).map(|u| u.owner)
+        self.structure_entry(tile).and_then(|s| s.owner)
+    }
+
+    /// Player currently standing on `tile` to capture (or steal) its structure after 1 turn.
+    pub fn structure_capturer(&self, tile: TileId) -> Option<PlayerId> {
+        let st = self.structure_entry(tile)?;
+        if let Some(cap) = st.capturing
+            && self.units_at(tile).any(|u| u.owner == cap)
+            && !st.owner.is_some_and(|o| self.are_allies(o, cap))
+        {
+            return Some(cap);
+        }
+        self.units_at(tile)
+            .find(|u| !st.owner.is_some_and(|o| self.are_allies(o, u.owner)))
+            .map(|u| u.owner)
+    }
+
+    /// True if `tile` holds a structure already owned by `player` or an ally.
+    pub fn structure_owned_by_ally(&self, tile: TileId, player: PlayerId) -> bool {
+        self.structure_holder(tile).is_some_and(|o| self.are_allies(o, player))
+    }
+
+    /// True if a bandit or enemy unit is standing on `tile`, contesting `owner`'s structure harvest.
+    pub fn structure_contested_for(&self, tile: TileId, owner: PlayerId) -> bool {
+        self.robber_at(tile).is_some() || self.units_at(tile).any(|u| !self.are_allies(u.owner, owner))
     }
 
     pub fn is_shrine(&self, tile: TileId) -> bool {
@@ -1654,6 +1695,7 @@ impl Game {
                 u.tile = to;
                 u.ap = new_ap;
                 u.move_anchor = if locks_move { None } else { new_anchor };
+                self.clear_abandoned_capture(from, player);
                 self.log(Event::UnitMoved { player, unit, from, to });
                 if !self.ward_hits_unit(player, unit, to) {
                     return Ok(());
@@ -1909,6 +1951,8 @@ impl Game {
         }
         // End-of-turn automatic unit spawning for the player finishing their turn.
         self.spawn_units_for_player(ending);
+        // Mark any unowned or enemy structures occupied by `ending` as capturing (1 full turn).
+        self.begin_structure_captures(ending);
         let n = self.players.len();
         let mut idx = self.current.index();
         let mut wrapped = false;
@@ -1944,6 +1988,7 @@ impl Game {
         }
         self.log(Event::TurnStarted { player, round: self.round });
 
+        self.complete_structure_captures(player);
         self.harvest_turn(player, rng);
         self.resolve_upkeep(player);
     }

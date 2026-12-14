@@ -552,6 +552,7 @@ impl Game {
     pub(super) fn dismiss_summon(&mut self, unit_id: UnitId) {
         if let Some(idx) = self.units.iter().position(|u| u.id == unit_id) {
             let old = self.units.remove(idx);
+            self.clear_abandoned_capture(old.tile, old.owner);
             self.log(Event::SummonDismissed { player: old.owner, unit: old.id, tile: old.tile });
         }
     }

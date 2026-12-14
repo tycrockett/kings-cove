@@ -1775,19 +1775,30 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         }
     }
 
-    // Structures: a held one rings its tile in the holder's colour and
-    // flies it; a bandit's flies dark. Never smaller on screen than a badge.
+    // Structures: an owned one rings its tile in its owner's team colour and flies it even after
+    // the capturing unit leaves; a structure being captured shows a pulsing ring and "1T CAP" badge;
+    // a bandit's flies dark. Never smaller on screen than a badge.
     let u = (0.24 * S).max(7.0 * px1);
     for st in &g.structures {
         let c = tile_pos(g, st.tile);
         if !on_screen(s, c, S) {
             continue;
         }
-        let holder = g.unit_at(st.tile).map(|unit| unit.owner);
+        let holder = g.structure_holder(st.tile);
+        let capturer = g.structure_capturer(st.tile);
         if let Some(owner) = holder {
             p = poly(p, &hex_points(c, S * 0.9))
                 .stroke_color(hex(palette::player_in(g, owner)))
                 .line_width(4.0 * px1)
+                .stroke();
+        }
+        if let Some(cap) = capturer {
+            let cap_col = palette::player_in(g, cap);
+            let pulse = 0.55 + 0.45 * (anim_secs(s.now) * 4.5 + st.tile.0 as f32).sin().abs();
+            let ring_scale = if holder.is_some() { 0.80 } else { 0.88 };
+            p = poly(p, &hex_points(c, S * ring_scale))
+                .stroke_color(hexa(cap_col, 0.45 + 0.45 * pulse))
+                .line_width(3.0 * px1)
                 .stroke();
         }
         let mark = match holder {
@@ -1812,6 +1823,18 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             StructureKind::Mine => art::mine(p, at, u, mark, px1),
             StructureKind::LumberMill => art::lumber_mill(p, at, u, mark, px1),
         };
+        if let Some(cap) = capturer {
+            let cap_col = palette::player_in(g, cap);
+            let by = at.1 - 1.15 * u;
+            let bw = 54.0 * px1;
+            p = art::rrect(p, (at.0, by), bw, 15.0 * px1, 7.5 * px1)
+                .fill_color(hex(cap_col))
+                .fill()
+                .stroke_color(hex(palette::INK))
+                .line_width(1.2 * px1)
+                .stroke();
+            p = text_at(p, "1T CAP", (at.0, by + 0.4 * px1), 8.5 * px1, palette::ink_on(cap_col), 900, px1);
+        }
     }
 
     // Specialist tile buildings (Market, Armory, Archery Range, Arcanum, Siegeworks).

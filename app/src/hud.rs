@@ -1001,10 +1001,14 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
             }
             if let Some(kind) = ctx.structure {
                 let gain = rules::structure_gain(kind);
-                s += &match ctx.structure_holder {
-                    Some(p) => format!(" · {} held by {} ({gain})", kind.name(), n(p)),
-                    None if ctx.robber.is_some() => format!(" · {} held by a bandit", kind.name()),
-                    None => format!(" · empty {}: any unit here gets {gain}", kind.name()),
+                s += &match (ctx.structure_holder, ctx.structure_capturer) {
+                    (Some(p), Some(cap)) => {
+                        format!(" · {} held by {} · {} capturing (1 turn)", kind.name(), n(p), n(cap))
+                    }
+                    (Some(p), None) => format!(" · {} held by {} ({gain})", kind.name(), n(p)),
+                    (None, Some(cap)) => format!(" · {} · {} capturing (1 turn)", kind.name(), n(cap)),
+                    (None, None) if ctx.robber.is_some() => format!(" · {} seized by a bandit", kind.name()),
+                    (None, None) => format!(" · empty {}: stand 1 turn to capture ({gain})", kind.name()),
                 };
             }
             s

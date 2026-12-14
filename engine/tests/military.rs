@@ -436,7 +436,7 @@ fn auto_spawn_triggers_enemy_ward_and_neutral_structure_capture() {
     let mut v_tiles = g.board.vertex(v_town).tiles.clone();
     v_tiles.sort();
     let shrine_tile = v_tiles[0];
-    g.structures.push(Structure { kind: StructureKind::Shrine, tile: shrine_tile });
+    g.structures.push(Structure::new(StructureKind::Shrine, shrine_tile));
 
     // Put an Armory on nbs[0] and place an enemy Ward covering nbs[0] and all its neighbors so any spawn takes Ward dmg!
     let armory_tile = nbs[0];
@@ -446,16 +446,20 @@ fn auto_spawn_triggers_enemy_ward_and_neutral_structure_capture() {
     let seq = g.event_seq;
     g.apply(P0, Action::EndTurn, &mut rng).unwrap();
 
-    assert_eq!(g.structure_holder(shrine_tile), Some(P0));
+    assert_eq!(g.structure_holder(shrine_tile), None);
+    assert_eq!(g.structure_capturer(shrine_tile), Some(P0));
     assert_eq!(g.economy_projection(P0).production.total.mana, balance::BASE_MANA_INCOME + balance::SHRINE_YIELD);
+    let knight = g.units.iter().find(|u| u.owner == P0 && u.kind == UnitKind::Knight).expect("4-5 HP knight survives ward");
+    assert_eq!(knight.hp, balance::KNIGHT_HP - balance::WARD_DAMAGE);
+
+    // After 1 full turn standing on the Shrine, P0 completes capture at the start of their next turn.
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.structure_holder(shrine_tile), Some(P0));
     assert!(events_since(&g, seq).iter().any(|e| matches!(
         e,
         Event::StructureTaken { player, tile, kind: StructureKind::Shrine, .. }
             if *player == P0 && *tile == shrine_tile
     )));
-
-    let knight = g.units.iter().find(|u| u.owner == P0 && u.kind == UnitKind::Knight).expect("4-5 HP knight survives ward");
-    assert_eq!(knight.hp, balance::KNIGHT_HP - balance::WARD_DAMAGE);
 }
 
 // ============================================================================
@@ -921,10 +925,10 @@ fn scout_from_item_recruit_has_zero_upkeep_high_ap_collects_items_and_cannot_att
     let scout_tile = g.unit(scout_id).unwrap().tile;
     let item_nb = g.board.tile(scout_tile).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
     g.items.push(Item { tile: item_nb, kind: Some(ItemKind::IronOre), revealed: true, count: 1, last_round: 10 });
-    g.structures.push(Structure { kind: StructureKind::Shrine, tile: item_nb });
+    g.structures.push(Structure::new(StructureKind::Shrine, item_nb));
     g.apply(P0, Action::MoveUnit { unit: scout_id, to: item_nb }, &mut rng).unwrap();
     assert_eq!(g.players[0].resources.iron, balance::IRON_ORE_FIND.iron);
-    assert_eq!(g.structure_holder(item_nb), Some(P0));
+    assert_eq!(g.structure_capturer(item_nb), Some(P0));
 
     // Scout cannot repair, blockade, or attack.
     let e0 = g.board.tile(item_nb).edges[0];

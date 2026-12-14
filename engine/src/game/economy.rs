@@ -50,6 +50,11 @@ impl Game {
         }
     }
 
+    /// True if harvest on `tile` is currently blocked by a bandit, blockade, or Frost.
+    pub fn is_tile_harvest_blocked(&self, tile: TileId) -> bool {
+        self.tile_harvest_blocked(tile).is_some()
+    }
+
     /// Per-resource storage capacity for tradeable resources (`Wood`, `Stone`, `Food`, `Iron`):
     /// `min(BASE_STORAGE_CAPACITY + towns * TOWN_STORAGE_CAPACITY + castles * CASTLE_STORAGE_CAPACITY, MAX_STORAGE_CAPACITY)`.
     pub fn storage_capacity(&self, player: PlayerId) -> u32 {
@@ -183,15 +188,16 @@ impl Game {
         // Passive mana generation (flat +1/turn, capped at mana_capacity).
         self.generate_mana(player);
 
-        // Held neutral structures (Shrines, Mines, and Lumber Mills), sorted deterministically by TileId.
+        // Owned neutral structures (Shrines, Mines, and Lumber Mills), sorted deterministically by TileId.
+        // Structures pay their owner even after units leave, unless contested by an enemy unit or robber.
         let mut held: Vec<Structure> = self
             .structures
             .iter()
             .copied()
-            .filter(|s| self.unit_at(s.tile).is_some_and(|u| u.owner == player))
+            .filter(|s| s.owner == Some(player) && !self.structure_contested_for(s.tile, player))
             .collect();
         held.sort_by_key(|s| s.tile);
-        for Structure { kind, tile } in held {
+        for Structure { kind, tile, .. } in held {
             let (resource, amount) = match kind {
                 StructureKind::Shrine => (Resource::Mana, balance::SHRINE_YIELD),
                 StructureKind::Mine => {
@@ -454,14 +460,22 @@ impl Game {
             });
         }
 
+        // Structures expected to pay on `player`'s next turn:
+        // - Already owned by `player` and not currently contested by an enemy unit or robber, OR
+        // - Currently being captured by `player`'s unit standing on an unowned/enemy structure.
         let mut held: Vec<Structure> = self
             .structures
             .iter()
             .copied()
-            .filter(|s| self.unit_at(s.tile).is_some_and(|u| u.owner == player))
+            .filter(|s| {
+                let owned_uncontested = s.owner == Some(player) && !self.structure_contested_for(s.tile, player);
+                let capturing_now = self.units_at(s.tile).any(|u| u.owner == player)
+                    && !s.owner.is_some_and(|o| self.are_allies(o, player));
+                owned_uncontested || capturing_now
+            })
             .collect();
         held.sort_by_key(|s| s.tile);
-        for Structure { kind, tile } in held {
+        for Structure { kind, tile, .. } in held {
             match kind {
                 StructureKind::Shrine => {
                     *production.total.get_mut(Resource::Mana) += balance::SHRINE_YIELD;
