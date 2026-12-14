@@ -1,6 +1,7 @@
 //! The tabletop look: muted terrain, distinct player colours.
 
-use kings_cove_engine::{PlayerId, Resource, Season};
+use kings_cove_engine::{Game, PlayerId, Resource, Season, Team};
+use kings_cove_protocol::MatchView;
 use nsh_core::prelude::*;
 
 pub const TABLE: u32 = 0x31505c;
@@ -27,8 +28,23 @@ pub fn hexa(c: u32, alpha: f32) -> Rgba {
     rgba((c << 8) | (alpha.clamp(0.0, 1.0) * 255.0).round() as u32)
 }
 
+pub const fn team(t: Team) -> u32 {
+    PLAYERS[t.index()]
+}
+
 pub fn player(p: PlayerId) -> u32 {
     PLAYERS[p.index() % PLAYERS.len()]
+}
+
+pub fn player_in(g: &Game, p: PlayerId) -> u32 {
+    team(g.team_of(p))
+}
+
+pub fn seat_in(mv: &MatchView, p: PlayerId) -> u32 {
+    if let Some(g) = mv.game.as_ref() {
+        return player_in(g, p);
+    }
+    mv.teams.get(p.index()).copied().map(team).unwrap_or_else(|| player(p))
 }
 
 pub fn resource(r: Resource) -> u32 {

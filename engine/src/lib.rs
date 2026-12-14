@@ -30,4 +30,4 @@ pub use queries::{
     UnitContext, UpgradeContext, VertexContext,
 };
 pub use rng::Rng;
-pub use types::{EdgeId, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TileId, UnitId, VertexId};
+pub use types::{EdgeId, PlayerId, RecurringTradeId, Resource, Resources, RobberId, Team, TileId, UnitId, VertexId};

@@ -465,7 +465,7 @@ impl Game {
         match target {
             RepairTarget::Building(v) => {
                 let b = self.building(v).ok_or(RuleError::InvalidTarget)?;
-                if b.owner != player {
+                if !self.are_allies(b.owner, player) {
                     return Err(RuleError::InvalidTarget);
                 }
                 if !self.board.vertex(v).tiles.contains(&unit.tile) {
@@ -478,7 +478,7 @@ impl Game {
             }
             RepairTarget::Road(e) => {
                 let r = self.road(e).ok_or(RuleError::InvalidTarget)?;
-                if r.owner != player {
+                if !self.are_allies(r.owner, player) {
                     return Err(RuleError::InvalidTarget);
                 }
                 if !self.board.edge(e).tiles.contains(&unit.tile) {
@@ -491,7 +491,7 @@ impl Game {
             }
             RepairTarget::TileBuilding(t) => {
                 let tb = self.tile_building(t).ok_or(RuleError::InvalidTarget)?;
-                if tb.owner != player {
+                if !self.are_allies(tb.owner, player) {
                     return Err(RuleError::InvalidTarget);
                 }
                 if t != unit.tile && !self.board.are_adjacent(unit.tile, t) {
@@ -588,7 +588,7 @@ impl Game {
                     return Err(RuleError::InvalidTarget);
                 }
                 let other = self.unit(uid).ok_or(RuleError::NoSuchUnit)?;
-                if other.owner == attacker.owner {
+                if self.are_allies(other.owner, attacker.owner) {
                     return Err(RuleError::InvalidTarget);
                 }
                 let dist = self.board.tile_hex_distance(attacker.tile, other.tile);
@@ -611,7 +611,7 @@ impl Game {
                 } else {
                     CombatTargetClass::LightStructure
                 };
-                if b.owner == attacker.owner || attacker.kind.base_damage(class) == 0 {
+                if self.are_allies(b.owner, attacker.owner) || attacker.kind.base_damage(class) == 0 {
                     return Err(RuleError::InvalidTarget);
                 }
                 let in_range =
@@ -629,7 +629,7 @@ impl Game {
             }
             Target::Road(e) => {
                 let r = self.road(e).ok_or(RuleError::InvalidTarget)?;
-                if r.owner == attacker.owner || attacker.kind.road_damage() == 0 {
+                if self.are_allies(r.owner, attacker.owner) || attacker.kind.road_damage() == 0 {
                     return Err(RuleError::InvalidTarget);
                 }
                 let in_range =
@@ -646,7 +646,7 @@ impl Game {
             }
             Target::TileBuilding(t) => {
                 let tb = self.tile_building(t).ok_or(RuleError::InvalidTarget)?;
-                if tb.owner == attacker.owner || attacker.kind.tile_building_damage() == 0 {
+                if self.are_allies(tb.owner, attacker.owner) || attacker.kind.tile_building_damage() == 0 {
                     return Err(RuleError::InvalidTarget);
                 }
                 if self.board.tile_hex_distance(attacker.tile, t) > range {
@@ -811,7 +811,7 @@ impl Game {
         tile: TileId,
         damage: u32,
     ) {
-        let enemy_unit = self.units_at(tile).find(|u| u.owner != attacker).map(|u| u.id);
+        let enemy_unit = self.units_at(tile).find(|u| !self.are_allies(u.owner, attacker)).map(|u| u.id);
         if let Some(uid) = enemy_unit {
             self.damage_unit(Some(attacker), attacker_unit, uid, damage);
         } else if let Some(rid) = self.robber_at(tile).map(|r| r.id) {

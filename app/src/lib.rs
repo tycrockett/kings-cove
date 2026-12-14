@@ -17,7 +17,7 @@ mod tournament;
 mod trade;
 
 use kings_cove_engine::{
-    PlayerId, balance,
+    PlayerId, Team, balance,
     balance::{Amount, MapShape, MapSize},
     bot::Style,
     tournament as tourney,
@@ -759,37 +759,106 @@ fn lobby(app: AppState) -> impl IntoElement {
                     let min_players = if is_tournament { tourney::MIN_PLAYERS } else { balance::MIN_PLAYERS };
                     let max_players = if is_tournament { tourney::MAX_PLAYERS } else { balance::MAX_PLAYERS };
                     let count = view_.players.len();
+                    let seat_teams: Vec<Team> = (0..count)
+                        .map(|i| view_.teams.get(i).copied().unwrap_or_else(|| Team::from_index(i)))
+                        .collect();
+                    let distinct_teams = seat_teams
+                        .iter()
+                        .copied()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len();
                     let players: Vec<View> = view_
                         .players
                         .iter()
                         .enumerate()
                         .map(|(i, n)| {
+                            let seat_id = PlayerId(i as u8);
                             let is_bot = view_.bots.get(i).is_some_and(Option::is_some);
+                            let seat_team = seat_teams[i];
+                            let can_pick_team = !is_tournament && (host || i == view_.seat.index());
+                            let team_control: Option<View> = if is_tournament {
+                                None
+                            } else if can_pick_team {
+                                let dots: Vec<View> = Team::ALL
+                                    .into_iter()
+                                    .map(|team| {
+                                        let selected = team == seat_team;
+                                        let col = palette::team(team);
+                                        let dot = view()
+                                            .size(px(24.0))
+                                            .rounded(px(12.0))
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(hex(col))
+                                            .border(px(if selected { 2.5 } else { 1.0 }))
+                                            .border_color(if selected {
+                                                hex(palette::INK)
+                                            } else {
+                                                hexa(palette::INK, 0.35)
+                                            })
+                                            .opacity(if selected { 1.0 } else { 0.55 })
+                                            .label(format!("Set {} to {} team", n, team.name()))
+                                            .test_id(&format!("team-{i}-{}", team.name().to_ascii_lowercase()))
+                                            .child(selected.then(|| bold("✓", 11.0, palette::ink_on(col))));
+                                        if selected || busy {
+                                            dot
+                                        } else {
+                                            dot.active(|s| s.opacity(0.8).scale(0.92)).on_press(move || {
+                                                sound::play(Cue::Tap, 0.3, 1.0);
+                                                app.set_team(Some(seat_id), team);
+                                            })
+                                        }
+                                    })
+                                    .collect();
+                                Some(view().flex_row().items_center().gap(px(5.0)).child(dots))
+                            } else {
+                                let col = palette::team(seat_team);
+                                Some(
+                                    view()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(10.0))
+                                        .bg(hex(col))
+                                        .border_1()
+                                        .border_color(hexa(palette::INK, 0.35))
+                                        .child(bold(seat_team.name(), 11.0, palette::ink_on(col))),
+                                )
+                            };
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(10.0))
+                                .justify_between()
+                                .gap(px(8.0))
                                 .child(
                                     view()
-                                        .size(px(16.0))
-                                        .rounded(px(8.0))
-                                        .bg(hex(palette::player(PlayerId(i as u8))))
-                                        .border_1()
-                                        .border_color(hex(palette::INK)),
+                                        .flex_1()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(
+                                            view()
+                                                .size(px(16.0))
+                                                .rounded(px(8.0))
+                                                .bg(hex(palette::seat_in(view_, seat_id)))
+                                                .border_1()
+                                                .border_color(hex(palette::INK)),
+                                        )
+                                        .child(bold(
+                                            format!(
+                                                "{n}{}{}{}",
+                                                if i == 0 { " · host" } else { "" },
+                                                if is_bot { " · bot" } else { "" },
+                                                if i == view_.seat.index() { " (you)" } else { "" }
+                                            ),
+                                            15.0,
+                                            palette::INK,
+                                        )),
                                 )
-                                .child(bold(
-                                    format!(
-                                        "{n}{}{}{}",
-                                        if i == 0 { " · host" } else { "" },
-                                        if is_bot { " · bot" } else { "" },
-                                        if i == view_.seat.index() { " (you)" } else { "" }
-                                    ),
-                                    15.0,
-                                    palette::INK,
-                                ))
+                                .child(team_control)
                         })
                         .collect();
-                    let can_start = host && count >= min_players && !busy;
+                    let teams_ok = is_tournament || distinct_teams >= 2;
+                    let can_start = host && count >= min_players && teams_ok && !busy;
                     let s = view_.settings;
                     let bracket_line = tv.map(|_| {
                         view()
@@ -959,6 +1028,13 @@ fn lobby(app: AppState) -> impl IntoElement {
                             .child(settings_controls)
                             .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
                             .child(label(format!("Players ({count}/{max_players})"), 12.0, palette::MUTED))
+                            .child((!is_tournament).then(|| {
+                                label(
+                                    "Pick a team color — matching colors play on the same team",
+                                    11.5,
+                                    palette::MUTED,
+                                )
+                            }))
                             .child(players)
                             .child((host && count < max_players).then(|| {
                                 // A press adds one: no chip stays picked.
@@ -976,6 +1052,8 @@ fn lobby(app: AppState) -> impl IntoElement {
                                 pill(
                                     if count < min_players {
                                         format!("Need {} more player{}…", min_players - count, if min_players - count == 1 { "" } else { "s" })
+                                    } else if !teams_ok {
+                                        "Need at least 2 teams to start".to_owned()
                                     } else if is_tournament {
                                         format!("Start tournament ({count} players)")
                                     } else {

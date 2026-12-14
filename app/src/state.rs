@@ -11,13 +11,13 @@ use std::{
 
 use kings_cove_engine::{
     Action, ActionEconomyImpact, BuildingKind, Event, Game, ItemKind, Phase, PlayerId, Resource, Resources, Rng,
-    Season, Spell, StructureKind, Target, TileId, UnitId, bot::Style,
+    Season, Spell, StructureKind, Target, Team, TileId, UnitId, bot::Style,
 };
 use kings_cove_protocol::{
     AccountView, ActionRequest, AddBotRequest, AdminGrantRequest, AuthSessionView, AuthStartRequest, AuthVerifyRequest,
     CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest,
     ErrorBody, Handoff, JoinRequest, MatchView, OkResponse, ReactRequest, Reaction, ResendGiftRequest, SentReaction,
-    Session, SessionRequest, UpdateGiftRequest,
+    Session, SessionRequest, SetTeamRequest, UpdateGiftRequest,
 };
 use nsh_core::{prelude::*, share::ShareRequest, storage::Storage};
 use serde::{Serialize, de::DeserializeOwned};
@@ -1505,8 +1505,18 @@ impl AppState {
             return;
         };
         let (this, base) = (*self, self.base());
-        let body = AddBotRequest { code: s.code, token: s.token, style };
+        let body = AddBotRequest { code: s.code, token: s.token, style, team: None };
         self.request(async move { post::<_, MatchView>(&base, "/add-bot", &body).await }, move |v| this.receive(v));
+    }
+
+    /// Assigns `team` to `seat` (or our own seat when `None`) in the lobby.
+    pub fn set_team(&self, seat: Option<PlayerId>, team: Team) {
+        let Some(s) = self.session.get_untracked() else {
+            return;
+        };
+        let (this, base) = (*self, self.base());
+        let body = SetTeamRequest { code: s.code, token: s.token, seat, team };
+        self.request(async move { post::<_, MatchView>(&base, "/set-team", &body).await }, move |v| this.receive(v));
     }
 
     /// The host ends the match for every player.
@@ -2361,7 +2371,7 @@ impl AppState {
                 kind: FxKind::Banner {
                     title: if mine { "Your turn!".to_owned() } else { format!("{}'s turn", name(player)) },
                     subtitle,
-                    color: palette::player(player),
+                    color: palette::player_in(after, player),
                     mine,
                 },
             }
@@ -2442,7 +2452,7 @@ impl AppState {
                     };
                     let start = harvest + lag(&wave, tile) + YIELD_MS + slot as f64 * 120.0;
                     let mine = is_mine(player);
-                    let color = palette::player(player);
+                    let color = palette::player_in(after, player);
                     let kind = AnimKind::Gain { tile, resource, amount, color, mine, slot, of: of as u32 };
                     let anim = Anim { start, dur: board::GAIN_MS, kind };
                     let bounce = start + 500.0;
@@ -2612,7 +2622,7 @@ impl AppState {
                             dur: 1400.0,
                             kind: AnimKind::Float {
                                 at: board::piece_pos(after, tile),
-                                color: palette::player(by),
+                                color: palette::player_in(after, by),
                                 label: format!("+{bounty}"),
                             },
                         });
@@ -2671,7 +2681,7 @@ impl AppState {
                         anims.push(Anim {
                             start: cursor,
                             dur: board::ARROW_SHOT_MS,
-                            kind: AnimKind::ArrowShot { from, to, color: palette::player(attacker) },
+                            kind: AnimKind::ArrowShot { from, to, color: palette::player_in(after, attacker) },
                         });
                         anims.push(Anim {
                             start: cursor + board::ARROW_SHOT_MS * 0.65,
@@ -2683,14 +2693,14 @@ impl AppState {
                             },
                         });
                     } else {
-                        let defender_color = before.and_then(|b| b.unit_at(to)).map(|u| palette::player(u.owner));
+                        let defender_color = before.and_then(|b| b.unit_at(to)).map(|u| palette::player_in(after, u.owner));
                         anims.push(Anim {
                             start: cursor,
                             dur: board::CLASH_MS,
                             kind: AnimKind::Clash {
                                 from,
                                 to,
-                                attacker_color: palette::player(attacker),
+                                attacker_color: palette::player_in(after, attacker),
                                 defender_color,
                             },
                         });
@@ -2734,7 +2744,7 @@ impl AppState {
                     anims.push(anim);
                 }
                 Event::StructurePaid { player, tile, kind: skind, resource, amount } => {
-                    let color = palette::player(player);
+                    let color = palette::player_in(after, player);
                     let mine = is_mine(player);
                     let kind = AnimKind::Gain { tile, resource, amount, color, mine, slot: 0, of: 1 };
                     anims.push(Anim { start: cursor, dur: board::GAIN_MS, kind });
@@ -2784,7 +2794,7 @@ impl AppState {
                         anims.push(Anim {
                             start: arrive - 40.0,
                             dur: 650.0,
-                            kind: AnimKind::Pop { at: board::piece_pos(after, tile), color: palette::player(player) },
+                            kind: AnimKind::Pop { at: board::piece_pos(after, tile), color: palette::player_in(after, player) },
                         });
                         cues.push((item_start, (Cue::Harvest, 0.55, 0.72)));
                         cues.push((item_start + 260.0, (Cue::Magic, 0.45, 1.15)));
@@ -2800,7 +2810,7 @@ impl AppState {
                                     scroll,
                                     count,
                                     player_name: name(player),
-                                    player_color: palette::player(player),
+                                    player_color: palette::player_in(after, player),
                                     mine,
                                 },
                             });
@@ -2829,7 +2839,7 @@ impl AppState {
                                     scroll,
                                     count,
                                     player_name: name(player),
-                                    player_color: palette::player(player),
+                                    player_color: palette::player_in(after, player),
                                     mine,
                                 },
                             });
@@ -2873,7 +2883,7 @@ impl AppState {
                     anims.push(Anim {
                         start: cursor,
                         dur: board::WARD_ZAP_MS,
-                        kind: AnimKind::WardZap { from, to: tile, color: palette::player(caster) },
+                        kind: AnimKind::WardZap { from, to: tile, color: palette::player_in(after, caster) },
                     });
                     anims.push(Anim {
                         start: cursor,
@@ -2969,7 +2979,7 @@ impl AppState {
                 anims.push(Anim {
                     start: ring_start,
                     dur: board::RING_COMPLETE_MS,
-                    kind: AnimKind::RingComplete { tile, castle_corner, color: palette::player(owner) },
+                    kind: AnimKind::RingComplete { tile, castle_corner, color: palette::player_in(after, owner) },
                 });
                 cues.push((ring_start, (Cue::Magic, 0.65, 1.05)));
                 cues.push((ring_start + board::RING_COMPLETE_MS * 0.50, (Cue::Fanfare, 0.55, 1.15)));

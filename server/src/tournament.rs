@@ -605,11 +605,16 @@ impl Tournament {
             entrant_bots,
         };
 
+        let teams = match game.as_ref() {
+            Some(g) => g.players.iter().map(|p| p.team).collect(),
+            None => (0..players.len()).map(kings_cove_engine::Team::from_index).collect(),
+        };
         MatchView {
             code: self.code.clone(),
             version: self.version,
             seat,
             players,
+            teams,
             game,
             ended: self.ended,
             settings,

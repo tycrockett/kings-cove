@@ -148,7 +148,7 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap(px(10.0))
-                            .child(glyph_icon(Glyph::Spell(spell), palette::player(seat), 40.0, 40.0))
+                            .child(glyph_icon(Glyph::Spell(spell), palette::player_in(g, seat), 40.0, 40.0))
                             .child(
                                 view()
                                     .flex_1()
@@ -244,11 +244,11 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
     sheet(open, close, move || {
         let unit = app.mage_upgrade.get()?;
         let busy = app.busy.get();
-        let (seat, up) = app.view.with(|v| {
+        let (seat_color, up) = app.view.with(|v| {
             let view_ = v.as_ref()?;
             let g = view_.game.as_ref()?;
             let ctx = g.unit_context(view_.seat, unit)?;
-            Some((view_.seat, ctx.mage_upgrade?))
+            Some((palette::player_in(g, view_.seat), ctx.mage_upgrade?))
         })?;
         let blocker_view = up
             .blocker
@@ -275,7 +275,7 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(glyph_icon(Glyph::Spell(b.lv2_spell()), palette::player(seat), 32.0, 32.0))
+                                .child(glyph_icon(Glyph::Spell(b.lv2_spell()), seat_color, 32.0, 32.0))
                                 .child(bold(b.name(), 16.0, palette::INK).flex_1())
                                 .child(bold(
                                     format!("{cost} XP"),
@@ -302,7 +302,7 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap(px(10.0))
-                        .child(glyph_icon(Glyph::Spell(spell), palette::player(seat), 42.0, 42.0))
+                        .child(glyph_icon(Glyph::Spell(spell), seat_color, 42.0, 42.0))
                         .child(
                             view()
                                 .flex_1()
@@ -340,7 +340,9 @@ pub fn rulebook(app: AppState) -> impl IntoElement {
     // Made once per opening; the pages update in place, keeping the scroll.
     when(app.rules_open, move || {
         let pages = dynamic(move || {
-            let color = app.seat().map_or(palette::PLAYERS[0], palette::player);
+            let color = app.view.with(|v| {
+                v.as_ref().map_or(palette::PLAYERS[0], |mv| palette::seat_in(mv, mv.seat))
+            });
             let pages: Vec<View> = rules::rulebook()
                 .into_iter()
                 .map(|s| {
@@ -419,16 +421,24 @@ pub fn winner(app: AppState) -> impl IntoElement {
                     return None;
                 };
                 let me = w == view_.seat;
-                let color = palette::player(w);
+                let color = palette::player_in(g, w);
                 let tournament = view_.tournament.as_ref();
+                let team_game = g.is_team_game() && tournament.is_none();
+                let win_team = g.team_of(w);
+                let my_team_won = g.is_winner(view_.seat);
                 let is_champion = tournament.and_then(|t| t.champion).is_some();
-                let reason_text = match reason {
-                    VictoryReason::LastSurvivor => "Victory by Conquest — Last Survivor!".to_owned(),
+                let reason_text = if team_game {
+                    format!("{} team victory — all rival teams defeated!", win_team.name())
+                } else {
+                    match reason {
+                        VictoryReason::LastSurvivor => "Victory by Conquest — Last Survivor!".to_owned(),
+                    }
                 };
                 let scores: Vec<View> = g
                     .players
                     .iter()
                     .map(|p| {
+                        let p_color = palette::player_in(g, p.id);
                         let bld = g.player_corner_buildings(p.id);
                         let status = if p.eliminated {
                             view()
@@ -449,7 +459,7 @@ pub fn winner(app: AppState) -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(3.0))
-                                .child(buildings_icon(14.0, palette::player(p.id)))
+                                .child(buildings_icon(14.0, p_color))
                                 .child(bold(bld.to_string(), 13.0, palette::INK))
                         };
                         view()
@@ -460,7 +470,7 @@ pub fn winner(app: AppState) -> impl IntoElement {
                                 view()
                                     .size(px(12.0))
                                     .rounded(px(6.0))
-                                    .bg(hex(palette::player(p.id)))
+                                    .bg(hex(p_color))
                                     .border_1()
                                     .border_color(hex(palette::INK)),
                             )
@@ -468,13 +478,15 @@ pub fn winner(app: AppState) -> impl IntoElement {
                             .child(status)
                     })
                     .collect();
-                let headline = match (tournament.is_some(), is_champion, me) {
-                    (true, true, true) => "Tournament Champion!".to_owned(),
-                    (true, true, false) => format!("{} wins the tournament!", rules::player_name(&view_.players, w)),
-                    (true, false, true) => "You advance!".to_owned(),
-                    (true, false, false) => format!("{} advances!", rules::player_name(&view_.players, w)),
-                    (false, _, true) => "You win!".to_owned(),
-                    (false, _, false) => format!("{} wins!", rules::player_name(&view_.players, w)),
+                let headline = match (tournament.is_some(), is_champion, team_game, my_team_won, me) {
+                    (true, true, _, _, true) => "Tournament Champion!".to_owned(),
+                    (true, true, _, _, false) => format!("{} wins the tournament!", rules::player_name(&view_.players, w)),
+                    (true, false, _, _, true) => "You advance!".to_owned(),
+                    (true, false, _, _, false) => format!("{} advances!", rules::player_name(&view_.players, w)),
+                    (false, _, true, true, _) => "Your team wins!".to_owned(),
+                    (false, _, true, false, _) => format!("{} team wins!", win_team.name()),
+                    (false, _, false, _, true) => "You win!".to_owned(),
+                    (false, _, false, _, false) => format!("{} wins!", rules::player_name(&view_.players, w)),
                 };
                 let mut col = view()
                     .items_center()

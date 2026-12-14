@@ -603,8 +603,7 @@ fn article(kind: BuildingKind) -> &'static str {
 
 // ----- Top -----
 
-fn avatar(id: PlayerId, name: &str, size: f32, active: bool) -> View {
-    let color = palette::player(id);
+fn avatar(color: u32, name: &str, size: f32, active: bool) -> View {
     let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
     view()
         .size(px(size))
@@ -621,6 +620,7 @@ fn avatar(id: PlayerId, name: &str, size: f32, active: bool) -> View {
 struct Waiting {
     id: PlayerId,
     name: String,
+    color: u32,
     buildings: u32,
 }
 
@@ -632,7 +632,12 @@ fn turn_queue(app: AppState) -> impl IntoElement {
             (1..n)
                 .map(|k| &g.players[(g.current.index() + k) % n])
                 .filter(|p| !p.forfeited && !p.eliminated)
-                .map(|p| Waiting { id: p.id, name: p.name.clone(), buildings: g.player_corner_buildings(p.id) })
+                .map(|p| Waiting {
+                    id: p.id,
+                    name: p.name.clone(),
+                    color: palette::player_in(g, p.id),
+                    buildings: g.player_corner_buildings(p.id),
+                })
                 .collect()
         })
     });
@@ -652,7 +657,7 @@ fn turn_queue(app: AppState) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(px(2.0))
-                .child(buildings_icon(11.0, palette::player(w.id)))
+                .child(buildings_icon(11.0, w.color))
                 .child(bold(w.buildings.to_string(), 10.0, 0xffffff));
             Some(
                 view()
@@ -663,7 +668,7 @@ fn turn_queue(app: AppState) -> impl IntoElement {
                     .pb(px(2.0))
                     .rounded(px(12.0))
                     .bg(hexa(0x000000, 0.45))
-                    .child(avatar(w.id, &w.name, 24.0, false))
+                    .child(avatar(w.color, &w.name, 24.0, false))
                     .child(buildings),
             )
         })
@@ -689,8 +694,9 @@ fn turn_queue(app: AppState) -> impl IntoElement {
         ))
 }
 
-fn player_chip(g: &Game, p: &kings_cove_engine::Player, me: bool, active: bool) -> View {
+fn player_chip(g: &Game, p: &kings_cove_engine::Player, viewer: PlayerId, me: bool, active: bool) -> View {
     let out = p.forfeited || p.eliminated;
+    let color = palette::player_in(g, p.id);
     let show_mana = g.hud_summary(p.id).show_mana;
     let bld = g.player_corner_buildings(p.id);
     let bld_badge = if p.eliminated {
@@ -705,7 +711,7 @@ fn player_chip(g: &Game, p: &kings_cove_engine::Player, me: bool, active: bool) 
             .flex_row()
             .items_center()
             .gap(px(3.0))
-            .child(buildings_icon(12.0, palette::player(p.id)))
+            .child(buildings_icon(12.0, color))
             .child(bold(bld.to_string(), 11.0, palette::INK))
     };
     let stats = view()
@@ -725,10 +731,13 @@ fn player_chip(g: &Game, p: &kings_cove_engine::Player, me: bool, active: bool) 
                 .child(resource_icon(Resource::Mana, 12.0))
                 .child(bold(format!("{}/{}", p.resources.mana, g.mana_capacity(p.id)), 11.0, palette::MANA))
         }));
+    let ally = g.is_team_game() && !me && g.are_allies(p.id, viewer);
     let tag = if p.eliminated {
         " · eliminated"
     } else if p.forfeited {
         " · out"
+    } else if ally {
+        " · ally"
     } else {
         ""
     };
@@ -743,7 +752,7 @@ fn player_chip(g: &Game, p: &kings_cove_engine::Player, me: bool, active: bool) 
         .bg(hexa(palette::PAPER, if active { 1.0 } else { 0.8 }))
         .border_2()
         .border_color(hex(if active { palette::GOLD } else { palette::PAPER_DIM }))
-        .child(avatar(p.id, &p.name, 28.0, active))
+        .child(avatar(color, &p.name, 28.0, active))
         .child(
             view()
                 .gap(px(1.0))
@@ -771,7 +780,7 @@ fn players_bar(app: AppState) -> impl IntoElement {
             let chips: Vec<View> = g
                 .players
                 .iter()
-                .map(|p| player_chip(g, p, !spec && p.id == mv.seat, p.id == g.current && !finished))
+                .map(|p| player_chip(g, p, mv.seat, !spec && p.id == mv.seat, p.id == g.current && !finished))
                 .collect();
             Some(view().gap(px(5.0)).items_start().child(chips))
         })
@@ -800,7 +809,7 @@ fn players_bar(app: AppState) -> impl IntoElement {
                                 let spec = mv.tournament.as_ref().is_some_and(|t| t.spectating);
                                 let current = &g.players[g.current.index()];
                                 Some(
-                                    player_chip(g, current, !spec && current.id == mv.seat, !finished)
+                                    player_chip(g, current, mv.seat, !spec && current.id == mv.seat, !finished)
                                         .active(|s| s.opacity(0.8))
                                         .on_press(move || app.players_open.update(|o| *o = !*o)),
                                 )
@@ -1721,7 +1730,7 @@ fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(4.0))
-                                .child(buildings_icon(15.0, palette::player(seat)))
+                                .child(buildings_icon(15.0, palette::player_in(g, seat)))
                                 .child(bold(g.player_corner_buildings(seat).to_string(), 15.0, 0xffffff)),
                         ),
                 )
@@ -2443,13 +2452,13 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
             let g = v.game.as_ref()?;
             let ok = g.is_active(v.seat) && matches!(g.phase, Phase::Playing) && g.trade.is_none();
             let has_rec = g.recurring_trades.iter().any(|rt| rt.party_a == v.seat || rt.party_b == v.seat);
-            Some((v.seat, ok || has_rec, has_rec))
+            Some((palette::player_in(g, v.seat), ok || has_rec, has_rec))
         })
     });
 
     let trade_chip = dynamic(move || {
         let trading = app.trade_open.get();
-        let (seat, trade_enabled, has_recurring) = trade_state.get()?;
+        let (seat_color, trade_enabled, has_recurring) = trade_state.get()?;
         let trade = view()
             .items_center()
             .justify_center()
@@ -2470,7 +2479,7 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
             .on_layout(move |_: &Bounds<Points>| nudge::measure(app, Anchor::Trade))
             .element_ref(&app.anchors.get(Anchor::Trade))
             .child(nudge::ring(app, Anchor::Trade))
-            .child(glyph_icon(Glyph::Trade, palette::player(seat), 24.0, 24.0));
+            .child(glyph_icon(Glyph::Trade, seat_color, 24.0, 24.0));
         Some(if trade_enabled || trading {
             trade.active(|s| s.opacity(0.7).scale(0.96)).on_press(move || {
                 app.economy_resource.set(None);
@@ -2893,7 +2902,7 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
             let g = mv.game.as_ref()?;
             let seat = mv.seat;
             let ctx = g.unit_context(seat, unit_id)?;
-            let color = palette::player(seat);
+            let color = palette::player_in(g, seat);
             let mut cards: Vec<View> = Vec::new();
 
             // Inline attack preview chips for adjacent enemy targets — the exact
@@ -3194,7 +3203,7 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
             let g = mv.game.as_ref()?;
             let seat = mv.seat;
             let have = g.players[seat.index()].resources;
-            let color = palette::player(seat);
+            let color = palette::player_in(g, seat);
             let mut cards: Vec<View> = Vec::new();
 
             match inspect {
@@ -3532,7 +3541,7 @@ fn idle_quick_bar(app: AppState, vertical: bool) -> View {
             let mv = v.as_ref()?;
             let g = mv.game.as_ref()?;
             let seat = mv.seat;
-            let color = palette::player(seat);
+            let color = palette::player_in(g, seat);
             let my_move = g.is_active(seat) && matches!(g.phase, Phase::Playing);
             let build_ok = my_move && !busy;
             let me = &g.players[seat.index()];
@@ -3661,7 +3670,7 @@ fn build_tray_bar(app: AppState, vertical: bool) -> View {
             let g = mv.game.as_ref()?;
             let seat = mv.seat;
             let have = g.players[seat.index()].resources;
-            let color = palette::player(seat);
+            let color = palette::player_in(g, seat);
             let my_move = g.is_active(seat) && matches!(g.phase, Phase::Playing);
             let road_ok = my_move && !busy && g.has_road_spot(seat);
             let outpost_ok = my_move && !busy && g.has_outpost_spot(seat);
@@ -3725,7 +3734,7 @@ fn units_tray_bar(app: AppState, vertical: bool) -> View {
             let mv = v.as_ref()?;
             let g = mv.game.as_ref()?;
             let seat = mv.seat;
-            let color = palette::player(seat);
+            let color = palette::player_in(g, seat);
             let my_move = g.is_active(seat) && matches!(g.phase, Phase::Playing);
 
             let mut entries: Vec<_> = g
@@ -3999,7 +4008,7 @@ fn primary(app: AppState, compact: bool) -> impl IntoElement {
                             view()
                                 .size(px(12.0))
                                 .rounded(px(6.0))
-                                .bg(hex(palette::player(playing)))
+                                .bg(hex(palette::player_in(g, playing)))
                                 .border_1()
                                 .border_color(hex(0xffffff)),
                         )

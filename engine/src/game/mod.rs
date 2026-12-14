@@ -25,7 +25,7 @@ use crate::{
         VictoryReason,
     },
     rng::Rng,
-    types::{EdgeId, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TileId, UnitId, VertexId},
+    types::{EdgeId, PlayerId, RecurringTradeId, Resource, Resources, RobberId, Team, TileId, UnitId, VertexId},
 };
 
 /// Current serialization schema version for persisted matches.
@@ -720,6 +720,8 @@ pub struct Robber {
 pub struct Player {
     pub id: PlayerId,
     pub name: String,
+    #[serde(default)]
+    pub team: Team,
     pub resources: Resources,
     #[serde(default)]
     pub scrolls: Vec<Spell>,
@@ -1209,8 +1211,13 @@ pub struct Game {
 
 impl Game {
     pub fn new(names: &[String], settings: &Settings, rng: &mut Rng) -> Game {
+        let teams: Vec<Team> = (0..names.len()).map(Team::from_index).collect();
+        Game::new_with_teams(names, &teams, settings, rng)
+    }
+
+    pub fn new_with_teams(names: &[String], teams: &[Team], settings: &Settings, rng: &mut Rng) -> Game {
         let board = Board::layout(settings.map_size, settings.map_shape, rng);
-        let mut game = Game::with_board(names, board);
+        let mut game = Game::with_board_and_teams(names, teams, board);
         let tiles = game.board.tiles.len();
         let mut kinds = Vec::new();
         kinds.extend(std::iter::repeat_n(StructureKind::Shrine, settings.shrines.count(tiles)));
@@ -1229,13 +1236,20 @@ impl Game {
     }
 
     pub fn with_board(names: &[String], board: Board) -> Game {
+        let teams: Vec<Team> = (0..names.len()).map(Team::from_index).collect();
+        Game::with_board_and_teams(names, &teams, board)
+    }
+
+    pub fn with_board_and_teams(names: &[String], teams: &[Team], board: Board) -> Game {
         assert!((balance::MIN_PLAYERS..=balance::MAX_PLAYERS).contains(&names.len()));
+        assert_eq!(names.len(), teams.len());
         let players = names
             .iter()
             .enumerate()
             .map(|(i, name)| Player {
                 id: PlayerId(i as u8),
                 name: name.clone(),
+                team: teams[i],
                 resources: balance::STARTING_RESOURCES,
                 scrolls: Vec::new(),
                 forfeited: false,
@@ -1293,6 +1307,49 @@ impl Game {
         self.players.get(id.index())
     }
 
+    pub fn team_of(&self, player: PlayerId) -> Team {
+        self.players.get(player.index()).map_or_else(|| Team::from_index(player.index()), |p| p.team)
+    }
+
+    /// True if `a` and `b` are the same player or share the same [`Team`].
+    pub fn are_allies(&self, a: PlayerId, b: PlayerId) -> bool {
+        a == b || self.team_of(a) == self.team_of(b)
+    }
+
+    /// True if `a` and `b` belong to opposing teams.
+    pub fn are_enemies(&self, a: PlayerId, b: PlayerId) -> bool {
+        !self.are_allies(a, b)
+    }
+
+    pub fn team_members(&self, team: Team) -> Vec<PlayerId> {
+        self.players.iter().filter(|p| p.team == team).map(|p| p.id).collect()
+    }
+
+    /// True when at least two players share the same team.
+    pub fn is_team_game(&self) -> bool {
+        Team::ALL.into_iter().any(|t| self.players.iter().filter(|p| p.team == t).count() > 1)
+    }
+
+    /// Distinct teams with at least one active (non-forfeited, non-eliminated) player.
+    pub fn active_teams(&self) -> Vec<Team> {
+        let mut teams = Vec::new();
+        for p in self.active_players() {
+            let t = self.team_of(p);
+            if !teams.contains(&t) {
+                teams.push(t);
+            }
+        }
+        teams
+    }
+
+    pub fn winning_team(&self) -> Option<Team> {
+        self.winner().map(|w| self.team_of(w))
+    }
+
+    pub fn is_winner(&self, player: PlayerId) -> bool {
+        self.winning_team().is_some_and(|t| self.team_of(player) == t)
+    }
+
     pub fn is_forfeited(&self, player: PlayerId) -> bool {
         self.players.get(player.index()).is_some_and(|p| p.forfeited)
     }
@@ -1348,7 +1405,7 @@ impl Game {
 
     /// True if a unit belonging to `player` (optionally excluding `exclude` from the count)
     /// may stand on or pass through `tile`: no robber, no enemy units, and fewer than
-    /// [`balance::MAX_UNITS_PER_TILE`] other friendly units already on `tile`.
+    /// [`balance::MAX_UNITS_PER_TILE`] other friendly/allied units already on `tile`.
     pub fn can_stack_unit_on(&self, player: PlayerId, exclude: Option<UnitId>, tile: TileId) -> bool {
         if tile.index() >= self.board.tiles.len() || self.robber_at(tile).is_some() {
             return false;
@@ -1358,7 +1415,7 @@ impl Game {
             if Some(u.id) == exclude {
                 continue;
             }
-            if u.owner != player {
+            if !self.are_allies(u.owner, player) {
                 return false;
             }
             friendly_count += 1;
@@ -1430,7 +1487,7 @@ impl Game {
     }
 
     pub fn warded_against(&self, tile: TileId, player: PlayerId) -> bool {
-        self.wards_over(tile).any(|e| e.caster != player)
+        self.wards_over(tile).any(|e| !self.are_allies(e.caster, player))
     }
 
     pub fn total_settlements(&self) -> u32 {
@@ -1702,9 +1759,14 @@ impl Game {
         if matches!(self.phase, Phase::Finished { .. }) {
             return true;
         }
-        let survivors = self.active_players();
-        if survivors.len() == 1 {
-            let winner = survivors[0];
+        let teams = self.active_teams();
+        if teams.len() == 1 {
+            let winning_team = teams[0];
+            let winner = self
+                .active_players()
+                .into_iter()
+                .find(|&p| self.team_of(p) == winning_team)
+                .expect("active team has an active player");
             self.phase = Phase::Finished { winner, reason: VictoryReason::LastSurvivor };
             self.trade = None;
             self.pending_recurring_trade = None;

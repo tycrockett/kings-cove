@@ -315,13 +315,15 @@ impl Game {
                 if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
                     return Err(RuleError::NotAdjacent);
                 }
-                let unit_hurt = self.units_at(t).any(|u| u.owner == player && u.hp < u.max_hp());
-                let tb_hurt = self.tile_building(t).is_some_and(|tb| tb.owner == player && tb.hp < tb.kind.max_hp());
+                let unit_hurt = self.units_at(t).any(|u| self.are_allies(u.owner, player) && u.hp < u.max_hp());
+                let tb_hurt = self
+                    .tile_building(t)
+                    .is_some_and(|tb| self.are_allies(tb.owner, player) && tb.hp < tb.kind.max_hp());
                 if unit_hurt || tb_hurt { Ok(()) } else { Err(RuleError::NotDamaged) }
             }
             (Spell::Mend, MageSpellTarget::Building(v)) => {
                 let b = self.building(v).ok_or(RuleError::SpellTarget)?;
-                if b.owner != player || !self.board.vertex(v).tiles.contains(&unit.tile) {
+                if !self.are_allies(b.owner, player) || !self.board.vertex(v).tiles.contains(&unit.tile) {
                     return Err(RuleError::SpellTarget);
                 }
                 if b.hp >= self.building_max_hp(v) {
@@ -331,7 +333,7 @@ impl Game {
             }
             (Spell::Mend, MageSpellTarget::Road(e)) => {
                 let r = self.road(e).ok_or(RuleError::SpellTarget)?;
-                if r.owner != player || !self.board.edge(e).tiles.contains(&unit.tile) {
+                if !self.are_allies(r.owner, player) || !self.board.edge(e).tiles.contains(&unit.tile) {
                     return Err(RuleError::SpellTarget);
                 }
                 if r.hp >= balance::ROAD_HP {
@@ -343,28 +345,28 @@ impl Game {
                 if t.index() >= self.board.tiles.len() || !self.board.are_adjacent(unit.tile, t) {
                     return Err(RuleError::NotAdjacent);
                 }
-                let has_enemy = self.units_at(t).any(|u| u.owner != player) || self.robber_at(t).is_some();
+                let has_enemy = self.units_at(t).any(|u| !self.are_allies(u.owner, player)) || self.robber_at(t).is_some();
                 if has_enemy { Ok(()) } else { Err(RuleError::SpellTarget) }
             }
             (Spell::Shatter, MageSpellTarget::Tile(t)) => {
                 if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
                     return Err(RuleError::NotAdjacent);
                 }
-                let has_enemy = self.units_at(t).any(|u| u.owner != player)
+                let has_enemy = self.units_at(t).any(|u| !self.are_allies(u.owner, player))
                     || self.robber_at(t).is_some()
-                    || self.tile_building(t).is_some_and(|tb| tb.owner != player);
+                    || self.tile_building(t).is_some_and(|tb| !self.are_allies(tb.owner, player));
                 if has_enemy { Ok(()) } else { Err(RuleError::SpellTarget) }
             }
             (Spell::Shatter, MageSpellTarget::Building(v)) => {
                 let b = self.building(v).ok_or(RuleError::SpellTarget)?;
-                if b.owner == player || !self.board.vertex(v).tiles.contains(&unit.tile) {
+                if self.are_allies(b.owner, player) || !self.board.vertex(v).tiles.contains(&unit.tile) {
                     return Err(RuleError::SpellTarget);
                 }
                 Ok(())
             }
             (Spell::Shatter, MageSpellTarget::Road(e)) => {
                 let r = self.road(e).ok_or(RuleError::SpellTarget)?;
-                if r.owner == player || !self.board.edge(e).tiles.contains(&unit.tile) {
+                if self.are_allies(r.owner, player) || !self.board.edge(e).tiles.contains(&unit.tile) {
                     return Err(RuleError::SpellTarget);
                 }
                 Ok(())
@@ -441,16 +443,21 @@ impl Game {
 
         match (spell, target) {
             (Spell::Mend, MageSpellTarget::Tile(t)) => {
-                let target_id = self.units_at(t).find(|u| u.owner == player && u.hp < u.max_hp()).map(|u| u.id);
+                let target_id = self
+                    .units_at(t)
+                    .find(|u| self.are_allies(u.owner, player) && u.hp < u.max_hp())
+                    .map(|u| u.id);
                 if let Some(target_id) = target_id {
                     let u = self.units.iter_mut().find(|u| u.id == target_id).expect("exists");
                     let cap = u.max_hp();
                     u.hp = (u.hp + balance::MEND_HEAL).min(cap);
                     let hp = u.hp;
-                    self.log(Event::UnitHealed { player, unit: target_id, tile: t, hp });
-                } else if let Some(tb) = self.tile_buildings[t.index()].as_mut()
-                    && tb.owner == player
-                    && tb.hp < tb.kind.max_hp()
+                    let target_owner = u.owner;
+                    self.log(Event::UnitHealed { player: target_owner, unit: target_id, tile: t, hp });
+                } else if self
+                    .tile_building(t)
+                    .is_some_and(|tb| self.are_allies(tb.owner, player) && tb.hp < tb.kind.max_hp())
+                    && let Some(tb) = self.tile_buildings[t.index()].as_mut()
                 {
                     tb.hp = (tb.hp + balance::MEND_HEAL).min(tb.kind.max_hp());
                     let hp = tb.hp;
@@ -476,9 +483,9 @@ impl Game {
                 self.damage_tile_occupant(player, Some(unit), t, balance::BOLT_DAMAGE);
             }
             (Spell::Shatter, MageSpellTarget::Tile(t)) => {
-                if self.units_at(t).any(|u| u.owner != player) || self.robber_at(t).is_some() {
+                if self.units_at(t).any(|u| !self.are_allies(u.owner, player)) || self.robber_at(t).is_some() {
                     self.damage_tile_occupant(player, Some(unit), t, balance::SHATTER_DAMAGE);
-                } else if self.tile_building(t).is_some_and(|tb| tb.owner != player) {
+                } else if self.tile_building(t).is_some_and(|tb| !self.are_allies(tb.owner, player)) {
                     self.damage_tile_building(player, Some(unit), t, balance::SHATTER_DAMAGE);
                 }
             }
@@ -526,7 +533,7 @@ impl Game {
                 self.damage_robber(caster, None, rid, balance::WARD_DAMAGE);
             }
             let victims: Vec<(UnitId, PlayerId)> =
-                self.units_at(t).filter(|u| u.owner != caster).map(|u| (u.id, u.owner)).collect();
+                self.units_at(t).filter(|u| !self.are_allies(u.owner, caster)).map(|u| (u.id, u.owner)).collect();
             for (unit, owner) in victims {
                 self.log(Event::WardStruck { caster, tile: t, victim: Some(owner), damage: balance::WARD_DAMAGE });
                 self.damage_unit(Some(caster), None, unit, balance::WARD_DAMAGE);
@@ -535,7 +542,7 @@ impl Game {
     }
 
     pub(super) fn ward_hits_unit(&mut self, player: PlayerId, unit: UnitId, tile: TileId) -> bool {
-        let ward = self.wards_over(tile).find(|e| e.caster != player).map(|e| e.caster);
+        let ward = self.wards_over(tile).find(|e| !self.are_allies(e.caster, player)).map(|e| e.caster);
         let Some(caster) = ward else { return true };
         self.log(Event::WardStruck { caster, tile, victim: Some(player), damage: balance::WARD_DAMAGE });
         self.damage_unit(Some(caster), None, unit, balance::WARD_DAMAGE)

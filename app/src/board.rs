@@ -785,7 +785,7 @@ pub fn nearest_resource_tile(g: &Game, from: TileId, resource: Resource) -> Opti
 /// The animations an event other than a roll's starts at `start`.
 pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
     let a = |dur, kind| Anim { start, dur, kind };
-    let color = palette::player;
+    let color = |p| palette::player_in(g, p);
     match *event {
         Event::Built { player, vertex, kind } => {
             vec![a(BUILD_DROP_MS, AnimKind::BuildDrop { vertex, kind, color: color(player) })]
@@ -1548,7 +1548,7 @@ fn draw_buildable_regions(mut p: Painter, s: &Scene, px1: f32) -> Painter {
     } else {
         0.95
     };
-    let col = palette::player(s.seat);
+    let col = palette::player_in(g, s.seat);
     // Lighten saturated player colors for the stripe; darken light cream so it stays legible.
     let stripe_col = if palette::ink_on(col) == palette::INK {
         palette::shade(col, 0.7)
@@ -1592,7 +1592,7 @@ fn draw_influence_overlay(mut p: Painter, s: &Scene, px1: f32) -> Painter {
     let overlay: Option<(u32, Vec<TileId>)> = match s.inspect {
         Some(Inspect::Vertex(v)) => g.building(v).filter(|b| b.kind.is_settlement()).map(|b| {
             let tiles = g.settlement_influence(v);
-            (palette::player(b.owner), tiles)
+            (palette::player_in(g, b.owner), tiles)
         }),
         Some(Inspect::Tile(t)) => {
             let inf = g.influence_at(t, s.seat);
@@ -1618,7 +1618,7 @@ fn draw_influence_overlay(mut p: Painter, s: &Scene, px1: f32) -> Painter {
                 }
                 zone.sort();
                 zone.dedup();
-                (palette::player(o), zone)
+                (palette::player_in(g, o), zone)
             })
         }
         _ => None,
@@ -1662,7 +1662,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         if !on_screen(s, c, S) {
             continue;
         }
-        let col = palette::player(owner);
+        let col = palette::player_in(g, owner);
         p = poly(p, &hex_points(c, S * 0.91))
             .stroke_color(hexa(palette::GOLD, 0.85))
             .line_width(3.2 * px1)
@@ -1786,12 +1786,12 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         let holder = g.unit_at(st.tile).map(|unit| unit.owner);
         if let Some(owner) = holder {
             p = poly(p, &hex_points(c, S * 0.9))
-                .stroke_color(hex(palette::player(owner)))
+                .stroke_color(hex(palette::player_in(g, owner)))
                 .line_width(4.0 * px1)
                 .stroke();
         }
         let mark = match holder {
-            Some(owner) => palette::player(owner),
+            Some(owner) => palette::player_in(g, owner),
             None if g.robber_at(st.tile).is_some() => 0x2b2b2e,
             None => palette::GOLD,
         };
@@ -1826,7 +1826,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         let at = tile_building_pos(g, tile);
         let active = tb.inactive.is_none();
         p = p.save().global_alpha(if active { 1.0 } else { 0.6 });
-        p = art::tile_building(p, at, tb.kind, palette::player(tb.owner), active, tb_u, 1.5 * px1);
+        p = art::tile_building(p, at, tb.kind, palette::player_in(g, tb.owner), active, tb_u, 1.5 * px1);
         if s.theme.snow > 0.02 {
             p = art::tile_building_snow(p, at, tb.kind, tb_u, 1.5 * px1, s.theme.snow);
         }
@@ -1873,7 +1873,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             if !on_screen(s, mid, 0.7 * S) {
                 continue;
             }
-            p = art::road(p, lerp(a, b, 0.17), lerp(a, b, 0.83), palette::player(road.owner), 0.2 * S);
+            p = art::road(p, lerp(a, b, 0.17), lerp(a, b, 0.83), palette::player_in(g, road.owner), 0.2 * S);
             if road.hp < balance::ROAD_HP {
                 p = art::hp_bar(p, mid, road.hp, balance::ROAD_HP, 0.34 * S, 0.075 * S);
             }
@@ -1921,7 +1921,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             if !on_screen(s, at, 0.7 * S) {
                 continue;
             }
-            p = art::building(p, at, b.kind, palette::player(b.owner), 0.155 * S, 2.0 * px1);
+            p = art::building(p, at, b.kind, palette::player_in(g, b.owner), 0.155 * S, 2.0 * px1);
             if s.theme.snow > 0.02 {
                 p = art::building_snow(p, at, b.kind, 0.155 * S, 2.0 * px1, s.theme.snow);
             }
@@ -2037,7 +2037,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 p = palisade(p, g, u.tile, u.owner, b, px1);
             }
         }
-        p = art::unit_piece(p, at, u.kind, palette::player(u.owner), 0.25 * scale * S, 2.0 * px1);
+        p = art::unit_piece(p, at, u.kind, palette::player_in(g, u.owner), 0.25 * scale * S, 2.0 * px1);
         // Minimal HP progress bar beneath multi-HP units (using leveled max HP).
         let max_hp = u.max_hp();
         if max_hp > 1 {
@@ -3661,7 +3661,7 @@ fn twinkles(mut p: Painter, c: (f32, f32), t: f32, seed: u32, color: u32) -> Pai
 /// colour, faded while it packs up, with the rounds it still holds.
 fn palisade(mut p: Painter, g: &Game, tile: TileId, owner: PlayerId, b: Blockade, px1: f32) -> Painter {
     let c = tile_pos(g, tile);
-    let color = palette::player(owner);
+    let color = palette::player_in(g, owner);
     let alpha = if b == Blockade::Holding { 0.95 } else { 0.5 };
     p = poly(p, &hex_points(c, S * 0.8)).stroke_color(hexa(color, alpha)).line_width(4.0 * px1).stroke();
     for i in 0..18 {

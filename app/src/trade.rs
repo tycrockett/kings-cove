@@ -45,11 +45,14 @@ fn banter(style: Style, countered: bool, seed: u64) -> &'static str {
     lines[(seed % 3) as usize]
 }
 
-fn player_dot(p: PlayerId, size: f32) -> View {
+fn player_dot(app: AppState, p: PlayerId, size: f32) -> View {
+    let color = untracked(move || {
+        app.view.with(|v| v.as_ref().map_or_else(|| palette::player(p), |mv| palette::seat_in(mv, p)))
+    });
     view()
         .size(px(size))
         .rounded(px(size / 2.0))
-        .bg(hex(palette::player(p)))
+        .bg(hex(color))
         .border_1()
         .border_color(hexa(palette::INK, 0.4))
 }
@@ -100,7 +103,7 @@ fn warm_pill(text_: impl Into<String>, enabled: bool, on: impl Fn() + 'static) -
     }
 }
 
-fn target_chip(title: String, player: Option<PlayerId>, selected: bool, on: impl Fn() + 'static) -> View {
+fn target_chip(app: AppState, title: String, player: Option<PlayerId>, selected: bool, on: impl Fn() + 'static) -> View {
     view()
         .flex_row()
         .items_center()
@@ -116,7 +119,7 @@ fn target_chip(title: String, player: Option<PlayerId>, selected: bool, on: impl
             sound::play(Cue::Tap, 0.25, 1.0);
             on();
         })
-        .child(player.map(|p| player_dot(p, 8.0)))
+        .child(player.map(|p| player_dot(app, p, 8.0)))
         .child(bold(title, 12.0, if selected { 0xffffff } else { palette::INK }))
 }
 
@@ -479,7 +482,7 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(player_dot(from, 14.0))
+                .child(player_dot(app, from, 14.0))
                 .child(bold(format!("{from_name} proposes a recurring trade"), 18.0, palette::INK));
             return Some(offer_overlay(
                 app,
@@ -598,7 +601,7 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
                                     .flex_row()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(player_dot(p, 10.0))
+                                    .child(player_dot(app, p, 10.0))
                                     .child(bold(who, 14.0, palette::INK).min_w(px(54.0)))
                                     .child(content.flex_1())
                                     .child(action),
@@ -647,7 +650,7 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .child(player_dot(from, 14.0))
+            .child(player_dot(app, from, 14.0))
             .child(bold(format!("{from_name} offers a trade"), 19.0, palette::INK));
         Some(offer_overlay(
             app,
@@ -694,7 +697,7 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                 .map(|target| {
                     let title = target.map_or("Anyone".to_owned(), |p| rules::player_name(&names, p));
                     let selected = to.get() == target;
-                    target_chip(title, target, selected, move || to.set(target))
+                    target_chip(app, title, target, selected, move || to.set(target))
                 })
                 .collect();
             Some(
@@ -990,7 +993,7 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                                             .flex_row()
                                             .items_center()
                                             .gap(px(6.0))
-                                            .child(player_dot(rt.partner, 8.0))
+                                            .child(player_dot(app, rt.partner, 8.0))
                                             .child(bold(partner, 13.0, palette::INK)),
                                     )
                                     .child(status),
@@ -1047,7 +1050,7 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                         .iter()
                         .copied()
                         .map(|p| {
-                            target_chip(rules::player_name(&names, p), Some(p), picked_to == Some(p), move || {
+                            target_chip(app, rules::player_name(&names, p), Some(p), picked_to == Some(p), move || {
                                 rec_to.set(Some(p))
                             })
                         })

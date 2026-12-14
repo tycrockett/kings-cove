@@ -48,6 +48,43 @@ id!(
     RecurringTradeId(u32)
 );
 
+/// Team colour: players sharing a [`Team`] are allies and win together.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Team {
+    #[default]
+    Red,
+    Blue,
+    White,
+    Purple,
+}
+
+impl Team {
+    pub const ALL: [Team; 4] = [Team::Red, Team::Blue, Team::White, Team::Purple];
+
+    pub const fn from_index(index: usize) -> Team {
+        Self::ALL[index % Self::ALL.len()]
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Team::Red => 0,
+            Team::Blue => 1,
+            Team::White => 2,
+            Team::Purple => 3,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Team::Red => "Red",
+            Team::Blue => "Blue",
+            Team::White => "White",
+            Team::Purple => "Purple",
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Resource {
     Wood,

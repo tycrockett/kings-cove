@@ -37,6 +37,7 @@ fn lobby_view(code: &str, players: &[&str]) -> MatchView {
         version: 1,
         seat: PlayerId(0),
         players: players.iter().map(|s| (*s).to_owned()).collect(),
+        teams: Vec::new(),
         game: None,
         ended: false,
         settings: Settings::default(),

@@ -20,7 +20,7 @@ use std::{
 use kings_cove_protocol::{
     ActionRequest, AddBotRequest, AdminGrantRequest, AuthStartRequest, AuthVerifyRequest, CheckoutGiftRequest,
     CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest, ErrorBody, JoinRequest,
-    OkResponse, POLL_SECONDS, ReactRequest, ResendGiftRequest, SessionRequest, UpdateGiftRequest,
+    OkResponse, POLL_SECONDS, ReactRequest, ResendGiftRequest, SessionRequest, SetTeamRequest, UpdateGiftRequest,
 };
 use kings_cove_server::{
     Store,
@@ -525,7 +525,10 @@ fn dispatch(
             mutate(shared, |s| s.leave(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
         }),
         (Method::Post, "/add-bot") => with_body(body, |r: AddBotRequest| {
-            mutate(shared, |s| s.add_bot(&r.code, &r.token, r.style).map(|v| (v.code.clone(), v.version, v)))
+            mutate(shared, |s| s.add_bot_on_team(&r.code, &r.token, r.style, r.team).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/set-team") => with_body(body, |r: SetTeamRequest| {
+            mutate(shared, |s| s.set_team(&r.code, &r.token, r.seat, r.team).map(|v| (v.code.clone(), v.version, v)))
         }),
         (Method::Post, "/action") => with_body(body, |r: ActionRequest| {
             mutate(shared, |s| s.act(&r.code, &r.token, r.action).map(|v| (v.code.clone(), v.version, v)))

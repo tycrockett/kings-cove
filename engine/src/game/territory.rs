@@ -316,7 +316,7 @@ impl Game {
         if self.tile_building(tile).is_some() {
             return Err(RuleError::TileOccupied);
         }
-        if self.robber_at(tile).is_some() || self.unit_at(tile).is_some_and(|u| u.owner != player) {
+        if self.robber_at(tile).is_some() || self.units_at(tile).any(|u| !self.are_allies(u.owner, player)) {
             return Err(RuleError::TileOccupied);
         }
         if !self.local_unlock_tier(player, tile).is_some_and(|tier| tier_satisfies(tier, kind.required_tier())) {

@@ -556,7 +556,8 @@ pub fn rulebook() -> Vec<Section> {
             Some(Glyph::Building(BuildingKind::City)),
             None,
             vec![
-                "Win by conquest: destroy every opponent's Outposts, Towns, and Castles until you are the last kingdom standing.".to_owned(),
+                "Win by conquest: destroy every opposing team's Outposts, Towns, and Castles until only your kingdom or team survives.".to_owned(),
+                "Teams: pick matching team colors in the lobby (including bots) to play as allies — teammates share victory, can stack units, repair/mend each other, and never harm each other with attacks or wards.".to_owned(),
                 "When a player loses their final corner building, they are eliminated and all of their remaining units, roads, and special buildings fall.".to_owned(),
             ],
         ),

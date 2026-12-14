@@ -7,6 +7,7 @@
 //! | `POST /join` | [`JoinRequest`] | [`Session`] |
 //! | `POST /configure` | [`ConfigureRequest`] (the host's, in the lobby) | [`MatchView`] |
 //! | `POST /add-bot` | [`AddBotRequest`] (the host's, in the lobby) | [`MatchView`], a bot the server plays seated |
+//! | `POST /set-team` | [`SetTeamRequest`] (in the lobby) | [`MatchView`], seat team colour updated |
 //! | `POST /start` | [`SessionRequest`] | [`MatchView`] |
 //! | `POST /action` | [`ActionRequest`] | [`MatchView`] |
 //! | `POST /react` | [`ReactRequest`] | [`MatchView`] |
@@ -29,7 +30,7 @@
 //! Failures answer a 4xx status with an [`ErrorBody`].
 
 use kings_cove_engine::{
-    Action, Game, PlayerId,
+    Action, Game, PlayerId, Team,
     balance::{Amount, MapShape, MapSize, Settings},
     bot::Style,
     tournament::TournamentConfig,
@@ -99,6 +100,21 @@ pub struct AddBotRequest {
     pub token: String,
     #[serde(default)]
     pub style: Style,
+    /// Optional team colour for the new bot; defaults to the first unused team colour.
+    #[serde(default)]
+    pub team: Option<Team>,
+}
+
+/// Assign a team colour to a seat in the lobby before the match starts.
+/// Any player may pick their own team; the host may also assign any seat (including bots).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetTeamRequest {
+    pub code: String,
+    pub token: String,
+    /// Seat to update; defaults to the caller's own seat when `None`.
+    #[serde(default)]
+    pub seat: Option<PlayerId>,
+    pub team: Team,
 }
 
 /// The fixed set of reactions a player may send.
@@ -214,6 +230,9 @@ pub struct MatchView {
     pub seat: PlayerId,
     /// Names in seat order; seat 0 hosts and starts the match.
     pub players: Vec<String>,
+    /// Team colour per seat (same order as `players`). Players sharing a team are allies.
+    #[serde(default)]
+    pub teams: Vec<Team>,
     /// `None` while in the lobby.
     pub game: Option<Game>,
     /// The host ended the match; it takes no more actions.
