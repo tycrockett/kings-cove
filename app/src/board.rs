@@ -528,13 +528,9 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
         return match &o.then {
             Then::Pick(next) => Tap::Select(*next),
             Then::Send(action) => {
-                let next_mode = match (mode, action) {
-                    (_, Action::MoveUnit { .. } | Action::Attack { .. }) => Mode::Idle,
-                    (Mode::Road, _) => Mode::Road,
-                    (Mode::Outpost, _) => Mode::Outpost,
-                    (Mode::Unit(u) | Mode::MageSpell(u, _) | Mode::ConfirmAttack(u, _) | Mode::ConfirmWardMove(u, _), _) => {
-                        Mode::Unit(u)
-                    }
+                let next_mode = match mode {
+                    Mode::Road => Mode::Road,
+                    Mode::Outpost => Mode::Outpost,
                     _ => Mode::Idle,
                 };
                 Tap::Act(action.clone(), next_mode)
@@ -4786,6 +4782,30 @@ mod tests {
         }
         let opts = options(&g, PlayerId(0), Mode::Unit(u1));
         assert!(opts.iter().any(|o| matches!(o.spot, Spot::Tile(t) if t == center)));
+    }
+
+    #[test]
+    fn resolve_tap_deselects_unit_after_repair_even_with_ap_remaining() {
+        let mut g = playing_game();
+        let center = TileId(0);
+        let v = g.board.tile(center).vertices[0];
+        let mut town = kings_cove_engine::Building::new(PlayerId(0), kings_cove_engine::BuildingKind::Town);
+        town.hp = 1;
+        g.buildings[v.index()] = Some(town);
+        let vil_id = kings_cove_engine::UnitId(200);
+        let mut vil = kings_cove_engine::Unit::new(vil_id, PlayerId(0), kings_cove_engine::UnitKind::Villager, center);
+        vil.ap = 2;
+        vil.action_ready = true;
+        g.units.push(vil);
+
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(vil_id), vertex_pos(&g, v)) {
+            Tap::Act(Action::Repair { unit, target }, next_mode) => {
+                assert_eq!(unit, vil_id);
+                assert_eq!(target, RepairTarget::Building(v));
+                assert_eq!(next_mode, Mode::Idle);
+            }
+            _ => panic!("expected Repair to return Mode::Idle"),
+        }
     }
 
     #[test]

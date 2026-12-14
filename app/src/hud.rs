@@ -2926,8 +2926,8 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                     true,
                     vertical,
                     move || {
-                        app.send(Action::Attack { unit: unit_id, target });
                         app.mode.set(Mode::Idle);
+                        app.send(Action::Attack { unit: unit_id, target });
                     },
                 ));
             }
@@ -2955,8 +2955,8 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                     true,
                     vertical,
                     move || {
-                        app.send(Action::Repair { unit: unit_id, target });
                         app.mode.set(Mode::Idle);
+                        app.send(Action::Repair { unit: unit_id, target });
                     },
                 ));
             }
