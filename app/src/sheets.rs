@@ -2,7 +2,7 @@
 //! rulebook, winner card, game menu, and ended-match notice.
 
 use kings_cove_engine::{
-    Action, BuildingKind, Phase, PlayerId, Spell, VictoryReason, balance,
+    Action, Answer, BuildingKind, Game, Phase, PlayerId, Spell, TileBuildingKind, UnitId, VictoryReason, balance,
 };
 use nsh_core::prelude::*;
 
@@ -538,6 +538,164 @@ pub fn winner(app: AppState) -> impl IntoElement {
                     ),
             )
     })
+}
+
+/// Human-readable summary of remaining actions for `seat` (excluding held units)
+/// shown inside the End Turn confirmation modal.
+pub fn remaining_turn_action_lines(g: &Game, seat: PlayerId, held_units: &[UnitId]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut unit_total = 0usize;
+    let mut unit_move = 0usize;
+    let mut unit_act = 0usize;
+    for u in g.units.iter().filter(|u| u.owner == seat && !held_units.contains(&u.id)) {
+        if let Some(ctx) = g.unit_context(seat, u.id)
+            && ctx.has_remaining_actions
+        {
+            unit_total += 1;
+            if ctx.unit.ap > 0 && !ctx.move_targets.is_empty() {
+                unit_move += 1;
+            }
+            if !ctx.attack_previews.is_empty()
+                || !ctx.repair_targets.is_empty()
+                || ctx.can_lay_blockade
+                || ctx.can_lift_blockade
+                || ctx.mage_spells.iter().any(|s| s.available)
+                || ctx.mage_upgrade.as_ref().is_some_and(|m| m.available)
+            {
+                unit_act += 1;
+            }
+        }
+    }
+    if unit_total > 0 {
+        let noun = if unit_total == 1 { "unit" } else { "units" };
+        let line = match (unit_move > 0, unit_act > 0) {
+            (true, true) => format!("{unit_total} {noun} can still move or act"),
+            (true, false) => format!(
+                "{unit_total} {noun} still {} movement AP",
+                if unit_total == 1 { "has" } else { "have" }
+            ),
+            (false, true) => format!(
+                "{unit_total} {noun} still {} an action",
+                if unit_total == 1 { "has" } else { "have" }
+            ),
+            (false, false) => format!("{unit_total} {noun} can still act"),
+        };
+        lines.push(line);
+    }
+
+    let mut builds: Vec<&'static str> = Vec::new();
+    if g.has_road_spot(seat) {
+        builds.push("Road");
+    }
+    if g.has_outpost_spot(seat) {
+        builds.push("Outpost");
+    }
+    if g.has_upgrade_spot(seat, BuildingKind::Town) {
+        builds.push("Town upgrade");
+    }
+    if g.has_upgrade_spot(seat, BuildingKind::City) {
+        builds.push("Castle upgrade");
+    }
+    for &kind in &TileBuildingKind::ALL {
+        if g.has_tile_building_spot(seat, kind) {
+            builds.push(rules::tile_building_title(kind));
+        }
+    }
+    if !builds.is_empty() {
+        let shown: Vec<&str> = builds.iter().take(3).copied().collect();
+        let extra = builds.len().saturating_sub(3);
+        let list = if extra > 0 {
+            format!("{} (+{extra} more)", shown.join(", "))
+        } else {
+            shown.join(", ")
+        };
+        lines.push(format!("Can build: {list}"));
+    }
+
+    let spells = Spell::GLOBAL.iter().filter(|&&s| g.has_spell_target(seat, s)).count();
+    if spells > 0 {
+        lines.push(format!(
+            "{spells} {} ready to cast",
+            if spells == 1 { "spell is" } else { "spells are" }
+        ));
+    }
+
+    if let Some(offer) = g.trade.as_ref()
+        && offer.from == seat
+        && g.trade_recipients(offer)
+            .into_iter()
+            .any(|r| matches!(offer.answer(r), Some(Answer::Accept | Answer::Counter { .. })))
+    {
+        lines.push("A trade offer is ready to confirm".to_owned());
+    }
+
+    lines
+}
+
+/// Confirmation modal shown when the player presses End Turn while meaningful
+/// actions (unit AP/orders, builds/upgrades, spells, or trades) are still available.
+pub fn confirm_end_turn(app: AppState) -> impl IntoElement {
+    let open = computed(move || {
+        app.confirm_end_turn.get()
+            && !app.is_spectating()
+            && app.view.with(|v| {
+                v.as_ref().is_some_and(|mv| {
+                    !mv.ended
+                        && mv
+                            .game
+                            .as_ref()
+                            .is_some_and(|g| matches!(g.phase, Phase::Playing) && g.current == mv.seat)
+                })
+            })
+    });
+    sheet(
+        open,
+        move || app.confirm_end_turn.set(false),
+        move || {
+            let busy = app.busy.get();
+            let held_units = app.held_units.get();
+            let lines = app.view.with(|v| {
+                let mv = v.as_ref()?;
+                let g = mv.game.as_ref()?;
+                Some(remaining_turn_action_lines(g, mv.seat, &held_units))
+            })?;
+            let list_rows: Vec<View> = lines
+                .into_iter()
+                .map(|line| {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(view().size(px(6.0)).rounded(px(3.0)).bg(hex(palette::WARM)))
+                        .child(bold(line, 13.0, palette::INK).flex_1())
+                })
+                .collect();
+            Some(
+                view()
+                    .gap(px(12.0))
+                    .child(bold("End your turn?", 20.0, palette::INK).self_center())
+                    .child(
+                        label("You still have actions available this turn:", 13.5, palette::MUTED).self_center(),
+                    )
+                    .child(
+                        (!list_rows.is_empty()).then(|| {
+                            view()
+                                .p(px(12.0))
+                                .rounded(px(12.0))
+                                .bg(hex(palette::PAPER_DIM))
+                                .gap(px(8.0))
+                                .child(list_rows)
+                        }),
+                    )
+                    .child(pill("Keep playing", palette::GO, 0xffffff, true, move || {
+                        app.confirm_end_turn.set(false);
+                    }))
+                    .child(pill("End turn anyway", palette::WARM, 0xffffff, !busy, move || {
+                        app.commit_end_turn();
+                    })),
+            )
+        },
+    )
 }
 
 /// Leaving the match, or (for the host) ending it for everyone, each asked

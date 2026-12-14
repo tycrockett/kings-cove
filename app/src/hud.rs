@@ -1430,6 +1430,7 @@ fn turn_briefing_overlay(app: AppState) -> impl IntoElement {
             || app.rules_open.get()
             || app.spellbook_open.get()
             || app.mage_upgrade.get().is_some()
+            || app.confirm_end_turn.get()
             || app.trade_open.get()
             || app.season_open.get()
             || app.economy_resource.get().is_some()
@@ -4003,13 +4004,11 @@ fn primary(app: AppState, compact: bool) -> impl IntoElement {
                     let has_more = g.has_meaningful_actions_ignoring(seat, &held_units);
                     let fill = if has_more { 0x4d6b57 } else { palette::GO };
                     big_button(fill, !busy, compact, move || {
-                        app.mode.set(Mode::Idle);
-                        app.inspect.set(None);
-                        app.build_open.set(false);
-                        app.units_open.set(false);
-                        app.trade_open.set(false);
-                        app.economy_resource.set(None);
-                        app.send(Action::EndTurn)
+                        if has_more {
+                            app.confirm_end_turn.set(true);
+                        } else {
+                            app.commit_end_turn();
+                        }
                     })
                     .on_layout(move |_: &Bounds<Points>| nudge::measure(app, Anchor::EndTurn))
                     .element_ref(&app.anchors.get(Anchor::EndTurn))
@@ -4720,6 +4719,7 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
         }
         if inactive {
             app.mage_upgrade.set(None);
+            app.confirm_end_turn.set(false);
             app.build_open.set(false);
             app.units_open.set(false);
         }
@@ -4742,6 +4742,7 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
         .child(fx::fx_layer(app))
         .child(sheets::spellbook(app))
         .child(sheets::mage_upgrade(app))
+        .child(sheets::confirm_end_turn(app))
         .child(sheets::menu(app))
         .child(sheets::ended(app))
 }

@@ -499,6 +499,8 @@ pub struct AppState {
     pub spellbook_open: Signal<bool>,
     /// Open mage upgrade modal for this mage unit.
     pub mage_upgrade: Signal<Option<UnitId>>,
+    /// Confirmation modal when pressing End Turn while meaningful actions remain.
+    pub confirm_end_turn: Signal<bool>,
     /// The room or switch code was just copied: the card says so for a moment.
     pub code_copied: Signal<bool>,
     /// The room or switch link was just copied, where there is no share sheet.
@@ -644,6 +646,7 @@ impl AppState {
             rules_open: signal(false),
             spellbook_open: signal(false),
             mage_upgrade: signal(None),
+            confirm_end_turn: signal(false),
             code_copied: signal(false),
             link_copied: signal(false),
             join_code: signal(String::new()),
@@ -1515,6 +1518,7 @@ impl AppState {
         self.rules_open.set(false);
         self.spellbook_open.set(false);
         self.mage_upgrade.set(None);
+        self.confirm_end_turn.set(false);
         self.nudge.set(None);
         self.watch_pod.set(pod_id);
         if self.session.with_untracked(Option::is_some) {
@@ -1684,6 +1688,7 @@ impl AppState {
         self.rules_open.set(false);
         self.spellbook_open.set(false);
         self.mage_upgrade.set(None);
+        self.confirm_end_turn.set(false);
         self.nudge.set(None);
         self.spots.set(Spots::default());
         self.seen_nudges.replace(Vec::new());
@@ -1844,6 +1849,18 @@ impl AppState {
         }
     }
 
+    /// Closes board drawers/modals and submits `Action::EndTurn`.
+    pub fn commit_end_turn(&self) {
+        self.confirm_end_turn.set(false);
+        self.mode.set(Mode::Idle);
+        self.inspect.set(None);
+        self.build_open.set(false);
+        self.units_open.set(false);
+        self.trade_open.set(false);
+        self.economy_resource.set(None);
+        self.send(Action::EndTurn);
+    }
+
     pub fn send(&self, action: Action) {
         if self.session.get_untracked().is_none() || self.is_spectating() {
             return;
@@ -1852,6 +1869,7 @@ impl AppState {
         self.dismiss_briefing();
         match action {
             Action::EndTurn => {
+                self.confirm_end_turn.set(false);
                 self.look_at(None);
                 self.inspect.set(None);
                 self.build_open.set(false);
@@ -2304,6 +2322,7 @@ impl AppState {
                 self.trade_open.set(false);
                 self.spellbook_open.set(false);
                 self.mage_upgrade.set(None);
+        self.confirm_end_turn.set(false);
                 self.nudge.set(None);
             }
         }
@@ -2353,6 +2372,7 @@ impl AppState {
             self.last_seq.replace(Some(latest));
             if spectating || !game.is_active(view.seat) {
                 self.mode.set(Mode::Idle);
+                self.confirm_end_turn.set(false);
                 self.clear_held_units();
                 self.last_sent_activity.replace(None);
             } else if game_changed {
