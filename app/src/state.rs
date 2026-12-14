@@ -507,6 +507,9 @@ pub struct AppState {
     pub mage_upgrade: Signal<Option<UnitId>>,
     /// Confirmation modal when pressing End Turn while meaningful actions remain.
     pub confirm_end_turn: Signal<bool>,
+    /// True once the player taps "View map" on the full-screen Victory screen so
+    /// they can pan/zoom/inspect the final board and reopen stats anytime.
+    pub victory_dismissed: Signal<bool>,
     /// The room or switch code was just copied: the card says so for a moment.
     pub code_copied: Signal<bool>,
     /// The room or switch link was just copied, where there is no share sheet.
@@ -653,6 +656,7 @@ impl AppState {
             spellbook_open: signal(false),
             mage_upgrade: signal(None),
             confirm_end_turn: signal(false),
+            victory_dismissed: signal(false),
             code_copied: signal(false),
             link_copied: signal(false),
             join_code: signal(String::new()),
@@ -1525,6 +1529,7 @@ impl AppState {
         self.spellbook_open.set(false);
         self.mage_upgrade.set(None);
         self.confirm_end_turn.set(false);
+        self.victory_dismissed.set(false);
         self.nudge.set(None);
         self.watch_pod.set(pod_id);
         if self.session.with_untracked(Option::is_some) {
@@ -1695,6 +1700,7 @@ impl AppState {
         self.spellbook_open.set(false);
         self.mage_upgrade.set(None);
         self.confirm_end_turn.set(false);
+        self.victory_dismissed.set(false);
         self.nudge.set(None);
         self.spots.set(Spots::default());
         self.seen_nudges.replace(Vec::new());
@@ -1858,6 +1864,7 @@ impl AppState {
     /// Closes board drawers/modals and submits `Action::EndTurn`.
     pub fn commit_end_turn(&self) {
         self.confirm_end_turn.set(false);
+        self.victory_dismissed.set(false);
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.build_open.set(false);
@@ -1884,6 +1891,7 @@ impl AppState {
         match action {
             Action::EndTurn => {
                 self.confirm_end_turn.set(false);
+        self.victory_dismissed.set(false);
                 self.look_at(None);
                 self.inspect.set(None);
                 self.build_open.set(false);
@@ -2337,6 +2345,7 @@ impl AppState {
                 self.spellbook_open.set(false);
                 self.mage_upgrade.set(None);
         self.confirm_end_turn.set(false);
+        self.victory_dismissed.set(false);
                 self.nudge.set(None);
             }
         }
@@ -2387,6 +2396,7 @@ impl AppState {
             if spectating || !game.is_active(view.seat) {
                 self.mode.set(Mode::Idle);
                 self.confirm_end_turn.set(false);
+        self.victory_dismissed.set(false);
                 self.clear_held_units();
                 self.last_sent_activity.replace(None);
             } else if game_changed {

@@ -4350,7 +4350,10 @@ fn primary(app: AppState, compact: bool) -> impl IntoElement {
                                 .number_of_lines(1),
                         ),
                 ),
-                Phase::Finished { .. } => return None,
+                Phase::Finished { .. } => big_button(palette::GOLD, true, compact, move || {
+                    app.victory_dismissed.set(false);
+                })
+                .child(bold("Victory stats", if compact { 15.0 } else { 17.0 }, palette::INK)),
             })
         })
     });
@@ -4499,17 +4502,25 @@ fn bottom(app: AppState) -> impl IntoElement {
         if spectating.get() {
             let side_border = move || px(if window().width.0 > MENU_WIDTH { 2.0 } else { 0.0 });
             let spectating_body = dynamic(move || {
-                let (title, can_next, is_host, is_tournament) = app.view.with(|v| {
+                let (title, can_next, is_host, is_tournament, finished) = app.view.with(|v| {
                     let Some(mv) = v.as_ref() else {
-                        return ("Spectating".to_owned(), false, false, false);
+                        return ("Spectating".to_owned(), false, false, false, false);
                     };
                     let out = mv.game.as_ref().is_some_and(|g| g.is_inactive_player(mv.seat));
+                    let fin = mv.game.as_ref().and_then(|g| g.winner()).is_some();
                     let Some(tv) = mv.tournament.as_ref() else {
                         return (
-                            if out { "Eliminated · Spectating".to_owned() } else { "Spectating".to_owned() },
+                            if fin {
+                                "Match complete · Inspecting map".to_owned()
+                            } else if out {
+                                "Eliminated · Spectating".to_owned()
+                            } else {
+                                "Spectating".to_owned()
+                            },
                             false,
                             false,
                             false,
+                            fin,
                         );
                     };
                     let pod_label = tv
@@ -4522,7 +4533,7 @@ fn bottom(app: AppState) -> impl IntoElement {
                     } else {
                         format!("Spectating · {pod_label}")
                     };
-                    (title, tv.can_start_next_round, tv.my_seat == tv.host, true)
+                    (title, tv.can_start_next_round, tv.my_seat == tv.host, true, fin && !tv.spectating)
                 });
                 let busy = app.busy.get();
                 Some(
@@ -4535,6 +4546,11 @@ fn bottom(app: AppState) -> impl IntoElement {
                                 .justify_between()
                                 .gap(px(8.0))
                                 .child(bold(title, 14.0, palette::INK).flex_1())
+                                .child(finished.then(|| {
+                                    pill("Victory stats", palette::GOLD, palette::INK, true, move || {
+                                        app.victory_dismissed.set(false);
+                                    })
+                                }))
                                 .child(is_tournament.then(|| {
                                     pill("Bracket", palette::GO, 0xffffff, true, move || app.open_bracket())
                                 }))

@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     art::{self, Glyph},
-    hud::{MENU_WIDTH, bold, buildings_icon, cost_row, glyph_icon, label, panel, pill, sound_settings},
+    hud::{MENU_WIDTH, bold, cost_row, glyph_icon, label, panel, pill, sound_settings},
     palette::{self, hex, hexa},
     rules,
     sound::{self, Cue},
@@ -401,17 +401,39 @@ pub fn rulebook(app: AppState) -> impl IntoElement {
     })
 }
 
+fn stat_cell(title: &'static str, value: u32, leader: bool) -> View {
+    let highlight = leader && value > 0;
+    let mut cell = view()
+        .flex_1()
+        .min_w(px(70.0))
+        .px(px(8.0))
+        .py(px(7.0))
+        .rounded(px(10.0))
+        .items_center()
+        .gap(px(2.0))
+        .bg(hex(if highlight { 0xfff3cc } else { palette::PAPER_DIM }));
+    if highlight {
+        cell = cell.border_1().border_color(hex(palette::GOLD));
+    }
+    cell.child(bold(
+        if highlight { format!("{value} ★") } else { value.to_string() },
+        15.0,
+        if highlight { 0x7a4f00 } else { palette::INK },
+    ))
+    .child(label(title, 10.5, palette::MUTED))
+}
+
 pub fn winner(app: AppState) -> impl IntoElement {
     let won = computed(move || {
-        app.view.with(|v| {
-            let Some(mv) = v.as_ref() else { return false };
-            if mv.tournament.as_ref().is_some_and(|t| t.spectating) {
-                return false;
-            }
-            mv.game.as_ref().and_then(|g| g.winner()).is_some()
-        })
+        !app.victory_dismissed.get()
+            && app.view.with(|v| {
+                let Some(mv) = v.as_ref() else { return false };
+                if mv.tournament.as_ref().is_some_and(|t| t.spectating) {
+                    return false;
+                }
+                mv.game.as_ref().and_then(|g| g.winner()).is_some()
+            })
     });
-    // Made once, so it bounces in once; the scores update in place.
     when(won, move || {
         let content = dynamic(move || {
             app.view.with(|v| {
@@ -434,50 +456,6 @@ pub fn winner(app: AppState) -> impl IntoElement {
                         VictoryReason::LastSurvivor => "Victory by Conquest — Last Survivor!".to_owned(),
                     }
                 };
-                let scores: Vec<View> = g
-                    .players
-                    .iter()
-                    .map(|p| {
-                        let p_color = palette::player_in(g, p.id);
-                        let bld = g.player_corner_buildings(p.id);
-                        let status = if p.eliminated {
-                            view()
-                                .px(px(6.0))
-                                .py(px(1.5))
-                                .rounded(px(8.0))
-                                .bg(hex(palette::DANGER))
-                                .child(bold("Eliminated", 10.5, 0xffffff))
-                        } else if p.forfeited {
-                            view()
-                                .px(px(6.0))
-                                .py(px(1.5))
-                                .rounded(px(8.0))
-                                .bg(hex(palette::PAPER_DIM))
-                                .child(bold("Forfeited", 10.5, palette::MUTED))
-                        } else {
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(3.0))
-                                .child(buildings_icon(14.0, p_color))
-                                .child(bold(bld.to_string(), 13.0, palette::INK))
-                        };
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(
-                                view()
-                                    .size(px(12.0))
-                                    .rounded(px(6.0))
-                                    .bg(hex(p_color))
-                                    .border_1()
-                                    .border_color(hex(palette::INK)),
-                            )
-                            .child(bold(p.name.clone(), 13.0, palette::INK))
-                            .child(status)
-                    })
-                    .collect();
                 let headline = match (tournament.is_some(), is_champion, team_game, my_team_won, me) {
                     (true, true, _, _, true) => "Tournament Champion!".to_owned(),
                     (true, true, _, _, false) => format!("{} wins the tournament!", rules::player_name(&view_.players, w)),
@@ -488,55 +466,304 @@ pub fn winner(app: AppState) -> impl IntoElement {
                     (false, _, false, _, true) => "You win!".to_owned(),
                     (false, _, false, _, false) => format!("{} wins!", rules::player_name(&view_.players, w)),
                 };
-                let mut col = view()
+
+                struct PlayerRow {
+                    id: PlayerId,
+                    name: String,
+                    color: u32,
+                    is_winner: bool,
+                    is_me: bool,
+                    is_bot: bool,
+                    eliminated: bool,
+                    forfeited: bool,
+                    team_name: &'static str,
+                    settlements: u32,
+                    standing_units: u32,
+                    standing_structures: u32,
+                    resources_gained: u32,
+                    built_total: u32,
+                    captures: u32,
+                    damage_dealt: u32,
+                    units_killed: u32,
+                    buildings_razed: u32,
+                    spells_cast: u32,
+                    units_recruited: u32,
+                    bandits_killed: u32,
+                    trades_completed: u32,
+                    units_lost: u32,
+                    eliminated_round: Option<u32>,
+                }
+
+                let mut rows: Vec<PlayerRow> = g
+                    .players
+                    .iter()
+                    .map(|p| {
+                        let st = p.stats;
+                        let standing_units = g.units.iter().filter(|u| u.owner == p.id).count() as u32;
+                        let standing_structures = g.structures.iter().filter(|s| s.owner == Some(p.id)).count() as u32;
+                        PlayerRow {
+                            id: p.id,
+                            name: p.name.clone(),
+                            color: palette::player_in(g, p.id),
+                            is_winner: g.is_winner(p.id),
+                            is_me: p.id == view_.seat,
+                            is_bot: view_.bots.get(p.id.index()).is_some_and(Option::is_some),
+                            eliminated: p.eliminated,
+                            forfeited: p.forfeited,
+                            team_name: p.team.name(),
+                            settlements: g.player_corner_buildings(p.id),
+                            standing_units,
+                            standing_structures,
+                            resources_gained: st.resources_gained,
+                            built_total: st.buildings_built + st.roads_built,
+                            captures: st.structures_captured,
+                            damage_dealt: st.damage_dealt,
+                            units_killed: st.units_killed,
+                            buildings_razed: st.buildings_razed,
+                            spells_cast: st.spells_cast,
+                            units_recruited: st.units_recruited,
+                            bandits_killed: st.bandits_killed,
+                            trades_completed: st.trades_completed,
+                            units_lost: st.units_lost,
+                            eliminated_round: st.eliminated_round,
+                        }
+                    })
+                    .collect();
+
+                // Order: winners first, then surviving settlements desc, then latest elimination round, then damage.
+                rows.sort_by_key(|r| {
+                    (
+                        std::cmp::Reverse(r.is_winner),
+                        std::cmp::Reverse(!r.eliminated && !r.forfeited),
+                        std::cmp::Reverse(r.settlements),
+                        std::cmp::Reverse(r.eliminated_round.unwrap_or(u32::MAX)),
+                        std::cmp::Reverse(r.damage_dealt),
+                        r.id.0,
+                    )
+                });
+
+                let max_settlements = rows.iter().map(|r| r.settlements).max().unwrap_or(0);
+                let max_resources = rows.iter().map(|r| r.resources_gained).max().unwrap_or(0);
+                let max_built = rows.iter().map(|r| r.built_total).max().unwrap_or(0);
+                let max_captures = rows.iter().map(|r| r.captures).max().unwrap_or(0);
+                let max_damage = rows.iter().map(|r| r.damage_dealt).max().unwrap_or(0);
+                let max_kills = rows.iter().map(|r| r.units_killed).max().unwrap_or(0);
+                let max_razed = rows.iter().map(|r| r.buildings_razed).max().unwrap_or(0);
+                let max_spells = rows.iter().map(|r| r.spells_cast).max().unwrap_or(0);
+
+                let cards: Vec<View> = rows
+                    .into_iter()
+                    .map(|r| {
+                        let status_pill = if r.is_winner {
+                            view()
+                                .px(px(9.0))
+                                .py(px(3.0))
+                                .rounded(px(10.0))
+                                .bg(hex(palette::GOLD))
+                                .child(bold(if team_game { "Team Winner" } else { "Winner" }, 11.0, palette::INK))
+                        } else if r.eliminated {
+                            let tag = match r.eliminated_round {
+                                Some(rd) => format!("Eliminated · R{rd}"),
+                                None => "Eliminated".to_owned(),
+                            };
+                            view()
+                                .px(px(9.0))
+                                .py(px(3.0))
+                                .rounded(px(10.0))
+                                .bg(hex(palette::DANGER))
+                                .child(bold(tag, 11.0, 0xffffff))
+                        } else if r.forfeited {
+                            view()
+                                .px(px(9.0))
+                                .py(px(3.0))
+                                .rounded(px(10.0))
+                                .bg(hex(palette::PAPER_DIM))
+                                .child(bold("Forfeited", 11.0, palette::MUTED))
+                        } else {
+                            view()
+                                .px(px(9.0))
+                                .py(px(3.0))
+                                .rounded(px(10.0))
+                                .bg(hex(palette::PAPER_DIM))
+                                .child(bold(format!("{} buildings", r.settlements), 11.0, palette::INK))
+                        };
+
+                        let mut display_name = r.name.clone();
+                        if r.is_bot {
+                            display_name.push_str(" · bot");
+                        }
+                        if r.is_me {
+                            display_name.push_str(" (you)");
+                        }
+                        if team_game {
+                            display_name.push_str(&format!(" · {}", r.team_name));
+                        }
+
+                        let row1 = view()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(stat_cell("Settlements", r.settlements, r.settlements == max_settlements))
+                            .child(stat_cell("Resources", r.resources_gained, r.resources_gained == max_resources))
+                            .child(stat_cell("Built", r.built_total, r.built_total == max_built))
+                            .child(stat_cell("Captures", r.captures, r.captures == max_captures));
+
+                        let row2 = view()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(stat_cell("Damage", r.damage_dealt, r.damage_dealt == max_damage))
+                            .child(stat_cell("Kills", r.units_killed, r.units_killed == max_kills))
+                            .child(stat_cell("Razed", r.buildings_razed, r.buildings_razed == max_razed))
+                            .child(stat_cell("Spells", r.spells_cast, r.spells_cast == max_spells));
+
+                        let footnote = format!(
+                            "Army: {} · Structures: {} · Recruited: {} · Bandits: {} · Trades: {} · Lost: {}",
+                            r.standing_units,
+                            r.standing_structures,
+                            r.units_recruited,
+                            r.bandits_killed,
+                            r.trades_completed,
+                            r.units_lost,
+                        );
+
+                        view()
+                            .w_full()
+                            .p(px(14.0))
+                            .rounded(px(16.0))
+                            .bg(hex(0xfffdf8))
+                            .border(px(if r.is_winner { 2.0 } else { 1.0 }))
+                            .border_color(if r.is_winner { hex(palette::GOLD) } else { hexa(palette::INK, 0.14) })
+                            .gap(px(10.0))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .child(
+                                        view()
+                                            .flex_1()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                view()
+                                                    .size(px(16.0))
+                                                    .rounded(px(8.0))
+                                                    .bg(hex(r.color))
+                                                    .border_1()
+                                                    .border_color(hex(palette::INK)),
+                                            )
+                                            .child(bold(display_name, 15.5, palette::INK).flex_1()),
+                                    )
+                                    .child(status_pill),
+                            )
+                            .child(row1)
+                            .child(row2)
+                            .child(label(footnote, 11.0, palette::MUTED))
+                    })
+                    .collect();
+
+                let meta = format!(
+                    "Round {} · {} {} · {} players",
+                    g.round,
+                    view_.settings.map_size.label(),
+                    view_.settings.map_shape.label(),
+                    g.players.len(),
+                );
+
+                let header = view()
+                    .w_full()
                     .items_center()
-                    .gap(px(12.0))
-                    .child(glyph_icon(Glyph::Building(BuildingKind::City), color, 80.0, 60.0))
+                    .pt_safe_area_plus(px(18.0))
+                    .pb(px(16.0))
+                    .px(px(20.0))
+                    .bg(hexa(color, 0.12))
+                    .border_b(px(2.0))
+                    .border_color(hex(palette::GOLD))
+                    .gap(px(6.0))
+                    .child(glyph_icon(Glyph::Building(BuildingKind::City), color, 68.0, 52.0))
                     .child(bold(headline, 28.0, palette::INK).text_center())
-                    .child(bold(reason_text, 14.0, palette::MUTED).text_center())
-                    .child(view().flex_row().flex_wrap().justify_center().gap(px(10.0)).child(scores));
+                    .child(bold(reason_text, 13.5, palette::MUTED).text_center())
+                    .child(
+                        view()
+                            .px(px(10.0))
+                            .py(px(3.0))
+                            .rounded(px(10.0))
+                            .bg(hexa(palette::PAPER, 0.85))
+                            .child(label(meta, 11.5, palette::MUTED)),
+                    );
+
+                let body = scroll().flex_1().min_h(px(0.0)).w_full().child(
+                    view()
+                        .w_full()
+                        .items_center()
+                        .px(px(16.0))
+                        .py(px(16.0))
+                        .child(
+                            view()
+                                .w_full()
+                                .max_w(px(740.0))
+                                .gap(px(12.0))
+                                .child(bold("Match Statistics", 14.0, palette::MUTED))
+                                .child(cards),
+                        ),
+                );
+
+                let mut footer_btns = view()
+                    .w_full()
+                    .max_w(px(740.0))
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        pill("View map", 0x2f6db5, 0xffffff, true, move || {
+                            app.victory_dismissed.set(true);
+                            app.look_at(None);
+                        })
+                        .flex_1(),
+                    );
                 if tournament.is_some() {
-                    col = col.child(
-                        pill("View bracket", palette::GO, 0xffffff, true, move || app.open_bracket()).self_stretch(),
+                    footer_btns = footer_btns.child(
+                        pill("View bracket", palette::GO, 0xffffff, true, move || app.open_bracket()).flex_1(),
                     );
                     if is_champion {
-                        col = col.child(
-                            pill("Leave tournament", palette::INK, 0xffffff, true, move || app.leave_room())
-                                .self_stretch(),
+                        footer_btns = footer_btns.child(
+                            pill("Leave tournament", palette::INK, 0xffffff, true, move || app.leave_room()).flex_1(),
                         );
                     }
                 } else {
-                    col = col.child(pill("Leave match", palette::INK, 0xffffff, true, move || app.leave()));
+                    footer_btns = footer_btns
+                        .child(pill("Leave match", palette::INK, 0xffffff, true, move || app.leave()).flex_1());
                 }
-                Some(col)
+
+                let footer = view()
+                    .w_full()
+                    .items_center()
+                    .px(px(16.0))
+                    .pt(px(12.0))
+                    .pb_safe_area_plus(px(14.0))
+                    .bg(hex(palette::PAPER))
+                    .border_t(px(1.0))
+                    .border_color(hexa(palette::INK, 0.14))
+                    .child(footer_btns);
+
+                Some(
+                    view()
+                        .flex_1()
+                        .w_full()
+                        .bg(hex(palette::PAPER))
+                        .child(header)
+                        .child(body)
+                        .child(footer),
+                )
             })
         });
         view()
             .absolute()
             .inset_0()
-            .items_center()
-            .justify_center()
-            .pt_safe_area_plus(px(16.0))
-            .pb_safe_area_plus(px(16.0))
-            .px(px(24.0))
-            .bg(hexa(0x000000, 0.5))
-            .child(
-                panel()
-                    .w_full()
-                    .max_w(px(MENU_WIDTH))
-                    .max_h(relative(1.0))
-                    .min_h(px(0.0))
-                    .border_2()
-                    .border_color(hex(palette::GOLD))
-                    .bind_motion(&motion().entering(MotionPreset::BounceIn))
-                    .child(
-                        scroll()
-                            .flex_shrink(1.0)
-                            .min_h(px(0.0))
-                            .rounded(px(12.0))
-                            .child(view().px(px(30.0)).py(px(26.0)).child(content)),
-                    ),
-            )
+            .bg(hex(palette::PAPER))
+            .bind_motion(&motion().entering(MotionPreset::FadeIn))
+            .child(content)
     })
 }
 

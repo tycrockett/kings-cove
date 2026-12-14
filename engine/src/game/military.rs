@@ -832,6 +832,15 @@ impl Game {
         let tile = self.units[i].tile;
         let hp_left = self.units[i].hp.saturating_sub(damage);
         self.units[i].hp = hp_left;
+        if let Some(by) = attacker
+            && by != owner
+            && let Some(pl) = self.players.get_mut(by.index())
+        {
+            pl.stats.damage_dealt += damage;
+            if hp_left == 0 {
+                pl.stats.units_killed += 1;
+            }
+        }
         self.log(Event::UnitDamaged { player: owner, unit: unit_id, tile, damage, hp_left });
         if hp_left == 0 {
             self.fall(unit_id);
@@ -873,6 +882,9 @@ impl Game {
         let tile = self.robbers[i].tile;
         let hp_left = self.robbers[i].hp.saturating_sub(damage);
         self.robbers[i].hp = hp_left;
+        if let Some(pl) = self.players.get_mut(attacker.index()) {
+            pl.stats.damage_dealt += damage;
+        }
         self.log(Event::RobberDamaged { robber: robber_id, tile, damage, hp_left });
         if hp_left == 0 {
             self.robbers.remove(i);
@@ -902,6 +914,11 @@ impl Game {
             (raw_damage, 0)
         };
         b.hp = b.hp.saturating_sub(damage);
+        if attacker != b.owner
+            && let Some(pl) = self.players.get_mut(attacker.index())
+        {
+            pl.stats.damage_dealt += damage;
+        }
         self.log(Event::BuildingDamaged { owner: b.owner, vertex: v, kind: b.kind, damage, hp_left: b.hp });
         if b.hp == 0 {
             let victim = b.owner;
@@ -1010,6 +1027,11 @@ impl Game {
     ) {
         let Some(mut r) = self.road(e) else { return };
         r.hp = r.hp.saturating_sub(damage);
+        if attacker != r.owner
+            && let Some(pl) = self.players.get_mut(attacker.index())
+        {
+            pl.stats.damage_dealt += damage;
+        }
         self.log(Event::RoadDamaged { owner: r.owner, edge: e, damage, hp_left: r.hp });
         if r.hp == 0 {
             self.roads[e.index()] = None;
@@ -1036,6 +1058,11 @@ impl Game {
     ) {
         let Some(mut tb) = self.tile_building(tile) else { return };
         tb.hp = tb.hp.saturating_sub(damage);
+        if attacker != tb.owner
+            && let Some(pl) = self.players.get_mut(attacker.index())
+        {
+            pl.stats.damage_dealt += damage;
+        }
         self.log(Event::TileBuildingDamaged { owner: tb.owner, tile, kind: tb.kind, damage, hp_left: tb.hp });
         if tb.hp == 0 {
             self.tile_buildings[tile.index()] = None;

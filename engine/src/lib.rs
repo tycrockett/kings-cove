@@ -20,7 +20,8 @@ pub use contracts::{
 };
 pub use game::{
     Action, ActiveSeasonalEvent, Answer, Blockade, Building, BuildingKind, Enchantment, Event, GAME_SCHEMA_VERSION,
-    Game, Item, ItemKind, LoggedEvent, MageBranch, MageSpellTarget, MoveAnchor, Phase, Player, RecurringTrade,
+    Game, Item, ItemKind, LoggedEvent, MageBranch, MageSpellTarget, MoveAnchor, Phase, Player, PlayerStats,
+    RecurringTrade,
     RecurringTradeProposal, RepairTarget, Road, Robber, RuleError, Season, SeasonState, SeasonalEvent,
     SeasonalModifiers, SetupPlacing, Spell, StarvationWarning, Structure, StructureKind, Target, TileBuilding,
     TileBuildingKind, TradeOffer, Unit, UnitKind, suggest_offer,

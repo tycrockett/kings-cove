@@ -729,6 +729,38 @@ pub struct Robber {
     pub frozen_through_round: u32,
 }
 
+/// Cumulative per-player match statistics tracked throughout the game for
+/// the post-game full-screen victory summary.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerStats {
+    #[serde(default)]
+    pub resources_gained: u32,
+    #[serde(default)]
+    pub damage_dealt: u32,
+    #[serde(default)]
+    pub units_killed: u32,
+    #[serde(default)]
+    pub units_lost: u32,
+    #[serde(default)]
+    pub bandits_killed: u32,
+    #[serde(default)]
+    pub buildings_built: u32,
+    #[serde(default)]
+    pub roads_built: u32,
+    #[serde(default)]
+    pub buildings_razed: u32,
+    #[serde(default)]
+    pub units_recruited: u32,
+    #[serde(default)]
+    pub spells_cast: u32,
+    #[serde(default)]
+    pub structures_captured: u32,
+    #[serde(default)]
+    pub trades_completed: u32,
+    #[serde(default)]
+    pub eliminated_round: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Player {
     pub id: PlayerId,
@@ -742,6 +774,8 @@ pub struct Player {
     pub forfeited: bool,
     #[serde(default)]
     pub eliminated: bool,
+    #[serde(default)]
+    pub stats: PlayerStats,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1267,6 +1301,7 @@ impl Game {
                 scrolls: Vec::new(),
                 forfeited: false,
                 eliminated: false,
+                stats: PlayerStats::default(),
             })
             .collect();
         let vertices = board.vertices.len();
@@ -2015,7 +2050,85 @@ impl Game {
         id
     }
 
+    pub(super) fn record_event_stats(&mut self, event: &Event) {
+        let round = self.round;
+        fn bump(players: &mut [Player], p: PlayerId, f: impl FnOnce(&mut PlayerStats)) {
+            if let Some(pl) = players.get_mut(p.index()) {
+                f(&mut pl.stats);
+            }
+        }
+        match *event {
+            Event::Produced { player, amount, .. }
+            | Event::ManaGenerated { player, amount, .. }
+            | Event::StructurePaid { player, amount, .. } => {
+                bump(&mut self.players, player, |s| s.resources_gained += amount);
+            }
+            Event::WindfallPaid { player, gained } => {
+                bump(&mut self.players, player, |s| s.resources_gained += gained.total());
+            }
+            Event::ItemFound { player, gained, .. } => {
+                bump(&mut self.players, player, |s| s.resources_gained += gained.total());
+            }
+            Event::RobberKilled { by, bounty, .. } => {
+                bump(&mut self.players, by, |s| {
+                    s.bandits_killed += 1;
+                    s.resources_gained += bounty.total();
+                });
+            }
+            Event::UnitDied { player, .. } => {
+                bump(&mut self.players, player, |s| s.units_lost += 1);
+            }
+            Event::Built { player, .. }
+            | Event::Upgraded { player, .. }
+            | Event::TileBuildingBuilt { player, .. } => {
+                bump(&mut self.players, player, |s| s.buildings_built += 1);
+            }
+            Event::BuiltRoad { player, .. } => {
+                bump(&mut self.players, player, |s| s.roads_built += 1);
+            }
+            Event::BuildingDestroyed { attacker, owner, .. }
+            | Event::RoadDestroyed { attacker, owner, .. }
+            | Event::TileBuildingDestroyed { attacker, owner, .. } => {
+                if attacker != owner {
+                    bump(&mut self.players, attacker, |s| s.buildings_razed += 1);
+                }
+            }
+            Event::UnitSpawned { owner, .. } => {
+                bump(&mut self.players, owner, |s| s.units_recruited += 1);
+            }
+            Event::Summoned { player, .. } => {
+                bump(&mut self.players, player, |s| s.units_recruited += 1);
+            }
+            Event::SpellCast { player, .. } | Event::MageSpellCast { player, .. } => {
+                bump(&mut self.players, player, |s| s.spells_cast += 1);
+            }
+            Event::StructureTaken { player, .. } => {
+                bump(&mut self.players, player, |s| s.structures_captured += 1);
+            }
+            Event::Traded { from, to, .. } => {
+                bump(&mut self.players, from, |s| s.trades_completed += 1);
+                bump(&mut self.players, to, |s| s.trades_completed += 1);
+            }
+            Event::RecurringTradeSettled { party_a, party_b, .. } => {
+                bump(&mut self.players, party_a, |s| s.trades_completed += 1);
+                bump(&mut self.players, party_b, |s| s.trades_completed += 1);
+            }
+            Event::BankTraded { player, .. } => {
+                bump(&mut self.players, player, |s| s.trades_completed += 1);
+            }
+            Event::PlayerEliminated { player, .. } | Event::PlayerForfeited { player } => {
+                bump(&mut self.players, player, |s| {
+                    if s.eliminated_round.is_none() {
+                        s.eliminated_round = Some(round);
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn log(&mut self, event: Event) {
+        self.record_event_stats(&event);
         self.event_seq += 1;
         self.events.push(LoggedEvent { seq: self.event_seq, event });
         if self.events.len() > balance::EVENT_HISTORY {
