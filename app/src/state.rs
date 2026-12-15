@@ -2511,15 +2511,18 @@ impl AppState {
                 }
             }
             Mode::TileUnits(tile) | Mode::ConfirmGroupAttack(tile, _) | Mode::ConfirmGroupWardMove(tile, _) => {
-                let any_ready = g
-                    .units_at(tile)
-                    .any(|u| u.owner == seat && g.unit_context(seat, u.id).is_some_and(|ctx| ctx.has_remaining_actions));
-                if any_ready {
-                    if !matches!(cur, Mode::TileUnits(_)) {
-                        self.mode.set(Mode::TileUnits(tile));
+                let ready: Vec<UnitId> = crate::board::tile_group_units(g, seat, tile)
+                    .into_iter()
+                    .filter(|&id| g.unit_context(seat, id).is_some_and(|ctx| ctx.has_remaining_actions))
+                    .collect();
+                match ready.as_slice() {
+                    [] => self.mode.set(Mode::Idle),
+                    [only] => self.mode.set(Mode::Unit(*only)),
+                    _ => {
+                        if !matches!(cur, Mode::TileUnits(_)) {
+                            self.mode.set(Mode::TileUnits(tile));
+                        }
                     }
-                } else {
-                    self.mode.set(Mode::Idle);
                 }
             }
             Mode::Road if !g.has_road_spot(seat) => self.mode.set(Mode::Idle),

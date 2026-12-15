@@ -484,29 +484,47 @@ pub fn activity_world_pos(g: &Game, act: &TurnActivity) -> Option<((f32, f32), f
     }
 }
 
-/// Interactive friendly units currently stacked on `tile`.
-pub fn tile_group_units(g: &Game, seat: PlayerId, tile: TileId) -> Vec<UnitId> {
+/// All interactive friendly units currently stacked on `tile` (including Villagers).
+pub fn tile_interactive_units(g: &Game, seat: PlayerId, tile: TileId) -> Vec<UnitId> {
     g.units_at(tile)
         .filter(|u| u.owner == seat && g.unit_context(seat, u.id).is_some_and(|ctx| ctx.can_interact()))
         .map(|u| u.id)
         .collect()
 }
 
-/// Eligible units on `from` that can move to `to`, respecting destination tile
-/// stacking capacity (`MAX_UNITS_PER_TILE`).
+/// Interactive friendly units included in multi-unit group selection on `tile`.
+/// Villagers are excluded so group commands never drag civilians into marches or combat.
+pub fn tile_group_units(g: &Game, seat: PlayerId, tile: TileId) -> Vec<UnitId> {
+    g.units_at(tile)
+        .filter(|u| {
+            u.owner == seat
+                && u.kind != UnitKind::Villager
+                && g.unit_context(seat, u.id).is_some_and(|ctx| ctx.can_interact())
+        })
+        .map(|u| u.id)
+        .collect()
+}
+
+/// All selected interactive units on `from` when every one of them can legally
+/// move together to `to` (fitting within `MAX_UNITS_PER_TILE`). Returns empty
+/// if any selected unit cannot reach `to` or the destination lacks room for all.
 pub fn plan_group_move_units(g: &Game, seat: PlayerId, from: TileId, to: TileId) -> Vec<UnitId> {
     if from == to || to.index() >= g.board.tiles.len() {
         return Vec::new();
     }
-    let open_slots = balance::MAX_UNITS_PER_TILE.saturating_sub(g.units_at(to).count());
-    if open_slots == 0 {
+    let units = tile_group_units(g, seat, from);
+    if units.is_empty() {
         return Vec::new();
     }
-    tile_group_units(g, seat, from)
-        .into_iter()
-        .filter(|&uid| g.can_move(seat, uid, to).is_ok())
-        .take(open_slots)
-        .collect()
+    let open_slots = balance::MAX_UNITS_PER_TILE.saturating_sub(g.units_at(to).count());
+    if open_slots < units.len() {
+        return Vec::new();
+    }
+    if units.iter().all(|&uid| g.can_move(seat, uid, to).is_ok()) {
+        units
+    } else {
+        Vec::new()
+    }
 }
 
 /// Plans a single atomic move action (`Action::MoveUnit` for 1 unit or
@@ -614,22 +632,27 @@ fn tile_group_options(
     if units.is_empty() {
         return Vec::new();
     }
-    let mut move_tiles: Vec<TileId> = Vec::new();
+    // Strictly move-all: only tiles reachable by EVERY selected unit (capped by
+    // the shortest remaining movement distance, and empty if any selected unit
+    // has 0 MP left).
+    let mut common_moves: Option<Vec<TileId>> = None;
     let mut repair_opts: Vec<(RepairTarget, UnitId)> = Vec::new();
     for &uid in &units {
         if let Some(ctx) = g.unit_context(seat, uid) {
-            for t in ctx.move_targets {
-                if !move_tiles.contains(&t) {
-                    move_tiles.push(t);
-                }
+            match &mut common_moves {
+                None => common_moves = Some(ctx.move_targets),
+                Some(shared) => shared.retain(|t| ctx.move_targets.contains(t)),
             }
             for rt in ctx.repair_targets {
                 if !repair_opts.iter().any(|(existing, _)| *existing == rt) {
                     repair_opts.push((rt, uid));
                 }
             }
+        } else {
+            common_moves = Some(Vec::new());
         }
     }
+    let move_tiles = common_moves.unwrap_or_default();
 
     let moves = move_tiles.into_iter().filter_map(|to| {
         let action = plan_group_move(g, seat, tile, to)?;
@@ -770,6 +793,7 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
     }
 }
 
+#[derive(Debug)]
 pub enum Tap {
     Act(Action, Mode),
     ActMany(Vec<Action>, Mode),
@@ -834,14 +858,16 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
     if let Some(t) = tile
         && my_move
     {
+        let all = tile_interactive_units(g, seat, t);
         let group = tile_group_units(g, seat, t);
         if group.len() >= 2 {
             // While already in single-unit mode on this tile, tapping another stacked unit
-            // switches to it (or deselects the same unit); tapping tile space selects all.
+            // (including a Villager) switches to it (or deselects the same unit); tapping
+            // tile space selects the non-Villager group.
             if let Mode::Unit(cur) | Mode::MageSpell(cur, _) | Mode::ConfirmAttack(cur, _) | Mode::ConfirmWardMove(cur, _) = mode
-                && group.contains(&cur)
+                && all.contains(&cur)
             {
-                let picked = group
+                let picked = all
                     .iter()
                     .copied()
                     .filter_map(|uid| {
@@ -856,14 +882,15 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
                 }
                 return Tap::Select(Mode::TileUnits(t));
             }
-            // While already multi-selecting this tile, tapping directly on one unit picks
-            // that individual unit; tapping elsewhere on the tile deselects.
+            // While already multi-selecting this tile, tapping directly on any unit
+            // (including an unselected Villager) picks that individual unit; tapping
+            // elsewhere on the tile deselects.
             if matches!(
                 mode,
                 Mode::TileUnits(cur_t) | Mode::ConfirmGroupAttack(cur_t, _) | Mode::ConfirmGroupWardMove(cur_t, _)
                     if cur_t == t
             ) {
-                let picked = group
+                let picked = all
                     .iter()
                     .copied()
                     .filter_map(|uid| {
@@ -875,12 +902,21 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
                     .map(|(_, id)| id);
                 return Tap::Select(picked.map_or(Mode::Idle, Mode::Unit));
             }
-            // Tapping a tile with multiple stacked friendly units selects ALL of them!
+            // Tapping a tile with 2+ non-Villager stacked units multi-selects them (excluding Villagers).
             return Tap::Select(Mode::TileUnits(t));
         }
-        if let Some(&uid) = group.first() {
-            let near_unit = unit_pos(g, uid).is_some_and(|pos| dist(pos, p) <= 0.45 * S);
-            if near_unit {
+        if !all.is_empty() {
+            let picked = all
+                .iter()
+                .copied()
+                .filter_map(|uid| {
+                    let pos = unit_pos(g, uid)?;
+                    let d = dist(pos, p);
+                    (d <= 0.45 * S).then_some((d, uid))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, id)| id);
+            if let Some(uid) = picked {
                 let already = matches!(
                     mode,
                     Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
@@ -2498,6 +2534,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             Mode::TileUnits(t) | Mode::ConfirmGroupAttack(t, _) | Mode::ConfirmGroupWardMove(t, _)
                 if u.tile == t
                     && u.owner == s.seat
+                    && u.kind != UnitKind::Villager
                     && g.unit_context(s.seat, u.id).is_some_and(|ctx| ctx.can_interact())
         );
         if selected_in_group
@@ -5231,7 +5268,7 @@ mod tests {
         let u1 = UnitId(301);
         let u2 = UnitId(302);
         let u3 = UnitId(303);
-        for (id, kind) in [(u1, UnitKind::Villager), (u2, UnitKind::Knight), (u3, UnitKind::Archer)] {
+        for (id, kind) in [(u1, UnitKind::Mage), (u2, UnitKind::Knight), (u3, UnitKind::Archer)] {
             let mut u = kings_cove_engine::Unit::new(id, PlayerId(0), kind, center);
             u.ap = 2;
             g.units.push(u);
@@ -5274,11 +5311,86 @@ mod tests {
             _ => panic!("expected multi-select move to return Tap::Act(Action::MoveUnits) for all 3 units"),
         }
 
-        // When only 1 unit on a stacked tile can reach a destination, plan_group_move emits a single MoveUnit.
+        // When only 1 interactive unit remains on a stacked tile, plan_group_move emits a single MoveUnit.
         let mut g_partial = g.clone();
         g_partial.units.iter_mut().find(|u| u.id == u2).unwrap().ap = 0;
         g_partial.units.iter_mut().find(|u| u.id == u3).unwrap().ap = 0;
         assert_eq!(plan_group_move(&g_partial, PlayerId(0), center, nb), Some(Action::MoveUnit { unit: u1, to: nb }));
+
+        // Group move distance is capped by the slowest selected unit (intersection of reachable tiles):
+        // u1 (2 MP) + u2 (1 MP) + u3 (2 MP) can move together to `nb` (dist 1) but NOT to `far` (dist 2).
+        let mut g_mixed = g.clone();
+        g_mixed.units.iter_mut().find(|u| u.id == u2).unwrap().ap = 1;
+        let mixed_opts = options(&g_mixed, PlayerId(0), Mode::TileUnits(center));
+        assert!(mixed_opts.iter().any(|o| matches!(o.spot, Spot::Tile(t) if t == nb)), "dist 1 reachable by all");
+        assert!(
+            !mixed_opts.iter().any(|o| matches!(o.spot, Spot::Tile(t) if t == far)),
+            "dist 2 exceeds slowest unit (1 MP) and must not be highlighted for group move"
+        );
+        assert_eq!(plan_group_move(&g_mixed, PlayerId(0), center, far), None);
+
+        // Strictly move-all: if a selected unit has 0 MP left (still selected via action_ready),
+        // no gold group move tiles are shown until the player narrows to a solo unit.
+        let mut g_zero_mp = g.clone();
+        {
+            let u2_mut = g_zero_mp.units.iter_mut().find(|u| u.id == u2).unwrap();
+            u2_mut.ap = 0;
+            u2_mut.action_ready = true;
+        }
+        let zero_opts = options(&g_zero_mp, PlayerId(0), Mode::TileUnits(center));
+        assert!(
+            !zero_opts.iter().any(|o| o.kind == OptKind::Move),
+            "0-MP unit in group must suppress group move tiles"
+        );
+        assert_eq!(plan_group_move(&g_zero_mp, PlayerId(0), center, nb), None);
+
+        // Villagers are excluded from multi-select: on a tile with Villager + Knight + Archer,
+        // tapping the tile multi-selects only [Knight, Archer], leaving the Villager untouched,
+        // while tapping directly on the Villager selects it solo.
+        let mut g_with_vil = g.clone();
+        g_with_vil.units.iter_mut().find(|u| u.id == u1).unwrap().kind = UnitKind::Villager;
+        assert_eq!(tile_group_units(&g_with_vil, PlayerId(0), center), vec![u2, u3]);
+        match resolve_tap(&g_with_vil, PlayerId(0), Mode::TileUnits(center), tile_pos(&g_with_vil, nb)) {
+            Tap::Act(Action::MoveUnits { units, to }, Mode::Idle) => {
+                assert_eq!(to, nb);
+                assert_eq!(units, vec![u2, u3], "Villager must not be included in group move");
+            }
+            other => panic!("expected group move of [u2, u3] without Villager, got {other:?}"),
+        }
+        let vil_pos = unit_pos(&g_with_vil, u1).unwrap();
+        match resolve_tap(&g_with_vil, PlayerId(0), Mode::TileUnits(center), vil_pos) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, u1, "tapping Villager directly selects it solo"),
+            other => panic!("expected solo Villager selection, got {other:?}"),
+        }
+
+        // On a tile with 1 Knight + 1 Villager, tapping does NOT enter multi-select:
+        // tapping either unit selects that unit solo.
+        let mut g_pair = g_with_vil.clone();
+        g_pair.units.retain(|u| u.id != u3);
+        assert_eq!(tile_group_units(&g_pair, PlayerId(0), center), vec![u2]);
+        let pair_vil = unit_pos(&g_pair, u1).unwrap();
+        let pair_knt = unit_pos(&g_pair, u2).unwrap();
+        match resolve_tap(&g_pair, PlayerId(0), Mode::Idle, pair_knt) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, u2),
+            other => panic!("expected solo Knight selection on Knight+Villager tile, got {other:?}"),
+        }
+        match resolve_tap(&g_pair, PlayerId(0), Mode::Idle, pair_vil) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, u1),
+            other => panic!("expected solo Villager selection on Knight+Villager tile, got {other:?}"),
+        }
+
+        // Destination stacking capacity: if `nb` cannot fit all 3 selected units, group move to `nb` is disallowed.
+        let mut g_tight = g.clone();
+        let mut blocker = kings_cove_engine::Unit::new(UnitId(399), PlayerId(0), UnitKind::Villager, nb);
+        blocker.ap = 0;
+        g_tight.units.push(blocker);
+        assert_eq!(plan_group_move(&g_tight, PlayerId(0), center, nb), None);
+        assert!(
+            !options(&g_tight, PlayerId(0), Mode::TileUnits(center))
+                .iter()
+                .any(|o| matches!(o.spot, Spot::Tile(t) if t == nb)),
+            "destination without room for all selected units must not be highlighted"
+        );
 
         // Tapping a reachable move tile (even with AP remaining) returns Mode::Idle once the move fires.
         match resolve_tap(&g, PlayerId(0), Mode::Unit(u1), tile_pos(&g, nb)) {

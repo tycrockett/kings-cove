@@ -923,7 +923,16 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
             Mode::TileUnits(tile) => {
                 let units = crate::board::tile_group_units(g, seat, tile);
                 let count = units.len();
-                format!("{count} units selected · Gold: move all · Red: attack together · Tap a unit below for solo")
+                let opts = crate::board::options(g, seat, Mode::TileUnits(tile));
+                let mut hints = Vec::new();
+                if opts.iter().any(|o| o.kind == crate::board::OptKind::Move) {
+                    hints.push("Gold: move all");
+                }
+                if opts.iter().any(|o| o.kind == crate::board::OptKind::Attack) {
+                    hints.push("Red: attack together");
+                }
+                hints.push("Tap a unit below for solo");
+                format!("{count} units selected · {}", hints.join(" · "))
             }
             Mode::Unit(u) => match g.unit_context(seat, u) {
                 Some(ctx) => match ctx.unit.blockade {
@@ -4058,6 +4067,28 @@ fn contextual_tile_units_actions(app: AppState, tile: TileId, vertical: bool) ->
                         color,
                         rules::unit_title(u.kind).to_owned(),
                         view().child(label(sub, 10.0, palette::MUTED)),
+                        false,
+                        !busy,
+                        false,
+                        vertical,
+                        move || {
+                            app.mode.set(Mode::Unit(uid));
+                        },
+                    ));
+                }
+            }
+            // Any interactive Villagers sharing the tile aren't part of the group,
+            // but keep a solo button here so they're easy to select on small screens.
+            for uid in crate::board::tile_interactive_units(g, seat, tile) {
+                if units.contains(&uid) {
+                    continue;
+                }
+                if let Some(u) = g.unit(uid) {
+                    cards.push(action_card(
+                        Glyph::Unit(u.kind),
+                        color,
+                        rules::unit_title(u.kind).to_owned(),
+                        view().child(label("Not in group · Solo", 10.0, palette::MUTED)),
                         false,
                         !busy,
                         false,
