@@ -13,6 +13,9 @@ primary_region = "iad"
   KC_WEB_URL = "https://kingscove.app/"
   KC_EMAIL_FROM = "King's Cove <noreply@kingscove.app>"
   KC_EMAIL_REPLY_TO = "support@kingscove.app"
+  KC_IAP_PRODUCT_ID = "dev.kingscove.app.host_unlock"
+  KC_APPLE_BUNDLE_ID = "dev.kingscove.app"
+  KC_GOOGLE_PLAY_PACKAGE_NAME = "dev.kingscove.app"
 
 # Matches are saved here, so they survive restarts and deploys.
 [mounts]

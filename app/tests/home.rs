@@ -27,6 +27,9 @@ fn account(email: &str, owns_game: bool) -> AccountView {
         is_admin: false,
         price_display: "$5".into(),
         checkout_enabled: true,
+        apple_iap_enabled: true,
+        google_iap_enabled: true,
+        iap_product_id: Some(kings_cove_protocol::HOST_UNLOCK_PRODUCT_ID.into()),
         sent_gifts: vec![],
     }
 }
@@ -675,4 +678,27 @@ fn modals_clamp_and_scroll_when_content_exceeds_viewport() {
         goal_after < goal_before - 20.0,
         "Rulebook content should move up on scroll: before={goal_before}, after={goal_after}"
     );
+}
+
+#[test]
+fn profile_supports_in_app_account_deletion_with_email_confirmation() {
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = PHONE;
+    cfg.storage = Some(MemoryStorage::new([("auth-token".to_owned(), "tok".to_owned())]));
+    cfg.network = Some(std::sync::Arc::new(StubNetwork::new([
+        ("http://127.0.0.1:8787/me".to_owned(), json_ok(&account("ada@example.com", true))),
+        ("POST http://127.0.0.1:8787/account/delete".to_owned(), json_ok(&OkResponse { ok: true })),
+    ])));
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Start Match").unwrap();
+    app.settle();
+
+    app.press("id:profile-button").unwrap();
+    app.wait_for("Delete account").unwrap();
+    app.press("Delete account").unwrap();
+    app.wait_for("Delete your account?").unwrap();
+    app.type_text("Type your email to confirm", "ada@example.com").unwrap();
+    app.press("Confirm delete").unwrap();
+    app.wait_for("Account deleted.").unwrap();
 }

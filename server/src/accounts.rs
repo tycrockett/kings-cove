@@ -31,11 +31,24 @@ pub struct AccountsConfig {
     pub admin_emails: Vec<String>,
     pub price_display: String,
     pub checkout_enabled: bool,
+    pub apple_iap_enabled: bool,
+    pub google_iap_enabled: bool,
+    pub iap_product_id: String,
+    /// Optional App Review demo credentials `(normalized_email, 6-digit code)`.
+    pub review_login: Option<(String, String)>,
 }
 
 impl Default for AccountsConfig {
     fn default() -> Self {
-        AccountsConfig { admin_emails: Vec::new(), price_display: "$5".to_owned(), checkout_enabled: false }
+        AccountsConfig {
+            admin_emails: Vec::new(),
+            price_display: "$5".to_owned(),
+            checkout_enabled: false,
+            apple_iap_enabled: false,
+            google_iap_enabled: false,
+            iap_product_id: kings_cove_protocol::HOST_UNLOCK_PRODUCT_ID.to_owned(),
+            review_login: None,
+        }
     }
 }
 
@@ -77,6 +90,11 @@ impl AccountStore {
     fn init(conn: Connection, mut config: AccountsConfig) -> Result<Self, String> {
         config.admin_emails =
             config.admin_emails.into_iter().filter_map(|e| normalize_email(&e).ok()).collect();
+        config.review_login = config.review_login.and_then(|(email, code)| {
+            let norm = normalize_email(&email).ok()?;
+            let digits: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+            (digits.len() == 6).then_some((norm, digits))
+        });
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
@@ -194,7 +212,13 @@ impl AccountStore {
             return Err((429, "Too many sign-in codes requested; try again in a few minutes".to_owned()));
         }
 
-        let code = random_otp();
+        let code = if let Some((review_email, review_code)) = &self.config.review_login
+            && review_email == &email
+        {
+            review_code.clone()
+        } else {
+            random_otp()
+        };
         let code_hash = sha256_hex(format!("{email}:{code}").as_bytes());
         let expires_at = now.saturating_add(OTP_TTL_MS as i64);
         self.conn
@@ -222,40 +246,53 @@ impl AccountStore {
         }
         let now = now_ms as i64;
 
-        let row: Option<(i64, String, i64, i64)> = self
-            .conn
-            .query_row(
-                "SELECT id, code_hash, expires_at_ms, attempts
-                 FROM login_codes
-                 WHERE email = ?1 AND consumed_at_ms IS NULL
-                 ORDER BY id DESC LIMIT 1",
-                params![email],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
-            .map_err(db_err)?;
+        let is_review_bypass = self
+            .config
+            .review_login
+            .as_ref()
+            .is_some_and(|(re, rc)| re == &email && ct_eq(rc, &code));
 
-        let Some((code_id, stored_hash, expires_at, attempts)) = row else {
-            return Err((401, "No active code for that email; request a new one".to_owned()));
-        };
-        if now > expires_at {
-            return Err((401, "That code expired; request a new one".to_owned()));
-        }
-        if attempts >= OTP_MAX_ATTEMPTS {
-            return Err((401, "Too many wrong attempts; request a new code".to_owned()));
-        }
-
-        let candidate_hash = sha256_hex(format!("{email}:{code}").as_bytes());
-        if !ct_eq(&stored_hash, &candidate_hash) {
-            self.conn
-                .execute("UPDATE login_codes SET attempts = attempts + 1 WHERE id = ?1", params![code_id])
+        let consumed_code_id = if is_review_bypass {
+            None
+        } else {
+            let row: Option<(i64, String, i64, i64)> = self
+                .conn
+                .query_row(
+                    "SELECT id, code_hash, expires_at_ms, attempts
+                     FROM login_codes
+                     WHERE email = ?1 AND consumed_at_ms IS NULL
+                     ORDER BY id DESC LIMIT 1",
+                    params![email],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
                 .map_err(db_err)?;
-            return Err((401, "Incorrect code".to_owned()));
-        }
+
+            let Some((code_id, stored_hash, expires_at, attempts)) = row else {
+                return Err((401, "No active code for that email; request a new one".to_owned()));
+            };
+            if now > expires_at {
+                return Err((401, "That code expired; request a new one".to_owned()));
+            }
+            if attempts >= OTP_MAX_ATTEMPTS {
+                return Err((401, "Too many wrong attempts; request a new code".to_owned()));
+            }
+
+            let candidate_hash = sha256_hex(format!("{email}:{code}").as_bytes());
+            if !ct_eq(&stored_hash, &candidate_hash) {
+                self.conn
+                    .execute("UPDATE login_codes SET attempts = attempts + 1 WHERE id = ?1", params![code_id])
+                    .map_err(db_err)?;
+                return Err((401, "Incorrect code".to_owned()));
+            }
+            Some(code_id)
+        };
 
         let tx = self.conn.transaction().map_err(db_err)?;
-        tx.execute("UPDATE login_codes SET consumed_at_ms = ?1 WHERE id = ?2", params![now, code_id])
-            .map_err(db_err)?;
+        if let Some(code_id) = consumed_code_id {
+            tx.execute("UPDATE login_codes SET consumed_at_ms = ?1 WHERE id = ?2", params![now, code_id])
+                .map_err(db_err)?;
+        }
 
         // Upsert user row.
         let user_id = match tx
@@ -398,8 +435,50 @@ impl AccountStore {
             is_admin,
             price_display: self.config.price_display.clone(),
             checkout_enabled: self.config.checkout_enabled,
+            apple_iap_enabled: self.config.apple_iap_enabled,
+            google_iap_enabled: self.config.google_iap_enabled,
+            iap_product_id: Some(self.config.iap_product_id.clone()),
             sent_gifts,
         })
+    }
+
+    /// Permanently deletes a user's account, sessions, login codes, and
+    /// entitlement records after verifying `confirm_email` matches.
+    pub fn delete_account(&mut self, user_id: &str, confirm_email: &str) -> Result<(), ApiError> {
+        let confirm = normalize_email(confirm_email).map_err(|e| (400, e))?;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let email: Option<String> = tx
+            .query_row("SELECT email FROM users WHERE id = ?1", params![user_id], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        let Some(email) = email else {
+            return Err((404, "Account not found".to_owned()));
+        };
+        if email != confirm {
+            return Err((400, "Entered email does not match your account".to_owned()));
+        }
+
+        tx.execute("DELETE FROM auth_sessions WHERE user_id = ?1", params![user_id]).map_err(db_err)?;
+        tx.execute("DELETE FROM login_codes WHERE email = ?1", params![email]).map_err(db_err)?;
+        tx.execute("UPDATE entitlements SET granted_by_user_id = NULL WHERE granted_by_user_id = ?1", params![user_id])
+            .map_err(db_err)?;
+        tx.execute("DELETE FROM entitlements WHERE user_id = ?1", params![user_id]).map_err(db_err)?;
+        tx.execute(
+            "UPDATE gifts SET sender_user_id = NULL, sender_label = 'Deleted account' WHERE sender_user_id = ?1",
+            params![user_id],
+        )
+        .map_err(db_err)?;
+        tx.execute("UPDATE gifts SET claimed_by_user_id = NULL WHERE claimed_by_user_id = ?1", params![user_id])
+            .map_err(db_err)?;
+        tx.execute(
+            "UPDATE gifts SET purchase_id = NULL WHERE purchase_id IN (SELECT id FROM purchases WHERE buyer_user_id = ?1)",
+            params![user_id],
+        )
+        .map_err(db_err)?;
+        tx.execute("DELETE FROM purchases WHERE buyer_user_id = ?1", params![user_id]).map_err(db_err)?;
+        tx.execute("DELETE FROM users WHERE id = ?1", params![user_id]).map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(())
     }
 
     /// Validates that `raw_email` is a valid address that does not already own
@@ -438,6 +517,7 @@ impl AccountStore {
 
     /// Records a completed self-purchase (idempotent on `provider_tx_id`) and
     /// unlocks hosting for `buyer_user_id`. Returns `true` if newly recorded.
+    /// Rejects with `409` if `provider_tx_id` is already owned by another account.
     pub fn record_self_purchase(
         &mut self,
         buyer_user_id: &str,
@@ -449,11 +529,23 @@ impl AccountStore {
     ) -> Result<bool, ApiError> {
         let now = now_ms as i64;
         let tx = self.conn.transaction().map_err(db_err)?;
-        let existing: Option<String> = tx
-            .query_row("SELECT id FROM purchases WHERE provider_tx_id = ?1", params![provider_tx_id], |r| r.get(0))
+        let existing: Option<(String, String, String)> = tx
+            .query_row(
+                "SELECT id, buyer_user_id, status FROM purchases WHERE provider_tx_id = ?1",
+                params![provider_tx_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .optional()
             .map_err(db_err)?;
-        if existing.is_some() {
+        if let Some((purchase_id, owner_id, status)) = existing {
+            if owner_id != buyer_user_id {
+                return Err((409, "This purchase is already linked to another King's Cove account".to_owned()));
+            }
+            if status == "refunded" {
+                return Err((403, "This purchase was refunded".to_owned()));
+            }
+            grant_entitlement_tx(&tx, buyer_user_id, provider, Some(&purchase_id), None, now)?;
+            tx.commit().map_err(db_err)?;
             return Ok(false);
         }
 
@@ -929,6 +1021,10 @@ mod tests {
             admin_emails: vec!["founder@kingscove.app".to_owned()],
             price_display: "$5".to_owned(),
             checkout_enabled: true,
+            apple_iap_enabled: true,
+            google_iap_enabled: true,
+            iap_product_id: kings_cove_protocol::HOST_UNLOCK_PRODUCT_ID.to_owned(),
+            review_login: Some(("reviewer@apple.com".to_owned(), "424242".to_owned())),
         })
         .expect("in-memory store")
     }
@@ -1052,5 +1148,36 @@ mod tests {
 
         let pal = store.authenticate(&pal_sess.token, 7_000).unwrap();
         assert!(pal.owns_game);
+    }
+
+    #[test]
+    fn iap_tx_blocks_cross_account_reuse_and_delete_account_cleans_up_safely() {
+        let mut store = test_store();
+        let (_, c1) = store.start_login("owner@example.com", 1_000).unwrap();
+        let owner_sess = store.verify_login("owner@example.com", &c1, 2_000).unwrap();
+        let owner = store.authenticate(&owner_sess.token, 3_000).unwrap();
+
+        let (_, c2) = store.start_login("other@example.com", 4_000).unwrap();
+        let other_sess = store.verify_login("other@example.com", &c2, 5_000).unwrap();
+        let other = store.authenticate(&other_sess.token, 6_000).unwrap();
+
+        // Owner unlocks via Apple IAP; replay on same account is idempotent; reuse on another account fails 409.
+        assert!(store.record_self_purchase(&owner.id, "apple", "apple:tx1", Some(499), Some("usd"), 7_000).unwrap());
+        assert!(!store.record_self_purchase(&owner.id, "apple", "apple:tx1", Some(499), Some("usd"), 8_000).unwrap());
+        assert_eq!(
+            store.record_self_purchase(&other.id, "apple", "apple:tx1", Some(499), Some("usd"), 9_000).unwrap_err().0,
+            409
+        );
+
+        // Wrong confirmation email rejects account deletion.
+        assert_eq!(store.delete_account(&owner.id, "wrong@example.com").unwrap_err().0, 400);
+
+        // Matching email deletes user, sessions, purchases, and entitlements cleanly.
+        store.delete_account(&owner.id, "OWNER@example.com").unwrap();
+        assert_eq!(store.authenticate(&owner_sess.token, 10_000).unwrap_err().0, 401);
+
+        // Review demo credentials sign in cleanly without email delivery.
+        let rev = store.verify_login("reviewer@apple.com", "424242", 11_000).unwrap();
+        assert_eq!(rev.account.email, "reviewer@apple.com");
     }
 }

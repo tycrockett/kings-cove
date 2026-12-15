@@ -5032,19 +5032,9 @@ fn turn_glow(app: AppState) -> impl IntoElement {
 /// The game screen: the board, the turn frame, the compact board-first HUD, and
 /// on-demand overlays (no blocking confirmation modals or mandatory turn briefings).
 pub fn game_screen(app: AppState) -> impl IntoElement {
-    let was_background = stored(false);
     effect(move || {
-        let state = lifecycle();
-        if state == nsh_core::platform::Lifecycle::Background {
-            was_background.replace(true);
-        } else {
-            let returned = was_background.replace(false);
-            untracked(move || {
-                app.resume_clock();
-                if returned {
-                    app.on_foreground();
-                }
-            });
+        if lifecycle() != nsh_core::platform::Lifecycle::Background {
+            untracked(move || app.resume_clock());
         }
     });
     effect(move || {

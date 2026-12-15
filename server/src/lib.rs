@@ -4,6 +4,7 @@
 
 pub mod accounts;
 pub mod email;
+pub mod iap;
 pub mod practice;
 pub mod stripe;
 pub mod tournament;

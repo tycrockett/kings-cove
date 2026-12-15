@@ -93,8 +93,10 @@ jobs:
           KC_SERVER_URL: ${{ vars.KC_SERVER_URL }}
           KC_WEB_URL: https://kingscove.app/
         run: nsh package --target web --out ../site
-      - name: Add GitHub Pages custom domain CNAME
-        run: echo "kingscove.app" > "site/King's Cove/CNAME"
+      - name: Add GitHub Pages custom domain CNAME and static legal pages
+        run: |
+          echo "kingscove.app" > "site/King's Cove/CNAME"
+          cp -R web/privacy "site/King's Cove/privacy"
       # nsh writes the site into a folder named after the app.
       - uses: actions/upload-pages-artifact@v5
         with:

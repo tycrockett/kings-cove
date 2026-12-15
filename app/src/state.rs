@@ -17,8 +17,10 @@ use kings_cove_engine::{
 use kings_cove_protocol::{
     AccountView, ActionRequest, ActivityKind, ActivityRequest, AddBotRequest, AdminGrantRequest, AuthSessionView,
     AuthStartRequest, AuthVerifyRequest, CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest,
-    ConfigureRequest, CreateRequest, ErrorBody, Handoff, JoinRequest, MatchView, OkResponse, ReactRequest, Reaction,
-    ResendGiftRequest, SentReaction, Session, SessionRequest, SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
+    ConfigureRequest, CreateRequest, DeleteAccountRequest, ErrorBody, HOST_UNLOCK_PRODUCT_ID, Handoff,
+    IapRestoreAppleRequest, IapRestoreGoogleRequest, IapVerifyAppleRequest, IapVerifyGoogleRequest, IapVerifyResponse,
+    JoinRequest, MatchView, OkResponse, ReactRequest, Reaction, ResendGiftRequest, SentReaction, Session,
+    SessionRequest, SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
 };
 use nsh_core::{prelude::*, share::ShareRequest, storage::Storage};
 use serde::{Serialize, de::DeserializeOwned};
@@ -26,6 +28,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{
     board::{self, Anim, AnimKind, Mood},
     fx::{self, Fx, FxKind},
+    iap::{self, BillingMode},
     nudge::{self, Anchors, Nudge, Spots},
     palette,
     sound::{self, Cue},
@@ -397,6 +400,7 @@ pub enum SignInPurpose {
     Account,
     Purchase,
     Restore,
+    RestoreIap,
     RedeemGift,
 }
 
@@ -547,6 +551,12 @@ pub struct AppState {
     pub editing_gift_id: Signal<Option<String>>,
     /// Replacement email text while editing a pending gift.
     pub editing_gift_email: Signal<String>,
+    /// Localized price returned by StoreKit / Google Play Billing on mobile.
+    pub store_price: Signal<Option<String>>,
+    /// Whether the inline account-deletion confirmation form is expanded.
+    pub deleting_account: Signal<bool>,
+    /// Email typed to confirm permanent account deletion.
+    pub delete_confirm_email: Signal<String>,
     pending_host: Signal<Option<PendingHostAction>>,
     /// The player's sound settings: effects, and music during a match.
     pub effects_on: Signal<bool>,
@@ -685,6 +695,9 @@ impl AppState {
             admin_message: signal(String::new()),
             editing_gift_id: signal(None),
             editing_gift_email: signal(String::new()),
+            store_price: signal(None),
+            deleting_account: signal(false),
+            delete_confirm_email: signal(String::new()),
             pending_host: signal(None),
             effects_on: signal(Storage::get_item(EFFECTS_KEY).as_deref() != Some("off")),
             music_on: signal(Storage::get_item(MUSIC_KEY).as_deref() != Some("off")),
@@ -722,59 +735,82 @@ impl AppState {
         let this = state;
         state.root.run(|| {
             spawn(async move {
-                let Some(url) = app_url().await else {
-                    return;
-                };
-                if let Some(code) = resume_in_link(&url) {
-                    if let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty()) {
-                        let _ = set_app_url(base);
-                    }
-                    if Storage::get_item(LAST_RESUME_KEY).as_deref() != Some(code.as_str()) {
-                        this.claim(code);
-                    }
-                    return;
+                if let Some(url) = app_url().await {
+                    this.handle_incoming_url(&url);
                 }
-                if let Some(code) = room_in_link(&url) {
-                    this.join_code.set(code);
-                    this.home_modal.set(HomeModal::Join);
-                    return;
-                }
-                if let Some(checkout_kind) = raw_query_param(&url, CHECKOUT_PARAM) {
-                    if let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty()) {
-                        let _ = set_app_url(base);
+            });
+            // Listen for Universal Links, Android App Links, and `kingscove://`
+            // deep links arriving while the app is already open.
+            spawn(async move {
+                loop {
+                    let url = next_url_scheme_open().await;
+                    if !url.is_empty() {
+                        this.handle_incoming_url(&url);
                     }
-                    match checkout_kind.as_str() {
-                        "self" | "gift" => this.poll_after_checkout(checkout_kind),
-                        "cancel" => {
-                            Storage::remove_item(PENDING_HOST_KEY);
-                            this.pending_host.set(None);
-                            this.account_modal.set(AccountModal::Closed);
-                            this.show_error("Checkout canceled".to_owned());
-                        }
-                        _ => {}
-                    }
-                    return;
                 }
-                if let Some(email) = raw_query_param(&url, SIGNIN_PARAM) {
-                    if let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty()) {
-                        let _ = set_app_url(base);
+            });
+            // Fetch localized App Store / Google Play price on mobile builds.
+            if iap::billing_mode().is_native_iap() {
+                spawn(async move {
+                    if let Some(price) = iap::fetch_display_price(HOST_UNLOCK_PRODUCT_ID).await {
+                        this.store_price.set(Some(price));
                     }
-                    this.auth_email.set(email);
-                    if this.auth_token.get_untracked().is_none() {
-                        this.account_modal.set(AccountModal::SignIn);
-                    }
-                    return;
-                }
-                if query_param(&url, REFRESH_PARAM).is_some()
-                    && let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty())
-                {
-                    let _ = set_app_url(base);
-                }
-            })
+                });
+            }
         });
         sound::set_effects(state.effects_on.get_untracked());
         state.root.run(|| spawn(sound::load()));
         state
+    }
+
+    /// Processes a launch URL or runtime deep link (`https://kingscove.app/?...`
+    /// or `kingscove://?...`).
+    pub fn handle_incoming_url(&self, url: &str) {
+        if let Some(code) = resume_in_link(url) {
+            if let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty()) {
+                let _ = set_app_url(base);
+            }
+            if Storage::get_item(LAST_RESUME_KEY).as_deref() != Some(code.as_str()) {
+                self.claim(code);
+            }
+            return;
+        }
+        if let Some(code) = room_in_link(url) {
+            self.join_code.set(code);
+            self.home_modal.set(HomeModal::Join);
+            return;
+        }
+        if let Some(checkout_kind) = raw_query_param(url, CHECKOUT_PARAM) {
+            if let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty()) {
+                let _ = set_app_url(base);
+            }
+            match checkout_kind.as_str() {
+                "self" | "gift" => self.poll_after_checkout(checkout_kind),
+                "cancel" => {
+                    Storage::remove_item(PENDING_HOST_KEY);
+                    self.pending_host.set(None);
+                    self.account_modal.set(AccountModal::Closed);
+                    self.show_error("Checkout canceled".to_owned());
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(email) = raw_query_param(url, SIGNIN_PARAM) {
+            if let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty()) {
+                let _ = set_app_url(base);
+            }
+            self.auth_email.set(email);
+            if self.auth_token.get_untracked().is_none() {
+                self.account_modal.set(AccountModal::SignIn);
+            }
+            return;
+        }
+        if query_param(url, REFRESH_PARAM).is_some()
+            && let Some(base) = url.split(['?', '#']).next().filter(|b| !b.is_empty())
+        {
+            let _ = set_app_url(base);
+        }
     }
 
     pub fn game(&self) -> Option<Game> {
@@ -1026,7 +1062,33 @@ impl AppState {
         self.sign_in_purpose.set(SignInPurpose::Account);
         self.editing_gift_id.set(None);
         self.editing_gift_email.set(String::new());
+        self.deleting_account.set(false);
+        self.delete_confirm_email.set(String::new());
         self.account_modal.set(AccountModal::Closed);
+    }
+
+    /// Price shown on the Host Unlock button: localized App Store / Play price on
+    /// mobile when available, else the server-provided display price.
+    pub fn display_price(&self) -> String {
+        if let Some(p) = self.store_price.get() {
+            return p;
+        }
+        self.account.with(|a| a.as_ref().map(|a| a.price_display.clone())).unwrap_or_else(|| "$5".to_owned())
+    }
+
+    /// True when the current platform's purchase rail is enabled on the server.
+    pub fn purchase_enabled_for_account(acct: &AccountView) -> bool {
+        match iap::billing_mode() {
+            BillingMode::WebStripe => acct.checkout_enabled,
+            BillingMode::AppleIap => acct.apple_iap_enabled,
+            BillingMode::GooglePlayIap => acct.google_iap_enabled,
+        }
+    }
+
+    fn iap_product_id(&self) -> String {
+        self.account
+            .with_untracked(|a| a.as_ref().and_then(|a| a.iap_product_id.clone()))
+            .unwrap_or_else(|| HOST_UNLOCK_PRODUCT_ID.to_owned())
     }
 
     pub fn refresh_account(&self, silent: bool) {
@@ -1070,6 +1132,8 @@ impl AppState {
         self.account.set(None);
         self.editing_gift_id.set(None);
         self.editing_gift_email.set(String::new());
+        self.deleting_account.set(false);
+        self.delete_confirm_email.set(String::new());
     }
 
     pub fn start_sign_in(&self) {
@@ -1100,7 +1164,7 @@ impl AppState {
                 let _ = Storage::set_item(AUTH_TOKEN_KEY, &sess.token);
                 this.auth_token.set(Some(sess.token));
                 let owns = sess.account.owns_game;
-                let checkout_enabled = sess.account.checkout_enabled;
+                let can_purchase = Self::purchase_enabled_for_account(&sess.account);
                 this.account.set(Some(sess.account));
                 this.auth_code.set(String::new());
                 if sess.gift_claimed {
@@ -1118,7 +1182,7 @@ impl AppState {
                 match purpose {
                     SignInPurpose::Purchase => {
                         this.account_modal.set(AccountModal::Paywall);
-                        if checkout_enabled {
+                        if can_purchase {
                             this.start_self_checkout();
                         } else {
                             this.show_error("Online checkout is coming soon.".to_owned());
@@ -1127,6 +1191,10 @@ impl AppState {
                     SignInPurpose::Restore => {
                         this.account_modal.set(AccountModal::Paywall);
                         this.show_error("No host purchase found for this email.".to_owned());
+                    }
+                    SignInPurpose::RestoreIap => {
+                        this.account_modal.set(AccountModal::Paywall);
+                        this.restore_store_purchases();
                     }
                     SignInPurpose::RedeemGift => {
                         this.account_modal.set(AccountModal::Paywall);
@@ -1164,6 +1232,17 @@ impl AppState {
             self.account_modal.set(AccountModal::SignIn);
             return;
         };
+        match iap::billing_mode() {
+            BillingMode::AppleIap => {
+                self.start_apple_iap_purchase(token);
+                return;
+            }
+            BillingMode::GooglePlayIap => {
+                self.start_google_iap_purchase(token);
+                return;
+            }
+            BillingMode::WebStripe => {}
+        }
         if self.pending_host.get_untracked().is_some() {
             let _ = Storage::set_item(PENDING_HOST_KEY, "1");
         }
@@ -1183,15 +1262,7 @@ impl AppState {
                 match res {
                     Ok(resp) => {
                         if let Some(acct) = resp.account {
-                            let owns = acct.owns_game;
-                            this.account.set(Some(acct));
-                            this.show_error("Hosting unlocked!".to_owned());
-                            if owns && let Some(action) = this.pending_host.get_untracked() {
-                                this.continue_pending_host(action);
-                            } else {
-                                Storage::remove_item(PENDING_HOST_KEY);
-                                this.account_modal.set(AccountModal::Closed);
-                            }
+                            this.finish_host_unlock(acct);
                         } else if let Some(url) = resp.url {
                             open_checkout_url(&url);
                         }
@@ -1200,6 +1271,201 @@ impl AppState {
                         this.clear_auth();
                         this.sign_in_purpose.set(SignInPurpose::Purchase);
                         this.account_modal.set(AccountModal::SignIn);
+                        this.show_error(msg);
+                    }
+                    Err((_, msg)) => this.show_error(msg),
+                }
+            })
+        });
+    }
+
+    fn finish_host_unlock(&self, acct: AccountView) {
+        let owns = acct.owns_game;
+        self.account.set(Some(acct));
+        self.show_error("Hosting unlocked!".to_owned());
+        if owns && let Some(action) = self.pending_host.get_untracked() {
+            self.continue_pending_host(action);
+        } else {
+            Storage::remove_item(PENDING_HOST_KEY);
+            self.account_modal.set(AccountModal::Closed);
+        }
+    }
+
+    fn start_apple_iap_purchase(&self, token: String) {
+        let (this, base, product_id) = (*self, self.base(), self.iap_product_id());
+        self.busy.set(true);
+        self.root.run(|| {
+            spawn(async move {
+                let purchase = match iap::purchase_apple(&product_id).await {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        this.busy.set(false);
+                        this.show_error(msg);
+                        return;
+                    }
+                };
+                let res = post_auth::<_, IapVerifyResponse>(
+                    &base,
+                    "/iap/apple/verify",
+                    &token,
+                    &IapVerifyAppleRequest {
+                        signed_transaction: purchase.signed_transaction,
+                        product_id: purchase.product_id,
+                    },
+                )
+                .await;
+                this.busy.set(false);
+                match res {
+                    Ok(resp) => {
+                        iap::finish_apple_transaction(purchase.transaction_id);
+                        this.finish_host_unlock(resp.account);
+                    }
+                    Err((401, msg)) => {
+                        this.clear_auth();
+                        this.sign_in_purpose.set(SignInPurpose::RestoreIap);
+                        this.account_modal.set(AccountModal::SignIn);
+                        this.show_error(msg);
+                    }
+                    Err((_, msg)) => this.show_error(msg),
+                }
+            })
+        });
+    }
+
+    fn start_google_iap_purchase(&self, token: String) {
+        let (this, base, product_id) = (*self, self.base(), self.iap_product_id());
+        self.busy.set(true);
+        self.root.run(|| {
+            spawn(async move {
+                let purchase = match iap::purchase_google(&product_id).await {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        this.busy.set(false);
+                        this.show_error(msg);
+                        return;
+                    }
+                };
+                let res = post_auth::<_, IapVerifyResponse>(
+                    &base,
+                    "/iap/google/verify",
+                    &token,
+                    &IapVerifyGoogleRequest {
+                        purchase_token: purchase.purchase_token,
+                        product_id: purchase.product_id,
+                        order_id: purchase.order_id,
+                    },
+                )
+                .await;
+                this.busy.set(false);
+                match res {
+                    Ok(resp) => this.finish_host_unlock(resp.account),
+                    Err((401, msg)) => {
+                        this.clear_auth();
+                        this.sign_in_purpose.set(SignInPurpose::RestoreIap);
+                        this.account_modal.set(AccountModal::SignIn);
+                        this.show_error(msg);
+                    }
+                    Err((_, msg)) => this.show_error(msg),
+                }
+            })
+        });
+    }
+
+    /// Restores existing Apple App Store or Google Play purchases into the
+    /// signed-in King's Cove account (prompting sign-in first if needed).
+    pub fn restore_store_purchases(&self) {
+        let Some(token) = self.auth_token.get_untracked() else {
+            self.sign_in_purpose.set(SignInPurpose::RestoreIap);
+            self.account_modal.set(AccountModal::SignIn);
+            return;
+        };
+        if self.account.with_untracked(|a| a.as_ref().is_some_and(|a| a.owns_game)) {
+            if let Some(acct) = self.account.get_untracked() {
+                self.finish_host_unlock(acct);
+            }
+            return;
+        }
+        let (this, base, product_id) = (*self, self.base(), self.iap_product_id());
+        self.busy.set(true);
+        self.root.run(|| {
+            spawn(async move {
+                let res = match iap::billing_mode() {
+                    BillingMode::AppleIap => match iap::restore_apple(&product_id).await {
+                        Ok(signed_transactions) => {
+                            post_auth::<_, IapVerifyResponse>(
+                                &base,
+                                "/iap/apple/restore",
+                                &token,
+                                &IapRestoreAppleRequest { signed_transactions },
+                            )
+                            .await
+                        }
+                        Err(msg) => Err((0, msg)),
+                    },
+                    BillingMode::GooglePlayIap => match iap::restore_google(&product_id).await {
+                        Ok(purchases) => {
+                            let req = IapRestoreGoogleRequest {
+                                purchases: purchases
+                                    .into_iter()
+                                    .map(|p| IapVerifyGoogleRequest {
+                                        purchase_token: p.purchase_token,
+                                        product_id: p.product_id,
+                                        order_id: p.order_id,
+                                    })
+                                    .collect(),
+                            };
+                            post_auth::<_, IapVerifyResponse>(&base, "/iap/google/restore", &token, &req).await
+                        }
+                        Err(msg) => Err((0, msg)),
+                    },
+                    BillingMode::WebStripe => Err((0, "Sign in with your email to restore web purchases.".to_owned())),
+                };
+                this.busy.set(false);
+                match res {
+                    Ok(resp) => this.finish_host_unlock(resp.account),
+                    Err((401, msg)) => {
+                        this.clear_auth();
+                        this.sign_in_purpose.set(SignInPurpose::RestoreIap);
+                        this.account_modal.set(AccountModal::SignIn);
+                        this.show_error(msg);
+                    }
+                    Err((_, msg)) => this.show_error(msg),
+                }
+            })
+        });
+    }
+
+    /// Permanently deletes the signed-in account after email confirmation.
+    pub fn delete_account(&self) {
+        let Some(token) = self.auth_token.get_untracked() else {
+            return;
+        };
+        let confirm_email = self.delete_confirm_email.get_untracked().trim().to_owned();
+        if confirm_email.is_empty() {
+            self.show_error("Enter your email address to confirm deletion".to_owned());
+            return;
+        }
+        let (this, base) = (*self, self.base());
+        self.busy.set(true);
+        self.root.run(|| {
+            spawn(async move {
+                let res = post_auth::<_, OkResponse>(
+                    &base,
+                    "/account/delete",
+                    &token,
+                    &DeleteAccountRequest { confirm_email },
+                )
+                .await;
+                this.busy.set(false);
+                match res {
+                    Ok(_) => {
+                        this.clear_auth();
+                        this.close_account_modal();
+                        this.show_error("Account deleted.".to_owned());
+                    }
+                    Err((401, msg)) => {
+                        this.clear_auth();
+                        this.close_account_modal();
                         this.show_error(msg);
                     }
                     Err((_, msg)) => this.show_error(msg),
@@ -1701,15 +1967,94 @@ impl AppState {
         }
     }
 
-    /// Called when the app returns from the background (e.g., unlocking iPhone
-    /// or switching back to Safari): restarts the long-poll so a TCP/HTTP2
-    /// socket silently killed by the OS recovers immediately.
+    /// Called when the app moves into the background: pauses long-polling so
+    /// mobile OSes do not spin failed sockets while suspended.
+    pub fn on_background(&self) {
+        self.stop_poll();
+    }
+
+    /// Called when the app returns from the background (e.g., unlocking iPhone,
+    /// returning from Mail with a 6-digit login code, or switching back):
+    /// restarts long-polling and refreshes account state.
     pub fn on_foreground(&self) {
         if self.session.with_untracked(Option::is_some)
             && !self.view.with_untracked(|v| v.as_ref().is_some_and(|v| v.ended))
         {
             self.poll();
         }
+        if self.auth_token.with_untracked(Option::is_some) {
+            self.refresh_account(true);
+        }
+    }
+
+    /// Handles the Android hardware/gesture Back button. Returns `true` when an
+    /// open modal, sheet, or overlay was dismissed so the app does not exit.
+    pub fn handle_back_press(&self) -> bool {
+        if self.rules_open.get_untracked() {
+            self.rules_open.set(false);
+            return true;
+        }
+        if self.account_modal.get_untracked() != AccountModal::Closed {
+            self.close_account_modal();
+            return true;
+        }
+        if self.home_modal.get_untracked() != HomeModal::Closed {
+            self.close_home_modal();
+            return true;
+        }
+        if self.confirm_end_turn.get_untracked() {
+            self.confirm_end_turn.set(false);
+            return true;
+        }
+        if self.mage_upgrade.get_untracked().is_some() {
+            self.mage_upgrade.set(None);
+            return true;
+        }
+        if self.menu.get_untracked() != Menu::Closed {
+            self.menu.set(Menu::Closed);
+            return true;
+        }
+        if self.spellbook_open.get_untracked() {
+            self.spellbook_open.set(false);
+            return true;
+        }
+        if self.trade_open.get_untracked() {
+            self.trade_open.set(false);
+            return true;
+        }
+        if self.history_open.get_untracked() {
+            self.history_open.set(false);
+            return true;
+        }
+        if self.players_open.get_untracked() {
+            self.players_open.set(false);
+            return true;
+        }
+        if self.reactions_open.get_untracked() {
+            self.reactions_open.set(false);
+            return true;
+        }
+        if self.season_open.get_untracked() {
+            self.season_open.set(false);
+            return true;
+        }
+        if self.build_open.get_untracked() {
+            self.build_open.set(false);
+            return true;
+        }
+        if self.units_open.get_untracked() {
+            self.units_open.set(false);
+            return true;
+        }
+        if self.economy_resource.get_untracked().is_some() {
+            self.economy_resource.set(None);
+            return true;
+        }
+        if self.mode.get_untracked() != Mode::Idle {
+            self.mode.set(Mode::Idle);
+            return true;
+        }
+        false
     }
 
     fn reset_match_state(&self) {

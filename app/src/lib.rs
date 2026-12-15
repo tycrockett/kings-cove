@@ -6,6 +6,7 @@ mod art;
 mod board;
 mod fx;
 mod hud;
+mod iap;
 mod nudge;
 mod palette;
 mod rules;
@@ -56,6 +57,19 @@ enum Screen {
 #[component]
 pub fn App() -> impl IntoElement {
     let app = AppState::new();
+    // App-wide background/foreground recovery (Home, Lobby, Bracket, Profile, Game).
+    let was_background = stored(false);
+    effect(move || {
+        if lifecycle() == nsh_core::platform::Lifecycle::Background {
+            if !was_background.replace(true) {
+                untracked(move || app.on_background());
+            }
+        } else if was_background.replace(false) {
+            untracked(move || app.on_foreground());
+        }
+    });
+    // Android hardware/gesture Back button dismisses open modals and sheets before exiting.
+    on_back_press(move || app.handle_back_press());
     // Only a change of screen rebuilds it; new game states update in place.
     let screen = computed(move || {
         if app.session.with(Option::is_none) {
@@ -608,6 +622,18 @@ fn settings_sheet_view(app: AppState) -> View {
                 }))
             })
         }))
+        .child(
+            view()
+                .flex_row()
+                .justify_center()
+                .gap(px(16.0))
+                .child(tertiary_action("Privacy Policy", false, move || {
+                    let _ = open_url("https://kingscove.app/privacy");
+                }))
+                .child(tertiary_action("Support", false, move || {
+                    let _ = open_url("mailto:support@kingscove.app");
+                })),
+        )
         .child(
             label(format!("v{} · {}", env!("CARGO_PKG_VERSION"), env!("KC_BUILD")), 12.0, palette::MUTED).self_center(),
         )

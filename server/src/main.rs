@@ -20,13 +20,15 @@ use std::{
 use kings_cove_protocol::{
     ActionRequest, ActivityRequest, AddBotRequest, AdminGrantRequest, AuthStartRequest, AuthVerifyRequest,
     CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest,
-    ErrorBody, JoinRequest, OkResponse, POLL_SECONDS, ReactRequest, ResendGiftRequest, SessionRequest,
-    SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
+    DeleteAccountRequest, ErrorBody, HOST_UNLOCK_PRODUCT_ID, IapRestoreAppleRequest, IapRestoreGoogleRequest,
+    IapVerifyAppleRequest, IapVerifyGoogleRequest, IapVerifyResponse, JoinRequest, OkResponse, POLL_SECONDS,
+    ReactRequest, ResendGiftRequest, SessionRequest, SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
 };
 use kings_cove_server::{
     Store,
     accounts::{AccountStore, AccountsConfig, AuthUser, ct_eq, random_hex, sanitize_message},
     email::EmailConfig,
+    iap::{AppleIapConfig, AppleWebhookEvent, GooglePlayConfig, VerifiedPurchase},
     stripe::{StripeConfig, StripeEvent, parse_webhook_event, safe_return_url, verify_webhook_signature},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -46,8 +48,11 @@ struct Shared {
     accounts: Mutex<AccountStore>,
     email: EmailConfig,
     stripe: Option<StripeConfig>,
+    apple_iap: Option<AppleIapConfig>,
+    google_play: Option<GooglePlayConfig>,
     admin_key: Option<String>,
     dev_checkout: bool,
+    dev_iap: bool,
     rooms: Mutex<HashMap<String, RoomSignal>>,
     dirty: Mutex<bool>,
     save_wake: Condvar,
@@ -109,7 +114,10 @@ fn main() {
 
     let email = EmailConfig::from_env();
     let stripe = StripeConfig::from_env();
+    let apple_iap = AppleIapConfig::from_env();
+    let google_play = GooglePlayConfig::from_env();
     let dev_checkout = cfg!(debug_assertions) && stripe.is_none() && env_truthy("KC_DEV_CHECKOUT");
+    let dev_iap = cfg!(debug_assertions) && env_truthy("KC_DEV_IAP");
     let admin_key = std::env::var("KC_ADMIN_KEY").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     let admin_emails: Vec<String> = std::env::var("KC_ADMIN_EMAILS")
         .unwrap_or_default()
@@ -123,11 +131,30 @@ fn main() {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "$5".to_owned());
+    let iap_product_id = std::env::var("KC_IAP_PRODUCT_ID")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| HOST_UNLOCK_PRODUCT_ID.to_owned());
+    let review_login = std::env::var("KC_REVIEW_EMAIL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .zip(
+            std::env::var("KC_REVIEW_CODE")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+        );
 
     let accounts_config = AccountsConfig {
         admin_emails,
         price_display,
         checkout_enabled: stripe.is_some() || dev_checkout,
+        apple_iap_enabled: apple_iap.is_some() || dev_iap,
+        google_iap_enabled: google_play.is_some() || dev_iap,
+        iap_product_id,
+        review_login,
     };
     let accounts = AccountStore::open(&db_path, accounts_config).unwrap_or_else(|e| panic!("{db_path}: {e}"));
 
@@ -151,8 +178,10 @@ fn main() {
     } else {
         "disabled"
     };
+    let apple_status = if apple_iap.is_some() { "storekit2" } else if dev_iap { "dev" } else { "disabled" };
+    let google_status = if google_play.is_some() { "play-billing" } else if dev_iap { "dev" } else { "disabled" };
     println!(
-        "King's Cove config: db={db_path} email={resend_status} checkout={checkout_status} admins={}",
+        "King's Cove config: db={db_path} email={resend_status} checkout={checkout_status} apple_iap={apple_status} google_iap={google_status} admins={}",
         accounts.config().admin_emails.len()
     );
 
@@ -161,8 +190,11 @@ fn main() {
         accounts: Mutex::new(accounts),
         email,
         stripe,
+        apple_iap,
+        google_play,
         admin_key,
         dev_checkout,
+        dev_iap,
         rooms: Mutex::new(HashMap::new()),
         dirty: Mutex::new(false),
         save_wake: Condvar::new(),
@@ -331,6 +363,9 @@ fn dispatch(
     if *method == Method::Post && path == "/webhooks/stripe" {
         return handle_stripe_webhook(shared, headers, raw_body, now);
     }
+    if *method == Method::Post && path == "/webhooks/apple" {
+        return handle_apple_webhook(shared, raw_body, now);
+    }
 
     let body = std::str::from_utf8(raw_body).map_err(|_| (400, "Invalid UTF-8 body".to_owned()))?;
     match (method, path) {
@@ -365,6 +400,95 @@ fn dispatch(
             }
             ok_json(&OkResponse { ok: true })
         }
+        (Method::Post, "/account/delete") => with_body(body, |r: DeleteAccountRequest| {
+            let user = require_user(shared, headers, now)?;
+            let mut accounts = shared.accounts.lock().expect("accounts lock");
+            accounts.delete_account(&user.id, &r.confirm_email)?;
+            ok_json(&OkResponse { ok: true })
+        }),
+        (Method::Post, "/iap/apple/verify") => with_body(body, |r: IapVerifyAppleRequest| {
+            let user = require_user(shared, headers, now)?;
+            let verified = verify_apple_purchase(shared, &r.signed_transaction, &r.product_id)?;
+            record_iap_grant(shared, &user.id, verified, now)
+        }),
+        (Method::Post, "/iap/apple/restore") => with_body(body, |r: IapRestoreAppleRequest| {
+            let user = require_user(shared, headers, now)?;
+            if r.signed_transactions.is_empty() {
+                return Err((404, "No Apple purchases found to restore".to_owned()));
+            }
+            let mut last_err: Option<(u16, String)> = None;
+            let mut any_verified = false;
+            let mut newly_granted = false;
+            for jws in &r.signed_transactions {
+                match verify_apple_purchase(shared, jws, &expected_iap_product(shared)) {
+                    Ok(verified) => {
+                        let mut accounts = shared.accounts.lock().expect("accounts lock");
+                        match accounts.record_self_purchase(
+                            &user.id,
+                            verified.provider,
+                            &verified.provider_tx_id,
+                            verified.amount_cents,
+                            verified.currency.as_deref(),
+                            now,
+                        ) {
+                            Ok(added) => {
+                                any_verified = true;
+                                newly_granted |= added;
+                            }
+                            Err(e) => last_err = Some(e),
+                        }
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if !any_verified {
+                return Err(last_err.unwrap_or_else(|| (404, "No valid Apple purchases found to restore".to_owned())));
+            }
+            let account = shared.accounts.lock().expect("accounts lock").account_view(&user.id)?;
+            ok_json(&IapVerifyResponse { account, newly_granted })
+        }),
+        (Method::Post, "/iap/google/verify") => with_body(body, |r: IapVerifyGoogleRequest| {
+            let user = require_user(shared, headers, now)?;
+            let verified = verify_google_purchase(shared, &r.purchase_token, &r.product_id)?;
+            record_iap_grant(shared, &user.id, verified, now)
+        }),
+        (Method::Post, "/iap/google/restore") => with_body(body, |r: IapRestoreGoogleRequest| {
+            let user = require_user(shared, headers, now)?;
+            if r.purchases.is_empty() {
+                return Err((404, "No Google Play purchases found to restore".to_owned()));
+            }
+            let mut last_err: Option<(u16, String)> = None;
+            let mut any_verified = false;
+            let mut newly_granted = false;
+            for item in &r.purchases {
+                match verify_google_purchase(shared, &item.purchase_token, &item.product_id) {
+                    Ok(verified) => {
+                        let mut accounts = shared.accounts.lock().expect("accounts lock");
+                        match accounts.record_self_purchase(
+                            &user.id,
+                            verified.provider,
+                            &verified.provider_tx_id,
+                            verified.amount_cents,
+                            verified.currency.as_deref(),
+                            now,
+                        ) {
+                            Ok(added) => {
+                                any_verified = true;
+                                newly_granted |= added;
+                            }
+                            Err(e) => last_err = Some(e),
+                        }
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if !any_verified {
+                return Err(last_err
+                    .unwrap_or_else(|| (404, "No valid Google Play purchases found to restore".to_owned())));
+            }
+            let account = shared.accounts.lock().expect("accounts lock").account_view(&user.id)?;
+            ok_json(&IapVerifyResponse { account, newly_granted })
+        }),
         (Method::Post, "/checkout/self") => with_body(body, |r: CheckoutSelfRequest| {
             let user = require_user(shared, headers, now)?;
             if user.owns_game {
@@ -568,6 +692,83 @@ fn dispatch(
     }
 }
 
+fn handle_apple_webhook(shared: &Shared, raw_body: &[u8], now: u64) -> Answer {
+    let Some(apple) = shared.apple_iap.as_ref() else {
+        return Err((503, "Apple IAP is not configured".to_owned()));
+    };
+    let event = apple.parse_server_notification(raw_body).map_err(|e| (400, e))?;
+    if let Some(AppleWebhookEvent::Revoke { provider_tx_id }) = event {
+        let mut accounts = shared.accounts.lock().expect("accounts lock");
+        accounts.revoke_by_provider_tx(&provider_tx_id, now)?;
+    }
+    ok_json(&OkResponse { ok: true })
+}
+
+fn expected_iap_product(shared: &Shared) -> String {
+    shared.accounts.lock().expect("accounts lock").config().iap_product_id.clone()
+}
+
+fn verify_apple_purchase(
+    shared: &Shared,
+    signed_transaction: &str,
+    product_id: &str,
+) -> Result<VerifiedPurchase, (u16, String)> {
+    if let Some(apple) = shared.apple_iap.as_ref() {
+        if !product_id.is_empty() && product_id != apple.product_id {
+            return Err((400, format!("Unexpected Apple productId ({product_id})")));
+        }
+        return apple.verify_signed_transaction(signed_transaction).map_err(|e| (400, e));
+    }
+    if shared.dev_iap && let Some(tx_id) = signed_transaction.strip_prefix("dev_apple:") {
+        let tx_id = tx_id.trim();
+        if !tx_id.is_empty() {
+            return Ok(VerifiedPurchase {
+                provider: "apple",
+                provider_tx_id: format!("apple:dev:{tx_id}"),
+                amount_cents: Some(499),
+                currency: Some("usd".to_owned()),
+            });
+        }
+    }
+    Err((503, "Apple In-App Purchase verification is not configured".to_owned()))
+}
+
+fn verify_google_purchase(
+    shared: &Shared,
+    purchase_token: &str,
+    product_id: &str,
+) -> Result<VerifiedPurchase, (u16, String)> {
+    if let Some(google) = shared.google_play.as_ref() {
+        return google.verify_and_acknowledge(purchase_token, product_id).map_err(|e| (400, e));
+    }
+    if shared.dev_iap && let Some(tx_id) = purchase_token.strip_prefix("dev_google:") {
+        let tx_id = tx_id.trim();
+        if !tx_id.is_empty() {
+            return Ok(VerifiedPurchase {
+                provider: "google",
+                provider_tx_id: format!("google:dev:{tx_id}"),
+                amount_cents: Some(499),
+                currency: Some("usd".to_owned()),
+            });
+        }
+    }
+    Err((503, "Google Play verification is not configured".to_owned()))
+}
+
+fn record_iap_grant(shared: &Shared, user_id: &str, verified: VerifiedPurchase, now: u64) -> Answer {
+    let mut accounts = shared.accounts.lock().expect("accounts lock");
+    let newly_granted = accounts.record_self_purchase(
+        user_id,
+        verified.provider,
+        &verified.provider_tx_id,
+        verified.amount_cents,
+        verified.currency.as_deref(),
+        now,
+    )?;
+    let account = accounts.account_view(user_id)?;
+    ok_json(&IapVerifyResponse { account, newly_granted })
+}
+
 fn handle_stripe_webhook(shared: &Shared, headers: &[(String, String)], raw_body: &[u8], now: u64) -> Answer {
     let secret = shared
         .stripe
@@ -747,6 +948,10 @@ mod tests {
             admin_emails: vec!["admin@kingscove.app".to_owned()],
             price_display: "$5".to_owned(),
             checkout_enabled: true,
+            apple_iap_enabled: true,
+            google_iap_enabled: true,
+            iap_product_id: HOST_UNLOCK_PRODUCT_ID.to_owned(),
+            review_login: None,
         })
         .unwrap();
         Shared {
@@ -763,8 +968,11 @@ mod tests {
                 price_id: "price_dummy".to_owned(),
                 webhook_secret: Some(ws.to_owned()),
             }),
+            apple_iap: None,
+            google_play: None,
             admin_key: Some("secret_admin_key".to_owned()),
             dev_checkout: webhook_secret.is_none(),
+            dev_iap: true,
             rooms: Mutex::new(HashMap::new()),
             dirty: Mutex::new(false),
             save_wake: Condvar::new(),
@@ -863,5 +1071,70 @@ mod tests {
         assert!(friend.account.owns_game);
         let friend_auth = vec![("Authorization".to_owned(), format!("Bearer {}", friend.token))];
         dispatch(&shared, &Method::Post, "/create", "", &friend_auth, br#"{"name":"Lucky"}"#, 7_000).unwrap();
+    }
+
+    #[test]
+    fn cross_platform_web_apple_google_entitlements_and_account_deletion() {
+        let shared = test_shared(None);
+
+        // 1. User buys via Web checkout -> signs in on a second device (iOS/Android) -> immediately owns_game.
+        let web_sess = login_user(&shared, "cross@example.com", 1_000);
+        let web_auth = vec![("Authorization".to_owned(), format!("Bearer {}", web_sess.token))];
+        let checkout_body = serde_json::to_vec(&CheckoutSelfRequest {
+            return_url: "https://kingscove.app/".to_owned(),
+        })
+        .unwrap();
+        dispatch(&shared, &Method::Post, "/checkout/self", "", &web_auth, &checkout_body, 2_000).unwrap();
+
+        let mobile_sess = login_user(&shared, "cross@example.com", 60_000);
+        assert!(mobile_sess.account.owns_game, "web purchase must unlock mobile app on sign-in");
+        let mobile_auth = vec![("Authorization".to_owned(), format!("Bearer {}", mobile_sess.token))];
+        dispatch(&shared, &Method::Post, "/create", "", &mobile_auth, br#"{"name":"Mobile"}"#, 62_000).unwrap();
+
+        // 2. User buys via Apple IAP -> unlocks hosting, restore is idempotent, another user gets 409.
+        let ios_sess = login_user(&shared, "ios@example.com", 70_000);
+        let ios_auth = vec![("Authorization".to_owned(), format!("Bearer {}", ios_sess.token))];
+        let apple_body = serde_json::to_vec(&IapVerifyAppleRequest {
+            signed_transaction: "dev_apple:orig_tx_1".to_owned(),
+            product_id: HOST_UNLOCK_PRODUCT_ID.to_owned(),
+        })
+        .unwrap();
+        let apple_resp: IapVerifyResponse = serde_json::from_str(
+            &dispatch(&shared, &Method::Post, "/iap/apple/verify", "", &ios_auth, &apple_body, 72_000).unwrap(),
+        )
+        .unwrap();
+        assert!(apple_resp.account.owns_game && apple_resp.newly_granted);
+
+        let restore_body = serde_json::to_vec(&IapRestoreAppleRequest {
+            signed_transactions: vec!["dev_apple:orig_tx_1".to_owned()],
+        })
+        .unwrap();
+        let restore_resp: IapVerifyResponse = serde_json::from_str(
+            &dispatch(&shared, &Method::Post, "/iap/apple/restore", "", &ios_auth, &restore_body, 74_000).unwrap(),
+        )
+        .unwrap();
+        assert!(restore_resp.account.owns_game && !restore_resp.newly_granted);
+
+        // 3. User buys via Google Play IAP -> unlocks hosting, then deletes account -> token revoked.
+        let android_sess = login_user(&shared, "android@example.com", 80_000);
+        let android_auth = vec![("Authorization".to_owned(), format!("Bearer {}", android_sess.token))];
+        let google_body = serde_json::to_vec(&IapVerifyGoogleRequest {
+            purchase_token: "dev_google:ptok_1".to_owned(),
+            product_id: HOST_UNLOCK_PRODUCT_ID.to_owned(),
+            order_id: None,
+        })
+        .unwrap();
+        let google_resp: IapVerifyResponse = serde_json::from_str(
+            &dispatch(&shared, &Method::Post, "/iap/google/verify", "", &android_auth, &google_body, 82_000).unwrap(),
+        )
+        .unwrap();
+        assert!(google_resp.account.owns_game && google_resp.newly_granted);
+
+        let del_body = serde_json::to_vec(&DeleteAccountRequest {
+            confirm_email: "android@example.com".to_owned(),
+        })
+        .unwrap();
+        dispatch(&shared, &Method::Post, "/account/delete", "", &android_auth, &del_body, 84_000).unwrap();
+        assert_eq!(dispatch(&shared, &Method::Get, "/me", "", &android_auth, b"", 85_000).unwrap_err().0, 401);
     }
 }

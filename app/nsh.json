@@ -5,5 +5,8 @@
   "build": 1,
   "rust": ".",
   "root": "App",
-  "appearance": "light"
+  "appearance": "light",
+  "statusBar": { "foreground": "light", "hidden": false },
+  "icon": "assets/icon.png",
+  "schemes": ["kingscove"]
 }

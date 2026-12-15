@@ -7,6 +7,7 @@ use nsh_core::prelude::*;
 use crate::{
     TITLE_SERIF, art, field,
     hud::{bold, label},
+    iap,
     palette::{self, hex, hexa},
     primary_action, secondary_action, secondary_danger_action,
     sheets::{COMPACT_SHEET_WIDTH, close_icon_btn, sheet_plain},
@@ -43,6 +44,12 @@ fn sign_in_view(app: AppState) -> View {
             None,
             "Sign in",
             "Enter the email you used to purchase King's Cove to restore hosting.",
+            true,
+        ),
+        SignInPurpose::RestoreIap => (
+            None,
+            "Restore purchases",
+            "Sign in with your email to link your App Store, Google Play, or web purchase.",
             true,
         ),
         SignInPurpose::RedeemGift => (
@@ -163,13 +170,7 @@ fn paywall_view(app: AppState) -> View {
             view()
                 .items_center()
                 .gap(px(4.0))
-                .child(dynamic(move || {
-                    let price = app
-                        .account
-                        .with(|a| a.as_ref().map(|a| a.price_display.clone()))
-                        .unwrap_or_else(|| "$5".to_owned());
-                    Some(bold(price, 38.0, palette::INK))
-                }))
+                .child(dynamic(move || Some(bold(app.display_price(), 38.0, palette::INK))))
                 .child(label("One-time purchase. Yours forever.", 13.0, palette::MUTED).text_center()),
         )
         // Concise benefits checklist.
@@ -179,11 +180,16 @@ fn paywall_view(app: AppState) -> View {
             let busy = app.busy.get();
             let signed_in = app.auth_token.with(Option::is_some);
             let acct = app.account.get();
-            let price = acct.as_ref().map(|a| a.price_display.clone()).unwrap_or_else(|| "$5".to_owned());
-            let checkout_unavailable = signed_in && acct.as_ref().is_some_and(|a| !a.checkout_enabled);
+            let price = app.display_price();
+            let purchase_unavailable =
+                signed_in && acct.as_ref().is_some_and(|a| !AppState::purchase_enabled_for_account(a));
 
             let cta_label = if busy && signed_in {
-                "Opening checkout...".to_owned()
+                if iap::billing_mode().is_native_iap() {
+                    "Opening store...".to_owned()
+                } else {
+                    "Opening checkout...".to_owned()
+                }
             } else {
                 format!("Unlock Hosting · {price}")
             };
@@ -193,11 +199,20 @@ fn paywall_view(app: AppState) -> View {
                     .w_full()
                     .items_center()
                     .gap(px(8.0))
-                    .child(primary_action(cta_label, !busy && !checkout_unavailable, move || {
+                    .child(primary_action(cta_label, !busy && !purchase_unavailable, move || {
                         app.begin_host_purchase()
                     }))
-                    .child(checkout_unavailable.then(|| {
-                        label("Online checkout is coming soon.", 12.0, palette::MUTED).text_center()
+                    .child(purchase_unavailable.then(|| {
+                        label(
+                            if iap::billing_mode().is_native_iap() {
+                                "In-app purchases are not enabled yet."
+                            } else {
+                                "Online checkout is coming soon."
+                            },
+                            12.0,
+                            palette::MUTED,
+                        )
+                        .text_center()
                     })),
             )
         }))
@@ -222,6 +237,9 @@ fn paywall_view(app: AppState) -> View {
                                 .text_color(hex(palette::TABLE)),
                         ),
                 )
+                .child(iap::billing_mode().is_native_iap().then(|| {
+                    tertiary_action("Restore Purchases", false, move || app.restore_store_purchases())
+                }))
                 .child(tertiary_action("Redeem a gift", false, move || {
                     app.begin_sign_in(SignInPurpose::RedeemGift);
                 })),
@@ -240,7 +258,8 @@ fn account_view(app: AppState) -> View {
             let Some(acct) = app.account.get() else {
                 return Some(view().child(label("Loading account…", 13.0, palette::MUTED)));
             };
-            let price = acct.price_display.clone();
+            let price = app.display_price();
+            let can_purchase = AppState::purchase_enabled_for_account(&acct);
             let status_text = if acct.owns_game { "Host unlocked" } else { "Free account" };
             let status_color = if acct.owns_game { palette::GO } else { palette::MUTED };
             let mut section = view().gap(px(10.0)).child(
@@ -260,7 +279,7 @@ fn account_view(app: AppState) -> View {
                     )
                     .child(label(
                         if acct.owns_game {
-                            "Create unlimited matches, bot games, and tournaments."
+                            "Create unlimited matches, bot games, and tournaments on web and mobile."
                         } else {
                             "Join any room for free, or unlock hosting below."
                         },
@@ -269,47 +288,68 @@ fn account_view(app: AppState) -> View {
                     )),
             );
             if !acct.owns_game {
-                if acct.checkout_enabled {
+                if can_purchase {
                     section = section.child(primary_action(
                         format!("Unlock hosting ({price} one-time)"),
                         !busy,
                         move || app.start_self_checkout(),
                     ));
                 } else {
-                    section = section.child(label("Online checkout is coming soon.", 12.0, palette::MUTED));
+                    section = section.child(label(
+                        if iap::billing_mode().is_native_iap() {
+                            "In-app purchases are not enabled yet."
+                        } else {
+                            "Online checkout is coming soon."
+                        },
+                        12.0,
+                        palette::MUTED,
+                    ));
+                }
+                if iap::billing_mode().is_native_iap() {
+                    section = section.child(secondary_action(
+                        "Restore Purchases",
+                        false,
+                        !busy,
+                        move || app.restore_store_purchases(),
+                    ));
                 }
             }
             Some(section)
         }))
-        // Gift form — stable inputs so typing never loses focus.
-        .child(divider())
-        .child(bold("Gift King's Cove to a friend", 16.0, palette::INK))
-        .child(label(
-            "Enter their email. If they don't have an account yet, their copy unlocks automatically the moment they sign in.",
-            12.0,
-            palette::MUTED,
-        ))
-        .child(field("friend@example.com", app.gift_email))
-        .child(field("Optional note (e.g. Let's play!)", app.gift_message))
-        .child(dynamic(move || {
-            let busy = app.busy.get();
-            let email_ok = !app.gift_email.get().trim().is_empty();
-            let (checkout_enabled, price) = app.account.with(|a| {
-                a.as_ref()
-                    .map(|a| (a.checkout_enabled, a.price_display.clone()))
-                    .unwrap_or((false, "$5".to_owned()))
-            });
-            if checkout_enabled {
-                Some(primary_action(format!("Gift copy ({price})"), email_ok && !busy, move || {
-                    app.start_gift_checkout()
-                }))
-            } else {
-                Some(view().child(label(
-                    "Paid gifting activates once Stripe checkout is live.",
+        // Gift form — shown on web/desktop (Stripe checkout); hidden on native iOS/Android
+        // builds so mobile store guidelines on external checkout are respected.
+        .child((!iap::billing_mode().is_native_iap()).then(|| {
+            view()
+                .gap(px(10.0))
+                .child(divider())
+                .child(bold("Gift King's Cove to a friend", 16.0, palette::INK))
+                .child(label(
+                    "Enter their email. If they don't have an account yet, their copy unlocks automatically the moment they sign in.",
                     12.0,
                     palette::MUTED,
-                )))
-            }
+                ))
+                .child(field("friend@example.com", app.gift_email))
+                .child(field("Optional note (e.g. Let's play!)", app.gift_message))
+                .child(dynamic(move || {
+                    let busy = app.busy.get();
+                    let email_ok = !app.gift_email.get().trim().is_empty();
+                    let (checkout_enabled, price) = app.account.with(|a| {
+                        a.as_ref()
+                            .map(|a| (a.checkout_enabled, a.price_display.clone()))
+                            .unwrap_or((false, "$5".to_owned()))
+                    });
+                    if checkout_enabled {
+                        Some(primary_action(format!("Gift copy ({price})"), email_ok && !busy, move || {
+                            app.start_gift_checkout()
+                        }))
+                    } else {
+                        Some(view().child(label(
+                            "Paid gifting activates once Stripe checkout is live.",
+                            12.0,
+                            palette::MUTED,
+                        )))
+                    }
+                }))
         }))
         // Sent gifts list.
         .child(dynamic(move || {
@@ -352,6 +392,54 @@ fn account_view(app: AppState) -> View {
                     .child(view().flex_1().child(secondary_danger_action("Sign out", !busy, move || {
                         app.sign_out()
                     }))),
+            )
+        }))
+        // Account deletion (required by Apple App Store Guideline 5.1.1(v) and Google Play).
+        .child(dynamic(move || {
+            let confirming = app.deleting_account.get();
+            if !confirming {
+                return Some(
+                    tertiary_action("Delete account", false, move || {
+                        app.delete_confirm_email.set(String::new());
+                        app.deleting_account.set(true);
+                    })
+                    .self_center(),
+                );
+            }
+            Some(
+                view()
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(hex(palette::PAPER_DIM))
+                    .gap(px(8.0))
+                    .child(bold("Delete your account?", 14.0, palette::DANGER))
+                    .child(label(
+                        "This permanently removes your email, sessions, and host license. Type your email to confirm.",
+                        12.0,
+                        palette::MUTED,
+                    ))
+                    .child(field("Type your email to confirm", app.delete_confirm_email))
+                    .child(dynamic(move || {
+                        let busy = app.busy.get();
+                        let acct_email =
+                            app.account.with(|a| a.as_ref().map(|a| a.email.clone()).unwrap_or_default());
+                        let typed = app.delete_confirm_email.get();
+                        let matches = !acct_email.is_empty() && typed.trim().eq_ignore_ascii_case(&acct_email);
+                        Some(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(view().flex_1().child(secondary_danger_action(
+                                    "Confirm delete",
+                                    matches && !busy,
+                                    move || app.delete_account(),
+                                )))
+                                .child(view().flex_1().child(secondary_action("Cancel", false, !busy, move || {
+                                    app.deleting_account.set(false);
+                                    app.delete_confirm_email.set(String::new());
+                                }))),
+                        )
+                    })),
             )
         }))
         .child(tertiary_action("Close", false, move || app.close_account_modal()).self_center())

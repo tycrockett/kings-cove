@@ -2405,6 +2405,7 @@ name = "kings-cove-app"
 version = "0.1.0"
 dependencies = [
  "env_logger",
+ "jni",
  "kings-cove-engine",
  "kings-cove-protocol",
  "log",
@@ -2438,10 +2439,12 @@ dependencies = [
 name = "kings-cove-server"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "getrandom 0.3.4",
  "hmac",
  "kings-cove-engine",
  "kings-cove-protocol",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

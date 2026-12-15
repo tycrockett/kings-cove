@@ -126,6 +126,9 @@ fn home_creates_tournament_and_lobby_previews_six_player_bracket() {
         is_admin: false,
         price_display: "$5".into(),
         checkout_enabled: true,
+        apple_iap_enabled: true,
+        google_iap_enabled: true,
+        iap_product_id: Some(kings_cove_protocol::HOST_UNLOCK_PRODUCT_ID.into()),
         sent_gifts: vec![],
     };
 

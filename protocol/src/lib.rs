@@ -24,10 +24,16 @@
 //! | `POST /auth/logout` | `Authorization: Bearer` | [`OkResponse`] |
 //! | `POST /checkout/self` | `Authorization: Bearer`, [`CheckoutSelfRequest`] | [`CheckoutResponse`] |
 //! | `POST /checkout/gift` | `Authorization: Bearer`, [`CheckoutGiftRequest`] | [`CheckoutResponse`] |
+//! | `POST /iap/apple/verify` | `Authorization: Bearer`, [`IapVerifyAppleRequest`] | [`IapVerifyResponse`] |
+//! | `POST /iap/apple/restore` | `Authorization: Bearer`, [`IapRestoreAppleRequest`] | [`IapVerifyResponse`] |
+//! | `POST /iap/google/verify` | `Authorization: Bearer`, [`IapVerifyGoogleRequest`] | [`IapVerifyResponse`] |
+//! | `POST /iap/google/restore` | `Authorization: Bearer`, [`IapRestoreGoogleRequest`] | [`IapVerifyResponse`] |
+//! | `POST /account/delete` | `Authorization: Bearer`, [`DeleteAccountRequest`] | [`OkResponse`] |
 //! | `POST /gifts/update` | `Authorization: Bearer`, [`UpdateGiftRequest`] | [`AccountView`] |
 //! | `POST /gifts/resend` | `Authorization: Bearer`, [`ResendGiftRequest`] | [`OkResponse`] |
 //! | `POST /admin/grant` | `Authorization: Bearer` (admin) or `X-Admin-Key`, [`AdminGrantRequest`] | [`AccountView`] |
 //! | `POST /webhooks/stripe` | `Stripe-Signature` | [`OkResponse`] |
+//! | `POST /webhooks/apple` | App Store Server Notifications v2 JWS | [`OkResponse`] |
 //!
 //! Failures answer a 4xx status with an [`ErrorBody`].
 
@@ -45,6 +51,8 @@ pub const POLL_SECONDS: u64 = 20;
 pub const HANDOFF_SECONDS: u64 = 5 * 60;
 /// How many recent reactions a [`MatchView`] carries.
 pub const RECENT_REACTIONS: usize = 8;
+/// Default App Store & Google Play non-consumable product identifier for unlocking hosting.
+pub const HOST_UNLOCK_PRODUCT_ID: &str = "dev.kingscove.app.host_unlock";
 
 /// A match starts with the default settings; the host picks others in the
 /// lobby with `/configure`.
@@ -443,9 +451,18 @@ pub struct AccountView {
     pub is_admin: bool,
     /// Human-readable one-time price label (e.g. `"$5"`).
     pub price_display: String,
-    /// True when Stripe Checkout (or debug dev checkout) is enabled.
+    /// True when Stripe Checkout (or debug dev checkout) is enabled for web.
     #[serde(default)]
     pub checkout_enabled: bool,
+    /// True when Apple StoreKit 2 IAP verification is enabled on the server.
+    #[serde(default)]
+    pub apple_iap_enabled: bool,
+    /// True when Google Play Billing verification is enabled on the server.
+    #[serde(default)]
+    pub google_iap_enabled: bool,
+    /// Product identifier for the one-time Host Unlock mobile IAP.
+    #[serde(default)]
+    pub iap_product_id: Option<String>,
     /// Gifts sent by this account, newest first.
     #[serde(default)]
     pub sent_gifts: Vec<SentGiftView>,
@@ -505,4 +522,48 @@ pub struct AdminGrantRequest {
     pub recipient_email: String,
     #[serde(default)]
     pub message: Option<String>,
+}
+
+/// Verify a completed Apple StoreKit 2 signed transaction (JWS) and grant hosting.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IapVerifyAppleRequest {
+    /// StoreKit 2 `VerificationResult<Transaction>.jwsRepresentation`.
+    pub signed_transaction: String,
+    pub product_id: String,
+}
+
+/// Restore one or more Apple StoreKit 2 signed transactions from `Transaction.currentEntitlements`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IapRestoreAppleRequest {
+    pub signed_transactions: Vec<String>,
+}
+
+/// Verify a completed Google Play Billing purchase token and grant hosting.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IapVerifyGoogleRequest {
+    pub purchase_token: String,
+    pub product_id: String,
+    #[serde(default)]
+    pub order_id: Option<String>,
+}
+
+/// Restore one or more Google Play Billing purchases returned by `queryPurchasesAsync`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IapRestoreGoogleRequest {
+    pub purchases: Vec<IapVerifyGoogleRequest>,
+}
+
+/// Result of verifying or restoring an Apple or Google in-app purchase.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IapVerifyResponse {
+    pub account: AccountView,
+    /// True when this call newly unlocked hosting (false if already unlocked).
+    #[serde(default)]
+    pub newly_granted: bool,
+}
+
+/// Permanently delete the signed-in account and revoke all sessions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeleteAccountRequest {
+    pub confirm_email: String,
 }

@@ -5,3 +5,4 @@ kings-cove-data.json
 *.db
 *.db-wal
 *.db-shm
+.DS_Store
