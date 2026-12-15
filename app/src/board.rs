@@ -2254,7 +2254,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     for (i, road) in g.roads.iter().enumerate() {
         if let Some(road) = road {
             let edge = EdgeId(i as u16);
-            if s.anims.iter().any(|a| a.now_or_pending(s.now) && matches!(a.kind, AnimKind::RoadBuild { edge: e, .. } if e == edge)) {
+            if s.anims.iter().any(|a| a.running(s.now) && matches!(a.kind, AnimKind::RoadBuild { edge: e, .. } if e == edge)) {
                 continue;
             }
             let (a, b) = edge_ends(g, edge);
@@ -2303,7 +2303,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     for (i, b) in g.buildings.iter().enumerate() {
         if let Some(b) = b {
             let v = VertexId(i as u16);
-            if s.anims.iter().any(|a| a.now_or_pending(s.now) && matches!(a.kind, AnimKind::BuildDrop { vertex, .. } if vertex == v)) {
+            if s.anims.iter().any(|a| a.running(s.now) && matches!(a.kind, AnimKind::BuildDrop { vertex, .. } if vertex == v)) {
                 continue;
             }
             let at = vertex_pos(g, v);
@@ -2399,7 +2399,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     for r in &g.robbers {
         // Hold back a bandit waiting on a dramatic ambush entrance.
         let ambushing = s.anims.iter().any(|a| {
-            a.now_or_pending(s.now) && matches!(a.kind, AnimKind::BanditAmbush { robber, .. } if robber == r.id)
+            a.running(s.now) && matches!(a.kind, AnimKind::BanditAmbush { robber, .. } if robber == r.id)
         });
         if ambushing {
             continue;
@@ -2427,7 +2427,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         }
         if let Some(b) = u.blockade {
             let raising = s.anims.iter().any(|a| {
-                a.now_or_pending(s.now)
+                a.running(s.now)
                     && matches!(a.kind, AnimKind::BlockadeAnim { tile, raising: true, .. } if tile == u.tile)
             });
             if !raising {
@@ -4718,15 +4718,15 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     // every road, building, unit move, trade, or turn change.
     let jelly = computed(move || app.anims.with(|a| jelly_tiles(a)));
     let ground_key = computed(move || {
-        app.view.with(|v| {
-            let v = v.as_ref()?;
-            let g = v.game.as_ref()?;
+        app.replay_step.get();
+        let now = app.clock.get_untracked();
+        app.with_display_game(now, |v, g| {
             let tiles: Vec<(u8, bool, bool, bool)> =
                 g.board.tiles.iter().map(|t| (t.resource as u8, t.rich, t.barren, t.plains)).collect();
             let structures: Vec<u16> = g.structures.iter().map(|s| s.tile.0).collect();
             let robbers: Vec<u16> = g.robbers.iter().map(|r| r.tile.0).collect();
             let tile_buildings: Vec<bool> = g.tile_buildings.iter().map(Option::is_some).collect();
-            Some((v.code.clone(), g.season.current, tiles, structures, robbers, tile_buildings))
+            (v.code.clone(), g.season.current, tiles, structures, robbers, tile_buildings)
         })
     });
     // Quantize season crossfade updates for the heavy `ground` canvas (~10 FPS
@@ -4763,17 +4763,15 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let step = season_ground_tick.get();
         let now = if step.is_some() { app.clock.get_untracked() } else { app.clock.get_untracked() };
         jelly.with(|skip| {
-            app.view
-                .with_untracked(|v| {
-                    let v = v.as_ref()?;
-                    let g = v.game.as_ref()?;
-                    let theme = app.current_season_theme(g.season.current, now);
-                    Some(draw_ground(&Scene { theme, ..Scene::bare(g, v.seat, drawn.get()?, (w, h)) }, skip))
-                })
-                .unwrap_or_else(|| {
-                    let (pad_x, pad_y) = overscan((w, h));
-                    Painter::new().fill_color(hex(palette::TABLE)).fill_rect(0.0, 0.0, w + 2.0 * pad_x, h + 2.0 * pad_y)
-                })
+            app.with_display_game_untracked(now, |v, g| {
+                let theme = app.current_season_theme(g.season.current, now);
+                drawn.get().map(|cam| draw_ground(&Scene { theme, ..Scene::bare(g, v.seat, cam, (w, h)) }, skip))
+            })
+            .flatten()
+            .unwrap_or_else(|| {
+                let (pad_x, pad_y) = overscan((w, h));
+                Painter::new().fill_color(hex(palette::TABLE)).fill_rect(0.0, 0.0, w + 2.0 * pad_x, h + 2.0 * pad_y)
+            })
         })
     })
     .absolute()
@@ -4785,30 +4783,39 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let spectating = app.is_spectating();
         let wobbling = jelly.with(|j| !j.is_empty());
         let transitioning = app.season_transition.get().is_some();
+        app.replay_step.get();
+        let replaying = app.is_replaying(app.clock.get_untracked());
         perimeter_loops.with(|perimeter| {
             app.anims.with(|anims| {
                 let has_wave = anims.iter().any(|a| matches!(a.kind, AnimKind::WindfallWave));
-                app.view
-                    .with(|v| {
-                        let v = v.as_ref()?;
-                        let g = v.game.as_ref()?;
-                        let has_territory = !spectating && g.is_active(v.seat) && !perimeter.is_empty();
-                        let has_weather = matches!(g.season.current, Season::Spring | Season::Autumn | Season::Winter);
-                        let animating =
-                            wobbling || has_wave || transitioning || g.spells_on_board() || has_territory || has_weather;
-                        let now = if animating { app.clock.get() } else { app.clock.get_untracked() };
-                        let theme = app.current_season_theme(g.season.current, now);
-                        Some(draw_spells(&Scene {
+                let now_check = if wobbling || has_wave || transitioning || replaying {
+                    Some(app.clock.get())
+                } else {
+                    None
+                };
+                app.with_display_game(now_check.unwrap_or_else(|| app.clock.get_untracked()), |v, g| {
+                    let has_territory = !spectating && g.is_active(v.seat) && !perimeter.is_empty();
+                    let has_weather = matches!(g.season.current, Season::Spring | Season::Autumn | Season::Winter);
+                    let now = match now_check {
+                        Some(t) => t,
+                        None if g.spells_on_board() || has_territory || has_weather => app.clock.get(),
+                        None => app.clock.get_untracked(),
+                    };
+                    let theme = app.current_season_theme(g.season.current, now);
+                    drawn.get().map(|cam| {
+                        draw_spells(&Scene {
                             anims,
                             now,
                             mode,
                             spectating,
                             theme,
                             perimeter: Some(perimeter),
-                            ..Scene::bare(g, v.seat, drawn.get()?, size)
-                        }))
+                            ..Scene::bare(g, v.seat, cam, size)
+                        })
                     })
-                    .unwrap_or_default()
+                })
+                .flatten()
+                .unwrap_or_default()
             })
         })
     })
@@ -4846,17 +4853,18 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let spectating = app.is_spectating();
         let spectator_on = app.spectator_on.get();
         let transitioning = app.season_transition.get().is_some();
+        app.replay_step.get();
+        let replaying = app.is_replaying(app.clock.get_untracked());
         app.anims.with(|anims| {
             let has_piece_anims = anims
                 .iter()
                 .any(|a| !matches!(a.kind, AnimKind::Jelly { .. } | AnimKind::TileRumble { .. } | AnimKind::WindfallWave));
-            let now = if has_piece_anims || transitioning { app.clock.get() } else { now_ms() };
+            let now = if has_piece_anims || transitioning || replaying { app.clock.get() } else { now_ms() };
             opts.with(|opts| {
-                app.view.with(|v| {
-                    let v = v.as_ref()?;
-                    let g = v.game.as_ref()?;
+                app.with_display_game(now, |v, g| {
                     let theme = app.current_season_theme(g.season.current, now);
-                    let base = Scene::bare(g, v.seat, drawn.get()?, size);
+                    let cam = drawn.get()?;
+                    let base = Scene::bare(g, v.seat, cam, size);
                     let (draw_mode, draw_inspect, spectator_actor) = if !spectating && g.is_active(v.seat) {
                         (mode, inspect, None)
                     } else if inspect.is_none()
@@ -4879,6 +4887,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                         ..base
                     }))
                 })
+                .flatten()
             })
             .unwrap_or_default()
         })

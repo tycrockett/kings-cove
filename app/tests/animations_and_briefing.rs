@@ -288,3 +288,105 @@ fn spell_flair_combat_blockade_construction_and_market_trade_render_cleanly() {
     }
     assert!(has_text_containing(&app, "End turn"), "HUD should remain intact after spell/combat/build animations");
 }
+
+#[test]
+fn bot_turn_replay_syncs_hud_events_and_board_state_with_animations() {
+    let mut game = base_playing_game();
+    game.current = PlayerId(1);
+    game.players[1].name = "Bot 1".into();
+
+    // Find a chain of three adjacent tiles (t0 -> t1 -> t2) free of robbers/structures.
+    let (t0, t1, t2) = game
+        .board
+        .tile_ids()
+        .find_map(|a| {
+            if game.occupied(a) || game.structure_at(a).is_some() {
+                return None;
+            }
+            for &b in &game.board.tile(a).neighbors {
+                if game.occupied(b) || game.structure_at(b).is_some() {
+                    continue;
+                }
+                for &c in &game.board.tile(b).neighbors {
+                    if c != a && !game.occupied(c) && game.structure_at(c).is_none() {
+                        return Some((a, b, c));
+                    }
+                }
+            }
+            None
+        })
+        .expect("three connected free tiles");
+
+    // Anchor both players with a town so nobody is eliminated during the test.
+    let va = game.board.tile(t0).vertices[0];
+    let vb = game.board.tile(t2).vertices[0];
+    game.buildings[va.index()] = Some(building(PlayerId(1), BuildingKind::Town));
+    game.buildings[vb.index()] = Some(building(PlayerId(0), BuildingKind::Town));
+
+    let bot_k = UnitId(301);
+    let alice_k = UnitId(302);
+    let mut bk = Unit::new(bot_k, PlayerId(1), UnitKind::Knight, t0);
+    bk.ap = 2;
+    bk.action_ready = true;
+    let ak = Unit::new(alice_k, PlayerId(0), UnitKind::Knight, t2);
+    game.units.extend([bk, ak]);
+    game.items.push(Item { tile: t1, kind: Some(ItemKind::Supplies), revealed: false, count: 1, last_round: 8 });
+
+    let before = game.clone();
+    let mut rng = Rng::new(99);
+    let mut after = before.clone();
+    after.apply(PlayerId(1), Action::MoveUnit { unit: bot_k, to: t1 }, &mut rng).unwrap();
+    after.apply(PlayerId(1), Action::Attack { unit: bot_k, target: Target::Unit(alice_k) }, &mut rng).unwrap();
+    after.apply(PlayerId(1), Action::EndTurn, &mut rng).unwrap();
+    assert!(!after.items.iter().any(|it| it.tile == t1), "bot collected the item on t1");
+    assert_eq!(after.current, PlayerId(0), "turn passed back to Alice");
+
+    let mut mv1 = match_view(1, PlayerId(0), before);
+    mv1.players = vec!["Alice".into(), "Bot 1".into()];
+    mv1.bots = vec![None, Some(kings_cove_engine::bot::Style::Balanced)];
+
+    let mut mv2 = match_view(2, PlayerId(0), after);
+    mv2.players = vec!["Alice".into(), "Bot 1".into()];
+    mv2.bots = vec![None, Some(kings_cove_engine::bot::Style::Balanced)];
+
+    let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
+    let session_json = serde_json::to_string(&session).unwrap();
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = PHONE;
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    cfg.clock = clock.clone();
+    cfg.storage = Some(MemoryStorage::new([("session".to_owned(), session_json)]));
+    let mut p2 = json_ok(&mv2);
+    p2.delay = Duration::from_secs(10);
+    let network = StubNetwork::new([
+        ("http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(), json_ok(&mv1)),
+        ("http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=1".to_owned(), p2),
+    ])
+    .with_clock(clock.clone());
+    cfg.network = Some(std::sync::Arc::new(network));
+
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Bot 1 is playing…").unwrap();
+
+    // Deliver the bot's completed turn at t = +10.1s.
+    clock.advance_to(clock.now() + Duration::from_millis(10_100));
+    app.fast_forward(Duration::ZERO).unwrap();
+
+    // Immediately after the turn arrives, replay is still playing Bot 1's moves:
+    // Alice's turn button must NOT have snapped in yet, nor should the event strip
+    // have already spoiled "Alice's turn".
+    assert!(has_text_containing(&app, "Bot 1 is playing"), "bot turn should still be replaying at start");
+    assert!(!has_text_containing(&app, "End turn"), "End turn should wait for bot replay to finish");
+    assert!(
+        !has_text_containing(&app, "Alice's turn"),
+        "HUD strip should not spoil end-of-turn events before animations finish"
+    );
+
+    // Step through the replay timeline until it finishes and hands the turn to Alice.
+    for _ in 0..80 {
+        clock.advance_to(clock.now() + Duration::from_millis(100));
+        app.fast_forward(Duration::ZERO).unwrap();
+    }
+    assert!(has_text_containing(&app, "End turn"), "Alice's turn should activate once replay completes");
+}

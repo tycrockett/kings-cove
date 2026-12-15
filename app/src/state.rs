@@ -10,8 +10,9 @@ use std::{
 };
 
 use kings_cove_engine::{
-    Action, ActionEconomyImpact, BuildingKind, Event, Game, ItemKind, MageSpellTarget, Phase, PlayerId, RepairTarget,
-    Resource, Resources, Rng, Season, Spell, StructureKind, Target, Team, TileId, UnitId, bot::Style,
+    Action, ActionEconomyImpact, Blockade, Building, BuildingKind, Enchantment, Event, Game, InactiveReason, Item,
+    ItemKind, LoggedEvent, MageSpellTarget, Phase, PlayerId, RepairTarget, Resource, Resources, Rng, Road, Robber,
+    Season, Spell, StructureKind, Target, Team, TileBuilding, TileId, Unit, UnitId, balance, bot::Style,
 };
 use kings_cove_protocol::{
     AccountView, ActionRequest, ActivityKind, ActivityRequest, AddBotRequest, AdminGrantRequest, AuthSessionView,
@@ -445,6 +446,14 @@ pub struct AppState {
     /// Nothing on the board is still playing out: moves, finds and
     /// fights shown, turn banners aside.
     pub settled: Signal<bool>,
+    /// Timed board-state keyframes played in lockstep with queued animations
+    /// so items, HP bars, buildings, units, and spells mutate when their
+    /// animations reach them instead of snapping to `after` at turn start.
+    replay: Stored<ReplayTimeline>,
+    /// Bumped whenever the active replay keyframe advances or replay finishes,
+    /// letting coarse UI layers (`ground_key`, HUD turn/event strips) refresh
+    /// on discrete visual transitions without subscribing to 60 fps `clock`.
+    pub replay_step: Signal<u64>,
     /// The HUD's Spells chip stays hollow while the big mana drop fills and
     /// flies into it.
     pub mana_refilling: Signal<bool>,
@@ -621,6 +630,8 @@ impl AppState {
             fx: signal(Vec::new()),
             clock: signal(now_ms()),
             settled: signal(true),
+            replay: stored(ReplayTimeline::default()),
+            replay_step: signal(0),
             mana_refilling: signal(false),
             mana_until: stored(0.0),
             fx_cursor: stored(0.0),
@@ -768,6 +779,50 @@ impl AppState {
 
     pub fn game(&self) -> Option<Game> {
         self.view.with(|v| v.as_ref().and_then(|v| v.game.clone()))
+    }
+
+    /// True while a visual replay timeline is still playing out board mutations.
+    pub fn is_replaying(&self, now: f64) -> bool {
+        self.replay.with(|r| r.is_active(now))
+    }
+
+    /// Runs `f` against the authoritative `MatchView` paired with the board state
+    /// synchronized to `now` (replaying queued opponent/bot mutations in step with
+    /// their animations, then snapping to the live `mv.game` once caught up).
+    pub fn with_display_game<R>(&self, now: f64, f: impl FnOnce(&MatchView, &Game) -> R) -> Option<R> {
+        self.view.with(|v| {
+            let mv = v.as_ref()?;
+            let live = mv.game.as_ref()?;
+            Some(self.replay.with(|r| f(mv, r.game_at(now).unwrap_or(live))))
+        })
+    }
+
+    /// Same as [`with_display_game`] without tracking `self.view` reactively.
+    pub fn with_display_game_untracked<R>(&self, now: f64, f: impl FnOnce(&MatchView, &Game) -> R) -> Option<R> {
+        self.view.with_untracked(|v| {
+            let mv = v.as_ref()?;
+            let live = mv.game.as_ref()?;
+            Some(self.replay.with(|r| f(mv, r.game_at(now).unwrap_or(live))))
+        })
+    }
+
+    fn clear_replay(&self) {
+        let had = self.replay.with(|r| {
+            let non_empty = !r.frames.is_empty();
+            r.clear();
+            non_empty
+        });
+        if had {
+            self.replay_step.update(|s| *s = s.wrapping_add(1));
+        }
+    }
+
+    fn advance_replay(&self, now: f64) -> bool {
+        let (active, changed) = self.replay.with(|r| r.advance(now));
+        if changed {
+            self.replay_step.update(|s| *s = s.wrapping_add(1));
+        }
+        active
     }
 
     pub fn seat(&self) -> Option<PlayerId> {
@@ -1532,6 +1587,7 @@ impl AppState {
         self.victory_dismissed.set(false);
         self.nudge.set(None);
         self.watch_pod.set(pod_id);
+        self.clear_replay();
         if self.session.with_untracked(Option::is_some) {
             self.poll();
         }
@@ -1708,6 +1764,7 @@ impl AppState {
         self.anims.set(Vec::new());
         self.fx.set(Vec::new());
         self.fx_cursor.replace(0.0);
+        self.clear_replay();
         self.mana_refilling.set(false);
         self.mana_until.replace(0.0);
         self.roll_gains_gen.with(|g| {
@@ -1867,6 +1924,7 @@ impl AppState {
         self.victory_dismissed.set(false);
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
+        self.clear_replay();
         self.build_open.set(false);
         self.units_open.set(false);
         self.trade_open.set(false);
@@ -1888,6 +1946,7 @@ impl AppState {
         }
         self.economy_preview.set(None);
         self.dismiss_briefing();
+        self.clear_replay();
         match &action {
             Action::EndTurn => {
                 self.confirm_end_turn.set(false);
@@ -1934,6 +1993,7 @@ impl AppState {
         }
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
+        self.clear_replay();
         self.build_open.set(false);
         self.units_open.set(false);
         self.clear_held_units();
@@ -2078,6 +2138,7 @@ impl AppState {
             }
         }
         mv.game = Some(game);
+        self.clear_replay();
         self.view.set(Some(mv));
     }
 
@@ -2086,6 +2147,7 @@ impl AppState {
         if let Some(sv) = self.server_view.with(|v| v.clone()) {
             let seq = sv.game.as_ref().map(|g| g.event_seq);
             self.last_seq.replace(seq);
+            self.clear_replay();
             self.view.set(Some(sv));
         }
     }
@@ -2343,6 +2405,7 @@ impl AppState {
                 self.economy_resource.set(None);
                 self.economy_preview.set(None);
         self.dismiss_briefing();
+        self.clear_replay();
                 self.build_open.set(false);
                 self.units_open.set(false);
                 self.clear_held_units();
@@ -2371,6 +2434,7 @@ impl AppState {
                 self.anims.set(Vec::new());
                 self.fx.set(Vec::new());
                 self.fx_cursor.replace(0.0);
+                self.clear_replay();
                 self.mode.set(Mode::Idle);
                 self.inspect.set(None);
                 self.focus.set(None);
@@ -2593,7 +2657,16 @@ impl AppState {
         let turns: Vec<usize> =
             events.iter().enumerate().filter(|(_, e)| matches!(e, Event::TurnStarted { .. })).map(|(i, _)| i).collect();
         let keep_turns = if spectator { after.players.len().max(2) + 1 } else { 2 };
-        let events = &events[turns.len().checked_sub(keep_turns).map_or(0, |i| turns[i] + 1)..];
+        let skip_idx = turns.len().checked_sub(keep_turns).map_or(0, |i| turns[i] + 1);
+        let (skipped_events, events) = events.split_at(skip_idx);
+        let mut sim = before.cloned();
+        if let Some(g) = sim.as_mut() {
+            for ev in skipped_events {
+                apply_visual_event(g, ev, after);
+            }
+        }
+        let replay_base = sim.clone();
+        let mut visual_changes: Vec<VisualChange> = Vec::new();
         let name = |p: PlayerId| crate::rules::player_name(names, p);
         let is_mine = |player: PlayerId| !spectating && player == seat;
         let is_bot_seat = |player: PlayerId| bots.get(player.index()).is_some_and(Option::is_some);
@@ -2637,15 +2710,18 @@ impl AppState {
         // Effects play one after another, after those already queued; when
         // the queue falls far behind the game, what is stale is dropped.
         let mut cursor = if starts_mine { now } else { now.max(self.fx_cursor.get()) };
+        let mut reset_replay = starts_mine;
         let max_backlog = if spectator { MAX_BACKLOG_SPECTATOR_MS } else { MAX_BACKLOG_MS };
         if cursor - now > max_backlog {
             self.anims.update(|a| a.retain(|x| x.start <= now));
             self.fx.update(|f| f.retain(|x| x.start <= now));
             self.mana_until.replace(now);
             self.roll_gains_gen.with(|g| g.cancel += 1);
+            self.clear_replay();
+            reset_replay = true;
             cursor = now;
         }
-        let mut turn_actor = before.map_or(after.current, |b| b.current);
+        let mut turn_actor = sim.as_ref().map_or(after.current, |b| b.current);
         let advance_cursor = |cursor: &mut f64, dur: f64, slow_bot: bool| {
             if slow_bot {
                 *cursor += dur.max(BOT_MOVE_STEP_MS);
@@ -2665,33 +2741,74 @@ impl AppState {
         // Each roll in this batch: when its bubbles finish and what `seat` got.
         let mut pending_roll_gains: Vec<(f64, Resources)> = Vec::new();
         let mut cur_roll: Option<(f64, Resources)> = None;
-        // Track when a knight finishes sliding onto a tile so item pickups fire on arrival.
+        // Track coupled event chains so visual impacts and board-state mutations
+        // happen on landing/impact rather than immediately or one step late.
         let mut last_unit_move: Option<(TileId, f64)> = None;
+        let mut last_robber_move: Option<(TileId, f64)> = None;
+        let mut pending_attack_impact: Option<(TileId, f64)> = None;
+        let mut pending_tile_impact: Option<(TileId, f64)> = None;
+        let mut pending_spell_impact: Option<f64> = None;
+        let mut last_building_damage: Option<(kings_cove_engine::VertexId, f64)> = None;
+        let mut last_road_damage: Option<(kings_cove_engine::EdgeId, f64)> = None;
+        let mut last_tb_damage: Option<(TileId, f64)> = None;
+        let mut last_kill_at: Option<f64> = None;
         // When a Bandit's Hoard spawns a bandit, delay its dramatic ambush until after the icon reveals.
         let mut pending_hoard_ambush: Option<f64> = None;
         // When Lure is cast, delay the bandit's slide briefly so the hook casts out before reeling it in.
         let mut pending_lure_reel: Option<f64> = None;
-        for event in events {
+        let mut setup_banner_start: Option<f64> = None;
+
+        for (ev_order, event) in events.iter().enumerate() {
+            let cur_game = sim.as_ref().unwrap_or(after);
             let actor = event_actor(event).unwrap_or(turn_actor);
             let slow_bot = spectator && !own && is_bot_seat(actor);
+            // Clear stale chain trackers whenever a brand-new primary action begins.
+            if matches!(
+                event,
+                Event::TurnStarted { .. }
+                    | Event::UnitMoved { .. }
+                    | Event::UnitAttacked { .. }
+                    | Event::Built { .. }
+                    | Event::Upgraded { .. }
+                    | Event::BuiltRoad { .. }
+                    | Event::TileBuildingBuilt { .. }
+                    | Event::SpellCast { .. }
+                    | Event::MageSpellCast { .. }
+                    | Event::RobberWandered { .. }
+                    | Event::RobberRelocated { .. }
+                    | Event::BlockadeLaid { .. }
+                    | Event::BlockadeLifting { .. }
+                    | Event::BlockadeEnded { .. }
+                    | Event::ItemAppeared { .. }
+                    | Event::ItemVanished { .. }
+            ) {
+                pending_attack_impact = None;
+                pending_tile_impact = None;
+                pending_spell_impact = None;
+                last_building_damage = None;
+                last_road_damage = None;
+                last_tb_damage = None;
+                last_kill_at = None;
+            }
             if spectator && !own {
-                if let Some(tile) = event_focus_tile(after, event) {
+                if let Some(tile) = event_focus_tile(cur_game, event) {
                     camera_steps.push((cursor - 120.0, Some(tile)));
                 }
                 if slow_bot
-                    && let Some((at, radius, who)) = event_focus_spot(after, event)
+                    && let Some((at, radius, who)) = event_focus_spot(cur_game, event)
                 {
                     anims.push(Anim {
                         start: cursor,
                         dur: SPECTATOR_TAP_MS,
                         kind: AnimKind::SpectatorFocus {
                             at,
-                            color: palette::player_in(after, who.unwrap_or(actor)),
+                            color: palette::player_in(cur_game, who.unwrap_or(actor)),
                             radius,
                         },
                     });
                 }
             }
+            let mut visual_at: Option<f64> = None;
             match *event {
                 Event::Produced { player, tile, resource, amount } => {
                     let of =
@@ -2706,7 +2823,7 @@ impl AppState {
                             let idx = wave.len();
                             let delay = idx as f64 * WAVE_STEP_MS;
                             wave.push((tile, delay));
-                            let spell = before.and_then(|b| b.enchantment_at(tile)).map(|e| e.spell);
+                            let spell = cur_game.enchantment_at(tile).map(|e| e.spell);
                             let mood = if spell.is_some_and(Spell::doubles) {
                                 Mood::Doubled(Spell::Bounty)
                             } else {
@@ -2725,7 +2842,7 @@ impl AppState {
                     };
                     let start = harvest + lag(&wave, tile) + YIELD_MS + slot as f64 * 120.0;
                     let mine = is_mine(player);
-                    let color = palette::player_in(after, player);
+                    let color = palette::player_in(cur_game, player);
                     let kind = AnimKind::Gain { tile, resource, amount, color, mine, slot, of: of as u32 };
                     let anim = Anim { start, dur: board::GAIN_MS, kind };
                     let bounce = start + 500.0;
@@ -2740,26 +2857,30 @@ impl AppState {
                 }
                 Event::TurnStarted { player, round } => {
                     turn_actor = player;
+                    last_unit_move = None;
+                    last_robber_move = None;
                     if let Some(prev) = cur_roll.take() {
                         pending_roll_gains.push(prev);
                     }
                     let b = banner(player, round, cursor.max(calm(&anims)));
+                    let banner_start = b.start;
                     let banner_end = b.end();
                     cursor = banner_end - 220.0;
                     // Overlap harvest wave with the turn banner so turns start briskly.
-                    harvest = b.start + 220.0;
+                    harvest = banner_start + 220.0;
                     wave.clear();
                     badges.clear();
                     cur_roll = Some((harvest, Resources::ZERO));
                     if spectator && is_mine(player) {
-                        camera_steps.push((b.start, None));
+                        camera_steps.push((banner_start, None));
                     }
-                    cues.push((b.start, turn_cue(player)));
+                    cues.push((banner_start, turn_cue(player)));
                     effects.push(b);
+                    visual_at = Some(banner_start);
                 }
                 Event::ManaGenerated { player, amount, .. } => {
                     if amount > 0 {
-                        let at = after
+                        let at = cur_game
                             .buildings
                             .iter()
                             .enumerate()
@@ -2769,7 +2890,7 @@ impl AppState {
                                 BuildingKind::Town => 2,
                                 BuildingKind::Outpost => 1,
                             })
-                            .map(|(i, _)| board::vertex_pos(after, kings_cove_engine::VertexId(i as u16)))
+                            .map(|(i, _)| board::vertex_pos(cur_game, kings_cove_engine::VertexId(i as u16)))
                             .unwrap_or((0.0, 0.0));
                         anims.push(Anim {
                             start: harvest + 180.0,
@@ -2788,29 +2909,49 @@ impl AppState {
                     }
                 }
                 Event::UpkeepPaid { .. } => {}
+                Event::SettlementWinterDeficit { vertex, damage, .. } => {
+                    let at_t = harvest + 280.0;
+                    if damage > 0 {
+                        anims.push(Anim {
+                            start: at_t,
+                            dur: 1400.0,
+                            kind: AnimKind::Float {
+                                at: board::vertex_pos(cur_game, vertex),
+                                color: palette::DANGER,
+                                label: format!("-{damage} HP · Cold"),
+                            },
+                        });
+                        cues.push((at_t, (Cue::Omen, 0.45, 0.95)));
+                    }
+                    visual_at = Some(at_t);
+                }
                 Event::TileBuildingStatusChanged { tile, kind, inactive, .. } => {
+                    let at_t = last_kill_at.map_or(harvest + 260.0, |t| t + 80.0);
                     let (col, text) = match inactive {
-                        Some(reason) => {
-                            (palette::WARM, format!("{} inactive ({})", crate::rules::tile_building_title(kind), crate::rules::inactive_label(reason)))
-                        }
+                        Some(reason) => (
+                            palette::WARM,
+                            format!(
+                                "{} inactive ({})",
+                                crate::rules::tile_building_title(kind),
+                                crate::rules::inactive_label(reason)
+                            ),
+                        ),
                         None => (palette::GO, format!("{} active!", crate::rules::tile_building_title(kind))),
                     };
                     anims.push(Anim {
-                        start: harvest + 260.0,
+                        start: at_t,
                         dur: 1400.0,
-                        kind: AnimKind::Float { at: board::tile_pos(after, tile), color: col, label: text },
+                        kind: AnimKind::Float { at: board::tile_pos(cur_game, tile), color: col, label: text },
                     });
+                    visual_at = Some(at_t);
                 }
                 Event::TileBuildingDecayed { tile, kind, damage, destroyed, .. } => {
-                    let at = board::tile_pos(after, tile);
+                    let at_t = harvest + 280.0;
+                    let at = board::tile_pos(cur_game, tile);
                     if destroyed {
+                        anims.push(Anim { start: at_t, dur: 550.0, kind: AnimKind::Pop { at, color: palette::DANGER } });
                         anims.push(Anim {
-                            start: harvest + 280.0,
-                            dur: 550.0,
-                            kind: AnimKind::Pop { at, color: palette::DANGER },
-                        });
-                        anims.push(Anim {
-                            start: harvest + 300.0,
+                            start: at_t + 20.0,
                             dur: 1500.0,
                             kind: AnimKind::Float {
                                 at,
@@ -2820,7 +2961,7 @@ impl AppState {
                         });
                     } else {
                         anims.push(Anim {
-                            start: harvest + 280.0,
+                            start: at_t,
                             dur: 1400.0,
                             kind: AnimKind::Float {
                                 at,
@@ -2829,36 +2970,46 @@ impl AppState {
                             },
                         });
                     }
-                    cues.push((harvest + 280.0, (Cue::Omen, 0.55, 1.0)));
+                    cues.push((at_t, (Cue::Omen, 0.55, 1.0)));
+                    visual_at = Some(at_t);
                 }
                 Event::UnitUpkeepDeficit { unit, deficit, damage, .. } => {
-                    if let Some(u) = after.unit(unit).or_else(|| before.and_then(|b| b.unit(unit))) {
+                    let at_t = harvest + 280.0;
+                    if let Some(u) = cur_game.unit(unit).or_else(|| after.unit(unit)) {
                         let label = if damage > 0 {
                             format!("-{damage} HP · {}", crate::rules::deficit_label(deficit))
                         } else {
                             crate::rules::deficit_label(deficit)
                         };
                         anims.push(Anim {
-                            start: harvest + 280.0,
+                            start: at_t,
                             dur: 1400.0,
-                            kind: AnimKind::Float { at: board::piece_pos(after, u.tile), color: palette::DANGER, label },
+                            kind: AnimKind::Float {
+                                at: board::piece_pos(cur_game, u.tile),
+                                color: palette::DANGER,
+                                label,
+                            },
                         });
-                        cues.push((harvest + 280.0, (Cue::Omen, 0.45, 0.95)));
+                        cues.push((at_t, (Cue::Omen, 0.45, 0.95)));
                     }
+                    visual_at = Some(at_t);
                 }
                 Event::FinalStandActivated { vertex, bonus_hp, .. } => {
-                    let at = board::vertex_pos(after, vertex);
-                    anims.push(Anim { start: cursor, dur: 750.0, kind: AnimKind::Pop { at, color: palette::GOLD } });
+                    let at_t = last_kill_at.map_or(cursor, |t| t + 120.0);
+                    let at = board::vertex_pos(cur_game, vertex);
+                    anims.push(Anim { start: at_t, dur: 750.0, kind: AnimKind::Pop { at, color: palette::GOLD } });
                     anims.push(Anim {
-                        start: cursor + 120.0,
+                        start: at_t + 120.0,
                         dur: 1500.0,
                         kind: AnimKind::Float { at, color: palette::GOLD, label: format!("Final Stand! +{bonus_hp} HP") },
                     });
-                    cues.push((cursor, (Cue::Horn, 0.45, 1.15)));
+                    cues.push((at_t, (Cue::Horn, 0.45, 1.15)));
+                    visual_at = Some(at_t);
                 }
                 Event::PlayerEliminated { player, .. } => {
+                    let at_t = last_kill_at.map_or(cursor, |t| t + 120.0);
                     anims.push(Anim {
-                        start: cursor,
+                        start: at_t,
                         dur: 1800.0,
                         kind: AnimKind::Float {
                             at: (0.0, 0.0),
@@ -2866,7 +3017,8 @@ impl AppState {
                             label: format!("{} eliminated!", name(player)),
                         },
                     });
-                    cues.push((cursor, (Cue::Omen, 0.75, 0.8)));
+                    cues.push((at_t, (Cue::Omen, 0.75, 0.8)));
+                    visual_at = Some(at_t);
                 }
                 Event::RecurringTradeEstablished { .. }
                 | Event::RecurringTradeSettled { .. }
@@ -2875,10 +3027,12 @@ impl AppState {
                     if let Some(cue) = sound::cue_for(event) {
                         cues.push((cursor, cue));
                     }
+                    visual_at = Some(cursor);
                 }
                 Event::SeasonChanged { from, to, .. } => {
-                    self.season_transition.set(Some((from, to, now)));
+                    self.season_transition.set(Some((from, to, cursor)));
                     cues.push((cursor, (Cue::Horn, 0.35, 1.05)));
+                    visual_at = Some(cursor);
                 }
                 Event::SeasonApproaching { .. } => {}
                 Event::SeasonalEventStarted { event, .. } => {
@@ -2888,33 +3042,299 @@ impl AppState {
                     ));
                 }
                 Event::SeasonalEventEnded { .. } => {}
+                Event::UnitAttacked { attacker, unit, from, to, damage } => {
+                    let is_ranged = cur_game
+                        .unit(unit)
+                        .or_else(|| after.unit(unit))
+                        .is_some_and(|u| u.kind.attack_range() > 1);
+                    let attack_start = cursor;
+                    let (attack_dur, impact) = if is_ranged {
+                        let d = if slow_bot { board::ARROW_SHOT_MS * BOT_ANIM_SCALE } else { board::ARROW_SHOT_MS };
+                        let impact = attack_start + d * 0.65;
+                        anims.push(Anim {
+                            start: attack_start,
+                            dur: d,
+                            kind: AnimKind::ArrowShot { from, to, color: palette::player_in(cur_game, attacker) },
+                        });
+                        anims.push(Anim {
+                            start: impact,
+                            dur: 1100.0,
+                            kind: AnimKind::Float {
+                                at: board::piece_pos(cur_game, to),
+                                color: palette::DANGER,
+                                label: format!("-{damage} HP"),
+                            },
+                        });
+                        (d, impact)
+                    } else {
+                        let d = if slow_bot { board::CLASH_MS * BOT_ANIM_SCALE } else { board::CLASH_MS };
+                        let impact = attack_start + if slow_bot { 340.0 } else { 220.0 };
+                        let defender_color =
+                            cur_game.unit_at(to).map(|u| palette::player_in(cur_game, u.owner));
+                        anims.push(Anim {
+                            start: attack_start,
+                            dur: d,
+                            kind: AnimKind::Clash {
+                                from,
+                                to,
+                                attacker_color: palette::player_in(cur_game, attacker),
+                                defender_color,
+                            },
+                        });
+                        anims.push(Anim {
+                            start: impact,
+                            dur: 1100.0,
+                            kind: AnimKind::Float {
+                                at: board::piece_pos(cur_game, to),
+                                color: palette::DANGER,
+                                label: format!("-{damage} HP"),
+                            },
+                        });
+                        (d, impact)
+                    };
+                    pending_attack_impact = Some((to, impact));
+                    pending_tile_impact = Some((to, impact));
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((attack_start + 160.0, cue));
+                    }
+                    if !own {
+                        advance_cursor(&mut cursor, attack_dur, slow_bot);
+                    }
+                }
+                Event::UnitDamaged { tile, damage, .. } => {
+                    let from_attack = pending_attack_impact.filter(|(t, _)| *t == tile).map(|(_, at)| at);
+                    let at_t = from_attack
+                        .or_else(|| pending_tile_impact.filter(|(t, _)| *t == tile).map(|(_, at)| at))
+                        .or(pending_spell_impact)
+                        .unwrap_or(cursor);
+                    if from_attack.is_none() && damage > 0 {
+                        anims.push(Anim {
+                            start: at_t,
+                            dur: 1100.0,
+                            kind: AnimKind::Float {
+                                at: board::piece_pos(cur_game, tile),
+                                color: palette::DANGER,
+                                label: format!("-{damage} HP"),
+                            },
+                        });
+                    }
+                    visual_at = Some(at_t);
+                }
+                Event::UnitDied { tile, .. } => {
+                    let attached = pending_attack_impact
+                        .filter(|(t, _)| *t == tile)
+                        .or_else(|| pending_tile_impact.filter(|(t, _)| *t == tile))
+                        .map(|(_, at)| at)
+                        .or(pending_spell_impact);
+                    let at_t = attached.unwrap_or(cursor);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if attached.is_none() && !own && let Some(lead) = shown.first() {
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    }
+                    anims.extend(shown);
+                    last_kill_at = Some(at_t);
+                    visual_at = Some(at_t);
+                }
+                Event::SummonDismissed { .. } => {
+                    let at_t = last_kill_at.or(pending_spell_impact).unwrap_or(cursor);
+                    visual_at = Some(at_t);
+                }
+                Event::RobberDamaged { tile, damage, .. } => {
+                    let from_attack = pending_attack_impact.filter(|(t, _)| *t == tile).map(|(_, at)| at);
+                    let at_t = from_attack
+                        .or_else(|| pending_tile_impact.filter(|(t, _)| *t == tile).map(|(_, at)| at))
+                        .or(pending_spell_impact)
+                        .unwrap_or(cursor);
+                    if from_attack.is_none() && damage > 0 {
+                        anims.push(Anim {
+                            start: at_t,
+                            dur: 1100.0,
+                            kind: AnimKind::Float {
+                                at: board::piece_pos(cur_game, tile),
+                                color: palette::DANGER,
+                                label: format!("-{damage} HP"),
+                            },
+                        });
+                    }
+                    visual_at = Some(at_t);
+                }
                 Event::RobberKilled { by, tile, bounty, .. } => {
-                    let mut shown = board::anims_for(after, event, cursor);
+                    let attached = pending_attack_impact
+                        .filter(|(t, _)| *t == tile)
+                        .or_else(|| pending_tile_impact.filter(|(t, _)| *t == tile))
+                        .map(|(_, at)| at)
+                        .or(pending_spell_impact);
+                    let at_t = attached.unwrap_or(cursor);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
                     if slow_bot {
                         scale_for_bot_anims(&mut shown);
                     }
                     if let Some(cue) = sound::cue_for(event) {
-                        cues.push((shown.first().map_or(cursor, |a| a.start), cue));
+                        cues.push((shown.first().map_or(at_t, |a| a.start), cue));
                     }
                     if !bounty.is_empty() {
                         anims.push(Anim {
-                            start: cursor + 140.0,
+                            start: at_t + 140.0,
                             dur: 1400.0,
                             kind: AnimKind::Float {
-                                at: board::piece_pos(after, tile),
-                                color: palette::player_in(after, by),
+                                at: board::piece_pos(cur_game, tile),
+                                color: palette::player_in(cur_game, by),
                                 label: format!("+{bounty}"),
                             },
                         });
                     }
-                    if !own && let Some(lead) = shown.first() {
+                    if attached.is_none() && !own && let Some(lead) = shown.first() {
                         advance_cursor(&mut cursor, lead.dur, slow_bot);
                     }
                     anims.extend(shown);
+                    last_kill_at = Some(at_t);
+                    visual_at = Some(at_t);
+                }
+                Event::TileBuildingDamaged { tile, .. } => {
+                    if let Some((_, impact)) = pending_attack_impact.filter(|(t, _)| *t == tile) {
+                        // `UnitAttacked` already showed `-damage HP` at `impact`.
+                        anims.push(Anim {
+                            start: impact,
+                            dur: if slow_bot { 500.0 * BOT_ANIM_SCALE } else { 500.0 },
+                            kind: AnimKind::Burst { at: board::tile_pos(cur_game, tile) },
+                        });
+                        last_tb_damage = Some((tile, impact));
+                        visual_at = Some(impact);
+                    } else {
+                        let at_t = pending_spell_impact.unwrap_or(cursor);
+                        let mut shown = board::anims_for(cur_game, event, at_t);
+                        if slow_bot {
+                            scale_for_bot_anims(&mut shown);
+                        }
+                        if pending_spell_impact.is_none() && !own && let Some(lead) = shown.first() {
+                            advance_cursor(&mut cursor, lead.dur, slow_bot);
+                        }
+                        anims.extend(shown);
+                        last_tb_damage = Some((tile, at_t));
+                        visual_at = Some(at_t);
+                    }
+                }
+                Event::TileBuildingDestroyed { tile, .. } => {
+                    let attached = pending_attack_impact
+                        .filter(|(t, _)| *t == tile)
+                        .or_else(|| last_tb_damage.filter(|(t, _)| *t == tile))
+                        .map(|(_, at)| at)
+                        .or(pending_spell_impact);
+                    let at_t = attached.unwrap_or(cursor);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((at_t, cue));
+                    }
+                    if attached.is_none() && !own && let Some(lead) = shown.first() {
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    }
+                    anims.extend(shown);
+                    last_kill_at = Some(at_t);
+                    visual_at = Some(at_t);
+                }
+                Event::BuildingDamaged { vertex, .. } => {
+                    let at_t = pending_spell_impact.unwrap_or(cursor);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((at_t, cue));
+                    }
+                    if pending_spell_impact.is_none() && !own && let Some(lead) = shown.first() {
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    }
+                    anims.extend(shown);
+                    last_building_damage = Some((vertex, at_t));
+                    visual_at = Some(at_t);
+                }
+                Event::BuildingDestroyed { vertex, .. } => {
+                    let attached = last_building_damage.filter(|(v, _)| *v == vertex).map(|(_, at)| at);
+                    let at_t = attached.or(pending_spell_impact).unwrap_or(cursor);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((at_t, cue));
+                    }
+                    if attached.is_none() && pending_spell_impact.is_none() && !own && let Some(lead) = shown.first() {
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    }
+                    anims.extend(shown);
+                    last_kill_at = Some(at_t);
+                    visual_at = Some(at_t);
+                }
+                Event::RoadDamaged { edge, .. } => {
+                    let at_t = pending_spell_impact.unwrap_or(cursor);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if pending_spell_impact.is_none() && !own && let Some(lead) = shown.first() {
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    }
+                    anims.extend(shown);
+                    last_road_damage = Some((edge, at_t));
+                    visual_at = Some(at_t);
+                }
+                Event::RoadDestroyed { edge, .. } => {
+                    let attached = last_road_damage.filter(|(e, _)| *e == edge).map(|(_, at)| at);
+                    let at_t = attached.or(pending_spell_impact).unwrap_or(cursor);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((at_t, cue));
+                    }
+                    if attached.is_none() && pending_spell_impact.is_none() && !own && let Some(lead) = shown.first() {
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    }
+                    anims.extend(shown);
+                    visual_at = Some(at_t);
+                }
+                Event::UnitPromoted { .. } | Event::MageUpgraded { .. } | Event::UnitHealed { .. } => {
+                    let attached = last_kill_at.map(|t| t + 120.0).or(pending_spell_impact);
+                    let at_t = attached.unwrap_or(cursor);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((at_t, cue));
+                    }
+                    if attached.is_none() && !own && let Some(lead) = shown.first() {
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    }
+                    anims.extend(shown);
+                    visual_at = Some(at_t);
+                }
+                Event::Repaired { .. } => {
+                    let at_t = pending_spell_impact.unwrap_or(cursor);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((at_t, cue));
+                    }
+                    if pending_spell_impact.is_none() && !own && let Some(lead) = shown.first() {
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    }
+                    anims.extend(shown);
+                    visual_at = Some(at_t);
                 }
                 Event::Won { .. } => {
                     effects.push(Fx { start: cursor, dur: fx::CONFETTI_MS, kind: FxKind::Confetti });
                     cues.push((cursor, (Cue::Fanfare, 0.8, 1.0)));
+                    visual_at = Some(cursor);
                 }
                 Event::ProductionBlocked { tile }
                 | Event::ProductionBlockaded { tile, .. }
@@ -2949,60 +3369,11 @@ impl AppState {
                         }
                         _ => 0x2b2b2e,
                     };
-                    let kind = AnimKind::Float { at: board::tile_pos(after, tile), color, label: label.to_owned() };
-                    anims.push(Anim { start: harvest + lag(&wave, tile) + delay, dur: 1300.0, kind });
-                }
-                Event::UnitAttacked { attacker, unit, from, to, damage } => {
-                    let is_ranged = after
-                        .unit(unit)
-                        .or_else(|| before.and_then(|b| b.unit(unit)))
-                        .is_some_and(|u| u.kind.attack_range() > 1);
-                    let attack_dur = if is_ranged {
-                        let d = if slow_bot { board::ARROW_SHOT_MS * BOT_ANIM_SCALE } else { board::ARROW_SHOT_MS };
-                        anims.push(Anim {
-                            start: cursor,
-                            dur: d,
-                            kind: AnimKind::ArrowShot { from, to, color: palette::player_in(after, attacker) },
-                        });
-                        anims.push(Anim {
-                            start: cursor + d * 0.65,
-                            dur: 1100.0,
-                            kind: AnimKind::Float {
-                                at: board::piece_pos(after, to),
-                                color: palette::DANGER,
-                                label: format!("-{damage} HP"),
-                            },
-                        });
-                        d
-                    } else {
-                        let d = if slow_bot { board::CLASH_MS * BOT_ANIM_SCALE } else { board::CLASH_MS };
-                        let defender_color = before.and_then(|b| b.unit_at(to)).map(|u| palette::player_in(after, u.owner));
-                        anims.push(Anim {
-                            start: cursor,
-                            dur: d,
-                            kind: AnimKind::Clash {
-                                from,
-                                to,
-                                attacker_color: palette::player_in(after, attacker),
-                                defender_color,
-                            },
-                        });
-                        anims.push(Anim {
-                            start: cursor + if slow_bot { 340.0 } else { 220.0 },
-                            dur: 1100.0,
-                            kind: AnimKind::Float {
-                                at: board::piece_pos(after, to),
-                                color: palette::DANGER,
-                                label: format!("-{damage} HP"),
-                            },
-                        });
-                        d
-                    };
-                    if let Some(cue) = sound::cue_for(event) {
-                        cues.push((cursor + 160.0, cue));
-                    }
-                    if !own {
-                        advance_cursor(&mut cursor, attack_dur, slow_bot);
+                    let start_t = harvest + lag(&wave, tile) + delay;
+                    let kind = AnimKind::Float { at: board::tile_pos(cur_game, tile), color, label: label.to_owned() };
+                    anims.push(Anim { start: start_t, dur: 1300.0, kind });
+                    if matches!(event, Event::SpellFaded { .. }) {
+                        visual_at = Some(start_t);
                     }
                 }
                 Event::WindfallPaid { player, gained } => {
@@ -3028,7 +3399,7 @@ impl AppState {
                     anims.push(anim);
                 }
                 Event::StructurePaid { player, tile, kind: skind, resource, amount } => {
-                    let color = palette::player_in(after, player);
+                    let color = palette::player_in(cur_game, player);
                     let mine = is_mine(player);
                     let kind = AnimKind::Gain { tile, resource, amount, color, mine, slot: 0, of: 1 };
                     anims.push(Anim { start: cursor, dur: board::GAIN_MS, kind });
@@ -3054,14 +3425,18 @@ impl AppState {
                 Event::ItemFound { player, tile, kind, count, gained, scroll } => {
                     let item_start = last_unit_move
                         .filter(|(t, _)| *t == tile)
-                        .map_or(cursor, |(_, landed)| landed.max(cursor));
+                        .map_or(cursor, |(_, landed)| landed);
+                    visual_at = Some(item_start);
+                    if kind == ItemKind::Trap {
+                        pending_tile_impact = Some((tile, item_start));
+                    }
                     let mine = is_mine(player);
                     let res_list: Vec<Resource> =
                         Resource::ALL.into_iter().filter(|&r| gained.get(r) > 0).collect();
                     if !res_list.is_empty() {
                         // Nearest matching tile(s) rumble simultaneously, then fire arcs of magic into the knight.
                         for r in res_list {
-                            if let Some(src) = board::nearest_resource_tile(after, tile, r) {
+                            if let Some(src) = board::nearest_resource_tile(cur_game, tile, r) {
                                 anims.push(Anim {
                                     start: item_start,
                                     dur: board::RUMBLE_MS,
@@ -3078,7 +3453,10 @@ impl AppState {
                         anims.push(Anim {
                             start: arrive - 40.0,
                             dur: 650.0,
-                            kind: AnimKind::Pop { at: board::piece_pos(after, tile), color: palette::player_in(after, player) },
+                            kind: AnimKind::Pop {
+                                at: board::piece_pos(cur_game, tile),
+                                color: palette::player_in(cur_game, player),
+                            },
                         });
                         cues.push((item_start, (Cue::Harvest, 0.55, 0.72)));
                         cues.push((item_start + 260.0, (Cue::Magic, 0.45, 1.15)));
@@ -3094,7 +3472,7 @@ impl AppState {
                                     scroll,
                                     count,
                                     player_name: name(player),
-                                    player_color: palette::player_in(after, player),
+                                    player_color: palette::player_in(cur_game, player),
                                     mine,
                                 },
                             });
@@ -3106,7 +3484,7 @@ impl AppState {
                             cursor = cursor.max(arrive + 180.0);
                         }
                     } else {
-                        let shown = board::anims_for(after, event, item_start);
+                        let shown = board::anims_for(cur_game, event, item_start);
                         anims.extend(shown);
                         if let Some(cue) = sound::cue_for(event) {
                             cues.push((item_start, cue));
@@ -3123,7 +3501,7 @@ impl AppState {
                                     scroll,
                                     count,
                                     player_name: name(player),
-                                    player_color: palette::player_in(after, player),
+                                    player_color: palette::player_in(cur_game, player),
                                     mine,
                                 },
                             });
@@ -3145,6 +3523,51 @@ impl AppState {
                         }
                     }
                 }
+                Event::ItemStolen { tile } => {
+                    let at_t = last_robber_move.filter(|(t, _)| *t == tile).map_or(cursor, |(_, landed)| landed);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((at_t, cue));
+                    }
+                    if !own {
+                        cursor = cursor.max(at_t + 220.0);
+                    }
+                    anims.extend(shown);
+                    visual_at = Some(at_t);
+                }
+                Event::StructureTaken { tile, .. } => {
+                    let at_t = last_unit_move.filter(|(t, _)| *t == tile).map_or(cursor, |(_, landed)| landed);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((at_t, cue));
+                    }
+                    if !own && let Some(lead) = shown.first() {
+                        cursor = cursor.max(at_t + lead.dur.min(MOVE_STEP_MS));
+                    }
+                    anims.extend(shown);
+                    visual_at = Some(at_t);
+                }
+                Event::StructureSeized { tile, .. } => {
+                    let at_t = last_robber_move.filter(|(t, _)| *t == tile).map_or(cursor, |(_, landed)| landed);
+                    let mut shown = board::anims_for(cur_game, event, at_t);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((at_t, cue));
+                    }
+                    if !own {
+                        cursor = cursor.max(at_t + 220.0);
+                    }
+                    anims.extend(shown);
+                    visual_at = Some(at_t);
+                }
                 Event::RobberSpawned { robber, tile } if pending_hoard_ambush.is_some() => {
                     let ambush_start = pending_hoard_ambush.take().unwrap();
                     anims.push(Anim {
@@ -3156,37 +3579,46 @@ impl AppState {
                     if !own {
                         cursor = cursor.max(ambush_start + board::AMBUSH_MS * 0.7);
                     }
+                    visual_at = Some(ambush_start);
                 }
                 Event::WardStruck { caster, tile, .. } => {
-                    let from = after
+                    let ward_start = last_unit_move
+                        .filter(|(t, _)| *t == tile)
+                        .or_else(|| last_robber_move.filter(|(t, _)| *t == tile))
+                        .map(|(_, landed)| landed)
+                        .or(pending_spell_impact)
+                        .unwrap_or(cursor);
+                    let from = cur_game
                         .wards_over(tile)
-                        .chain(before.into_iter().flat_map(|b| b.wards_over(tile)))
+                        .chain(after.wards_over(tile))
                         .find(|e| e.caster == caster)
                         .map_or(tile, |e| e.tile);
                     let (_, deep, _) = crate::art::spell_colors(Spell::Ward);
+                    let dur = if slow_bot { board::WARD_ZAP_MS * BOT_ANIM_SCALE } else { board::WARD_ZAP_MS };
                     anims.push(Anim {
-                        start: cursor,
-                        dur: board::WARD_ZAP_MS,
-                        kind: AnimKind::WardZap { from, to: tile, color: palette::player_in(after, caster) },
+                        start: ward_start,
+                        dur,
+                        kind: AnimKind::WardZap { from, to: tile, color: palette::player_in(cur_game, caster) },
                     });
                     anims.push(Anim {
-                        start: cursor,
+                        start: ward_start,
                         dur: 1300.0,
                         kind: AnimKind::Float {
-                            at: board::piece_pos(after, tile),
+                            at: board::piece_pos(cur_game, tile),
                             color: deep,
                             label: "Warded!".to_owned(),
                         },
                     });
                     if let Some(cue) = sound::cue_for(event) {
-                        cues.push((cursor, cue));
+                        cues.push((ward_start, cue));
                     }
+                    pending_tile_impact = Some((tile, ward_start + 140.0));
                     if !own {
-                        advance_cursor(&mut cursor, board::WARD_ZAP_MS, slow_bot);
+                        cursor = cursor.max(ward_start + dur.min(MOVE_STEP_MS));
                     }
                 }
                 Event::SpellCast { spell: Spell::Lure, .. } => {
-                    let mut shown = board::anims_for(after, event, cursor);
+                    let mut shown = board::anims_for(cur_game, event, cursor);
                     if slow_bot {
                         scale_for_bot_anims(&mut shown);
                     }
@@ -3196,21 +3628,60 @@ impl AppState {
                     pending_lure_reel = Some(cursor + if slow_bot { 420.0 } else { 260.0 });
                     anims.extend(shown);
                 }
+                Event::MageSpellCast { .. } => {
+                    let spell_start = cursor;
+                    let mut shown = board::anims_for(cur_game, event, spell_start);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((spell_start, cue));
+                    }
+                    pending_spell_impact = Some(spell_start + if slow_bot { 300.0 } else { 200.0 });
+                    if !own && let Some(lead) = shown.first() {
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    }
+                    anims.extend(shown);
+                    visual_at = Some(spell_start);
+                }
                 Event::RobberRelocated { robber, from, to, .. } if pending_lure_reel.is_some() => {
                     let reel_start = pending_lure_reel.take().unwrap();
                     let reel_dur = if slow_bot { 720.0 } else { 460.0 };
+                    let reel_end = reel_start + reel_dur;
                     anims.push(Anim {
                         start: reel_start,
                         dur: reel_dur,
                         kind: AnimKind::Slide {
                             piece: board::Piece::Robber(robber),
-                            from: board::piece_pos(after, from),
-                            to: board::piece_pos(after, to),
+                            from: board::piece_pos(cur_game, from),
+                            to: board::piece_pos(cur_game, to),
                         },
                     });
+                    last_robber_move = Some((to, reel_end));
                     if !own {
-                        cursor = cursor.max(reel_start + reel_dur + if slow_bot { 200.0 } else { 0.0 });
+                        cursor = cursor.max(reel_end + if slow_bot { 200.0 } else { 0.0 });
                     }
+                    visual_at = Some(reel_end);
+                }
+                Event::RobberWandered { to, .. } | Event::RobberRelocated { to, .. } => {
+                    let mut shown = board::anims_for(cur_game, event, cursor);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((shown.first().map_or(cursor, |a| a.start), cue));
+                    }
+                    if let Some(lead) = shown.first() {
+                        let landed = lead.end();
+                        last_robber_move = Some((to, landed));
+                        visual_at = Some(landed);
+                        if !own {
+                            advance_cursor(&mut cursor, lead.dur, slow_bot);
+                        }
+                    } else {
+                        visual_at = Some(cursor);
+                    }
+                    anims.extend(shown);
                 }
                 Event::BankTraded { player, get, .. } => {
                     if let Some(cue) = sound::cue_for(event) {
@@ -3223,9 +3694,10 @@ impl AppState {
                             kind: FxKind::BankCoin { resource: get },
                         });
                     }
+                    visual_at = Some(cursor);
                 }
                 Event::UnitMoved { to, .. } => {
-                    let mut shown = board::anims_for(after, event, cursor);
+                    let mut shown = board::anims_for(cur_game, event, cursor);
                     if slow_bot {
                         scale_for_bot_anims(&mut shown);
                     }
@@ -3233,34 +3705,61 @@ impl AppState {
                         cues.push((shown.first().map_or(cursor, |a| a.start), cue));
                     }
                     if let Some(lead) = shown.first() {
-                        last_unit_move = Some((to, lead.end()));
+                        let landed = lead.end();
+                        last_unit_move = Some((to, landed));
+                        visual_at = Some(landed);
                         if !own {
                             advance_cursor(&mut cursor, lead.dur, slow_bot);
                         }
+                    } else {
+                        visual_at = Some(cursor);
                     }
                     anims.extend(shown);
                 }
-                _ => {
-                    let mut shown = board::anims_for(after, event, cursor);
+                Event::UnitSpawned { unit, .. } | Event::Summoned { unit, .. } => {
+                    let spawn_at = pending_spell_impact
+                        .or_else(|| {
+                            // Recruit item spawns when the item chest opens.
+                            last_unit_move.map(|(_, landed)| landed).filter(|&l| l > cursor - 1.0)
+                        })
+                        .unwrap_or(cursor);
+                    let mut shown = board::anims_for(cur_game, event, spawn_at);
                     if slow_bot {
                         scale_for_bot_anims(&mut shown);
                     }
                     if !own {
-                        match *event {
-                            Event::UnitSpawned { unit, .. } | Event::Summoned { unit, .. } => {
-                                anims.push(Anim { start: cursor, dur: 1.0, kind: AnimKind::UnitAppear { unit } });
-                            }
-                            _ => {}
-                        }
+                        anims.push(Anim { start: spawn_at, dur: 1.0, kind: AnimKind::UnitAppear { unit } });
                     }
                     if let Some(cue) = sound::cue_for(event) {
-                        cues.push((shown.first().map_or(cursor, |a| a.start), cue));
+                        cues.push((shown.first().map_or(spawn_at, |a| a.start), cue));
+                    }
+                    if pending_spell_impact.is_none() && !own && let Some(lead) = shown.first() {
+                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    }
+                    anims.extend(shown);
+                    visual_at = Some(spawn_at);
+                }
+                _ => {
+                    let ev_start = cursor;
+                    let mut shown = board::anims_for(cur_game, event, ev_start);
+                    if slow_bot {
+                        scale_for_bot_anims(&mut shown);
+                    }
+                    if let Some(cue) = sound::cue_for(event) {
+                        cues.push((shown.first().map_or(ev_start, |a| a.start), cue));
                     }
                     if !own && let Some(lead) = shown.first() {
                         advance_cursor(&mut cursor, lead.dur, slow_bot);
                     }
                     anims.extend(shown);
+                    visual_at = Some(ev_start);
                 }
+            }
+            if let Some(g) = sim.as_mut() {
+                apply_visual_event(g, event, after);
+            }
+            if let Some(at) = visual_at {
+                visual_changes.push(VisualChange { at, order: ev_order, event: event.clone() });
             }
         }
         // Check if any production ring (all 6 roads and 6 corner buildings owned
@@ -3297,6 +3796,7 @@ impl AppState {
         // Setup turns pass without a TurnStarted.
         if matches!(after.phase, Phase::Setup { .. }) && before.is_none_or(|b| b.current != after.current) {
             let b = banner(after.current, 0, (cursor + 250.0).max(calm(&anims)));
+            setup_banner_start = Some(b.start);
             cursor = b.end() - 300.0;
             if spectator && is_mine(after.current) {
                 camera_steps.push((b.start, None));
@@ -3304,6 +3804,20 @@ impl AppState {
             cues.push((b.start, turn_cue(after.current)));
             effects.push(b);
         }
+        let replay_changed = if let Some(base) = replay_base {
+            let changed = self.replay.with(|tl| {
+                if reset_replay {
+                    tl.clear();
+                }
+                tl.append_batch(now, base, visual_changes, after, setup_banner_start)
+            });
+            if changed {
+                self.replay_step.update(|s| *s = s.wrapping_add(1));
+            }
+            changed
+        } else {
+            false
+        };
         self.fx_cursor.replace(if own { self.fx_cursor.get().max(cursor) } else { cursor });
         let now = now_ms();
         self.root.run(|| {
@@ -3315,12 +3829,14 @@ impl AppState {
             self.schedule_roll_gains(show_at, gained);
         }
         self.schedule_spectator_pans(camera_steps);
-        if anims.is_empty() && effects.is_empty() {
+        if anims.is_empty() && effects.is_empty() && !replay_changed {
             return;
         }
         self.anims.update(|a| a.extend(anims));
         self.fx.update(|f| f.extend(effects));
-        self.follow_settled(now_ms());
+        let now = now_ms();
+        self.clock.set(now);
+        self.follow_settled(now);
         self.run_clock();
     }
 
@@ -3364,7 +3880,8 @@ impl AppState {
     /// Updates `settled`: whether the board has finished playing out what
     /// happened (turn banners, mana refills and bank trade glints aside).
     fn follow_settled(&self, now: f64) {
-        let playing = self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
+        let playing = self.is_replaying(now)
+            || self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
             || self.fx.with_untracked(|f| {
                 f.iter().any(|x| {
                     x.end() > now && !matches!(x.kind, FxKind::Banner { .. } | FxKind::ManaRefill { .. } | FxKind::BankCoin { .. })
@@ -3422,7 +3939,8 @@ impl AppState {
     /// Starts the clock again, back in the foreground, if anything moves.
     pub fn resume_clock(&self) {
         let now = now_ms();
-        let pending = self.anims.with_untracked(|a| !a.is_empty())
+        let pending = self.is_replaying(now)
+            || self.anims.with_untracked(|a| !a.is_empty())
             || self.fx.with_untracked(|f| !f.is_empty())
             || self.mana_until.get() > now;
         if pending {
@@ -3451,6 +3969,7 @@ impl AppState {
             return;
         }
         let now = now_ms();
+        self.clock.set(now);
         let mana_until = self.mana_until.get();
         if mana_until <= now && self.mana_refilling.get_untracked() {
             self.mana_refilling.set(false);
@@ -3464,11 +3983,12 @@ impl AppState {
             }
             None => false,
         };
-        let busy = self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
+        let replaying = self.advance_replay(now);
+        let busy = replaying
+            || self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
             || self.fx.with_untracked(|f| f.iter().any(|x| x.end() > now))
             || mana_until > now
             || season_fading;
-        self.clock.set(now);
         self.follow_settled(now);
         if busy {
             return;
@@ -3699,6 +4219,443 @@ fn event_focus_spot(g: &Game, event: &Event) -> Option<((f32, f32), f32, Option<
     }
 }
 
+#[derive(Clone)]
+struct ReplayFrame {
+    at: f64,
+    game: Game,
+}
+
+#[derive(Clone)]
+struct VisualChange {
+    at: f64,
+    order: usize,
+    event: Event,
+}
+
+/// Time-indexed sequence of board states played in sync with queued animations.
+#[derive(Clone, Default)]
+struct ReplayTimeline {
+    frames: Vec<ReplayFrame>,
+    until: f64,
+    active_idx: Option<usize>,
+}
+
+impl ReplayTimeline {
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.until = 0.0;
+        self.active_idx = None;
+    }
+
+    fn is_active(&self, now: f64) -> bool {
+        !self.frames.is_empty() && now < self.until
+    }
+
+    fn index_at(&self, now: f64) -> Option<usize> {
+        if !self.is_active(now) {
+            return None;
+        }
+        let pos = self.frames.partition_point(|f| f.at <= now);
+        Some(pos.saturating_sub(1))
+    }
+
+    fn game_at(&self, now: f64) -> Option<&Game> {
+        self.index_at(now).and_then(|i| self.frames.get(i)).map(|f| &f.game)
+    }
+
+    /// Advances active keyframe tracking for `now`, returning `(still_active, stepped_or_finished)`.
+    fn advance(&mut self, now: f64) -> (bool, bool) {
+        if !self.is_active(now) {
+            if !self.frames.is_empty() {
+                self.clear();
+                return (false, true);
+            }
+            return (false, false);
+        }
+        let next = self.index_at(now);
+        let changed = next != self.active_idx;
+        self.active_idx = next;
+        (true, changed)
+    }
+
+    /// Appends or replaces board-state keyframes for a newly received batch of
+    /// events, returning `true` when the timeline now has active future frames.
+    fn append_batch(
+        &mut self,
+        now: f64,
+        base: Game,
+        mut changes: Vec<VisualChange>,
+        after: &Game,
+        hold_until: Option<f64>,
+    ) -> bool {
+        changes.sort_by(|a, b| a.at.total_cmp(&b.at).then_with(|| a.order.cmp(&b.order)));
+        let max_change_at = changes.last().map_or(0.0, |c| c.at);
+        let batch_end = max_change_at.max(hold_until.unwrap_or(0.0));
+        if batch_end <= now + 0.5 {
+            return false;
+        }
+
+        let chaining = self.is_active(now);
+        let handoff_at = if chaining {
+            if let Some(cur_idx) = self.index_at(now) {
+                self.frames.drain(..cur_idx);
+            }
+            let h = self.until;
+            self.frames.retain(|f| f.at < h - 0.5);
+            h
+        } else {
+            self.clear();
+            now
+        };
+
+        let mut cur = base;
+        let mut i = 0;
+        while i < changes.len() && changes[i].at <= handoff_at + 0.5 {
+            apply_visual_event(&mut cur, &changes[i].event, after);
+            i += 1;
+        }
+        self.frames.push(ReplayFrame { at: handoff_at, game: cur.clone() });
+
+        while i < changes.len() {
+            let group_at = changes[i].at;
+            while i < changes.len() && changes[i].at <= group_at + 1.0 {
+                apply_visual_event(&mut cur, &changes[i].event, after);
+                i += 1;
+            }
+            if group_at < batch_end - 0.5 {
+                self.frames.push(ReplayFrame { at: group_at, game: cur.clone() });
+            }
+        }
+
+        self.until = self.until.max(batch_end);
+        self.active_idx = self.index_at(now);
+        true
+    }
+}
+
+/// Applies the board-visible effect of a single engine [`Event`] onto a replay
+/// snapshot `g` so the rendered board stays locked in step with animations.
+fn apply_visual_event(g: &mut Game, event: &Event, after: &Game) {
+    match *event {
+        Event::TurnStarted { player, round } => {
+            let prev = g.current;
+            if prev != player {
+                for i in 0..g.structures.len() {
+                    let tile = g.structures[i].tile;
+                    let occupied = g.units.iter().any(|u| u.tile == tile && u.owner == prev);
+                    if occupied && g.structures[i].owner != Some(prev) {
+                        g.structures[i].capturing = Some(prev);
+                    } else if g.structures[i].capturing == Some(prev) {
+                        g.structures[i].capturing = None;
+                    }
+                }
+            }
+            g.current = player;
+            g.round = round;
+        }
+        Event::Built { player, vertex, kind } => {
+            if let Some(slot) = g.buildings.get_mut(vertex.index()) {
+                *slot = Some(Building::new(player, kind));
+            }
+        }
+        Event::Upgraded { player, vertex, to } => {
+            let is_final = g.is_final_settlement(vertex);
+            if let Some(slot) = g.buildings.get_mut(vertex.index()) {
+                let prev = slot.unwrap_or_else(|| Building::new(player, to));
+                let bonus = if prev.final_stand_granted && is_final { balance::FINAL_SETTLEMENT_BONUS_HP } else { 0 };
+                *slot = Some(Building {
+                    owner: player,
+                    kind: to,
+                    hp: to.max_hp() + bonus,
+                    spawn_cooldown: prev.spawn_cooldown,
+                    final_stand_granted: prev.final_stand_granted,
+                    cold: prev.cold,
+                    winter_unfunded_turns: prev.winter_unfunded_turns,
+                });
+            }
+        }
+        Event::BuiltRoad { player, edge } => {
+            if let Some(slot) = g.roads.get_mut(edge.index()) {
+                *slot = Some(Road { owner: player, hp: balance::ROAD_HP });
+            }
+        }
+        Event::TileBuildingBuilt { player, tile, kind } => {
+            if let Some(slot) = g.tile_buildings.get_mut(tile.index()) {
+                *slot = Some(TileBuilding::new(player, kind));
+            }
+        }
+        Event::TileBuildingStatusChanged { tile, inactive, .. } => {
+            if let Some(tb) = g.tile_buildings.get_mut(tile.index()).and_then(Option::as_mut) {
+                tb.inactive = inactive;
+            }
+        }
+        Event::TileBuildingPauseChanged { tile, paused, resume_pending, .. } => {
+            if let Some(tb) = g.tile_buildings.get_mut(tile.index()).and_then(Option::as_mut) {
+                tb.resume_pending = resume_pending;
+                if paused {
+                    tb.inactive = Some(InactiveReason::Paused);
+                } else if tb.inactive == Some(InactiveReason::Paused) {
+                    tb.inactive = None;
+                }
+            }
+        }
+        Event::TileBuildingDecayed { tile, damage, destroyed, .. } => {
+            if destroyed {
+                if let Some(slot) = g.tile_buildings.get_mut(tile.index()) {
+                    *slot = None;
+                }
+            } else if let Some(tb) = g.tile_buildings.get_mut(tile.index()).and_then(Option::as_mut) {
+                tb.hp = tb.hp.saturating_sub(damage);
+            }
+        }
+        Event::TileBuildingDamaged { tile, hp_left, .. } => {
+            if let Some(tb) = g.tile_buildings.get_mut(tile.index()).and_then(Option::as_mut) {
+                tb.hp = hp_left;
+            }
+        }
+        Event::TileBuildingDestroyed { tile, .. } => {
+            if let Some(slot) = g.tile_buildings.get_mut(tile.index()) {
+                *slot = None;
+            }
+        }
+        Event::BuildingDamaged { vertex, hp_left, .. } => {
+            if let Some(b) = g.buildings.get_mut(vertex.index()).and_then(Option::as_mut) {
+                b.hp = hp_left;
+            }
+        }
+        Event::SettlementWinterDeficit { vertex, hp_left, .. } => {
+            if let Some(b) = g.buildings.get_mut(vertex.index()).and_then(Option::as_mut) {
+                b.hp = hp_left;
+                b.cold = true;
+            }
+        }
+        Event::BuildingDestroyed { vertex, .. } => {
+            if let Some(slot) = g.buildings.get_mut(vertex.index()) {
+                *slot = None;
+            }
+        }
+        Event::FinalStandActivated { vertex, bonus_hp, .. } => {
+            if let Some(b) = g.buildings.get_mut(vertex.index()).and_then(Option::as_mut) {
+                b.final_stand_granted = true;
+                b.hp += bonus_hp;
+            }
+        }
+        Event::RoadDamaged { edge, hp_left, .. } => {
+            if let Some(r) = g.roads.get_mut(edge.index()).and_then(Option::as_mut) {
+                r.hp = hp_left;
+            }
+        }
+        Event::RoadDestroyed { edge, .. } => {
+            if let Some(slot) = g.roads.get_mut(edge.index()) {
+                *slot = None;
+            }
+        }
+        Event::Repaired { target, hp, .. } => match target {
+            RepairTarget::Building(v) => {
+                if let Some(b) = g.buildings.get_mut(v.index()).and_then(Option::as_mut) {
+                    b.hp = hp;
+                }
+            }
+            RepairTarget::Road(e) => {
+                if let Some(r) = g.roads.get_mut(e.index()).and_then(Option::as_mut) {
+                    r.hp = hp;
+                }
+            }
+            RepairTarget::TileBuilding(t) => {
+                if let Some(tb) = g.tile_buildings.get_mut(t.index()).and_then(Option::as_mut) {
+                    tb.hp = hp;
+                }
+            }
+        },
+        Event::UnitSpawned { unit, owner, kind, tile, .. } => {
+            if !g.units.iter().any(|u| u.id == unit) {
+                let mut u = Unit::new(unit, owner, kind, tile);
+                if let Some(final_u) = after.unit(unit) {
+                    u.recruit_origin = final_u.recruit_origin;
+                }
+                g.units.push(u);
+            }
+        }
+        Event::Summoned { player, mage, unit, kind, tile } => {
+            if !g.units.iter().any(|u| u.id == unit) {
+                let mut u = Unit::new(unit, player, kind, tile);
+                u.summoner = Some(mage);
+                g.units.push(u);
+            }
+        }
+        Event::UnitMoved { unit, to, .. } => {
+            if let Some(u) = g.units.iter_mut().find(|u| u.id == unit) {
+                u.tile = to;
+            }
+        }
+        Event::UnitDamaged { unit, hp_left, .. } => {
+            if let Some(u) = g.units.iter_mut().find(|u| u.id == unit) {
+                u.hp = hp_left;
+            }
+        }
+        Event::UnitUpkeepDeficit { unit, damage, .. } => {
+            if damage > 0
+                && let Some(u) = g.units.iter_mut().find(|u| u.id == unit)
+            {
+                u.hp = u.hp.saturating_sub(damage);
+            }
+        }
+        Event::UnitHealed { unit, hp, .. } => {
+            if let Some(u) = g.units.iter_mut().find(|u| u.id == unit) {
+                u.hp = hp;
+            }
+        }
+        Event::UnitPromoted { unit, level, .. } => {
+            if let Some(u) = g.units.iter_mut().find(|u| u.id == unit) {
+                let old_max = u.max_hp();
+                u.level = level;
+                u.hp += u.max_hp().saturating_sub(old_max);
+            }
+        }
+        Event::MageUpgraded { unit, branch, level, .. } => {
+            if let Some(u) = g.units.iter_mut().find(|u| u.id == unit) {
+                let old_max = u.max_hp();
+                u.mage_branch = Some(branch);
+                u.level = level;
+                u.hp += u.max_hp().saturating_sub(old_max);
+            }
+        }
+        Event::UnitDied { unit, .. } | Event::SummonDismissed { unit, .. } => {
+            g.units.retain(|u| u.id != unit);
+        }
+        Event::BlockadeLaid { unit, .. } => {
+            if let Some(u) = g.units.iter_mut().find(|u| u.id == unit) {
+                u.blockade = Some(Blockade::Holding);
+            }
+        }
+        Event::BlockadeLifting { unit, free_after, .. } => {
+            if let Some(u) = g.units.iter_mut().find(|u| u.id == unit) {
+                u.blockade = Some(Blockade::Lifting { free_after });
+            }
+        }
+        Event::BlockadeEnded { unit, .. } => {
+            if let Some(u) = g.units.iter_mut().find(|u| u.id == unit) {
+                u.blockade = None;
+            }
+        }
+        Event::RobberSpawned { robber, tile } => {
+            if !g.robbers.iter().any(|r| r.id == robber) {
+                g.robbers.push(Robber { id: robber, tile, hp: balance::ROBBER_HP, frozen_through_round: 0 });
+            }
+        }
+        Event::RobberWandered { robber, to, .. } | Event::RobberRelocated { robber, to, .. } => {
+            if let Some(r) = g.robbers.iter_mut().find(|r| r.id == robber) {
+                r.tile = to;
+            }
+        }
+        Event::RobberDamaged { robber, hp_left, .. } => {
+            if let Some(r) = g.robbers.iter_mut().find(|r| r.id == robber) {
+                r.hp = hp_left;
+            }
+        }
+        Event::RobberKilled { robber, .. } => {
+            g.robbers.retain(|r| r.id != robber);
+        }
+        Event::ItemAppeared { tile } => {
+            if !g.items.iter().any(|it| it.tile == tile) {
+                let item = after
+                    .items
+                    .iter()
+                    .find(|it| it.tile == tile)
+                    .copied()
+                    .unwrap_or(Item {
+                        tile,
+                        kind: None,
+                        revealed: false,
+                        count: 1,
+                        last_round: g.round + balance::ITEM_ROUNDS,
+                    });
+                g.items.push(item);
+            }
+        }
+        Event::ItemFound { tile, .. } | Event::ItemVanished { tile } | Event::ItemStolen { tile } => {
+            g.items.retain(|it| it.tile != tile);
+        }
+        Event::StructureTaken { player, tile, .. } => {
+            if let Some(st) = g.structures.iter_mut().find(|s| s.tile == tile) {
+                st.owner = Some(player);
+                st.capturing = None;
+            }
+        }
+        Event::StructureSeized { tile, .. } => {
+            if let Some(st) = g.structures.iter_mut().find(|s| s.tile == tile) {
+                st.owner = None;
+                st.capturing = None;
+            }
+        }
+        Event::SpellCast { player, spell, ref tiles } => {
+            if matches!(spell, Spell::Frost | Spell::Bounty | Spell::Ward) {
+                for &tile in tiles {
+                    apply_visual_enchantment(g, after, player, spell, tile);
+                }
+            }
+        }
+        Event::MageSpellCast { player, spell, target: MageSpellTarget::Tile(tile), .. } => {
+            if matches!(spell, Spell::Frost | Spell::Bounty | Spell::Ward) {
+                apply_visual_enchantment(g, after, player, spell, tile);
+            }
+        }
+        Event::SpellFaded { tile, spell } => {
+            g.enchantments.retain(|e| !(e.tile == tile && e.spell == spell));
+        }
+        Event::SeasonChanged { to, .. } => {
+            g.season.current = to;
+        }
+        Event::PlayerEliminated { player, .. } => {
+            if let Some(p) = g.players.get_mut(player.index()) {
+                p.eliminated = true;
+            }
+            g.units.retain(|u| u.owner != player);
+            for slot in &mut g.buildings {
+                if slot.is_some_and(|b| b.owner == player) {
+                    *slot = None;
+                }
+            }
+            for slot in &mut g.roads {
+                if slot.is_some_and(|r| r.owner == player) {
+                    *slot = None;
+                }
+            }
+            for slot in &mut g.tile_buildings {
+                if slot.is_some_and(|tb| tb.owner == player) {
+                    *slot = None;
+                }
+            }
+            for st in &mut g.structures {
+                if st.owner == Some(player) {
+                    st.owner = None;
+                }
+                if st.capturing == Some(player) {
+                    st.capturing = None;
+                }
+            }
+        }
+        Event::Won { player, reason } => {
+            g.phase = Phase::Finished { winner: player, reason };
+        }
+        _ => {}
+    }
+    g.event_seq += 1;
+    let seq = g.event_seq;
+    g.events.push(LoggedEvent { seq, event: event.clone() });
+}
+
+fn apply_visual_enchantment(g: &mut Game, after: &Game, caster: PlayerId, spell: Spell, tile: TileId) {
+    g.enchantments.retain(|e| !(e.tile == tile && (e.spell == spell || e.spell != Spell::Ward && spell != Spell::Ward)));
+    let ench = after
+        .enchantments
+        .iter()
+        .find(|e| e.tile == tile && e.spell == spell)
+        .copied()
+        .unwrap_or(Enchantment { tile, spell, caster, last_round: g.round + 1 });
+    g.enchantments.push(ench);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3768,5 +4725,209 @@ mod tests {
         assert_eq!(event_actor(&build_ev), Some(PlayerId(1)));
         assert!(event_focus_tile(&g, &build_ev).is_some());
         assert!(event_focus_spot(&g, &build_ev).is_some());
+    }
+
+    #[test]
+    fn replay_timeline_delays_item_pickup_combat_hp_and_upgrades_until_animations_hit() {
+        let mut rng = Rng::new(7);
+        let mut before = Game::new(
+            &["Alice".into(), "Bot 1".into()],
+            &kings_cove_engine::balance::Settings::default(),
+            &mut rng,
+        );
+        before.phase = Phase::Playing;
+        before.round = 3;
+        before.current = PlayerId(1);
+
+        let t0 = TileId(0);
+        let t1 = before.board.tile(t0).neighbors[0];
+        let t2 = *before.board.tile(t1).neighbors.iter().find(|&&t| t != t0).unwrap();
+        let v0 = before.board.tile(t0).vertices[0];
+        let e0 = before.board.tile(t0).edges[0];
+
+        // Place Bot 1's knight on t0, an unclaimed item on t1, Alice's knight (full HP) on t2,
+        // and Bot 1's Outpost on v0.
+        let bot_unit = UnitId(10);
+        let alice_unit = UnitId(11);
+        before.units.push(Unit::new(bot_unit, PlayerId(1), kings_cove_engine::UnitKind::Knight, t0));
+        before.units.push(Unit::new(alice_unit, PlayerId(0), kings_cove_engine::UnitKind::Knight, t2));
+        before.items.push(Item { tile: t1, kind: None, revealed: false, count: 1, last_round: 5 });
+        before.buildings[v0.index()] = Some(Building::new(PlayerId(1), BuildingKind::Outpost));
+        let start_hp = before.unit(alice_unit).unwrap().hp;
+        assert!(start_hp >= 3);
+
+        // Final authoritative state after Bot 1's whole turn completes.
+        let mut after = before.clone();
+        after.items.clear();
+        after.units.iter_mut().find(|u| u.id == bot_unit).unwrap().tile = t1;
+        after.units.iter_mut().find(|u| u.id == alice_unit).unwrap().hp = start_hp - 2;
+        after.buildings[v0.index()] = Some(Building::new(PlayerId(1), BuildingKind::Town));
+        after.roads[e0.index()] = Some(Road { owner: PlayerId(1), hp: balance::ROAD_HP });
+        after.current = PlayerId(0);
+
+        let changes = vec![
+            VisualChange {
+                at: 1_580.0,
+                order: 0,
+                event: Event::UnitMoved { player: PlayerId(1), unit: bot_unit, from: t0, to: t1 },
+            },
+            VisualChange {
+                at: 1_580.0,
+                order: 1,
+                event: Event::ItemFound {
+                    player: PlayerId(1),
+                    tile: t1,
+                    kind: ItemKind::Supplies,
+                    count: 1,
+                    gained: Resources { wood: 2, ..Resources::ZERO },
+                    scroll: None,
+                },
+            },
+            VisualChange {
+                at: 2_840.0,
+                order: 2,
+                event: Event::UnitDamaged {
+                    player: PlayerId(0),
+                    unit: alice_unit,
+                    tile: t2,
+                    damage: 2,
+                    hp_left: start_hp - 2,
+                },
+            },
+            VisualChange {
+                at: 3_400.0,
+                order: 3,
+                event: Event::Upgraded { player: PlayerId(1), vertex: v0, to: BuildingKind::Town },
+            },
+            VisualChange {
+                at: 4_300.0,
+                order: 4,
+                event: Event::BuiltRoad { player: PlayerId(1), edge: e0 },
+            },
+            VisualChange {
+                at: 5_000.0,
+                order: 5,
+                event: Event::TurnStarted { player: PlayerId(0), round: 3 },
+            },
+        ];
+
+        let mut tl = ReplayTimeline::default();
+        assert!(tl.append_batch(1_000.0, before.clone(), changes, &after, None));
+
+        // 1. At turn start (1000..1579ms): item is STILL on t1, Alice's knight STILL at full HP,
+        //    Outpost is STILL an Outpost, road is NOT built yet, still Bot 1's turn.
+        let s0 = tl.game_at(1_200.0).expect("active before move lands");
+        assert!(s0.items.iter().any(|it| it.tile == t1), "item must remain visible until unit lands");
+        assert_eq!(s0.unit(bot_unit).unwrap().tile, t0);
+        assert_eq!(s0.unit(alice_unit).unwrap().hp, start_hp, "HP must stay intact until attack lands");
+        assert_eq!(s0.building(v0).unwrap().kind, BuildingKind::Outpost);
+        assert!(s0.road(e0).is_none());
+        assert_eq!(s0.current, PlayerId(1));
+
+        // 2. Right when the unit lands on t1 (1580ms): unit is on t1 and item disappears,
+        //    but Alice's knight STILL has full HP until the later attack impact!
+        let s1 = tl.game_at(1_580.0).expect("active after pickup");
+        assert!(s1.items.is_empty(), "item disappears right on unit arrival");
+        assert_eq!(s1.unit(bot_unit).unwrap().tile, t1);
+        assert_eq!(s1.unit(alice_unit).unwrap().hp, start_hp, "HP must still not drop before attack");
+
+        // 3. Just before attack impact (2839ms): HP is still untouched.
+        assert_eq!(tl.game_at(2_839.0).unwrap().unit(alice_unit).unwrap().hp, start_hp);
+
+        // 4. At attack impact (2840ms): HP drops, while the later Town upgrade and road are still pending.
+        let s2 = tl.game_at(2_840.0).expect("active at attack impact");
+        assert_eq!(s2.unit(alice_unit).unwrap().hp, start_hp - 2);
+        assert_eq!(s2.building(v0).unwrap().kind, BuildingKind::Outpost);
+        assert!(s2.road(e0).is_none());
+
+        // 5. At upgrade (3400ms): Outpost upgrades to Town, road still pending.
+        let s3 = tl.game_at(3_400.0).expect("active at upgrade");
+        assert_eq!(s3.building(v0).unwrap().kind, BuildingKind::Town);
+        assert!(s3.road(e0).is_none());
+
+        // 6. At road build (4300ms): road appears.
+        let s4 = tl.game_at(4_300.0).expect("active at road build");
+        assert!(s4.road(e0).is_some());
+        assert_eq!(s4.current, PlayerId(1));
+
+        // 7. Once replay finishes (5000ms): timeline hands off cleanly to live `after`.
+        assert!(tl.game_at(5_000.0).is_none());
+        assert_eq!(tl.advance(5_000.0), (false, true));
+    }
+
+    #[test]
+    fn replay_timeline_chains_back_to_back_opponent_batches_without_snapping_first() {
+        let mut rng = Rng::new(9);
+        let mut g0 = Game::new(
+            &["Alice".into(), "Bob".into()],
+            &kings_cove_engine::balance::Settings::default(),
+            &mut rng,
+        );
+        g0.phase = Phase::Playing;
+        g0.current = PlayerId(1);
+        let t0 = TileId(0);
+        let t1 = g0.board.tile(t0).neighbors[0];
+        let t2 = *g0.board.tile(t1).neighbors.iter().find(|&&t| t != t0).unwrap();
+        let u = UnitId(20);
+        g0.units.push(Unit::new(u, PlayerId(1), kings_cove_engine::UnitKind::Knight, t0));
+        g0.items.push(Item { tile: t1, kind: None, revealed: false, count: 1, last_round: 4 });
+
+        // Batch 1: Bob moves t0 -> t1 and collects item at t = 200ms.
+        let mut g1 = g0.clone();
+        g1.units[0].tile = t1;
+        g1.items.clear();
+
+        // Batch 2 arrives at t = 80ms (while batch 1 is still sliding!): Bob moves t1 -> t2 at t = 450ms.
+        let mut g2 = g1.clone();
+        g2.units[0].tile = t2;
+
+        let mut tl = ReplayTimeline::default();
+        assert!(tl.append_batch(
+            0.0,
+            g0.clone(),
+            vec![
+                VisualChange { at: 200.0, order: 0, event: Event::UnitMoved { player: PlayerId(1), unit: u, from: t0, to: t1 } },
+                VisualChange {
+                    at: 200.0,
+                    order: 1,
+                    event: Event::ItemFound {
+                        player: PlayerId(1),
+                        tile: t1,
+                        kind: ItemKind::Supplies,
+                        count: 1,
+                        gained: Resources::ZERO,
+                        scroll: None,
+                    },
+                },
+            ],
+            &g1,
+            None,
+        ));
+
+        // Second poll arrives at t = 80ms before batch 1 landed.
+        assert!(tl.append_batch(
+            80.0,
+            g1.clone(),
+            vec![VisualChange {
+                at: 450.0,
+                order: 0,
+                event: Event::UnitMoved { player: PlayerId(1), unit: u, from: t1, to: t2 },
+            }],
+            &g2,
+            None,
+        ));
+
+        // At t = 120ms: batch 1 hasn't landed yet -> unit still at t0, item still on t1!
+        let mid1 = tl.game_at(120.0).unwrap();
+        assert_eq!(mid1.unit(u).unwrap().tile, t0);
+        assert!(mid1.items.iter().any(|it| it.tile == t1));
+
+        // At t = 250ms: batch 1 landed -> unit at t1, item gone, batch 2 not landed yet!
+        let mid2 = tl.game_at(250.0).unwrap();
+        assert_eq!(mid2.unit(u).unwrap().tile, t1);
+        assert!(mid2.items.is_empty());
+
+        // At t = 450ms: replay complete -> snaps to live `g2`.
+        assert!(tl.game_at(450.0).is_none());
     }
 }

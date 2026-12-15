@@ -643,8 +643,8 @@ struct Waiting {
 
 fn turn_queue(app: AppState) -> impl IntoElement {
     let queue = computed(move || {
-        app.view.with(|v| {
-            let Some(g) = v.as_ref().and_then(|v| v.game.as_ref()) else { return Vec::new() };
+        app.replay_step.get();
+        app.with_display_game(app.clock.get_untracked(), |_, g| {
             let n = g.players.len();
             (1..n)
                 .map(|k| &g.players[(g.current.index() + k) % n])
@@ -657,11 +657,13 @@ fn turn_queue(app: AppState) -> impl IntoElement {
                 })
                 .collect()
         })
+        .unwrap_or_default()
     });
     let row = element_ref();
     let turn = stored(None::<PlayerId>);
     effect(move || {
-        let current = app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref()).map(|g| g.current));
+        app.replay_step.get();
+        let current = app.with_display_game(app.clock.get_untracked(), |_, g| g.current);
         let before = turn.replace(current);
         if before.is_some() && before != current {
             row.animate_layout(LayoutTransition::new(LayoutCurve::EaseInEaseOut, 350.0));
@@ -789,9 +791,8 @@ fn player_chip(g: &Game, p: &kings_cove_engine::Player, viewer: PlayerId, me: bo
 
 fn players_bar(app: AppState) -> impl IntoElement {
     let everyone = move || {
-        app.view.with(|v| {
-            let mv = v.as_ref()?;
-            let g = mv.game.as_ref()?;
+        app.replay_step.get();
+        app.with_display_game(app.clock.get_untracked(), |mv, g| {
             let spec = mv.tournament.as_ref().is_some_and(|t| t.spectating);
             let finished = matches!(g.phase, Phase::Finished { .. });
             let chips: Vec<View> = g
@@ -799,10 +800,13 @@ fn players_bar(app: AppState) -> impl IntoElement {
                 .iter()
                 .map(|p| player_chip(g, p, mv.seat, !spec && p.id == mv.seat, p.id == g.current && !finished))
                 .collect();
-            Some(view().gap(px(5.0)).items_start().child(chips))
+            view().gap(px(5.0)).items_start().child(chips)
         })
     };
-    let current = move || app.view.with(|v| v.as_ref().and_then(|v| v.game.as_ref()).map(|g| g.current));
+    let current = move || {
+        app.replay_step.get();
+        app.with_display_game(app.clock.get_untracked(), |_, g| g.current)
+    };
     view()
         .flex_1()
         .items_start()
@@ -819,17 +823,14 @@ fn players_bar(app: AppState) -> impl IntoElement {
                         .items_start()
                         .pointer_events(PointerEvents::BoxNone)
                         .child(dynamic(move || {
-                            app.view.with(|v| {
-                                let mv = v.as_ref()?;
-                                let g = mv.game.as_ref()?;
+                            app.replay_step.get();
+                            app.with_display_game(app.clock.get_untracked(), |mv, g| {
                                 let finished = matches!(g.phase, Phase::Finished { .. });
                                 let spec = mv.tournament.as_ref().is_some_and(|t| t.spectating);
                                 let current = &g.players[g.current.index()];
-                                Some(
-                                    player_chip(g, current, mv.seat, !spec && current.id == mv.seat, !finished)
-                                        .active(|s| s.opacity(0.8))
-                                        .on_press(move || app.players_open.update(|o| *o = !*o)),
-                                )
+                                player_chip(g, current, mv.seat, !spec && current.id == mv.seat, !finished)
+                                    .active(|s| s.opacity(0.8))
+                                    .on_press(move || app.players_open.update(|o| *o = !*o))
                             })
                         }))
                         .child(reaction_bubbles(app, current)),
@@ -1749,9 +1750,8 @@ fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
     let bar = when(has_game, move || {
         let content = dynamic(move || {
             let inspect = app.inspect.get();
-            app.view.with(|v| {
-                let mv = v.as_ref()?;
-                let g = mv.game.as_ref()?;
+            app.replay_step.get();
+            app.with_display_game(app.clock.get_untracked(), |mv, g| {
                 let seat = mv.seat;
                 let ask = match inspect {
                     Some(i) => Some(inspect_text(g, seat, &mv.players, i)),
@@ -1759,27 +1759,25 @@ fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
                 };
                 let last = g.events.iter().rev().find_map(|e| describe(&mv.players, &e.event));
                 let (last_size, last_color) = if ask.is_some() { (11.0, 0xbdb7aa) } else { (12.5, 0xffffff) };
-                Some(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            view()
-                                .flex_1()
-                                .gap(px(2.0))
-                                .child(ask.map(|a| bold(a, 13.5, if g.is_active(seat) { 0xffe7a3 } else { 0xffffff })))
-                                .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1))),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(buildings_icon(15.0, palette::player_in(g, seat)))
-                                .child(bold(g.player_corner_buildings(seat).to_string(), 15.0, 0xffffff)),
-                        ),
-                )
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        view()
+                            .flex_1()
+                            .gap(px(2.0))
+                            .child(ask.map(|a| bold(a, 13.5, if g.is_active(seat) { 0xffe7a3 } else { 0xffffff })))
+                            .child(last.map(|l| label(l, last_size, last_color).number_of_lines(1))),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(buildings_icon(15.0, palette::player_in(g, seat)))
+                            .child(bold(g.player_corner_buildings(seat).to_string(), 15.0, 0xffffff)),
+                    )
             })
         });
         let bar = view()
@@ -4292,20 +4290,24 @@ fn primary(app: AppState, compact: bool) -> impl IntoElement {
         let busy = app.busy.get();
         let settled = app.settled.get();
         let held_units = app.held_units.get();
+        app.replay_step.get();
+        let display_current = app.with_display_game(app.clock.get_untracked(), |_, g| g.current);
         app.view.with(|v| {
             let mv = v.as_ref()?;
             let g = mv.game.as_ref()?;
             let seat = mv.seat;
             let replaying = matches!(g.phase, Phase::Playing) && g.current == seat && !settled;
             let playing = if replaying {
-                let active = g.active_players();
-                active
-                    .iter()
-                    .position(|&p| p == seat)
-                    .map(|i| active[(i + active.len() - 1) % active.len()])
-                    .unwrap_or(g.current)
+                display_current.filter(|&p| p != seat).unwrap_or_else(|| {
+                    let active = g.active_players();
+                    active
+                        .iter()
+                        .position(|&p| p == seat)
+                        .map(|i| active[(i + active.len() - 1) % active.len()])
+                        .unwrap_or(g.current)
+                })
             } else {
-                g.current
+                display_current.unwrap_or(g.current)
             };
             let current = rules::player_name(&mv.players, playing);
             Some(match g.phase {
