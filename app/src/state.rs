@@ -52,6 +52,12 @@ const BOT_ANIM_SCALE: f64 = 1.75;
 const SPECTATOR_TAP_MS: f64 = 720.0;
 /// The pause between the board settling and the next turn's banner (ms).
 const SETTLE_MS: f64 = 120.0;
+/// Extra beat after end-of-turn actions (like unit spawns) finish before
+/// the camera glides back to center (ms).
+const END_TURN_RECENTER_BEAT_MS: f64 = 380.0;
+/// Time reserved for the recenter camera glide (`board::FLY_MS`) before the
+/// next turn's banner sweeps in (ms).
+const TURN_RECENTER_GLIDE_MS: f64 = 340.0;
 /// A roll's tiles light up one after another in an order drawn for the roll:
 /// this far apart (ms), each up to `WAVE_JITTER_MS` late, so their badges
 /// and pops never land together.
@@ -422,6 +428,14 @@ struct RollGainsGen {
     shown: u64,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum CameraStep {
+    /// Pan to follow another player's action while Spectator mode is enabled.
+    Follow(TileId),
+    /// Recenter the whole island after a turn ends (always allowed).
+    Recenter,
+}
+
 #[derive(Copy, Clone)]
 pub struct AppState {
     pub server: Signal<String>,
@@ -572,6 +586,9 @@ pub struct AppState {
     last_sent_activity: Stored<Option<(Option<TileId>, ActivityKind)>>,
     /// Generation counter for scheduled spectator camera-follow pans.
     spectator_pan_gen: Stored<u64>,
+    /// Timestamp until which live remote `TurnActivity` pans are deferred so
+    /// end-of-turn actions, recentering, and turn banners play uninterrupted.
+    camera_hold_until: Stored<f64>,
     /// The tip showing over the dock, if any.
     pub nudge: Signal<Option<Nudge>>,
     /// Where the tips' anchors were laid out.
@@ -706,6 +723,7 @@ impl AppState {
             last_activity_seq: stored(0),
             last_sent_activity: stored(None),
             spectator_pan_gen: stored(0),
+            camera_hold_until: stored(0.0),
             nudge: signal(None),
             spots: signal(Spots::default()),
             anchors: Anchors::new(),
@@ -2172,6 +2190,7 @@ impl AppState {
     /// Cancels any queued spectator camera pans (e.g. when the user grabs the map).
     pub fn cancel_spectator_pans(&self) {
         self.spectator_pan_gen.with(|g| *g += 1);
+        self.camera_hold_until.replace(0.0);
     }
 
     /// Broadcasts our current board focus/selection during our active turn so
@@ -2295,8 +2314,7 @@ impl AppState {
         match &action {
             Action::EndTurn => {
                 self.confirm_end_turn.set(false);
-        self.victory_dismissed.set(false);
-                self.look_at(None);
+                self.victory_dismissed.set(false);
                 self.inspect.set(None);
                 self.build_open.set(false);
                 self.units_open.set(false);
@@ -2920,6 +2938,27 @@ impl AppState {
         if act.seq <= self.last_activity_seq.get() {
             return;
         }
+        let now = now_ms();
+        let hold = self.camera_hold_until.get();
+        if now < hold {
+            // Defer live Spectator follow until the end-turn beat, recenter, and
+            // turn banner complete, then resume automatically.
+            let pan_gen = self.spectator_pan_gen.get();
+            let delay = (hold - now).max(0.0) + 16.0;
+            let this = *self;
+            self.root.run(|| {
+                set_timeout(Duration::from_secs_f64(delay / 1000.0), move || {
+                    if this.spectator_pan_gen.get() != pan_gen || !this.spectator_on.get_untracked() {
+                        return;
+                    }
+                    let spectating = this.is_spectating();
+                    if let Some(latest) = this.view.get_untracked() {
+                        this.follow_remote_activity(&latest, spectating);
+                    }
+                });
+            });
+            return;
+        }
         self.last_activity_seq.replace(act.seq);
         // Do not yank the camera while the observer is inspecting something themselves.
         if self.inspect.get_untracked().is_some() {
@@ -2930,7 +2969,6 @@ impl AppState {
             self.look_at(Some(tile));
         }
         if let Some((at, radius)) = board::activity_world_pos(game, act) {
-            let now = now_ms();
             let color = palette::player_in(game, act.seat);
             self.anims.update(|a| {
                 a.push(Anim { start: now, dur: SPECTATOR_TAP_MS, kind: AnimKind::SpectatorFocus { at, color, radius } });
@@ -2940,35 +2978,45 @@ impl AppState {
     }
 
     /// Schedules smooth camera pans synced to a replay timeline (e.g. a bot's
-    /// slowed-down turn or another player's action burst).
-    fn schedule_spectator_pans(&self, steps: Vec<(f64, Option<TileId>)>) {
-        if steps.is_empty() || !self.spectator_on.get_untracked() {
+    /// slowed-down turn, end-of-turn recentering, or another player's action burst).
+    fn schedule_camera_steps(&self, steps: Vec<(f64, CameraStep)>) {
+        if steps.is_empty() {
             return;
         }
-        let pan_gen = self.spectator_pan_gen.with(|g| {
-            *g += 1;
-            *g
-        });
+        let pan_gen = self.spectator_pan_gen.get();
         let now = now_ms();
-        let mut last_sent: Option<(f64, Option<TileId>)> = None;
-        for (at, tile) in steps {
-            if let Some((prev_at, prev_tile)) = last_sent
-                && prev_tile == tile
+        let mut last_sent: Option<(f64, CameraStep)> = None;
+        for (at, step) in steps {
+            if matches!(step, CameraStep::Follow(_)) && !self.spectator_on.get_untracked() {
+                continue;
+            }
+            if let Some((prev_at, prev_step)) = last_sent
+                && prev_step == step
                 && (at - prev_at).abs() < 350.0
             {
                 continue;
             }
-            last_sent = Some((at, tile));
+            last_sent = Some((at, step));
             let delay = (at - now).max(0.0);
             let this = *self;
             let pan = move || {
-                if this.spectator_pan_gen.get() != pan_gen || !this.spectator_on.get_untracked() {
+                if this.spectator_pan_gen.get() != pan_gen {
                     return;
                 }
-                if tile.is_some() && this.inspect.get_untracked().is_some() {
+                if this.inspect.get_untracked().is_some() {
                     return;
                 }
-                this.look_at(tile);
+                match step {
+                    CameraStep::Follow(tile) => {
+                        if !this.spectator_on.get_untracked() {
+                            return;
+                        }
+                        this.look_at(Some(tile));
+                    }
+                    CameraStep::Recenter => {
+                        this.look_at(None);
+                    }
+                }
             };
             if delay <= 1.0 {
                 pan();
@@ -3036,8 +3084,11 @@ impl AppState {
         let (mut anims, mut effects) = (Vec::new(), Vec::new());
         // The sounds that go with them, and when.
         let mut cues: Vec<(f64, (Cue, f32, f32))> = Vec::new();
-        // Camera follow waypoints when Spectator mode is enabled.
-        let mut camera_steps: Vec<(f64, Option<TileId>)> = Vec::new();
+        // Camera waypoints: Spectator follow pans and post-turn-end recenters.
+        let mut camera_steps: Vec<(f64, CameraStep)> = Vec::new();
+        let mut turn_camera_hold: f64 = 0.0;
+        let mut turn_start_floor: f64 = now;
+        let mut zoomed_this_turn: bool = self.focus.get_untracked().is_some();
         let turn_cue = |player: PlayerId| {
             if is_mine(player) { (Cue::Horn, 0.25, 1.0) } else { (Cue::TurnOther, 0.5, 1.0) }
         };
@@ -3135,7 +3186,8 @@ impl AppState {
             }
             if spectator && !own {
                 if let Some(tile) = event_focus_tile(cur_game, event) {
-                    camera_steps.push((cursor - 120.0, Some(tile)));
+                    camera_steps.push((cursor - 120.0, CameraStep::Follow(tile)));
+                    zoomed_this_turn = true;
                 }
                 if slow_bot
                     && let Some((at, radius, who)) = event_focus_spot(cur_game, event)
@@ -3206,19 +3258,26 @@ impl AppState {
                     if let Some(prev) = cur_roll.take() {
                         pending_roll_gains.push(prev);
                     }
-                    let b = banner(player, round, cursor.max(calm(&anims)).max(calm_fx(&effects)));
+                    let last_anim_end = anims.iter().map(Anim::end).fold(queued, f64::max);
+                    let has_prior_anims = last_anim_end > turn_start_floor;
+                    let settled_at = cursor.max(calm(&anims)).max(calm_fx(&effects));
+                    let recenter_at = settled_at + if has_prior_anims { END_TURN_RECENTER_BEAT_MS } else { 0.0 };
+                    let should_glide_wait = has_prior_anims || zoomed_this_turn;
+                    let banner_at = recenter_at + if should_glide_wait { TURN_RECENTER_GLIDE_MS } else { 0.0 };
+                    let b = banner(player, round, banner_at);
                     let banner_start = b.start;
                     let banner_end = b.end();
-                    // Play strictly one beat at a time: turn banner first, then
-                    // turn-start harvesting and map actions once the banner clears.
+                    // Play strictly one beat at a time: end-turn actions -> beat -> map
+                    // recenter -> turn banner -> turn-start harvest & spectator resume.
                     cursor = banner_end;
                     harvest = banner_end;
+                    turn_start_floor = banner_end;
+                    zoomed_this_turn = false;
                     wave.clear();
                     badges.clear();
                     cur_roll = Some((harvest, Resources::ZERO));
-                    if spectator && is_mine(player) {
-                        camera_steps.push((banner_start, None));
-                    }
+                    camera_steps.push((recenter_at, CameraStep::Recenter));
+                    turn_camera_hold = turn_camera_hold.max(banner_end);
                     cues.push((banner_start, turn_cue(player)));
                     effects.push(b);
                     visual_at = Some(banner_start);
@@ -4141,11 +4200,20 @@ impl AppState {
         }
         // Setup turns pass without a TurnStarted.
         if matches!(after.phase, Phase::Setup { .. }) && before.is_none_or(|b| b.current != after.current) {
-            let b = banner(after.current, 0, (cursor + 250.0).max(calm(&anims)).max(calm_fx(&effects)));
+            let settled_at = (cursor + 250.0).max(calm(&anims)).max(calm_fx(&effects));
+            let banner_at = if before.is_some() {
+                let has_prior_anims = anims.iter().map(Anim::end).fold(queued, f64::max) > now;
+                let recenter_at = settled_at + if has_prior_anims { 200.0 } else { 0.0 };
+                camera_steps.push((recenter_at, CameraStep::Recenter));
+                recenter_at + TURN_RECENTER_GLIDE_MS
+            } else {
+                settled_at
+            };
+            let b = banner(after.current, 0, banner_at);
             setup_banner_start = Some(b.start);
             cursor = b.end();
-            if spectator && is_mine(after.current) {
-                camera_steps.push((b.start, None));
+            if before.is_some() {
+                turn_camera_hold = turn_camera_hold.max(b.end());
             }
             cues.push((b.start, turn_cue(after.current)));
             effects.push(b);
@@ -4174,7 +4242,13 @@ impl AppState {
         for (show_at, gained) in pending_roll_gains {
             self.schedule_roll_gains(show_at, gained);
         }
-        self.schedule_spectator_pans(camera_steps);
+        if reset_replay {
+            self.cancel_spectator_pans();
+        }
+        if turn_camera_hold > 0.0 {
+            self.camera_hold_until.replace(self.camera_hold_until.get().max(turn_camera_hold));
+        }
+        self.schedule_camera_steps(camera_steps);
         if anims.is_empty() && effects.is_empty() && !replay_changed {
             return;
         }

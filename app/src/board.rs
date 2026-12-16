@@ -1723,13 +1723,56 @@ pub fn jelly_tiles(anims: &[Anim]) -> Vec<TileId> {
 /// Edges currently animating in via `RoadBuild` so `draw_ground` doesn't snap
 /// the finished road into place before the build animation finishes.
 fn road_build_edges(anims: &[Anim]) -> Vec<EdgeId> {
-    anims
+    let mut edges: Vec<EdgeId> = anims
         .iter()
         .filter_map(|a| match a.kind {
             AnimKind::RoadBuild { edge, .. } => Some(edge),
             _ => None,
         })
-        .collect()
+        .collect();
+    edges.sort_unstable_by_key(|e| e.0);
+    edges.dedup();
+    edges
+}
+
+/// Draws a set of completed road edges in 3 passes (ink foundation -> player bed
+/// -> chunky flagstones) so adjacent segments merge seamlessly at corners.
+fn draw_road_segments(
+    mut p: Painter,
+    s: &Scene,
+    roads: impl IntoIterator<Item = (EdgeId, u32, u32)>,
+) -> Painter {
+    struct Seg {
+        seed: u32,
+        color: u32,
+        a: (f32, f32),
+        b: (f32, f32),
+        mid: (f32, f32),
+        hp: u32,
+    }
+    let g = s.game;
+    let road_w = 0.142 * S;
+    let segs: Vec<Seg> = roads
+        .into_iter()
+        .filter_map(|(edge, color, hp)| {
+            let (a, b) = edge_ends(g, edge);
+            let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            on_screen(s, mid, 0.75 * S).then_some(Seg { seed: edge.0 as u32, color, a, b, mid, hp })
+        })
+        .collect();
+    for seg in &segs {
+        p = art::road_layer_outline(p, seg.a, seg.b, road_w);
+    }
+    for seg in &segs {
+        p = art::road_layer_sides(p, seg.a, seg.b, seg.color, road_w);
+    }
+    for seg in &segs {
+        p = art::road_layer_stones(p, seg.a, seg.b, seg.seed, road_w, 1.0, false);
+        if seg.hp < balance::ROAD_HP {
+            p = art::hp_bar(p, seg.mid, seg.hp, balance::ROAD_HP, 0.26 * S, 0.060 * S);
+        }
+    }
+    p
 }
 
 /// The bottom layer, which changes only with the game and the camera: the
@@ -1817,37 +1860,12 @@ pub fn draw_ground(s: &Scene, skip: &[TileId], skip_roads: &[EdgeId]) -> Painter
     // Rendered in 3 passes (ink foundation -> player-colored bed -> chunky flagstones) so
     // connected roads merge seamlessly at corners and junctions.
     p = draw_buildable_regions(p, s, px1);
-    let road_w = 0.142 * S;
-    let visible_roads: Vec<(u32, u32, (f32, f32), (f32, f32), (f32, f32), u32)> = g
-        .roads
-        .iter()
-        .enumerate()
-        .filter_map(|(i, road)| {
-            let road = road.as_ref()?;
-            let edge = EdgeId(i as u16);
-            if skip_roads.contains(&edge) {
-                return None;
-            }
-            let (a, b) = edge_ends(g, edge);
-            let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-            if !on_screen(s, mid, 0.75 * S) {
-                return None;
-            }
-            Some((i as u32, palette::player_in(g, road.owner), a, b, mid, road.hp))
-        })
-        .collect();
-    for &(_, _, a, b, _, _) in &visible_roads {
-        p = art::road_layer_outline(p, a, b, road_w);
-    }
-    for &(_, color, a, b, _, _) in &visible_roads {
-        p = art::road_layer_sides(p, a, b, color, road_w);
-    }
-    for &(seed, _, a, b, mid, hp) in &visible_roads {
-        p = art::road_layer_stones(p, a, b, seed, road_w, 1.0, false);
-        if hp < balance::ROAD_HP {
-            p = art::hp_bar(p, mid, hp, balance::ROAD_HP, 0.26 * S, 0.060 * S);
-        }
-    }
+    let visible_roads = g.roads.iter().enumerate().filter_map(|(i, road)| {
+        let road = road.as_ref()?;
+        let edge = EdgeId(i as u16);
+        (!skip_roads.contains(&edge)).then_some((edge, palette::player_in(g, road.owner), road.hp))
+    });
+    p = draw_road_segments(p, s, visible_roads);
     // Pass 3: static unclipped 2.5D terrain props (stone quarry outcrops, iron ore
     // clusters, stumps, winter dead trees) — sorted north-to-south, 0 redraws/sec idle!
     let detail = S * s.cam.scale >= DETAIL_RADIUS;
@@ -2407,11 +2425,27 @@ fn draw_ground_highlights(mut p: Painter, s: &Scene, px1: f32) -> Painter {
         }
     }
 
-    // Animated road-build sweep & edge highlights.
-    for a in s.anims.iter().filter(|a| a.running(s.now)) {
-        if let AnimKind::RoadBuild { edge, from_vertex, color } = a.kind {
-            p = road_build_anim(p, g, edge, from_vertex, color, a.t(s.now), px1);
+    // Animated road-build sweep, plus finished roads still held out of `ground`
+    // while other animations/FX finish (same handoff pattern as `jelly_tiles`).
+    let mut finished_roads: Vec<(EdgeId, u32, u32)> = Vec::new();
+    for edge in road_build_edges(s.anims) {
+        let running = s.anims.iter().rev().find_map(|a| match a.kind {
+            AnimKind::RoadBuild { edge: e, from_vertex, color } if e == edge && a.running(s.now) => {
+                Some((from_vertex, color, a.t(s.now)))
+            }
+            _ => None,
+        });
+        if let Some((from_vertex, color, t)) = running {
+            p = road_build_anim(p, g, edge, from_vertex, color, t, px1);
+        } else if s.anims.iter().any(|a| {
+            s.now >= a.end() && matches!(a.kind, AnimKind::RoadBuild { edge: e, .. } if e == edge)
+        }) && let Some(road) = g.roads.get(edge.index()).and_then(Option::as_ref)
+        {
+            finished_roads.push((edge, palette::player_in(g, road.owner), road.hp));
         }
+    }
+    if !finished_roads.is_empty() {
+        p = draw_road_segments(p, s, finished_roads);
     }
     for o in s.opts {
         if let Spot::Edge(e) = o.spot {
@@ -6266,5 +6300,39 @@ mod tests {
             Tap::Inspect(Some(Inspect::Tile(t))) => assert_eq!(t, south_far),
             other => panic!("expected click inside non-reachable south tile not to trigger nb, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn finished_road_build_anim_stays_drawn_until_anims_clear() {
+        let mut g = playing_game();
+        let edge = EdgeId(0);
+        let from_vertex = g.board.edge(edge).vertices[0];
+        g.roads[edge.index()] = Some(kings_cove_engine::Road { owner: PlayerId(0), hp: balance::ROAD_HP });
+
+        let cam = Camera::fit(&g, (0.0, 0.0, 400.0, 800.0));
+        let start = 1000.0;
+        let anims = vec![
+            Anim {
+                start,
+                dur: ROAD_BUILD_MS,
+                kind: AnimKind::RoadBuild { edge, from_vertex, color: palette::player_in(&g, PlayerId(0)) },
+            },
+            // Another longer animation keeps `app.anims` alive after `RoadBuild` ends.
+            Anim { start, dur: 2000.0, kind: AnimKind::Float { at: (0.0, 0.0), color: palette::GOLD, label: "+1".into() } },
+        ];
+        // `draw_ground` skips `edge` while `RoadBuild` is still in `anims`.
+        assert_eq!(road_build_edges(&anims), vec![edge]);
+
+        // Once `RoadBuild` has finished (`now >= start + ROAD_BUILD_MS`), `draw_ground_highlights`
+        // must still render the completed road so it never vanishes before `anims` clears.
+        let now_after = start + ROAD_BUILD_MS + 100.0;
+        let scene_with = Scene { anims: &anims, now: now_after, ..Scene::bare(&g, PlayerId(0), cam, (400.0, 800.0)) };
+        let scene_without = Scene { anims: &[], now: now_after, ..Scene::bare(&g, PlayerId(0), cam, (400.0, 800.0)) };
+        let with_ops = draw_ground_highlights(Painter::new(), &scene_with, 1.0 / cam.scale).finish().ops.len();
+        let without_ops = draw_ground_highlights(Painter::new(), &scene_without, 1.0 / cam.scale).finish().ops.len();
+        assert!(
+            with_ops > without_ops,
+            "expected finished RoadBuild to still draw road in ground highlights ({with_ops} vs {without_ops})"
+        );
     }
 }
