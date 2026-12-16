@@ -646,9 +646,12 @@ struct Waiting {
 fn turn_queue(app: AppState) -> impl IntoElement {
     let queue = computed(move || {
         app.replay_step.get();
-        app.with_display_game(app.clock.get_untracked(), |_, g| {
+        let now = app.clock.get_untracked();
+        let eor = app.end_of_round_at(now).is_some();
+        app.with_display_game(now, |_, g| {
             let n = g.players.len();
-            (1..n)
+            let count = if eor { n } else { n.saturating_sub(1) };
+            (1..=count)
                 .map(|k| &g.players[(g.current.index() + k) % n])
                 .filter(|p| !p.forfeited && !p.eliminated)
                 .map(|p| Waiting {
@@ -662,12 +665,15 @@ fn turn_queue(app: AppState) -> impl IntoElement {
         .unwrap_or_default()
     });
     let row = element_ref();
-    let turn = stored(None::<PlayerId>);
+    let turn = stored(None::<(Option<PlayerId>, bool)>);
     effect(move || {
         app.replay_step.get();
-        let current = app.with_display_game(app.clock.get_untracked(), |_, g| g.current);
-        let before = turn.replace(current);
-        if before.is_some() && before != current {
+        let now = app.clock.get_untracked();
+        let eor = app.end_of_round_at(now).is_some();
+        let current = app.with_display_game(now, |_, g| g.current);
+        let key = Some((current, eor));
+        let before = turn.replace(key);
+        if before.is_some() && before != key {
             row.animate_layout(LayoutTransition::new(LayoutCurve::EaseInEaseOut, 350.0));
         }
     });
@@ -791,23 +797,60 @@ fn player_chip(g: &Game, p: &kings_cove_engine::Player, viewer: PlayerId, me: bo
     if active { chip.shadow_lg() } else { chip }
 }
 
+fn end_of_round_chip(round: u32) -> View {
+    let badge = view()
+        .size(px(28.0))
+        .rounded(px(14.0))
+        .bg(hex(0x3d4750))
+        .border_2()
+        .border_color(hex(palette::GOLD))
+        .items_center()
+        .justify_center()
+        .child(bold(format!("R{round}"), 10.5, palette::GOLD));
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .pl(px(4.0))
+        .pr(px(10.0))
+        .py(px(4.0))
+        .rounded(px(18.0))
+        .bg(hexa(palette::PAPER, 1.0))
+        .border_2()
+        .border_color(hex(palette::GOLD))
+        .child(badge)
+        .child(
+            view()
+                .gap(px(1.0))
+                .child(bold("End of round", 11.5, palette::INK).number_of_lines(1))
+                .child(label(format!("Round {round}"), 10.5, palette::MUTED).number_of_lines(1)),
+        )
+        .shadow_lg()
+}
+
 fn players_bar(app: AppState) -> impl IntoElement {
     let everyone = move || {
         app.replay_step.get();
-        app.with_display_game(app.clock.get_untracked(), |mv, g| {
+        let now = app.clock.get_untracked();
+        let eor = app.end_of_round_at(now).is_some();
+        app.with_display_game(now, |mv, g| {
             let spec = mv.tournament.as_ref().is_some_and(|t| t.spectating);
             let finished = matches!(g.phase, Phase::Finished { .. });
             let chips: Vec<View> = g
                 .players
                 .iter()
-                .map(|p| player_chip(g, p, mv.seat, !spec && p.id == mv.seat, p.id == g.current && !finished))
+                .map(|p| player_chip(g, p, mv.seat, !spec && p.id == mv.seat, !eor && p.id == g.current && !finished))
                 .collect();
             view().gap(px(5.0)).items_start().child(chips)
         })
     };
     let current = move || {
         app.replay_step.get();
-        app.with_display_game(app.clock.get_untracked(), |_, g| g.current)
+        let now = app.clock.get_untracked();
+        if app.end_of_round_at(now).is_some() {
+            return None;
+        }
+        app.with_display_game(now, |_, g| g.current)
     };
     view()
         .flex_1()
@@ -826,12 +869,18 @@ fn players_bar(app: AppState) -> impl IntoElement {
                         .pointer_events(PointerEvents::BoxNone)
                         .child(dynamic(move || {
                             app.replay_step.get();
-                            app.with_display_game(app.clock.get_untracked(), |mv, g| {
+                            let now = app.clock.get_untracked();
+                            let eor = app.end_of_round_at(now);
+                            app.with_display_game(now, |mv, g| {
                                 let finished = matches!(g.phase, Phase::Finished { .. });
-                                let spec = mv.tournament.as_ref().is_some_and(|t| t.spectating);
-                                let current = &g.players[g.current.index()];
-                                player_chip(g, current, mv.seat, !spec && current.id == mv.seat, !finished)
-                                    .active(|s| s.opacity(0.8))
+                                let chip = if let Some(round) = eor.filter(|_| !finished) {
+                                    end_of_round_chip(round)
+                                } else {
+                                    let spec = mv.tournament.as_ref().is_some_and(|t| t.spectating);
+                                    let current = &g.players[g.current.index()];
+                                    player_chip(g, current, mv.seat, !spec && current.id == mv.seat, !finished)
+                                };
+                                chip.active(|s| s.opacity(0.8))
                                     .on_press(move || app.players_open.update(|o| *o = !*o))
                             })
                         }))
@@ -4326,26 +4375,34 @@ fn primary(app: AppState, compact: bool) -> impl IntoElement {
         let settled = app.settled.get();
         let held_units = app.held_units.get();
         app.replay_step.get();
-        let display_current = app.with_display_game(app.clock.get_untracked(), |_, g| g.current);
+        let now = app.clock.get_untracked();
+        let eor = app.end_of_round_at(now);
+        let replaying_timeline = app.is_replaying(now);
+        let display_current = app.with_display_game(now, |_, g| g.current);
         app.view.with(|v| {
             let mv = v.as_ref()?;
             let g = mv.game.as_ref()?;
             let seat = mv.seat;
             let replaying = matches!(g.phase, Phase::Playing) && g.current == seat && !settled;
-            let playing = if replaying {
-                display_current.filter(|&p| p != seat).unwrap_or_else(|| {
-                    let active = g.active_players();
-                    active
-                        .iter()
-                        .position(|&p| p == seat)
-                        .map(|i| active[(i + active.len() - 1) % active.len()])
-                        .unwrap_or(g.current)
-                })
-            } else {
-                display_current.unwrap_or(g.current)
+            let status_pill = |dot: u32, text: String| {
+                big_button(0x3d4750, false, compact, || {}).child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            view()
+                                .size(px(12.0))
+                                .rounded(px(6.0))
+                                .bg(hex(dot))
+                                .border_1()
+                                .border_color(hex(0xffffff)),
+                        )
+                        .child(bold(text, if compact { 13.5 } else { 16.0 }, 0xffffff).number_of_lines(1)),
+                )
             };
-            let current = rules::player_name(&mv.players, playing);
             Some(match g.phase {
+                Phase::Playing if eor.is_some() => status_pill(palette::GOLD, "End of round…".to_owned()),
                 Phase::Playing if g.current == seat && !replaying => {
                     let has_more = g.has_meaningful_actions_ignoring(seat, &held_units);
                     let fill = if has_more { 0x4d6b57 } else { palette::GO };
@@ -4365,24 +4422,26 @@ fn primary(app: AppState, compact: bool) -> impl IntoElement {
                     .border_2()
                     .border_color(hex(palette::GOLD))
                     .child(bold("Your move: tap the board", if compact { 13.5 } else { 16.0 }, palette::INK)),
-                Phase::Playing | Phase::Setup { .. } => big_button(0x3d4750, false, compact, || {}).child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            view()
-                                .size(px(12.0))
-                                .rounded(px(6.0))
-                                .bg(hex(palette::player_in(g, playing)))
-                                .border_1()
-                                .border_color(hex(0xffffff)),
-                        )
-                        .child(
-                            bold(format!("{current} is playing…"), if compact { 13.5 } else { 16.0 }, 0xffffff)
-                                .number_of_lines(1),
-                        ),
-                ),
+                Phase::Playing | Phase::Setup { .. } => {
+                    if replaying && !replaying_timeline && display_current == Some(seat) {
+                        status_pill(palette::player_in(g, seat), "Your turn…".to_owned())
+                    } else {
+                        let playing = if replaying {
+                            display_current.filter(|&p| p != seat).unwrap_or_else(|| {
+                                let active = g.active_players();
+                                active
+                                    .iter()
+                                    .position(|&p| p == seat)
+                                    .map(|i| active[(i + active.len() - 1) % active.len()])
+                                    .unwrap_or(g.current)
+                            })
+                        } else {
+                            display_current.unwrap_or(g.current)
+                        };
+                        let current = rules::player_name(&mv.players, playing);
+                        status_pill(palette::player_in(g, playing), format!("{current} is playing…"))
+                    }
+                }
                 Phase::Finished { .. } => big_button(palette::GOLD, true, compact, move || {
                     app.victory_dismissed.set(false);
                 })

@@ -524,6 +524,9 @@ pub fn spectator_overlay(
 
 /// The tile the camera should pan toward for a remote player's live `TurnActivity`.
 pub fn activity_focus_tile(g: &Game, act: &TurnActivity) -> Option<TileId> {
+    if matches!(act.kind, ActivityKind::Idle) {
+        return None;
+    }
     if let Some(t) = act.focus
         && t.index() < g.board.tiles.len()
     {
@@ -545,6 +548,9 @@ pub fn activity_focus_tile(g: &Game, act: &TurnActivity) -> Option<TileId> {
 
 /// World-space tap point and ripple radius for a remote player's live `TurnActivity`.
 pub fn activity_world_pos(g: &Game, act: &TurnActivity) -> Option<((f32, f32), f32)> {
+    if matches!(act.kind, ActivityKind::Idle) {
+        return None;
+    }
     match act.kind {
         ActivityKind::ConfirmAttack { target, .. } => target_world_pos(g, target).map(|p| (p, 0.48 * S)),
         ActivityKind::ConfirmWardMove { tile, .. } => Some((piece_pos(g, tile), 0.55 * S)),
@@ -1434,10 +1440,7 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             a(750.0, AnimKind::Pop { at: piece_pos(g, tile), color: 0x7a3fb8 }),
             a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: color(player), label: format!("{}!", kind.name()) }),
         ],
-        Event::RobberSpawned { tile, .. } => vec![
-            a(800.0, AnimKind::Pop { at: piece_pos(g, tile), color: 0x222222 }),
-            a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: 0x2b2b2e, label: "A bandit!".to_owned() }),
-        ],
+        Event::RobberSpawned { tile, .. } => vec![a(800.0, AnimKind::Pop { at: piece_pos(g, tile), color: 0x222222 })],
         Event::UnitMoved { unit, from, to, .. } => {
             vec![a(
                 200.0,
@@ -1561,11 +1564,7 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             }
         }
         Event::ItemAppeared { tile } => {
-            let (at, label) = (piece_pos(g, tile), "Item Appeared!".to_owned());
-            vec![
-                a(800.0, AnimKind::Pop { at, color: palette::GOLD }),
-                a(1300.0, AnimKind::Float { at, color: palette::GOLD, label }),
-            ]
+            vec![a(800.0, AnimKind::Pop { at: piece_pos(g, tile), color: palette::GOLD })]
         }
         Event::ItemFound { player, tile, kind, .. } => {
             let at = piece_pos(g, tile);
@@ -1575,10 +1574,7 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             }
             v
         }
-        Event::ItemVanished { tile } => vec![
-            a(ITEM_FADE_MS, AnimKind::ItemFade { tile }),
-            a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: 0x2b2b2e, label: "Vanished".to_owned() }),
-        ],
+        Event::ItemVanished { tile } => vec![a(ITEM_FADE_MS, AnimKind::ItemFade { tile })],
         Event::ItemStolen { tile } => vec![
             a(ITEM_HEIST_MS, AnimKind::ItemHeist { tile }),
             a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: 0x2b2b2e, label: "Stolen by a bandit!".to_owned() }),
@@ -1593,10 +1589,6 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
         ],
         Event::BlockadeEnded { player, tile, .. } => vec![
             a(BLOCKADE_ANIM_MS, AnimKind::BlockadeAnim { tile, color: color(player), raising: false }),
-            a(
-                1300.0,
-                AnimKind::Float { at: piece_pos(g, tile), color: color(player), label: "Blockade lifted".to_owned() },
-            ),
         ],
         Event::StructureTaken { player, tile, kind, .. } => {
             let at = structure_pos(g, tile);
@@ -1610,8 +1602,12 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             v
         }
         Event::StructureSeized { tile, kind, .. } => {
+            let at = structure_pos(g, tile);
             let label = format!("{} seized!", crate::rules::structure_title(kind));
-            let mut v = vec![a(1300.0, AnimKind::Float { at: structure_pos(g, tile), color: 0x2b2b2e, label })];
+            let mut v = vec![
+                a(700.0, AnimKind::Pop { at, color: 0x222222 }),
+                a(1300.0, AnimKind::Float { at, color: 0x2b2b2e, label }),
+            ];
             if kind == StructureKind::Shrine {
                 v.push(a(SHRINE_FLARE_MS, AnimKind::ShrineFlare { tile, color: 0x2b2b2e, snuffed: true }));
             }
@@ -5319,7 +5315,6 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                 }
             }
             Tap::Inspect(i) => {
-                app.cancel_spectator_pans();
                 if !matches!(
                     app.mode.get_untracked(),
                     Mode::Road | Mode::Outpost | Mode::Cast(..)
@@ -5333,8 +5328,18 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                     app.inspect.set(None);
                     app.look_at(None);
                 } else {
-                    app.inspect.set(if app.inspect.get_untracked() == i { None } else { i });
-                    app.look_at(tile_under(&g, p));
+                    let prev = app.inspect.get_untracked();
+                    let next = if prev == i { None } else { i };
+                    let my_turn = !app.is_spectating() && g.is_active(seat) && !app.is_replaying(crate::state::now_ms());
+                    if next.is_some() {
+                        app.pause_spectator_follow();
+                    }
+                    app.inspect.set(next);
+                    if let Some(tile) = tile_under(&g, p) {
+                        app.look_at(Some(tile));
+                    } else if prev.is_some() || my_turn {
+                        app.look_at(None);
+                    }
                 }
             }
         }
@@ -5368,7 +5373,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                 let (dx, dy) = (c1.0 - c0.0, c1.1 - c0.1);
                 gs.travelled += dx.abs() + dy.abs();
                 if gs.travelled > 8.0 || gs.multi {
-                    app.cancel_spectator_pans();
+                    app.pause_spectator_follow();
                     cam.update(|c| {
                         if let Some(c) = c {
                             c.x += dx;
@@ -5452,22 +5457,25 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let mode = app.mode.get();
         let local_inspect = app.inspect.get();
         let spectator_on = app.spectator_on.get();
-        app.view
-            .with(|v| {
-                let v = v.as_ref()?;
-                let g = v.game.as_ref()?;
-                if !spectating && g.is_active(v.seat) {
-                    return Some(options(g, v.seat, mode));
-                }
-                if local_inspect.is_none()
-                    && let Some((actor, remote_mode, _)) =
-                        spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
-                {
-                    return Some(options(g, actor, remote_mode));
-                }
-                Some(Vec::new())
-            })
-            .unwrap_or_default()
+        app.replay_step.get();
+        let now = app.clock.get_untracked();
+        let eor = app.end_of_round_at(now).is_some();
+        let held = app.is_camera_held(now);
+        app.with_display_game(now, |v, g| {
+            if !spectating && g.is_active(v.seat) && !eor {
+                return options(g, v.seat, mode);
+            }
+            if local_inspect.is_none()
+                && !held
+                && !eor
+                && let Some((actor, remote_mode, _)) =
+                    spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
+            {
+                return options(g, actor, remote_mode);
+            }
+            Vec::new()
+        })
+        .unwrap_or_default()
     });
     // Three layers, each redrawn only for what it shows:
     // 1. `ground`: static terrain, territory borders, roads, cel-shaded trees/rocks/ores (0 redraws/sec idle).
@@ -5521,14 +5529,18 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let spectator_on = app.spectator_on.get();
         let now = app.clock.get();
         app.replay_step.get();
+        let eor = app.end_of_round_at(now).is_some();
+        let held = app.is_camera_held(now);
         app.anims.with(|anims| {
             opts.with(|opts| {
                 app.with_display_game(now, |v, g| {
                     let theme = app.current_season_theme(g.season.current, now);
                     let cam = drawn.get()?;
-                    let (draw_mode, draw_inspect, spectator_actor) = if !spectating && g.is_active(v.seat) {
+                    let (draw_mode, draw_inspect, spectator_actor) = if !spectating && g.is_active(v.seat) && !eor {
                         (mode, inspect, None)
                     } else if inspect.is_none()
+                        && !eor
+                        && !held
                         && let Some((actor, remote_mode, remote_inspect)) =
                             spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
                     {
@@ -5564,15 +5576,19 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let spectator_on = app.spectator_on.get();
         let now = app.clock.get();
         app.replay_step.get();
+        let eor = app.end_of_round_at(now).is_some();
+        let held = app.is_camera_held(now);
         app.anims.with(|anims| {
             opts.with(|opts| {
                 app.with_display_game(now, |v, g| {
                     let theme = app.current_season_theme(g.season.current, now);
                     let cam = drawn.get()?;
                     let base = Scene::bare(g, v.seat, cam, size);
-                    let (draw_mode, draw_inspect, spectator_actor) = if !spectating && g.is_active(v.seat) {
+                    let (draw_mode, draw_inspect, spectator_actor) = if !spectating && g.is_active(v.seat) && !eor {
                         (mode, inspect, None)
                     } else if inspect.is_none()
+                        && !eor
+                        && !held
                         && let Some((actor, remote_mode, remote_inspect)) =
                             spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
                     {
@@ -5643,6 +5659,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             }
         })
         .on_wheel(move |e: &WheelEvent| {
+            app.pause_spectator_follow();
             moving.update(|m| {
                 m.touch = false;
                 m.wheel = true;
@@ -5669,6 +5686,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             });
         })
         .on_pinch(move |e: &PinchEvent| {
+            app.pause_spectator_follow();
             moving.update(|m| {
                 m.touch = false;
                 m.pinch = e.phase != PinchPhase::End;
@@ -6334,5 +6352,33 @@ mod tests {
             with_ops > without_ops,
             "expected finished RoadBuild to still draw road in ground highlights ({with_ops} vs {without_ops})"
         );
+    }
+
+    #[test]
+    fn end_of_round_anims_omit_floating_text_badges() {
+        let g = playing_game();
+        let tile = TileId(0);
+        let events = [
+            Event::ItemAppeared { tile },
+            Event::ItemVanished { tile },
+            Event::RobberSpawned { robber: kings_cove_engine::RobberId(1), tile },
+            Event::BlockadeEnded { player: PlayerId(0), unit: UnitId(1), tile },
+        ];
+        for ev in &events {
+            let anims = anims_for(&g, ev, 100.0);
+            assert!(!anims.is_empty(), "expected visual animation for {ev:?}");
+            assert!(
+                anims.iter().all(|a| !matches!(a.kind, AnimKind::Float { .. })),
+                "expected no floating text badge for {ev:?}, got {anims:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn activity_focus_ignores_idle_kind() {
+        let g = playing_game();
+        let act = TurnActivity { seat: PlayerId(1), seq: 3, focus: Some(TileId(0)), kind: ActivityKind::Idle };
+        assert_eq!(activity_focus_tile(&g, &act), None);
+        assert_eq!(activity_world_pos(&g, &act), None);
     }
 }

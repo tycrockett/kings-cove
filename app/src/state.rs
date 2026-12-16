@@ -39,7 +39,7 @@ use nsh_core::platform::Lifecycle;
 /// room for a turn passing, played move by move, and the next one's banner.
 const MAX_BACKLOG_MS: f64 = 10_000.0;
 /// Larger backlog budget when Spectator mode replays slowed-down bot turns.
-const MAX_BACKLOG_SPECTATOR_MS: f64 = 45_000.0;
+const MAX_BACKLOG_SPECTATOR_MS: f64 = 120_000.0;
 /// The longest one of another player's moves (or a bandit's, as the round
 /// ends) holds the board before the next one plays (ms).
 const MOVE_STEP_MS: f64 = 220.0;
@@ -58,6 +58,9 @@ const END_TURN_RECENTER_BEAT_MS: f64 = 380.0;
 /// Time reserved for the recenter camera glide (`board::FLY_MS`) before the
 /// next turn's banner sweeps in (ms).
 const TURN_RECENTER_GLIDE_MS: f64 = 340.0;
+/// Short beat after end-of-round animations settle before the next round's
+/// first player banner sweeps in (ms).
+const END_OF_ROUND_SETTLE_BEAT_MS: f64 = 240.0;
 /// A roll's tiles light up one after another in an order drawn for the roll:
 /// this far apart (ms), each up to `WAVE_JITTER_MS` late, so their badges
 /// and pops never land together.
@@ -436,6 +439,12 @@ enum CameraStep {
     Recenter,
 }
 
+#[derive(Copy, Clone, Debug)]
+struct ScheduledCameraStep {
+    at: f64,
+    step: CameraStep,
+}
+
 #[derive(Copy, Clone)]
 pub struct AppState {
     pub server: Signal<String>,
@@ -584,11 +593,19 @@ pub struct AppState {
     last_activity_seq: Stored<u64>,
     /// Last `(focus, kind)` sent via `POST /activity` to avoid duplicate posts.
     last_sent_activity: Stored<Option<(Option<TileId>, ActivityKind)>>,
-    /// Generation counter for scheduled spectator camera-follow pans.
-    spectator_pan_gen: Stored<u64>,
-    /// Timestamp until which live remote `TurnActivity` pans are deferred so
-    /// end-of-turn actions, recentering, and turn banners play uninterrupted.
+    /// Scheduled camera steps (Spectator follow pans and post-turn recenters)
+    /// executed in lockstep with `tick(now)`.
+    camera_steps: Stored<Vec<ScheduledCameraStep>>,
+    /// Timestamp until which live remote `TurnActivity` pans/highlights are
+    /// deferred so end-of-turn actions, recentering, end-of-round resolution,
+    /// and turn banners play uninterrupted.
     camera_hold_until: Stored<f64>,
+    /// True when a fresh remote `TurnActivity` arrived during `camera_hold_until`
+    /// or replay and should automatically resume once the hold clears.
+    deferred_remote_activity: Stored<bool>,
+    /// True when the viewer manually panned/zoomed/inspected during a turn so
+    /// live follow pauses until the next turn-end `Recenter` resumes it.
+    spectator_paused_until_recenter: Stored<bool>,
     /// The tip showing over the dock, if any.
     pub nudge: Signal<Option<Nudge>>,
     /// Where the tips' anchors were laid out.
@@ -722,8 +739,10 @@ impl AppState {
             spectator_on: signal(Storage::get_item(SPECTATOR_KEY).as_deref() != Some("off")),
             last_activity_seq: stored(0),
             last_sent_activity: stored(None),
-            spectator_pan_gen: stored(0),
+            camera_steps: stored(Vec::new()),
             camera_hold_until: stored(0.0),
+            deferred_remote_activity: stored(false),
+            spectator_paused_until_recenter: stored(false),
             nudge: signal(None),
             spots: signal(Spots::default()),
             anchors: Anchors::new(),
@@ -838,6 +857,18 @@ impl AppState {
     /// True while a visual replay timeline is still playing out board mutations.
     pub fn is_replaying(&self, now: f64) -> bool {
         self.replay.with(|r| r.is_active(now))
+    }
+
+    /// Returns the round number currently resolving its end-of-round phase
+    /// (between the last player's turn and the next round's turn banner), if any.
+    pub fn end_of_round_at(&self, now: f64) -> Option<u32> {
+        self.replay.with(|r| r.end_of_round_at(now))
+    }
+
+    /// True while a turn-end recenter, end-of-round sequence, or turn banner is
+    /// holding back live remote `TurnActivity` pans and board highlights.
+    pub fn is_camera_held(&self, now: f64) -> bool {
+        now < self.camera_hold_until.get()
     }
 
     /// Runs `f` against the authoritative `MatchView` paired with the board state
@@ -2139,7 +2170,7 @@ impl AppState {
         self.last_seq.replace(None);
         self.last_activity_seq.replace(0);
         self.last_sent_activity.replace(None);
-        self.cancel_spectator_pans();
+        self.clear_camera_steps();
         sound::hush();
     }
 
@@ -2182,15 +2213,45 @@ impl AppState {
     pub fn set_spectator(&self, on: bool) {
         self.spectator_on.set(on);
         if !on {
-            self.cancel_spectator_pans();
+            // Stop following other players immediately while keeping turn-end recenters intact.
+            self.camera_steps.with(|q| q.retain(|s| matches!(s.step, CameraStep::Recenter)));
+            self.deferred_remote_activity.replace(false);
+            self.spectator_paused_until_recenter.replace(false);
         }
         let _ = Storage::set_item(SPECTATOR_KEY, if on { "on" } else { "off" });
     }
 
-    /// Cancels any queued spectator camera pans (e.g. when the user grabs the map).
-    pub fn cancel_spectator_pans(&self) {
-        self.spectator_pan_gen.with(|g| *g += 1);
+    /// Clears all queued camera steps and hold timers (used on match reset,
+    /// pod switch, or when starting the local player's own action).
+    pub fn clear_camera_steps(&self) {
+        self.camera_steps.with(Vec::clear);
         self.camera_hold_until.replace(0.0);
+        self.deferred_remote_activity.replace(false);
+        self.spectator_paused_until_recenter.replace(false);
+    }
+
+    /// Temporarily pauses Spectator camera following for the current turn when
+    /// the viewer manually pans/zooms or inspects the map. Upcoming turn-end
+    /// recentering stays intact and Spectator automatically resumes on the next turn.
+    pub fn pause_spectator_follow(&self) {
+        let has_recenter = self.camera_steps.with(|q| {
+            if let Some(idx) = q.iter().position(|s| matches!(s.step, CameraStep::Recenter)) {
+                let mut keep = Vec::with_capacity(q.len());
+                for (i, s) in q.iter().copied().enumerate() {
+                    if i >= idx || matches!(s.step, CameraStep::Recenter) {
+                        keep.push(s);
+                    }
+                }
+                *q = keep;
+                true
+            } else {
+                q.retain(|s| matches!(s.step, CameraStep::Recenter));
+                false
+            }
+        });
+        if has_recenter {
+            self.spectator_paused_until_recenter.replace(true);
+        }
     }
 
     /// Broadcasts our current board focus/selection during our active turn so
@@ -2199,10 +2260,19 @@ impl AppState {
         let Some(sess) = self.session.get_untracked() else {
             return;
         };
-        let is_my_active_turn = !self.is_spectating()
-            && self.view.with_untracked(|v| {
-                v.as_ref().and_then(|mv| mv.game.as_ref()).is_some_and(|g| g.winner().is_none() && g.is_active(sess.seat))
-            });
+        let now = now_ms();
+        // Never broadcast live activity while still replaying prior turns,
+        // during end-of-round / turn-banner holds, or while spectating.
+        if self.is_spectating()
+            || !self.settled.get_untracked()
+            || self.is_replaying(now)
+            || now < self.camera_hold_until.get()
+        {
+            return;
+        }
+        let is_my_active_turn = self.view.with_untracked(|v| {
+            v.as_ref().and_then(|mv| mv.game.as_ref()).is_some_and(|g| g.winner().is_none() && g.is_active(sess.seat))
+        });
         if !is_my_active_turn {
             return;
         }
@@ -2402,6 +2472,7 @@ impl AppState {
             && after.current == seat;
         mv.game = Some(after);
         self.view.set(Some(mv));
+        self.advance_camera(now_ms());
         self.shimmer();
         true
     }
@@ -2752,7 +2823,7 @@ impl AppState {
                 self.last_reaction.replace(None);
                 self.last_activity_seq.replace(0);
                 self.last_sent_activity.replace(None);
-                self.cancel_spectator_pans();
+                self.clear_camera_steps();
                 self.anims.set(Vec::new());
                 self.fx.set(Vec::new());
                 self.fx_cursor.replace(0.0);
@@ -2789,7 +2860,7 @@ impl AppState {
                 self.last_seq.replace(None);
                 self.last_activity_seq.replace(0);
                 self.last_sent_activity.replace(None);
-                self.cancel_spectator_pans();
+                self.clear_camera_steps();
                 self.anims.set(Vec::new());
                 self.fx.set(Vec::new());
                 self.fx_cursor.replace(0.0);
@@ -2813,10 +2884,14 @@ impl AppState {
                 Some(seen) => {
                     let fresh: Vec<Event> =
                         game.events.iter().filter(|e| e.seq > seen).map(|e| e.event.clone()).collect();
-                    self.animate(previous.as_ref(), game, view.seat, &view.players, &view.bots, &fresh, spectating);
-                    if !spectating {
-                        self.follow_trade_events(previous.as_ref(), game, view.seat, &fresh);
-                        self.follow_nudges(previous.as_ref(), game, view.seat, &fresh);
+                    // Skip re-animating no-op views (e.g. reactions or activity broadcasts) so
+                    // an active replay timeline and queued spectator camera pans are never wiped.
+                    if !fresh.is_empty() || game_changed {
+                        self.animate(previous.as_ref(), game, view.seat, &view.players, &view.bots, &fresh, spectating);
+                        if !spectating {
+                            self.follow_trade_events(previous.as_ref(), game, view.seat, &fresh);
+                            self.follow_nudges(previous.as_ref(), game, view.seat, &fresh);
+                        }
                     }
                 }
             }
@@ -2839,9 +2914,14 @@ impl AppState {
             }
         }
         let has_board = view.game.is_some();
-        self.show_reactions(&view.reactions);
-        self.follow_remote_activity(&view, spectating);
+        let reactions = view.reactions.clone();
         self.view.set(Some(view));
+        self.show_reactions(&reactions);
+        let now = now_ms();
+        self.advance_camera(now);
+        if let Some(latest_view) = self.view.get_untracked() {
+            self.follow_remote_activity(&latest_view, spectating);
+        }
         // Keep ambient board animations (sprites, waves, clouds, spells) ticking.
         if has_board {
             self.shimmer();
@@ -2939,33 +3019,31 @@ impl AppState {
             return;
         }
         let now = now_ms();
-        let hold = self.camera_hold_until.get();
-        if now < hold {
-            // Defer live Spectator follow until the end-turn beat, recenter, and
-            // turn banner complete, then resume automatically.
-            let pan_gen = self.spectator_pan_gen.get();
-            let delay = (hold - now).max(0.0) + 16.0;
-            let this = *self;
-            self.root.run(|| {
-                set_timeout(Duration::from_secs_f64(delay / 1000.0), move || {
-                    if this.spectator_pan_gen.get() != pan_gen || !this.spectator_on.get_untracked() {
-                        return;
-                    }
-                    let spectating = this.is_spectating();
-                    if let Some(latest) = this.view.get_untracked() {
-                        this.follow_remote_activity(&latest, spectating);
-                    }
-                });
-            });
+        if now < self.camera_hold_until.get() || self.is_replaying(now) {
+            // Defer live Spectator follow until the end-turn beat, recenter,
+            // end-of-round actions, and turn banner complete, then resume automatically.
+            self.deferred_remote_activity.replace(true);
+            self.run_clock();
             return;
         }
+        self.deferred_remote_activity.replace(false);
         self.last_activity_seq.replace(act.seq);
-        // Do not yank the camera while the observer is inspecting something themselves.
-        if self.inspect.get_untracked().is_some() {
+        // Do not yank the camera while the observer is inspecting something themselves
+        // or paused following for the current turn.
+        if self.inspect.get_untracked().is_some() || self.spectator_paused_until_recenter.get() {
             return;
         }
         if let Some(tile) = board::activity_focus_tile(game, act) {
-            self.cancel_spectator_pans();
+            // Drop only stale Follow steps for the current turn; never cancel upcoming Recenter.
+            self.camera_steps.with(|q| {
+                let cut = q.iter().position(|s| matches!(s.step, CameraStep::Recenter)).unwrap_or(q.len());
+                let mut i = 0;
+                q.retain(|s| {
+                    let keep = i >= cut || matches!(s.step, CameraStep::Recenter);
+                    i += 1;
+                    keep
+                });
+            });
             self.look_at(Some(tile));
         }
         if let Some((at, radius)) = board::activity_world_pos(game, act) {
@@ -2977,51 +3055,84 @@ impl AppState {
         }
     }
 
-    /// Schedules smooth camera pans synced to a replay timeline (e.g. a bot's
+    /// Enqueues smooth camera pans synced to the replay clock (e.g. a bot's
     /// slowed-down turn, end-of-turn recentering, or another player's action burst).
     fn schedule_camera_steps(&self, steps: Vec<(f64, CameraStep)>) {
         if steps.is_empty() {
             return;
         }
-        let pan_gen = self.spectator_pan_gen.get();
-        let now = now_ms();
+        let spectator = self.spectator_on.get_untracked();
         let mut last_sent: Option<(f64, CameraStep)> = None;
-        for (at, step) in steps {
-            if matches!(step, CameraStep::Follow(_)) && !self.spectator_on.get_untracked() {
-                continue;
+        let mut added = false;
+        self.camera_steps.with(|q| {
+            for (at, step) in steps {
+                if matches!(step, CameraStep::Follow(_)) && !spectator {
+                    continue;
+                }
+                if let Some((prev_at, prev_step)) = last_sent
+                    && prev_step == step
+                    && (at - prev_at).abs() < 350.0
+                {
+                    continue;
+                }
+                last_sent = Some((at, step));
+                q.push(ScheduledCameraStep { at, step });
+                added = true;
             }
-            if let Some((prev_at, prev_step)) = last_sent
-                && prev_step == step
-                && (at - prev_at).abs() < 350.0
-            {
-                continue;
+            if added {
+                q.sort_by(|a, b| a.at.total_cmp(&b.at));
             }
-            last_sent = Some((at, step));
-            let delay = (at - now).max(0.0);
-            let this = *self;
-            let pan = move || {
-                if this.spectator_pan_gen.get() != pan_gen {
-                    return;
-                }
-                if this.inspect.get_untracked().is_some() {
-                    return;
-                }
-                match step {
-                    CameraStep::Follow(tile) => {
-                        if !this.spectator_on.get_untracked() {
-                            return;
-                        }
-                        this.look_at(Some(tile));
+        });
+        if added {
+            self.run_clock();
+        }
+    }
+
+    /// Executes any due scheduled camera steps and resumes deferred remote
+    /// `TurnActivity` once `camera_hold_until` and replay finish.
+    fn advance_camera(&self, now: f64) {
+        let mut due: Vec<CameraStep> = Vec::new();
+        self.camera_steps.with(|q| {
+            let split = q.partition_point(|s| s.at <= now);
+            if split > 0 {
+                due.extend(q.drain(..split).map(|s| s.step));
+            }
+        });
+        let mut target: Option<Option<TileId>> = None;
+        for step in due {
+            match step {
+                CameraStep::Recenter => {
+                    self.spectator_paused_until_recenter.replace(false);
+                    if self.inspect.get_untracked().is_none() {
+                        target = Some(None);
                     }
-                    CameraStep::Recenter => {
-                        this.look_at(None);
+                }
+                CameraStep::Follow(tile) => {
+                    if self.spectator_on.get_untracked()
+                        && !self.spectator_paused_until_recenter.get()
+                        && self.inspect.get_untracked().is_none()
+                    {
+                        target = Some(Some(tile));
                     }
                 }
-            };
-            if delay <= 1.0 {
-                pan();
-            } else {
-                self.root.run(|| set_timeout(Duration::from_secs_f64(delay / 1000.0), pan));
+            }
+        }
+        if let Some(t) = target {
+            self.look_at(t);
+        }
+        let hold = self.camera_hold_until.get();
+        if hold > 0.0 && now >= hold {
+            self.camera_hold_until.replace(0.0);
+            // Refresh board highlights now that the turn-banner hold cleared.
+            self.replay_step.update(|s| *s = s.wrapping_add(1));
+        }
+        if self.deferred_remote_activity.get() && now >= self.camera_hold_until.get() && !self.is_replaying(now) {
+            self.deferred_remote_activity.replace(false);
+            if self.spectator_on.get_untracked() {
+                let spectating = self.is_spectating();
+                if let Some(latest) = self.view.get_untracked() {
+                    self.follow_remote_activity(&latest, spectating);
+                }
             }
         }
     }
@@ -3152,10 +3263,38 @@ impl AppState {
         let mut pending_lure_reel: Option<f64> = None;
         let mut setup_banner_start: Option<f64> = None;
 
+        // Identify end-of-round spans so the camera recenters right after the
+        // last player's end-of-turn spawns, the HUD switches to "End of round",
+        // and end-of-round actions run outside Spectator mode without float badges.
+        let eor_spans = find_end_of_round_spans(events);
+        let mut in_end_of_round = false;
+        let mut just_ended_round = false;
+
         for (ev_order, event) in events.iter().enumerate() {
             let cur_game = sim.as_ref().unwrap_or(after);
+            if let Some(&(_, _, eor_round)) = eor_spans.iter().find(|&&(start, _, _)| start == ev_order) {
+                let last_anim_end = anims.iter().map(Anim::end).fold(queued, f64::max);
+                let has_prior_anims = last_anim_end > turn_start_floor;
+                let settled_at = cursor.max(calm(&anims)).max(calm_fx(&effects));
+                let recenter_at = settled_at + if has_prior_anims { END_TURN_RECENTER_BEAT_MS } else { 0.0 };
+                let should_glide_wait = has_prior_anims || zoomed_this_turn;
+                let eor_start = recenter_at + if should_glide_wait { TURN_RECENTER_GLIDE_MS } else { 0.0 };
+                camera_steps.push((recenter_at, CameraStep::Recenter));
+                visual_changes.push(VisualChange {
+                    at: recenter_at,
+                    order: ev_order * 2,
+                    kind: VisualChangeKind::EnterEndOfRound(eor_round),
+                });
+                cursor = eor_start;
+                turn_start_floor = eor_start;
+                zoomed_this_turn = false;
+                in_end_of_round = true;
+                last_unit_move = None;
+                last_robber_move = None;
+                turn_camera_hold = turn_camera_hold.max(eor_start);
+            }
             let actor = event_actor(event).unwrap_or(turn_actor);
-            let slow_bot = spectator && !own && is_bot_seat(actor);
+            let slow_bot = spectator && !own && !in_end_of_round && is_bot_seat(actor);
             // Clear stale chain trackers whenever a brand-new primary action begins.
             if matches!(
                 event,
@@ -3184,9 +3323,10 @@ impl AppState {
                 last_tb_damage = None;
                 last_kill_at = None;
             }
-            if spectator && !own {
+            if spectator && !own && !in_end_of_round {
                 if let Some(tile) = event_focus_tile(cur_game, event) {
-                    camera_steps.push((cursor - 120.0, CameraStep::Follow(tile)));
+                    let pan_at = (cursor - 120.0).max(turn_start_floor);
+                    camera_steps.push((pan_at, CameraStep::Follow(tile)));
                     zoomed_this_turn = true;
                 }
                 if slow_bot
@@ -3203,6 +3343,7 @@ impl AppState {
                     });
                 }
             }
+            let anims_before = anims.len();
             let mut visual_at: Option<f64> = None;
             match *event {
                 Event::Produced { player, tile, resource, amount } => {
@@ -3253,6 +3394,9 @@ impl AppState {
                 }
                 Event::TurnStarted { player, round } => {
                     turn_actor = player;
+                    in_end_of_round = false;
+                    let from_eor = just_ended_round;
+                    just_ended_round = false;
                     last_unit_move = None;
                     last_robber_move = None;
                     if let Some(prev) = cur_roll.take() {
@@ -3261,9 +3405,17 @@ impl AppState {
                     let last_anim_end = anims.iter().map(Anim::end).fold(queued, f64::max);
                     let has_prior_anims = last_anim_end > turn_start_floor;
                     let settled_at = cursor.max(calm(&anims)).max(calm_fx(&effects));
-                    let recenter_at = settled_at + if has_prior_anims { END_TURN_RECENTER_BEAT_MS } else { 0.0 };
-                    let should_glide_wait = has_prior_anims || zoomed_this_turn;
-                    let banner_at = recenter_at + if should_glide_wait { TURN_RECENTER_GLIDE_MS } else { 0.0 };
+                    let (recenter_at, banner_at) = if from_eor {
+                        // Already recentered before end-of-round actions ran; pause briefly
+                        // for the last animation to read cleanly, then show the turn banner.
+                        let at = settled_at + if has_prior_anims { END_OF_ROUND_SETTLE_BEAT_MS } else { 0.0 };
+                        (at, at)
+                    } else {
+                        let recenter_at = settled_at + if has_prior_anims { END_TURN_RECENTER_BEAT_MS } else { 0.0 };
+                        let should_glide_wait = has_prior_anims || zoomed_this_turn;
+                        let banner_at = recenter_at + if should_glide_wait { TURN_RECENTER_GLIDE_MS } else { 0.0 };
+                        (recenter_at, banner_at)
+                    };
                     let b = banner(player, round, banner_at);
                     let banner_start = b.start;
                     let banner_end = b.end();
@@ -3276,7 +3428,9 @@ impl AppState {
                     wave.clear();
                     badges.clear();
                     cur_roll = Some((harvest, Resources::ZERO));
-                    camera_steps.push((recenter_at, CameraStep::Recenter));
+                    if !from_eor {
+                        camera_steps.push((recenter_at, CameraStep::Recenter));
+                    }
                     turn_camera_hold = turn_camera_hold.max(banner_end);
                     cues.push((banner_start, turn_cue(player)));
                     effects.push(b);
@@ -3741,6 +3895,10 @@ impl AppState {
                     cues.push((cursor, (Cue::Fanfare, 0.8, 1.0)));
                     visual_at = Some(cursor);
                 }
+                Event::SpellFaded { .. } if in_end_of_round => {
+                    visual_at = Some(cursor);
+                    cursor += 120.0;
+                }
                 Event::ProductionBlocked { tile }
                 | Event::ProductionBlockaded { tile, .. }
                 | Event::ProductionStopped { tile, .. }
@@ -4144,6 +4302,13 @@ impl AppState {
                     anims.extend(shown);
                     visual_at = Some(spawn_at);
                 }
+                Event::RoundEnded { .. } => {
+                    if in_end_of_round {
+                        in_end_of_round = false;
+                        just_ended_round = true;
+                        turn_camera_hold = turn_camera_hold.max(cursor);
+                    }
+                }
                 _ => {
                     let ev_start = cursor;
                     let mut shown = board::anims_for(cur_game, event, ev_start);
@@ -4160,11 +4325,27 @@ impl AppState {
                     visual_at = Some(ev_start);
                 }
             }
+            if in_end_of_round {
+                // End-of-round actions rely on animations and piece appearances alone — no floating text badges.
+                let mut idx = anims_before;
+                while idx < anims.len() {
+                    if matches!(anims[idx].kind, AnimKind::Float { .. }) {
+                        anims.remove(idx);
+                    } else {
+                        idx += 1;
+                    }
+                }
+                turn_camera_hold = turn_camera_hold.max(cursor);
+            }
             if let Some(g) = sim.as_mut() {
                 apply_visual_event(g, event, after);
             }
             if let Some(at) = visual_at {
-                visual_changes.push(VisualChange { at, order: ev_order, event: event.clone() });
+                visual_changes.push(VisualChange {
+                    at,
+                    order: ev_order * 2 + 1,
+                    kind: VisualChangeKind::Event(event.clone()),
+                });
             }
         }
         // Check if any production ring (all 6 roads and 6 corner buildings owned
@@ -4243,7 +4424,7 @@ impl AppState {
             self.schedule_roll_gains(show_at, gained);
         }
         if reset_replay {
-            self.cancel_spectator_pans();
+            self.clear_camera_steps();
         }
         if turn_camera_hold > 0.0 {
             self.camera_hold_until.replace(self.camera_hold_until.get().max(turn_camera_hold));
@@ -4367,6 +4548,9 @@ impl AppState {
     pub fn resume_clock(&self) {
         let now = now_ms();
         let pending = self.is_replaying(now)
+            || self.camera_steps.with(|q| !q.is_empty())
+            || self.deferred_remote_activity.get()
+            || now < self.camera_hold_until.get()
             || self.anims.with_untracked(|a| !a.is_empty())
             || self.fx.with_untracked(|f| !f.is_empty())
             || self.mana_until.get() > now;
@@ -4403,7 +4587,12 @@ impl AppState {
             None => false,
         };
         let replaying = self.advance_replay(now);
+        self.advance_camera(now);
+        let camera_pending = self.camera_steps.with(|q| !q.is_empty())
+            || self.deferred_remote_activity.get()
+            || now < self.camera_hold_until.get();
         let busy = replaying
+            || camera_pending
             || self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
             || self.fx.with_untracked(|f| f.iter().any(|x| x.end() > now))
             || mana_until > now
@@ -4638,17 +4827,148 @@ fn event_focus_spot(g: &Game, event: &Event) -> Option<((f32, f32), f32, Option<
     }
 }
 
+/// Identifies contiguous end-of-round event ranges `(start_idx, end_idx, round)`
+/// where `events[end_idx]` is `Event::RoundEnded { round }` and `start_idx < end_idx`
+/// (i.e. at least one end-of-round action occurred before `RoundEnded`).
+///
+/// Mirrors the exact monotonic phase order of `Game::end_round`:
+/// 1. `settle_recurring_trades` -> `RecurringTradeSettled | RecurringTradeSkipped`
+/// 2. `advance_bandits` -> `RobberWandered` / non-hoard `RobberSpawned` + `robber_landed` effects
+/// 3. `expire_enchantments` -> `SpellFaded`
+/// 4. `tick_blockades` -> `BlockadeEnded`
+/// 5. `expire_and_replenish_items` -> `ItemVanished | ItemAppeared`
+/// 6. `advance_season` -> `SeasonalEventEnded | SeasonChanged | SeasonApproaching | SeasonalEventStarted`
+fn find_end_of_round_spans(events: &[Event]) -> Vec<(usize, usize, u32)> {
+    fn is_robber_landed_effect(ev: &Event) -> bool {
+        matches!(
+            ev,
+            Event::ItemStolen { .. }
+                | Event::StructureSeized { .. }
+                | Event::WardStruck { victim: None, .. }
+                | Event::RobberDamaged { .. }
+                | Event::RobberKilled { .. }
+        )
+    }
+
+    let mut spans = Vec::new();
+    for (end_idx, ev) in events.iter().enumerate() {
+        let Event::RoundEnded { round } = *ev else { continue };
+        let mut start_idx = end_idx;
+        let mut max_phase: u8 = 6;
+        while start_idx > 0 {
+            let j = start_idx - 1;
+            let prev = &events[j];
+            if max_phase >= 6
+                && matches!(
+                    prev,
+                    Event::SeasonalEventEnded { .. }
+                        | Event::SeasonChanged { .. }
+                        | Event::SeasonApproaching { .. }
+                        | Event::SeasonalEventStarted { .. }
+                )
+            {
+                start_idx = j;
+                max_phase = 6;
+                continue;
+            }
+            if max_phase >= 5 && matches!(prev, Event::ItemVanished { .. } | Event::ItemAppeared { .. }) {
+                start_idx = j;
+                max_phase = 5;
+                continue;
+            }
+            if max_phase >= 4 && matches!(prev, Event::BlockadeEnded { .. }) {
+                start_idx = j;
+                max_phase = 4;
+                continue;
+            }
+            if max_phase >= 3 && matches!(prev, Event::SpellFaded { .. }) {
+                // Ensure contiguous SpellFaded events did not come from an in-turn dispel/destroy.
+                let mut k = j;
+                while k > 0 && matches!(events[k - 1], Event::SpellFaded { .. }) {
+                    k -= 1;
+                }
+                let in_turn_lift = k > 0
+                    && matches!(
+                        events[k - 1],
+                        Event::SpellCast { .. }
+                            | Event::MageSpellCast { .. }
+                            | Event::BuildingDestroyed { .. }
+                            | Event::UnitDied { .. }
+                            | Event::TileBuildingDestroyed { .. }
+                    );
+                if in_turn_lift {
+                    break;
+                }
+                start_idx = k;
+                max_phase = 3;
+                continue;
+            }
+            if max_phase >= 2 {
+                if is_robber_landed_effect(prev) {
+                    let mut k = j;
+                    while k > 0 && is_robber_landed_effect(&events[k - 1]) {
+                        k -= 1;
+                    }
+                    let valid_trigger = k > 0
+                        && (matches!(events[k - 1], Event::RobberWandered { .. })
+                            || (matches!(events[k - 1], Event::RobberSpawned { .. })
+                                && (k == 1
+                                    || !matches!(
+                                        events[k - 2],
+                                        Event::ItemFound { kind: ItemKind::Hoard, .. }
+                                    ))));
+                    if valid_trigger {
+                        start_idx = k - 1;
+                        max_phase = 2;
+                        continue;
+                    }
+                    break;
+                }
+                if matches!(prev, Event::RobberWandered { .. })
+                    || (matches!(prev, Event::RobberSpawned { .. })
+                        && (j == 0 || !matches!(events[j - 1], Event::ItemFound { kind: ItemKind::Hoard, .. })))
+                {
+                    start_idx = j;
+                    max_phase = 2;
+                    continue;
+                }
+            }
+            if max_phase >= 1
+                && matches!(prev, Event::RecurringTradeSettled { .. } | Event::RecurringTradeSkipped { .. })
+            {
+                start_idx = j;
+                max_phase = 1;
+                continue;
+            }
+            break;
+        }
+        if start_idx < end_idx {
+            spans.push((start_idx, end_idx, round));
+        }
+    }
+    spans
+}
+
 #[derive(Clone)]
 struct ReplayFrame {
     at: f64,
     game: Game,
+    /// Set to `Some(round)` while end-of-round actions play out between the last
+    /// player's turn and the next round's turn banner.
+    end_of_round: Option<u32>,
+}
+
+#[derive(Clone)]
+enum VisualChangeKind {
+    Event(Event),
+    EnterEndOfRound(u32),
 }
 
 #[derive(Clone)]
 struct VisualChange {
     at: f64,
     order: usize,
-    event: Event,
+    kind: VisualChangeKind,
 }
 
 /// Time-indexed sequence of board states played in sync with queued animations.
@@ -4680,6 +5000,10 @@ impl ReplayTimeline {
 
     fn game_at(&self, now: f64) -> Option<&Game> {
         self.index_at(now).and_then(|i| self.frames.get(i)).map(|f| &f.game)
+    }
+
+    fn end_of_round_at(&self, now: f64) -> Option<u32> {
+        self.index_at(now).and_then(|i| self.frames.get(i)).and_then(|f| f.end_of_round)
     }
 
     /// Advances active keyframe tracking for `now`, returning `(still_active, stepped_or_finished)`.
@@ -4728,21 +5052,31 @@ impl ReplayTimeline {
         };
 
         let mut cur = base;
+        let mut cur_eor = if chaining { self.frames.last().and_then(|f| f.end_of_round) } else { None };
+        let apply_change = |cur: &mut Game, cur_eor: &mut Option<u32>, kind: &VisualChangeKind| match kind {
+            VisualChangeKind::EnterEndOfRound(round) => *cur_eor = Some(*round),
+            VisualChangeKind::Event(ev) => {
+                if matches!(ev, Event::TurnStarted { .. }) {
+                    *cur_eor = None;
+                }
+                apply_visual_event(cur, ev, after);
+            }
+        };
         let mut i = 0;
         while i < changes.len() && changes[i].at <= handoff_at + 0.5 {
-            apply_visual_event(&mut cur, &changes[i].event, after);
+            apply_change(&mut cur, &mut cur_eor, &changes[i].kind);
             i += 1;
         }
-        self.frames.push(ReplayFrame { at: handoff_at, game: cur.clone() });
+        self.frames.push(ReplayFrame { at: handoff_at, game: cur.clone(), end_of_round: cur_eor });
 
         while i < changes.len() {
             let group_at = changes[i].at;
             while i < changes.len() && changes[i].at <= group_at + 1.0 {
-                apply_visual_event(&mut cur, &changes[i].event, after);
+                apply_change(&mut cur, &mut cur_eor, &changes[i].kind);
                 i += 1;
             }
             if group_at < batch_end - 0.5 {
-                self.frames.push(ReplayFrame { at: group_at, game: cur.clone() });
+                self.frames.push(ReplayFrame { at: group_at, game: cur.clone(), end_of_round: cur_eor });
             }
         }
 
@@ -5188,45 +5522,45 @@ mod tests {
             VisualChange {
                 at: 1_580.0,
                 order: 0,
-                event: Event::UnitMoved { player: PlayerId(1), unit: bot_unit, from: t0, to: t1 },
+                kind: VisualChangeKind::Event(Event::UnitMoved { player: PlayerId(1), unit: bot_unit, from: t0, to: t1 }),
             },
             VisualChange {
                 at: 1_580.0,
                 order: 1,
-                event: Event::ItemFound {
+                kind: VisualChangeKind::Event(Event::ItemFound {
                     player: PlayerId(1),
                     tile: t1,
                     kind: ItemKind::Supplies,
                     count: 1,
                     gained: Resources { wood: 2, ..Resources::ZERO },
                     scroll: None,
-                },
+                }),
             },
             VisualChange {
                 at: 2_840.0,
                 order: 2,
-                event: Event::UnitDamaged {
+                kind: VisualChangeKind::Event(Event::UnitDamaged {
                     player: PlayerId(0),
                     unit: alice_unit,
                     tile: t2,
                     damage: 2,
                     hp_left: start_hp - 2,
-                },
+                }),
             },
             VisualChange {
                 at: 3_400.0,
                 order: 3,
-                event: Event::Upgraded { player: PlayerId(1), vertex: v0, to: BuildingKind::Town },
+                kind: VisualChangeKind::Event(Event::Upgraded { player: PlayerId(1), vertex: v0, to: BuildingKind::Town }),
             },
             VisualChange {
                 at: 4_300.0,
                 order: 4,
-                event: Event::BuiltRoad { player: PlayerId(1), edge: e0 },
+                kind: VisualChangeKind::Event(Event::BuiltRoad { player: PlayerId(1), edge: e0 }),
             },
             VisualChange {
                 at: 5_000.0,
                 order: 5,
-                event: Event::TurnStarted { player: PlayerId(0), round: 3 },
+                kind: VisualChangeKind::Event(Event::TurnStarted { player: PlayerId(0), round: 3 }),
             },
         ];
 
@@ -5305,18 +5639,22 @@ mod tests {
             0.0,
             g0.clone(),
             vec![
-                VisualChange { at: 200.0, order: 0, event: Event::UnitMoved { player: PlayerId(1), unit: u, from: t0, to: t1 } },
+                VisualChange {
+                    at: 200.0,
+                    order: 0,
+                    kind: VisualChangeKind::Event(Event::UnitMoved { player: PlayerId(1), unit: u, from: t0, to: t1 }),
+                },
                 VisualChange {
                     at: 200.0,
                     order: 1,
-                    event: Event::ItemFound {
+                    kind: VisualChangeKind::Event(Event::ItemFound {
                         player: PlayerId(1),
                         tile: t1,
                         kind: ItemKind::Supplies,
                         count: 1,
                         gained: Resources::ZERO,
                         scroll: None,
-                    },
+                    }),
                 },
             ],
             &g1,
@@ -5330,7 +5668,7 @@ mod tests {
             vec![VisualChange {
                 at: 450.0,
                 order: 0,
-                event: Event::UnitMoved { player: PlayerId(1), unit: u, from: t1, to: t2 },
+                kind: VisualChangeKind::Event(Event::UnitMoved { player: PlayerId(1), unit: u, from: t1, to: t2 }),
             }],
             &g2,
             None,
@@ -5348,5 +5686,96 @@ mod tests {
 
         // At t = 450ms: replay complete -> snaps to live `g2`.
         assert!(tl.game_at(450.0).is_none());
+    }
+
+    #[test]
+    fn find_end_of_round_spans_separates_last_player_actions_from_end_of_round() {
+        let t0 = TileId(0);
+        let t1 = TileId(1);
+        let events = vec![
+            // In-turn Lure -> RobberRelocated -> ItemStolen (must NOT be grouped into end-of-round)
+            Event::SpellCast { player: PlayerId(1), spell: Spell::Lure, tiles: vec![t0, t1] },
+            Event::RobberRelocated { player: PlayerId(1), robber: kings_cove_engine::RobberId(1), from: t0, to: t1 },
+            Event::ItemStolen { tile: t1 },
+            // In-turn Hoard -> RobberSpawned (must NOT be grouped into end-of-round)
+            Event::ItemFound {
+                player: PlayerId(1),
+                tile: t0,
+                kind: ItemKind::Hoard,
+                count: 1,
+                gained: Resources::ZERO,
+                scroll: None,
+            },
+            Event::RobberSpawned { robber: kings_cove_engine::RobberId(2), tile: t0 },
+            // End-of-turn unit spawn for last player (must NOT be grouped into end-of-round)
+            Event::UnitSpawned {
+                unit: UnitId(5),
+                owner: PlayerId(1),
+                kind: kings_cove_engine::UnitKind::Villager,
+                source: kings_cove_engine::RecruitSource::Settlement(kings_cove_engine::VertexId(0)),
+                tile: t0,
+            },
+            // End-of-round starts here (index 6):
+            Event::RobberWandered { robber: kings_cove_engine::RobberId(1), from: t1, to: t0 },
+            Event::ItemStolen { tile: t0 },
+            Event::RobberSpawned { robber: kings_cove_engine::RobberId(3), tile: t1 },
+            Event::SpellFaded { tile: t0, spell: Spell::Frost },
+            Event::BlockadeEnded { player: PlayerId(0), unit: UnitId(2), tile: t1 },
+            Event::ItemVanished { tile: t0 },
+            Event::ItemAppeared { tile: t1 },
+            Event::SeasonChanged { from: Season::Spring, to: Season::Summer, round: 4 },
+            Event::RoundEnded { round: 3 },
+            Event::TurnStarted { player: PlayerId(0), round: 4 },
+        ];
+        assert_eq!(find_end_of_round_spans(&events), vec![(6, 14, 3)]);
+
+        // Bare RoundEnded with no end-of-round actions emits no span.
+        let bare = vec![
+            Event::UnitSpawned {
+                unit: UnitId(5),
+                owner: PlayerId(1),
+                kind: kings_cove_engine::UnitKind::Villager,
+                source: kings_cove_engine::RecruitSource::Settlement(kings_cove_engine::VertexId(0)),
+                tile: t0,
+            },
+            Event::RoundEnded { round: 3 },
+            Event::TurnStarted { player: PlayerId(0), round: 4 },
+        ];
+        assert_eq!(find_end_of_round_spans(&bare), vec![]);
+    }
+
+    #[test]
+    fn replay_timeline_tracks_end_of_round_state_between_last_player_and_next_turn() {
+        let mut rng = Rng::new(11);
+        let mut before = Game::new(
+            &["Alice".into(), "Bot 1".into()],
+            &kings_cove_engine::balance::Settings::default(),
+            &mut rng,
+        );
+        before.phase = Phase::Playing;
+        before.round = 3;
+        before.current = PlayerId(1);
+        let t0 = TileId(0);
+        let mut after = before.clone();
+        after.round = 4;
+        after.current = PlayerId(0);
+        after.items.push(Item { tile: t0, kind: None, revealed: false, count: 1, last_round: 6 });
+
+        let changes = vec![
+            VisualChange { at: 1_200.0, order: 0, kind: VisualChangeKind::EnterEndOfRound(3) },
+            VisualChange { at: 1_540.0, order: 1, kind: VisualChangeKind::Event(Event::ItemAppeared { tile: t0 }) },
+            VisualChange {
+                at: 2_600.0,
+                order: 2,
+                kind: VisualChangeKind::Event(Event::TurnStarted { player: PlayerId(0), round: 4 }),
+            },
+        ];
+        let mut tl = ReplayTimeline::default();
+        assert!(tl.append_batch(1_000.0, before, changes, &after, None));
+        assert_eq!(tl.end_of_round_at(1_100.0), None);
+        assert_eq!(tl.end_of_round_at(1_200.0), Some(3));
+        assert_eq!(tl.end_of_round_at(1_540.0), Some(3));
+        assert_eq!(tl.end_of_round_at(2_599.0), Some(3));
+        assert_eq!(tl.end_of_round_at(2_600.0), None);
     }
 }
