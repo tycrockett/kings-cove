@@ -61,6 +61,21 @@ const OVERSCAN: f32 = 0.12;
 const MAX_STRETCH: f32 = 1.5;
 /// How long after its last event a wheel or trackpad scroll counts as over.
 const WHEEL_SETTLE_MS: u64 = 150;
+/// Duration of the subtle transition when entering or exiting movement selection mode (ms).
+pub const MOVE_RANGE_TRANSITION_MS: f64 = 150.0;
+/// Neutral black overlay alpha applied to non-reachable tiles when a unit is selected (~30%).
+const MOVE_NON_REACHABLE_DIM_ALPHA: f32 = 0.30;
+/// Movement outline thickness in screen points (~2× the existing `3.8 * px1` tile outline).
+const MOVE_OUTLINE_WIDTH_PX: f32 = 7.6;
+/// Bright, saturated gold for reachable movement tile outlines.
+const MOVE_GOLD_COLOR: u32 = 0xffd014;
+/// Warm golden hue for the subtle outer glow around reachable movement tiles.
+const MOVE_GLOW_COLOR: u32 = 0xffc800;
+/// Crisp dark warm-bronze contrast casing behind the gold outline so it reads clearly
+/// across bright golden Food tiles, warm Clay/Iron tiles, and snowy Winter tiles.
+const MOVE_OUTLINE_CASING: u32 = 0x2a1804;
+/// Bright sunlit specular highlight running through the center of the gold outline.
+const MOVE_GOLD_HIGHLIGHT: u32 = 0xfff29c;
 
 /// How far the layers reach past each side of a `(w, h)` viewport.
 fn overscan((w, h): (f32, f32)) -> (f32, f32) {
@@ -1647,6 +1662,8 @@ pub struct Scene<'a> {
     /// Optional precomputed buildable-territory perimeter loops so `draw_spells`
     /// does not rebuild hex boundary topology on every animation frame.
     pub perimeter: Option<&'a [Vec<(f32, f32)>]>,
+    /// Active (or fading-out) unit movement range highlight state.
+    pub move_range: Option<&'a MoveRangeHighlight>,
 }
 
 impl<'a> Scene<'a> {
@@ -1668,8 +1685,201 @@ impl<'a> Scene<'a> {
             spectator_actor: None,
             theme,
             perimeter: None,
+            move_range: None,
         }
     }
+}
+
+/// Reachable and non-darkened tile sets derived strictly from the existing
+/// unit movement eligibility options (`options()`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveRangeTiles {
+    /// Tiles kept at full brightness: all reachable movement tiles plus the
+    /// selected unit's / group's own tile. Every other tile is darkened.
+    pub bright_tiles: Vec<TileId>,
+    /// Reachable movement tiles that receive the bright saturated gold outline
+    /// with outer glow and zero surface tint.
+    pub gold_outline_tiles: Vec<TileId>,
+}
+
+/// Live movement-range highlight snapshot passed into `draw_spells`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoveRangeHighlight {
+    pub tiles: MoveRangeTiles,
+    /// Transition progress in `(0.0, 1.0]`.
+    pub strength: f32,
+}
+
+/// Smooth 150ms enter/exit transition state for unit movement range highlighting.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MoveRangeAnim {
+    from: f32,
+    to: f32,
+    start_ms: f64,
+    duration_ms: f64,
+    tiles: Option<MoveRangeTiles>,
+}
+
+impl MoveRangeAnim {
+    /// Eased transition strength in `0.0..=1.0` at `now_ms`.
+    pub fn strength_at(&self, now_ms: f64) -> f32 {
+        if self.duration_ms <= 0.0 || now_ms >= self.start_ms + self.duration_ms {
+            return self.to;
+        }
+        let u = ((now_ms - self.start_ms) / self.duration_ms).clamp(0.0, 1.0) as f32;
+        self.from + (self.to - self.from) * ease_out(u)
+    }
+
+    /// True while a fade-in or fade-out is still running at `now_ms`.
+    pub fn is_animating(&self, now_ms: f64) -> bool {
+        self.duration_ms > 0.0 && now_ms < self.start_ms + self.duration_ms
+    }
+
+    /// Updates the desired movement-range highlight at `now_ms` and returns
+    /// whether a transition animation needs to keep ticking.
+    pub fn set_target(&mut self, next: Option<MoveRangeTiles>, now_ms: f64) -> bool {
+        let cur = self.strength_at(now_ms);
+        match next {
+            Some(tiles) => {
+                self.tiles = Some(tiles);
+                if (self.to - 1.0).abs() > 1e-4 {
+                    self.from = cur;
+                    self.to = 1.0;
+                    self.start_ms = now_ms;
+                    self.duration_ms = MOVE_RANGE_TRANSITION_MS * (1.0 - cur).clamp(0.0, 1.0) as f64;
+                }
+            }
+            None => {
+                if self.tiles.is_none() || cur <= 1e-4 {
+                    *self = Self::default();
+                } else if self.to > 1e-4 {
+                    self.from = cur;
+                    self.to = 0.0;
+                    self.start_ms = now_ms;
+                    self.duration_ms = MOVE_RANGE_TRANSITION_MS * cur.clamp(0.0, 1.0) as f64;
+                }
+            }
+        }
+        self.is_animating(now_ms)
+    }
+
+    /// Immediately clears all state (e.g. when leaving or switching matches).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Samples the active highlight at `now_ms`, clearing stale fade-out tiles
+    /// as soon as the exit transition settles at `0.0`.
+    pub fn sample(&mut self, now_ms: f64) -> Option<MoveRangeHighlight> {
+        let strength = self.strength_at(now_ms);
+        if strength <= 1e-4 {
+            if self.to <= 1e-4 {
+                *self = Self::default();
+            }
+            return None;
+        }
+        let tiles = self.tiles.as_ref()?.clone();
+        Some(MoveRangeHighlight { tiles, strength })
+    }
+}
+
+fn is_unit_move_mode(mode: Mode) -> bool {
+    matches!(
+        mode,
+        Mode::Unit(_)
+            | Mode::ConfirmAttack(..)
+            | Mode::ConfirmWardMove(..)
+            | Mode::TileUnits(_)
+            | Mode::ConfirmGroupAttack(..)
+            | Mode::ConfirmGroupWardMove(..)
+    )
+}
+
+fn is_move_opt(o: &Opt) -> bool {
+    matches!(
+        o.then,
+        Then::Send(Action::MoveUnit { .. } | Action::MoveUnits { .. })
+            | Then::Pick(Mode::ConfirmWardMove(..) | Mode::ConfirmGroupWardMove(..))
+    )
+}
+
+fn selected_unit_tile(g: &Game, mode: Mode) -> Option<TileId> {
+    match mode {
+        Mode::Unit(uid) | Mode::ConfirmAttack(uid, _) | Mode::ConfirmWardMove(uid, _) => {
+            g.unit(uid).map(|u| u.tile)
+        }
+        Mode::TileUnits(tile) | Mode::ConfirmGroupAttack(tile, _) | Mode::ConfirmGroupWardMove(tile, _) => {
+            Some(tile)
+        }
+        _ => None,
+    }
+}
+
+fn dedup_tile_opts(opts: &[Opt]) -> Vec<(TileId, OptKind, bool)> {
+    let mut tile_opts: Vec<(TileId, OptKind, bool)> = Vec::new();
+    let kind_rank = |k: OptKind| match k {
+        OptKind::Attack => 3u8,
+        OptKind::Repair => 2,
+        OptKind::Recruit => 1,
+        OptKind::Move => 0,
+    };
+    for o in opts {
+        if let Spot::Tile(t) = o.spot {
+            if let Some(slot) = tile_opts.iter_mut().find(|(id, _, _)| *id == t) {
+                let better = (o.confirming, kind_rank(o.kind)) > (slot.2, kind_rank(slot.1));
+                if better {
+                    *slot = (t, o.kind, o.confirming);
+                }
+            } else {
+                tile_opts.push((t, o.kind, o.confirming));
+            }
+        }
+    }
+    tile_opts
+}
+
+/// Computes the reachable and non-darkened tiles for unit movement highlighting
+/// using the existing `opts` from `options()` as the sole source of truth.
+pub fn movement_range_tiles(g: &Game, mode: Mode, opts: &[Opt]) -> Option<MoveRangeTiles> {
+    if !is_unit_move_mode(mode) {
+        return None;
+    }
+    let tile_opts = dedup_tile_opts(opts);
+    let mut bright_tiles: Vec<TileId> = Vec::new();
+    let mut gold_outline_tiles: Vec<TileId> = Vec::new();
+
+    for o in opts {
+        if let Spot::Tile(t) = o.spot
+            && is_move_opt(o)
+            && t.index() < g.board.tiles.len()
+        {
+            if !bright_tiles.contains(&t) {
+                bright_tiles.push(t);
+            }
+            let primary_is_move = tile_opts
+                .iter()
+                .find(|(id, _, _)| *id == t)
+                .is_some_and(|(_, kind, _)| *kind == OptKind::Move);
+            if primary_is_move && !gold_outline_tiles.contains(&t) {
+                gold_outline_tiles.push(t);
+            }
+        }
+    }
+
+    if bright_tiles.is_empty() {
+        return None;
+    }
+
+    if let Some(origin) = selected_unit_tile(g, mode)
+        && origin.index() < g.board.tiles.len()
+        && !bright_tiles.contains(&origin)
+    {
+        bright_tiles.push(origin);
+    }
+
+    bright_tiles.sort_unstable();
+    gold_outline_tiles.sort_unstable();
+    Some(MoveRangeTiles { bright_tiles, gold_outline_tiles })
 }
 
 /// Converts a wall-clock millisecond timestamp into bounded animation seconds
@@ -1929,6 +2139,10 @@ pub fn draw_spells(s: &Scene) -> Painter {
     for &t in &living_tiles {
         p = tile_scenery_animated(p, g, t, detail, s.theme, anim_frame);
     }
+    // Movement-range contrast overlay (non-reachable tile darkening, bright saturated
+    // gold outlines with outer glow, and unit action overlays) rendered above terrain
+    // scenery and strictly below buildings, units, selection brackets, HP bars, and HUD.
+    p = draw_move_range_overlay(p, s, px1);
     // Subtle seasonal atmospheric particles (petals, autumn leaves, winter snowfall).
     p = draw_seasonal_atmosphere(p, g, s.theme, s.now, px1);
     p.restore()
@@ -2302,59 +2516,12 @@ fn draw_ground_highlights(mut p: Painter, s: &Scene, px1: f32) -> Painter {
     // Territorial Influence Overlay when inspecting a settlement or tile.
     p = draw_influence_overlay(p, s, px1);
 
-    // Tile highlights (Move gold, Attack red, Repair teal, Recruit blue).
-    let mut tile_opts: Vec<(TileId, OptKind, bool)> = Vec::new();
-    let kind_rank = |k: OptKind| match k {
-        OptKind::Attack => 3u8,
-        OptKind::Repair => 2,
-        OptKind::Recruit => 1,
-        OptKind::Move => 0,
-    };
-    for o in s.opts {
-        if let Spot::Tile(t) = o.spot {
-            if let Some(slot) = tile_opts.iter_mut().find(|(id, _, _)| *id == t) {
-                let better = (o.confirming, kind_rank(o.kind)) > (slot.2, kind_rank(slot.1));
-                if better {
-                    *slot = (t, o.kind, o.confirming);
-                }
-            } else {
-                tile_opts.push((t, o.kind, o.confirming));
-            }
-        }
-    }
-    for (t, kind, confirming) in tile_opts {
-        let c = tile_pos(g, t);
-        if !on_screen(s, c, S) {
-            continue;
-        }
-        let color = opt_color(kind);
-        let fill_a = if confirming { 0.42 } else { 0.26 };
-        let stroke_w = if confirming { 5.5 * px1 } else { 3.8 * px1 };
-        p = poly(p, &hex_points(c, S * 0.88))
-            .fill_color(hexa(color, fill_a))
-            .fill()
-            .stroke_color(hex(color))
-            .line_width(stroke_w)
-            .stroke();
-        if confirming {
-            p = poly(p, &hex_points(c, S * 0.94))
-                .stroke_color(hex(palette::GOLD))
-                .line_width(2.5 * px1)
-                .stroke();
-        }
-    }
-
-    // Origin anchor indicator when the selected unit has an uncommitted move this turn.
-    if let Mode::Unit(uid) | Mode::ConfirmAttack(uid, _) | Mode::ConfirmWardMove(uid, _) = s.mode
-        && let Some(origin) = g.unit(uid).and_then(|u| u.move_anchor.map(|a| a.origin))
-    {
-        let c = tile_pos(g, origin);
-        if on_screen(s, c, S) {
-            p = poly(p, &hex_points(c, S * 0.72))
-                .stroke_color(hexa(0xffffff, 0.85))
-                .line_width(2.4 * px1)
-                .stroke();
-        }
+    // Tile highlights (Attack red, Repair teal, Recruit blue, and non-unit Move gold).
+    // Unit-movement tile highlights are rendered in `draw_move_range_overlay` above
+    // terrain scenery and non-reachable darkening.
+    let unit_move = is_unit_move_mode(s.mode);
+    if !unit_move {
+        p = draw_tile_opts(p, s, &dedup_tile_opts(s.opts), px1, false);
     }
 
     // Tile outlines: the tile looked at, and a two-tile spell's first pick.
@@ -2363,10 +2530,6 @@ fn draw_ground_highlights(mut p: Painter, s: &Scene, px1: f32) -> Painter {
         let (_, _, glow) = art::spell_colors(spell);
         p = poly(p, &outline(t)).stroke_color(hex(glow)).line_width(5.0 * px1).stroke();
         p = poly(p, &outline(t)).stroke_color(hex(0xffffff)).line_width(2.0 * px1).stroke();
-    }
-    if let Mode::TileUnits(t) | Mode::ConfirmGroupAttack(t, _) | Mode::ConfirmGroupWardMove(t, _) = s.mode {
-        p = poly(p, &outline(t)).stroke_color(hex(palette::GOLD)).line_width(5.0 * px1).stroke();
-        p = poly(p, &outline(t)).stroke_color(hex(0xffffff)).line_width(2.2 * px1).stroke();
     }
     if let Some(Inspect::Tile(t)) = s.inspect {
         if let Some(actor) = s.spectator_actor {
@@ -2443,6 +2606,59 @@ fn draw_ground_highlights(mut p: Painter, s: &Scene, px1: f32) -> Painter {
     if !finished_roads.is_empty() {
         p = draw_road_segments(p, s, finished_roads);
     }
+    if !unit_move {
+        p = draw_edge_opts(p, s);
+    }
+    if let Some(Inspect::Edge(e)) = s.inspect {
+        let at = edge_mid(g, e);
+        if let Some(actor) = s.spectator_actor {
+            p = circle(p, at, 0.26 * S + 3.0 * px1)
+                .stroke_color(hex(palette::player_in(g, actor)))
+                .line_width(4.5 * px1)
+                .stroke();
+        }
+        p = draw_selection_corners(p, at, 0.68 * S, 0.68 * S, 0.28 * S, s.now);
+    }
+    p
+}
+
+fn draw_tile_opts(
+    mut p: Painter,
+    s: &Scene,
+    tile_opts: &[(TileId, OptKind, bool)],
+    px1: f32,
+    skip_move: bool,
+) -> Painter {
+    let g = s.game;
+    for &(t, kind, confirming) in tile_opts {
+        if skip_move && kind == OptKind::Move {
+            continue;
+        }
+        let c = tile_pos(g, t);
+        if !on_screen(s, c, S) {
+            continue;
+        }
+        let color = opt_color(kind);
+        let fill_a = if confirming { 0.42 } else { 0.26 };
+        let stroke_w = if confirming { 5.5 * px1 } else { 3.8 * px1 };
+        p = poly(p, &hex_points(c, S * 0.88))
+            .fill_color(hexa(color, fill_a))
+            .fill()
+            .stroke_color(hex(color))
+            .line_width(stroke_w)
+            .stroke();
+        if confirming {
+            p = poly(p, &hex_points(c, S * 0.94))
+                .stroke_color(hex(palette::GOLD))
+                .line_width(2.5 * px1)
+                .stroke();
+        }
+    }
+    p
+}
+
+fn draw_edge_opts(mut p: Painter, s: &Scene) -> Painter {
+    let g = s.game;
     for o in s.opts {
         if let Spot::Edge(e) = o.spot {
             let (a, b) = edge_ends(g, e);
@@ -2468,16 +2684,134 @@ fn draw_ground_highlights(mut p: Painter, s: &Scene, px1: f32) -> Painter {
                 .stroke();
         }
     }
-    if let Some(Inspect::Edge(e)) = s.inspect {
-        let at = edge_mid(g, e);
-        if let Some(actor) = s.spectator_actor {
-            p = circle(p, at, 0.26 * S + 3.0 * px1)
-                .stroke_color(hex(palette::player_in(g, actor)))
-                .line_width(4.5 * px1)
-                .stroke();
+    p
+}
+
+/// Movement-range contrast layer drawn in `draw_spells` after terrain scenery
+/// and strictly below `draw_pieces` (units, selection brackets, HP bars) and HUD:
+/// - Darkens non-reachable tiles by ~30% using a neutral black overlay.
+/// - Preserves full brightness, saturation, and original terrain textures on reachable tiles.
+/// - Frames every reachable movement tile with a ~2× bright saturated gold outline
+///   and subtle outer glow (with zero yellow surface tint).
+/// - Keeps unit-mode attack/repair targets, origin anchor, and group selection outlines crisp.
+fn draw_move_range_overlay(mut p: Painter, s: &Scene, px1: f32) -> Painter {
+    let g = s.game;
+    let unit_move = is_unit_move_mode(s.mode);
+
+    if let Some(mr) = s.move_range
+        && mr.strength > 1e-4
+    {
+        let k = mr.strength.clamp(0.0, 1.0);
+
+        // Pass 1: Neutral black ~30% darkening overlay over all non-reachable tiles.
+        // Batched into a single path so adjacent darkened hexes merge seamlessly with
+        // zero alpha double-blending and never intrude onto reachable tile terrain.
+        let mut any_dark = false;
+        let mut dark_path = p.begin_path();
+        for t in g.board.tile_ids() {
+            if mr.tiles.bright_tiles.binary_search(&t).is_ok() {
+                continue;
+            }
+            let c = tile_pos(g, t);
+            if !on_screen(s, c, S * 1.1) {
+                continue;
+            }
+            let pts = hex_points(c, S * 1.005);
+            dark_path = dark_path.move_to(pts[0].0, pts[0].1);
+            for &(x, y) in &pts[1..] {
+                dark_path = dark_path.line_to(x, y);
+            }
+            dark_path = dark_path.close_path();
+            any_dark = true;
         }
-        p = draw_selection_corners(p, at, 0.68 * S, 0.68 * S, 0.28 * S, s.now);
+        p = if any_dark {
+            dark_path.fill_color(hexa(0x000000, MOVE_NON_REACHABLE_DIM_ALPHA * k)).fill()
+        } else {
+            dark_path
+        };
+
+        // Pass 2: Bright, saturated ~2× gold outline with subtle outer glow and crisp
+        // contrast casing on every reachable movement tile (zero yellow surface fill).
+        let visible_gold: Vec<(f32, f32)> = mr
+            .tiles
+            .gold_outline_tiles
+            .iter()
+            .copied()
+            .filter(|t| t.index() < g.board.tiles.len())
+            .map(|t| tile_pos(g, t))
+            .filter(|&c| on_screen(s, c, S * 1.15))
+            .collect();
+        if !visible_gold.is_empty() {
+            let stroke_w = (MOVE_OUTLINE_WIDTH_PX * px1).min(0.20 * S);
+            let casing_pad = (2.6 * px1).min(0.06 * S);
+
+            // 2a. Subtle golden outer glow (stroked behind the border rim so the glow
+            // radiates outward without tinting the tile's interior surface).
+            p = p.shadow(hexa(MOVE_GLOW_COLOR, 0.62 * k), px(10.0), point(px(0.0), px(0.0)));
+            for &c in &visible_gold {
+                p = poly(p, &hex_points(c, S * 0.915))
+                    .stroke_color(hexa(MOVE_GOLD_COLOR, 0.34 * k))
+                    .line_width(stroke_w * 0.85)
+                    .line_join(LineJoin::Round)
+                    .stroke();
+            }
+            p = art::no_shadow(p);
+
+            // 2b. Crisp dark contrast casing for unambiguous readability across Food,
+            // Clay/Iron, and snowy Winter terrain.
+            for &c in &visible_gold {
+                p = poly(p, &hex_points(c, S * 0.89))
+                    .stroke_color(hexa(MOVE_OUTLINE_CASING, 0.78 * k))
+                    .line_width(stroke_w + casing_pad)
+                    .line_join(LineJoin::Round)
+                    .stroke();
+            }
+
+            // 2c. Primary bright, saturated gold outline (~2× existing thickness).
+            for &c in &visible_gold {
+                p = poly(p, &hex_points(c, S * 0.89))
+                    .stroke_color(hexa(MOVE_GOLD_COLOR, k))
+                    .line_width(stroke_w)
+                    .line_join(LineJoin::Round)
+                    .stroke();
+            }
+
+            // 2d. Sunlit core gleam along the gold rim.
+            for &c in &visible_gold {
+                p = poly(p, &hex_points(c, S * 0.89))
+                    .stroke_color(hexa(MOVE_GOLD_HIGHLIGHT, 0.52 * k))
+                    .line_width(stroke_w * 0.28)
+                    .line_join(LineJoin::Round)
+                    .stroke();
+            }
+        }
     }
+
+    // Pass 3: Non-move unit-selection indicators (Attack/Repair tile & edge options,
+    // origin anchor, and stacked-group tile outline) rendered crisp above darkening.
+    if unit_move {
+        p = draw_tile_opts(p, s, &dedup_tile_opts(s.opts), px1, true);
+        p = draw_edge_opts(p, s);
+
+        if let Mode::Unit(uid) | Mode::ConfirmAttack(uid, _) | Mode::ConfirmWardMove(uid, _) = s.mode
+            && let Some(origin) = g.unit(uid).and_then(|u| u.move_anchor.map(|a| a.origin))
+        {
+            let c = tile_pos(g, origin);
+            if on_screen(s, c, S) {
+                p = poly(p, &hex_points(c, S * 0.72))
+                    .stroke_color(hexa(0xffffff, 0.85))
+                    .line_width(2.4 * px1)
+                    .stroke();
+            }
+        }
+
+        if let Mode::TileUnits(t) | Mode::ConfirmGroupAttack(t, _) | Mode::ConfirmGroupWardMove(t, _) = s.mode {
+            let outline = hex_points(tile_pos(g, t), S * 1.14);
+            p = poly(p, &outline).stroke_color(hex(palette::GOLD)).line_width(5.0 * px1).stroke();
+            p = poly(p, &outline).stroke_color(hex(0xffffff)).line_width(2.2 * px1).stroke();
+        }
+    }
+
     p
 }
 
@@ -5477,6 +5811,79 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         })
         .unwrap_or_default()
     });
+    // Smooth 150ms enter/exit transition for unit movement range highlighting,
+    // driven strictly by `opts` (the existing movement eligibility logic).
+    let move_range_target = computed(move || {
+        let spectating = app.is_spectating();
+        let mode = app.mode.get();
+        let inspect = app.inspect.get();
+        let spectator_on = app.spectator_on.get();
+        app.replay_step.get();
+        let now = app.clock.get_untracked();
+        let eor = app.end_of_round_at(now).is_some();
+        let held = app.is_camera_held(now);
+        opts.with(|opts| {
+            app.with_display_game(now, |v, g| {
+                let draw_mode = if !spectating && g.is_active(v.seat) && !eor {
+                    mode
+                } else if inspect.is_none()
+                    && !eor
+                    && !held
+                    && let Some((_, remote_mode, _)) =
+                        spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
+                {
+                    remote_mode
+                } else {
+                    mode
+                };
+                (v.code.clone(), movement_range_tiles(g, draw_mode, opts))
+            })
+        })
+    });
+    let move_range_origin = nsh_core::time::now();
+    let move_range_now = move || {
+        nsh_core::time::now().saturating_duration_since(move_range_origin).as_secs_f64() * 1000.0
+    };
+    let move_range_anim = stored(MoveRangeAnim::default());
+    let move_range_room = stored(None::<String>);
+    let move_range_task = stored(None::<Spawned<()>>);
+    let move_range_live = signal(None::<MoveRangeHighlight>);
+    effect(move || {
+        let target = move_range_target.get();
+        let now = move_range_now();
+        let (room, next_tiles) = match target {
+            Some((code, tiles)) => (Some(code), tiles),
+            None => (None, None),
+        };
+        let room_changed = move_range_room.replace(room.clone()) != room;
+        let animating = move_range_anim.with(|a| {
+            if room_changed {
+                a.reset();
+            }
+            a.set_target(next_tiles, now)
+        });
+        let snap = move_range_anim.with(|a| a.sample(now));
+        move_range_live.set(snap);
+        if let Some(t) = move_range_task.replace(None) {
+            t.cancel();
+        }
+        if animating {
+            let task = owner.run(|| {
+                spawn(async move {
+                    loop {
+                        next_frame().await;
+                        let now = move_range_now();
+                        let (snap, still) = move_range_anim.with(|a| (a.sample(now), a.is_animating(now)));
+                        move_range_live.set(snap);
+                        if !still {
+                            break;
+                        }
+                    }
+                })
+            });
+            move_range_task.replace(Some(task));
+        }
+    });
     // Three layers, each redrawn only for what it shows:
     // 1. `ground`: static terrain, territory borders, roads, cel-shaded trees/rocks/ores (0 redraws/sec idle).
     // 2. `spells`: ocean clouds/rocks, spells, ground highlights & animated Food sheep/bushes.
@@ -5533,34 +5940,37 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let held = app.is_camera_held(now);
         app.anims.with(|anims| {
             opts.with(|opts| {
-                app.with_display_game(now, |v, g| {
-                    let theme = app.current_season_theme(g.season.current, now);
-                    let cam = drawn.get()?;
-                    let (draw_mode, draw_inspect, spectator_actor) = if !spectating && g.is_active(v.seat) && !eor {
-                        (mode, inspect, None)
-                    } else if inspect.is_none()
-                        && !eor
-                        && !held
-                        && let Some((actor, remote_mode, remote_inspect)) =
-                            spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
-                    {
-                        (remote_mode, remote_inspect, Some(actor))
-                    } else {
-                        (mode, inspect, None)
-                    };
-                    Some(draw_spells(&Scene {
-                        opts,
-                        anims,
-                        now,
-                        mode: draw_mode,
-                        inspect: draw_inspect,
-                        spectating,
-                        spectator_actor,
-                        theme,
-                        ..Scene::bare(g, v.seat, cam, size)
-                    }))
+                move_range_live.with(|move_range| {
+                    app.with_display_game(now, |v, g| {
+                        let theme = app.current_season_theme(g.season.current, now);
+                        let cam = drawn.get()?;
+                        let (draw_mode, draw_inspect, spectator_actor) = if !spectating && g.is_active(v.seat) && !eor {
+                            (mode, inspect, None)
+                        } else if inspect.is_none()
+                            && !eor
+                            && !held
+                            && let Some((actor, remote_mode, remote_inspect)) =
+                                spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
+                        {
+                            (remote_mode, remote_inspect, Some(actor))
+                        } else {
+                            (mode, inspect, None)
+                        };
+                        Some(draw_spells(&Scene {
+                            opts,
+                            anims,
+                            now,
+                            mode: draw_mode,
+                            inspect: draw_inspect,
+                            spectating,
+                            spectator_actor,
+                            theme,
+                            move_range: move_range.as_ref(),
+                            ..Scene::bare(g, v.seat, cam, size)
+                        }))
+                    })
+                    .flatten()
                 })
-                .flatten()
             })
             .unwrap_or_default()
         })
@@ -6380,5 +6790,214 @@ mod tests {
         let act = TurnActivity { seat: PlayerId(1), seq: 3, focus: Some(TileId(0)), kind: ActivityKind::Idle };
         assert_eq!(activity_focus_tile(&g, &act), None);
         assert_eq!(activity_world_pos(&g, &act), None);
+    }
+
+    #[test]
+    fn movement_range_uses_existing_options_and_keeps_selected_tile_bright() {
+        let mut g = playing_game();
+        let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
+        let uid = UnitId(1);
+        let mut u = Unit::new(uid, PlayerId(0), UnitKind::Villager, center);
+        u.ap = 1;
+        g.units.push(u);
+
+        // Single unit: reachable tiles come strictly from `options()`.
+        let opts = options(&g, PlayerId(0), Mode::Unit(uid));
+        let expected_moves: Vec<TileId> = {
+            let mut v = g.unit_context(PlayerId(0), uid).unwrap().move_targets;
+            v.sort_unstable();
+            v
+        };
+        assert!(!expected_moves.is_empty());
+
+        let mr = movement_range_tiles(&g, Mode::Unit(uid), &opts).expect("expected active movement range");
+        assert_eq!(mr.gold_outline_tiles, expected_moves);
+        let mut expected_bright = expected_moves.clone();
+        expected_bright.push(center);
+        expected_bright.sort_unstable();
+        assert_eq!(mr.bright_tiles, expected_bright);
+
+        // Warded reachable tile stays bright (not darkened) while retaining its red ward warning
+        // instead of receiving a gold movement outline.
+        let warded_nb = g.board.tile(center).neighbors[0];
+        let mut g_ward = g.clone();
+        g_ward.enchantments.push(Enchantment {
+            spell: Spell::Ward,
+            caster: PlayerId(1),
+            tile: warded_nb,
+            last_round: g_ward.round + 2,
+        });
+        let ward_opts = options(&g_ward, PlayerId(0), Mode::Unit(uid));
+        let ward_mr = movement_range_tiles(&g_ward, Mode::Unit(uid), &ward_opts).unwrap();
+        assert!(ward_mr.bright_tiles.contains(&warded_nb), "warded reachable tile must stay at full brightness");
+        assert!(
+            !ward_mr.gold_outline_tiles.contains(&warded_nb),
+            "warded reachable tile keeps its red ward warning highlight"
+        );
+
+        // Unit with 0 AP and no move targets returns `None` (no board darkening).
+        let mut g_no_mp = g.clone();
+        g_no_mp.units[0].ap = 0;
+        let no_mp_opts = options(&g_no_mp, PlayerId(0), Mode::Unit(uid));
+        assert_eq!(movement_range_tiles(&g_no_mp, Mode::Unit(uid), &no_mp_opts), None);
+
+        // Non-unit modes never activate movement-range darkening.
+        assert_eq!(movement_range_tiles(&g, Mode::Idle, &[]), None);
+        assert_eq!(movement_range_tiles(&g, Mode::Road, &opts), None);
+        assert_eq!(movement_range_tiles(&g, Mode::Cast(Spell::Windfall, None), &opts), None);
+        assert_eq!(movement_range_tiles(&g, Mode::MageSpell(uid, Spell::Bolt), &opts), None);
+    }
+
+    #[test]
+    fn move_range_overlay_removes_yellow_tint_draws_2x_gold_outline_glow_and_darkens_non_reachable() {
+        use nsh_core::{
+            Color,
+            canvas::{CanvasOp, Paint, PathOp},
+        };
+
+        let mut g = playing_game();
+        let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
+        // Include Food and Clay/Iron tiles in reachable range to verify contrast casing & outline.
+        let nbs = g.board.tile(center).neighbors.clone();
+        g.board.tiles[nbs[0].index()].resource = Resource::Food;
+        g.board.tiles[nbs[1].index()].resource = Resource::Iron;
+
+        let uid = UnitId(1);
+        let mut u = Unit::new(uid, PlayerId(0), UnitKind::Villager, center);
+        u.ap = 1;
+        g.units.push(u);
+
+        let cam = Camera::fit(&g, (0.0, 0.0, 900.0, 900.0));
+        let px1 = 1.0 / cam.scale;
+        let opts = options(&g, PlayerId(0), Mode::Unit(uid));
+        let tiles = movement_range_tiles(&g, Mode::Unit(uid), &opts).unwrap();
+        let mr = MoveRangeHighlight { tiles: tiles.clone(), strength: 1.0 };
+
+        let scene_selected = Scene {
+            opts: &opts,
+            mode: Mode::Unit(uid),
+            move_range: Some(&mr),
+            ..Scene::bare(&g, PlayerId(0), cam, (900.0, 900.0))
+        };
+        let overlay_ops = draw_move_range_overlay(Painter::new(), &scene_selected, px1).finish().ops;
+
+        let mut fill_colors: Vec<Color> = Vec::new();
+        let mut dark_hex_subpaths = 0usize;
+        let mut current_fill: Option<Color> = None;
+        let mut current_stroke: Option<Color> = None;
+        let mut current_lw: f32 = 0.0;
+        let mut path_subpaths = 0usize;
+        let mut gold_outline_strokes = 0usize;
+        let mut casing_strokes = 0usize;
+        let mut glow_shadows = 0usize;
+        let mut shadow_cleared = false;
+
+        let dark_color: Color = hexa(0x000000, MOVE_NON_REACHABLE_DIM_ALPHA).into();
+        let glow_color: Color = hexa(MOVE_GLOW_COLOR, 0.62).into();
+        let clear_shadow: Color = hexa(0x000000, 0.0).into();
+        let gold_color: Color = hexa(MOVE_GOLD_COLOR, 1.0).into();
+        let casing_color: Color = hexa(MOVE_OUTLINE_CASING, 0.78).into();
+
+        for op in &overlay_ops {
+            match op {
+                CanvasOp::BeginPath => path_subpaths = 0,
+                CanvasOp::Path(PathOp::MoveTo(_, _)) => path_subpaths += 1,
+                CanvasOp::FillStyle(Paint::Color(c)) => current_fill = Some(*c),
+                CanvasOp::StrokeStyle(Paint::Color(c)) => current_stroke = Some(*c),
+                CanvasOp::LineWidth(nsh_core::canvas::Num::Const(w)) => current_lw = *w,
+                CanvasOp::ShadowColor(c) => {
+                    if *c == glow_color {
+                        glow_shadows += 1;
+                    } else if *c == clear_shadow {
+                        shadow_cleared = true;
+                    }
+                }
+                CanvasOp::Fill(_, _) => {
+                    if let Some(c) = current_fill {
+                        fill_colors.push(c);
+                        if c == dark_color {
+                            dark_hex_subpaths += path_subpaths;
+                        }
+                    }
+                }
+                CanvasOp::Stroke(_) => {
+                    if let Some(c) = current_stroke {
+                        if c == gold_color
+                            && (current_lw - (MOVE_OUTLINE_WIDTH_PX * px1).min(0.20 * S)).abs() < 1e-3
+                        {
+                            gold_outline_strokes += 1;
+                        }
+                        if c == casing_color {
+                            casing_strokes += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 1. Only a single neutral-black ~30% overlay fill exists — NO yellow surface tint!
+        let expected_dark_tiles = g.board.tiles.len() - tiles.bright_tiles.len();
+        assert_eq!(fill_colors, vec![dark_color]);
+        assert_eq!(dark_hex_subpaths, expected_dark_tiles);
+
+        // 2. Every reachable tile gets the ~2× bright saturated gold outline, contrast casing, and glow.
+        assert_eq!(gold_outline_strokes, tiles.gold_outline_tiles.len());
+        assert_eq!(casing_strokes, tiles.gold_outline_tiles.len());
+        assert_eq!(glow_shadows, 1, "expected golden outer glow shadow pass");
+        assert!(shadow_cleared, "expected outer glow shadow to be reset after pass");
+
+        // 3. `draw_ground_highlights` must NOT draw the legacy yellow tile fill during unit selection.
+        let legacy_gold_fill: Color = hexa(palette::GOLD, 0.26).into();
+        let legacy_gold_confirm: Color = hexa(palette::GOLD, 0.42).into();
+        let ground_hl_ops = draw_ground_highlights(Painter::new(), &scene_selected, px1).finish().ops;
+        let has_legacy_gold_fill = ground_hl_ops.iter().any(|op| {
+            matches!(op, CanvasOp::FillStyle(Paint::Color(c)) if *c == legacy_gold_fill || *c == legacy_gold_confirm)
+        });
+        assert!(!has_legacy_gold_fill, "legacy yellow surface tint must not be drawn for reachable tiles");
+
+        // 4. Deselecting restores exact normal board appearance (0 overlay ops).
+        let scene_idle = Scene::bare(&g, PlayerId(0), cam, (900.0, 900.0));
+        let idle_overlay_ops = draw_move_range_overlay(Painter::new(), &scene_idle, px1).finish().ops;
+        assert!(idle_overlay_ops.is_empty(), "idle board must have zero movement-range overlay ops");
+    }
+
+    #[test]
+    fn move_range_anim_transitions_150ms_enter_exit_and_restores_cleanly() {
+        let mut anim = MoveRangeAnim::default();
+        let tiles_a = MoveRangeTiles { bright_tiles: vec![TileId(0), TileId(1)], gold_outline_tiles: vec![TileId(1)] };
+        let tiles_b = MoveRangeTiles { bright_tiles: vec![TileId(2), TileId(3)], gold_outline_tiles: vec![TileId(3)] };
+
+        // Enter movement selection at t = 1000ms -> 150ms fade in.
+        assert!(anim.set_target(Some(tiles_a.clone()), 1000.0));
+        assert!(anim.is_animating(1000.0));
+        assert!(anim.sample(1000.0).is_none());
+        let mid = anim.sample(1075.0).expect("expected mid-enter strength");
+        assert!(mid.strength > 0.5 && mid.strength < 1.0, "expected eased mid strength, got {}", mid.strength);
+        let full = anim.sample(1150.0).expect("expected full strength at 150ms");
+        assert!((full.strength - 1.0).abs() < 1e-5);
+        assert!(!anim.is_animating(1150.0));
+
+        // Switching directly to another unit updates tiles immediately without blinking strength.
+        assert!(!anim.set_target(Some(tiles_b.clone()), 1200.0));
+        let switched = anim.sample(1200.0).expect("expected steady strength on unit switch");
+        assert_eq!(switched.tiles, tiles_b);
+        assert!((switched.strength - 1.0).abs() < 1e-5);
+
+        // Deselecting at t = 2000ms starts a 150ms fade-out and restores `None` cleanly at 2150ms.
+        assert!(anim.set_target(None, 2000.0));
+        let exit_mid = anim.sample(2075.0).expect("expected mid-exit fade");
+        assert_eq!(exit_mid.tiles, tiles_b);
+        assert!(exit_mid.strength > 0.0 && exit_mid.strength < 0.5, "got {}", exit_mid.strength);
+        assert!(anim.sample(2150.0).is_none(), "expected normal board restored after 150ms exit");
+        assert!(!anim.is_animating(2150.0));
+
+        // Rapid mid-transition reversal fades cleanly from current progress without snapping.
+        assert!(anim.set_target(Some(tiles_a), 3000.0));
+        let cur = anim.strength_at(3050.0);
+        assert!(cur > 0.0 && cur < 1.0);
+        assert!(anim.set_target(None, 3050.0));
+        assert!((anim.strength_at(3050.0) - cur).abs() < 1e-4);
+        assert!(anim.sample(3200.0).is_none());
     }
 }
