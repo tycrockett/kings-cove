@@ -1174,6 +1174,247 @@ pub fn sparkle(p: Painter, (x, y): (f32, f32), r: f32) -> Painter {
     )
 }
 
+/// Chunky Tiny Swords arrow centered on `pos`, pointing along `angle` (radians),
+/// total length `len`, with timber shaft, gleaming steel broadhead, and
+/// faction-colored feather fletching.
+pub fn arrow(
+    mut p: Painter,
+    (x, y): (f32, f32),
+    angle: f32,
+    len: f32,
+    fletch_color: u32,
+    line: f32,
+) -> Painter {
+    let half = len * 0.5;
+    let lw = (line * 1.15).max(0.4);
+    let shaft_w = (len * 0.105).max(1.8);
+    let head_len = len * 0.30;
+    let head_w = len * 0.165;
+    let fletch_len = len * 0.28;
+    let fletch_w = len * 0.16;
+
+    p = p.save().translate(x, y).rotate(angle);
+    p = ink_pen(p, lw);
+
+    // Twin angled feather fletchings at the tail (cream inner barb + faction outer tip).
+    for side in [-1.0_f32, 1.0] {
+        let f_pts = [
+            (-half + fletch_len * 0.92, side * shaft_w * 0.40),
+            (-half + fletch_len * 0.18, side * fletch_w),
+            (-half - len * 0.04, side * fletch_w * 0.92),
+            (-half + fletch_len * 0.12, side * shaft_w * 0.35),
+        ];
+        p = poly(p, &f_pts).fill_color(hex(fletch_color)).fill();
+        let inner = [
+            (-half + fletch_len * 0.80, side * shaft_w * 0.42),
+            (-half + fletch_len * 0.42, side * fletch_w * 0.72),
+            (-half + fletch_len * 0.28, side * shaft_w * 0.38),
+        ];
+        p = poly(p, &inner).fill_color(hex(0xfffaf0)).fill();
+        p = poly(p, &f_pts).stroke();
+    }
+
+    // Warm wooden arrow shaft with dark ink border.
+    p = rrect(p, (-head_len * 0.22, 0.0), len * 0.76, shaft_w, shaft_w * 0.45)
+        .fill_color(hex(0xa86b32))
+        .fill()
+        .stroke();
+    // Subtle sunlit top strip along shaft.
+    p = p
+        .fill_color(hexa(0xf4d299, 0.75))
+        .fill_rect(-half + fletch_len * 0.5, -shaft_w * 0.30, len * 0.48, shaft_w * 0.26);
+
+    // Chunky triangular steel broadhead tip with 2-tone cel shading.
+    let tip_x = half;
+    let base_x = half - head_len;
+    let head = [
+        (tip_x, 0.0),
+        (base_x, -head_w),
+        (base_x + head_len * 0.24, 0.0),
+        (base_x, head_w),
+    ];
+    p = poly(p, &head).fill_color(hex(0xf2f7fc)).fill();
+    p = poly(p, &[(tip_x, 0.0), (base_x + head_len * 0.24, 0.0), (base_x, head_w)])
+        .fill_color(hex(0x9fb0c2))
+        .fill();
+    p = poly(p, &head).stroke();
+    p.restore()
+}
+
+/// Tiny Swords Warrior-inspired curved crescent sword/club smear arc centered on
+/// `(cx, cy)` with radius `r`, sweeping from `start_ang` through `sweep` radians
+/// (positive = clockwise, negative = counter-clockwise).
+#[allow(clippy::too_many_arguments)]
+pub fn slash_arc(
+    mut p: Painter,
+    (cx, cy): (f32, f32),
+    r: f32,
+    start_ang: f32,
+    sweep: f32,
+    thickness: f32,
+    accent: u32,
+    alpha: f32,
+) -> Painter {
+    if alpha <= 0.01 || sweep.abs() <= 0.02 {
+        return p;
+    }
+    let steps = 14usize;
+    let mut outer = Vec::with_capacity(steps + 1);
+    let mut inner = Vec::with_capacity(steps + 1);
+    let mut core_outer = Vec::with_capacity(steps + 1);
+    let mut core_inner = Vec::with_capacity(steps + 1);
+
+    for i in 0..=steps {
+        let u = i as f32 / steps as f32;
+        let a = start_ang + sweep * u;
+        // Taper sharply at tail (`u=0`), swell thick near leading edge (`u=0.78`), point sharply at tip (`u=1.0`).
+        let profile = (u.powf(0.65) * (1.0 - u).powf(0.32) * 2.15).clamp(0.0, 1.0);
+        let half_t = thickness * 0.5 * profile;
+        let r_out = r + half_t;
+        let r_in = (r - half_t * 1.15).max(r * 0.25);
+        outer.push((cx + r_out * a.cos(), cy + r_out * a.sin()));
+        inner.push((cx + r_in * a.cos(), cy + r_in * a.sin()));
+
+        let c_out = r + half_t * 0.85;
+        let c_in = r + half_t * 0.12;
+        core_outer.push((cx + c_out * a.cos(), cy + c_out * a.sin()));
+        core_inner.push((cx + c_in * a.cos(), cy + c_in * a.sin()));
+    }
+
+    let mut crescent = outer;
+    crescent.extend(inner.into_iter().rev());
+    let mut bright_rim = core_outer;
+    bright_rim.extend(core_inner.into_iter().rev());
+
+    // Bold ink shadow rim + accent body + gleaming white leading edge.
+    p = poly(p, &crescent)
+        .fill_color(hexa(accent, 0.86 * alpha))
+        .fill()
+        .stroke_color(hexa(palette::INK, 0.78 * alpha))
+        .line_width((thickness * 0.13).max(1.2))
+        .line_join(LineJoin::Round)
+        .stroke();
+    poly(p, &bright_rim).fill_color(hexa(0xffffff, 0.94 * alpha)).fill()
+}
+
+/// Triple curved feral claw-rend slashes centered at `(cx, cy)`, oriented along `angle`.
+pub fn claw_slashes(
+    mut p: Painter,
+    (cx, cy): (f32, f32),
+    angle: f32,
+    span: f32,
+    progress: f32,
+    px1: f32,
+) -> Painter {
+    let fade = 1.0 - phase(progress, 0.55, 1.0);
+    if fade <= 0.01 {
+        return p;
+    }
+    let reach = ease_out(phase(progress, 0.0, 0.45));
+    p = p.save().translate(cx, cy).rotate(angle);
+    for (idx, offset_y) in [-0.26_f32, 0.0, 0.26].into_iter().enumerate() {
+        let len = span * if idx == 1 { 1.0 } else { 0.82 };
+        let x0 = -len * 0.5;
+        let x1 = x0 + len * reach;
+        let y0 = offset_y * span;
+        let arch = -0.14 * span * reach;
+        let mid_x = (x0 + x1) * 0.5;
+        let w = (0.095 * span * (1.0 - progress * 0.45)).max(2.2 * px1);
+        let curve = |p: Painter| {
+            p.begin_path()
+                .move_to(x0, y0 + 0.08 * span)
+                .quadratic_curve_to(point(px(mid_x), px(y0 + arch)), point(px(x1), px(y0 - 0.05 * span)))
+        };
+        p = curve(p)
+            .stroke_color(hexa(palette::INK, 0.78 * fade))
+            .line_width(w + 2.4 * px1)
+            .line_cap(LineCap::Round)
+            .stroke();
+        p = curve(p)
+            .stroke_color(hexa(0xeef6ff, 0.95 * fade))
+            .line_width(w)
+            .line_cap(LineCap::Round)
+            .stroke();
+    }
+    p.restore()
+}
+
+/// Rotating arcane rune circle (outer ring, dashed inner ring, and 6-point hex star)
+/// drawn under a casting Mage or around a summoning portal.
+pub fn rune_circle(
+    mut p: Painter,
+    (cx, cy): (f32, f32),
+    r: f32,
+    rot: f32,
+    color: u32,
+    alpha: f32,
+    px1: f32,
+) -> Painter {
+    if alpha <= 0.01 || r <= 1.0 {
+        return p;
+    }
+    p = p.save().translate(cx, cy).scale(1.0, 0.72).rotate(rot);
+    // Soft arcane glow disc + outer & inner rings.
+    p = circle(p, (0.0, 0.0), r)
+        .fill_color(hexa(color, 0.14 * alpha))
+        .fill()
+        .stroke_color(hexa(color, 0.88 * alpha))
+        .line_width((2.6 * px1).max(1.2))
+        .stroke();
+    p = circle(p, (0.0, 0.0), r * 0.76)
+        .stroke_color(hexa(0xffffff, 0.78 * alpha))
+        .line_width((1.6 * px1).max(0.9))
+        .stroke();
+    // Two overlaid equilateral triangles forming a 6-point arcane hexagram.
+    for offset in [0.0_f32, PI / 3.0] {
+        let tri: [(f32, f32); 3] = std::array::from_fn(|i| {
+            let a = offset + i as f32 * TAU / 3.0;
+            (r * 0.76 * a.cos(), r * 0.76 * a.sin())
+        });
+        p = poly(p, &tri)
+            .stroke_color(hexa(color, 0.72 * alpha))
+            .line_width((1.7 * px1).max(0.9))
+            .stroke();
+    }
+    // Six glowing rune nodes around the outer perimeter.
+    for i in 0..6u32 {
+        let a = i as f32 * TAU / 6.0;
+        p = circle(p, (r * 0.90 * a.cos(), r * 0.90 * a.sin()), (r * 0.075).max(1.5 * px1))
+            .fill_color(hexa(0xffffff, 0.92 * alpha))
+            .fill();
+    }
+    p.restore()
+}
+
+/// Crisp Tiny Swords outlined healing `+` glint matching `FX_HEAL`'s green/gold aesthetic.
+pub fn heal_plus(p: Painter, (x, y): (f32, f32), r: f32, color: u32, alpha: f32, line: f32) -> Painter {
+    if alpha <= 0.01 || r <= 0.5 {
+        return p;
+    }
+    let arm = r * 0.34;
+    let pts = [
+        (x - arm, y - r),
+        (x + arm, y - r),
+        (x + arm, y - arm),
+        (x + r, y - arm),
+        (x + r, y + arm),
+        (x + arm, y + arm),
+        (x + arm, y + r),
+        (x - arm, y + r),
+        (x - arm, y + arm),
+        (x - r, y + arm),
+        (x - r, y - arm),
+        (x - arm, y - arm),
+    ];
+    poly(p, &pts)
+        .fill_color(hexa(color, alpha))
+        .fill()
+        .stroke_color(hexa(palette::INK, 0.8 * alpha))
+        .line_width(line.max(0.9))
+        .line_join(LineJoin::Round)
+        .stroke()
+}
+
 /// A Tiny Swords spell medallion: gold/ink-framed round seal bearing the spell's sign.
 pub fn spell_emblem(p: Painter, spell: Spell, (x, y): (f32, f32), r: f32, line: f32) -> Painter {
     let (fill, deep, _) = spell_colors(spell);

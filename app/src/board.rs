@@ -19,7 +19,8 @@ use nsh_core::{
 
 use crate::{
     art::{
-        self, circle, ease_in_out, ease_in_out_sine, ease_out, ease_out_back, hash01, lerp, phase, poly, text_at,
+        self, circle, ease_in, ease_in_out, ease_in_out_sine, ease_out, ease_out_back, hash01, lerp, phase, poly,
+        text_at,
     },
     palette::{self, hex, hexa},
     sprites,
@@ -1167,8 +1168,8 @@ pub enum AnimKind {
     Float { at: (f32, f32), color: u32, label: String },
     /// A ring swelling out with sparks: something built or placed.
     Pop { at: (f32, f32), color: u32 },
-    /// A burst: combat.
-    Burst { at: (f32, f32) },
+    /// A burst: combat or demolition (`heavy` adds crackling fire & rubble).
+    Burst { at: (f32, f32), heavy: bool },
     /// A piece sliding from `from` to `to` (each leg of a multi-step move slides in order).
     Slide { piece: Piece, from: (f32, f32), to: (f32, f32) },
     /// Holds back rendering a newly spawned/summoned unit until its spawn animation starts.
@@ -1194,8 +1195,16 @@ pub enum AnimKind {
     LureHook { from: TileId, to: TileId },
     /// Ward struck: an arcane lightning bolt zapping from the ward's center.
     WardZap { from: TileId, to: TileId, color: u32 },
-    /// Combat: lunge, crossed steel swords, sparks, dust cloud, tumbling gear.
-    Clash { from: TileId, to: TileId, attacker_color: u32, defender_color: Option<u32> },
+    /// Melee/siege combat: attacker lunges with unit-specific Tiny Swords slash/smash & impact recoil.
+    Clash {
+        attacker: Option<UnitId>,
+        attacker_kind: UnitKind,
+        from: (f32, f32),
+        to: (f32, f32),
+        target_tile: Option<TileId>,
+        attacker_color: u32,
+        defender_color: Option<u32>,
+    },
     /// Blockade palisade stakes popping up in a domino ring or sinking into dust.
     BlockadeAnim { tile: TileId, color: u32, raising: bool },
     /// Lumber mill saw blade spinning with flying woodchips on payout.
@@ -1214,8 +1223,27 @@ pub enum AnimKind {
     ItemHeist { tile: TileId },
     /// Unclaimed chest dissolving upward into drifting golden fireflies.
     ItemFade { tile: TileId },
-    /// Ranged arrow/bolt streaking from `from` to a target on `to`.
-    ArrowShot { from: TileId, to: TileId, color: u32 },
+    /// Ranged Tiny Swords arrow volley arcing from `from` into `to` with bow draw & embedded wobble.
+    ArrowShot {
+        attacker: Option<UnitId>,
+        from: (f32, f32),
+        to: (f32, f32),
+        target_tile: Option<TileId>,
+        color: u32,
+        volley: u8,
+    },
+    /// Two-stage Tiny Swords mage spell channel: rune circle + staff charge + projectile/beam to `to`.
+    MageCast {
+        caster: Option<UnitId>,
+        from: (f32, f32),
+        to: (f32, f32),
+        spell: Spell,
+        color: u32,
+    },
+    /// Tiny Swords Monk-inspired restoration aura (`FX_HEAL`) with rising `+` glints.
+    Heal { at: (f32, f32) },
+    /// Tiny Swords Pawn-inspired hammer repair burst (`FX_DUST1` + `FX_HEAL` + golden sparks).
+    Repair { at: (f32, f32), color: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1255,7 +1283,8 @@ pub const WINDFALL_WAVE_MS: f64 = 950.0;
 pub const WINDFALL_SWIRL_MS: f64 = 1050.0;
 pub const LURE_HOOK_MS: f64 = 550.0;
 pub const WARD_ZAP_MS: f64 = 450.0;
-pub const CLASH_MS: f64 = 380.0;
+pub const CLASH_MS: f64 = 460.0;
+pub const CLASH_IMPACT_FRAC: f64 = 0.46;
 pub const BLOCKADE_ANIM_MS: f64 = 480.0;
 pub const MILL_SPIN_MS: f64 = 650.0;
 pub const MINE_SPARK_MS: f64 = 620.0;
@@ -1264,7 +1293,12 @@ pub const ROAD_BUILD_MS: f64 = 240.0;
 pub const BUILD_DROP_MS: f64 = 360.0;
 pub const ITEM_HEIST_MS: f64 = 600.0;
 pub const ITEM_FADE_MS: f64 = 650.0;
-pub const ARROW_SHOT_MS: f64 = 280.0;
+pub const ARROW_SHOT_MS: f64 = 520.0;
+pub const ARROW_IMPACT_FRAC: f64 = 0.64;
+pub const MAGE_CAST_MS: f64 = 640.0;
+pub const MAGE_CAST_IMPACT_MS: f64 = 360.0;
+pub const HEAL_ANIM_MS: f64 = 720.0;
+pub const REPAIR_ANIM_MS: f64 = 680.0;
 
 /// Nearest non-barren tile producing `resource` to `from` (preferring another
 /// tile so the magic arc travels visibly, falling back to `from` if needed).
@@ -1469,14 +1503,14 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             )]
         }
         Event::UnitDied { tile, .. } | Event::RobberKilled { tile, .. } => {
-            vec![a(650.0, AnimKind::Burst { at: piece_pos(g, tile) })]
+            vec![a(650.0, AnimKind::Burst { at: piece_pos(g, tile), heavy: false })]
         }
         Event::BuildingDamaged { vertex, damage, .. } => vec![
-            a(500.0, AnimKind::Burst { at: vertex_pos(g, vertex) }),
+            a(500.0, AnimKind::Burst { at: vertex_pos(g, vertex), heavy: false }),
             a(1100.0, AnimKind::Float { at: vertex_pos(g, vertex), color: palette::DANGER, label: format!("-{damage} HP") }),
         ],
         Event::BuildingDestroyed { vertex, kind, .. } => vec![
-            a(750.0, AnimKind::Burst { at: vertex_pos(g, vertex) }),
+            a(850.0, AnimKind::Burst { at: vertex_pos(g, vertex), heavy: true }),
             a(
                 1400.0,
                 AnimKind::Float {
@@ -1487,17 +1521,18 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             ),
         ],
         Event::RoadDamaged { edge, damage, .. } => vec![
+            a(420.0, AnimKind::Burst { at: edge_mid(g, edge), heavy: false }),
             a(1000.0, AnimKind::Float { at: edge_mid(g, edge), color: palette::DANGER, label: format!("-{damage} HP") }),
         ],
         Event::RoadDestroyed { edge, .. } => vec![
-            a(600.0, AnimKind::Burst { at: edge_mid(g, edge) }),
+            a(680.0, AnimKind::Burst { at: edge_mid(g, edge), heavy: true }),
         ],
         Event::TileBuildingDamaged { tile, damage, .. } => vec![
-            a(500.0, AnimKind::Burst { at: tile_pos(g, tile) }),
+            a(500.0, AnimKind::Burst { at: tile_pos(g, tile), heavy: false }),
             a(1100.0, AnimKind::Float { at: tile_pos(g, tile), color: palette::DANGER, label: format!("-{damage} HP") }),
         ],
         Event::TileBuildingDestroyed { tile, kind, .. } => vec![
-            a(750.0, AnimKind::Burst { at: tile_pos(g, tile) }),
+            a(850.0, AnimKind::Burst { at: tile_pos(g, tile), heavy: true }),
             a(
                 1300.0,
                 AnimKind::Float {
@@ -1507,14 +1542,14 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
                 },
             ),
         ],
-        Event::Repaired { target, .. } => {
+        Event::Repaired { player, target, .. } => {
             let at = match target {
                 RepairTarget::Building(v) => vertex_pos(g, v),
                 RepairTarget::Road(e) => edge_mid(g, e),
                 RepairTarget::TileBuilding(t) => tile_pos(g, t),
             };
             vec![
-                a(650.0, AnimKind::Pop { at, color: palette::REPAIR }),
+                a(REPAIR_ANIM_MS, AnimKind::Repair { at, color: color(player) }),
                 a(
                     1100.0,
                     AnimKind::Float { at, color: palette::REPAIR, label: format!("+{} HP", balance::REPAIR_AMOUNT) },
@@ -1522,7 +1557,7 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             ]
         }
         Event::UnitHealed { tile, .. } => vec![
-            a(650.0, AnimKind::Pop { at: piece_pos(g, tile), color: palette::REPAIR }),
+            a(HEAL_ANIM_MS, AnimKind::Heal { at: piece_pos(g, tile) }),
             a(
                 1100.0,
                 AnimKind::Float {
@@ -1532,23 +1567,54 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
                 },
             ),
         ],
-        Event::MageSpellCast { spell, target, .. } => {
+        Event::MageSpellCast { player, unit, spell, target } => {
             let (_, deep, _) = art::spell_colors(spell);
             let label = format!("{}!", crate::rules::spell_title(spell));
-            match target {
-                MageSpellTarget::Tile(tile) => vec![
-                    a(1100.0, AnimKind::Cast { tile, spell }),
-                    Anim { start: start + 250.0, dur: 1200.0, kind: AnimKind::Float { at: tile_pos(g, tile), color: deep, label } },
-                ],
-                MageSpellTarget::Building(v) => vec![
-                    a(650.0, AnimKind::Pop { at: vertex_pos(g, v), color: deep }),
-                    Anim { start: start + 200.0, dur: 1200.0, kind: AnimKind::Float { at: vertex_pos(g, v), color: deep, label } },
-                ],
-                MageSpellTarget::Road(e) => vec![
-                    a(650.0, AnimKind::Pop { at: edge_mid(g, e), color: deep }),
-                    Anim { start: start + 200.0, dur: 1200.0, kind: AnimKind::Float { at: edge_mid(g, e), color: deep, label } },
-                ],
+            let target_pos = match target {
+                MageSpellTarget::Tile(tile) => tile_pos(g, tile),
+                MageSpellTarget::Building(v) => vertex_pos(g, v),
+                MageSpellTarget::Road(e) => edge_mid(g, e),
+            };
+            let caster_pos = unit_pos(g, unit);
+            let impact_at = if caster_pos.is_some() { start + MAGE_CAST_IMPACT_MS } else { start };
+            let mut v = Vec::new();
+            if let Some(from) = caster_pos {
+                v.push(a(
+                    MAGE_CAST_MS,
+                    AnimKind::MageCast { caster: Some(unit), from, to: target_pos, spell, color: color(player) },
+                ));
             }
+            match target {
+                MageSpellTarget::Tile(tile) => {
+                    v.push(Anim { start: impact_at, dur: 1100.0, kind: AnimKind::Cast { tile, spell } });
+                    v.push(Anim {
+                        start: impact_at + 180.0,
+                        dur: 1200.0,
+                        kind: AnimKind::Float { at: tile_pos(g, tile), color: deep, label },
+                    });
+                }
+                MageSpellTarget::Building(vertex) => {
+                    if caster_pos.is_none() {
+                        v.push(a(650.0, AnimKind::Pop { at: vertex_pos(g, vertex), color: deep }));
+                    }
+                    v.push(Anim {
+                        start: impact_at + 120.0,
+                        dur: 1200.0,
+                        kind: AnimKind::Float { at: vertex_pos(g, vertex), color: deep, label },
+                    });
+                }
+                MageSpellTarget::Road(edge) => {
+                    if caster_pos.is_none() {
+                        v.push(a(650.0, AnimKind::Pop { at: edge_mid(g, edge), color: deep }));
+                    }
+                    v.push(Anim {
+                        start: impact_at + 120.0,
+                        dur: 1200.0,
+                        kind: AnimKind::Float { at: edge_mid(g, edge), color: deep, label },
+                    });
+                }
+            }
+            v
         }
         Event::SpellCast { spell, ref tiles, .. } => {
             let (_, deep, _) = art::spell_colors(spell);
@@ -1585,7 +1651,7 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             let at = piece_pos(g, tile);
             let mut v = vec![a(700.0, AnimKind::Pop { at, color: color(player) })];
             if kind == ItemKind::Trap {
-                v.push(a(650.0, AnimKind::Burst { at }));
+                v.push(a(650.0, AnimKind::Burst { at, heavy: false }));
             }
             v
         }
@@ -3134,10 +3200,17 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         .map(|r| (r, slide_pos(&Piece::Robber(r.id), piece_pos(g, r.tile))))
         .collect();
     sorted_robbers.sort_by(|(_, a), (_, b)| a.1.total_cmp(&b.1));
-    for (r, at) in sorted_robbers {
-        if on_screen(s, at, 0.8 * S) {
+    for (r, base_at) in sorted_robbers {
+        if on_screen(s, base_at, 0.8 * S) {
+            let (hit_off, hit_flash) = target_hit_reaction(s.anims, s.now, r.tile, None);
+            let at = (base_at.0 + hit_off.0, base_at.1 + hit_off.1);
             let br = 0.255 * S;
             p = art::bandit(p, at, br, 0.095 * br);
+            if hit_flash > 0.02 {
+                p = circle(p, (at.0, at.1 - 0.1 * br), br * 0.92)
+                    .fill_color(hexa(0xffffff, 0.55 * hit_flash))
+                    .fill();
+            }
             if r.hp < balance::ROBBER_HP {
                 p = art::hp_bar(p, (at.0, at.1 + 0.32 * S), r.hp, balance::ROBBER_HP, 0.38 * S, 0.080 * S);
             }
@@ -3209,7 +3282,30 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (trail.0, trail.1 + 0.55 * ur), 0.36 * S, st);
             }
         }
-        p = art::unit_piece(p, at, u.kind, palette::player_in(g, u.owner), ur, 0.095 * ur);
+        let (pose_off, pose_scale, pose_tilt, hit_flash) = unit_combat_pose(s.anims, s.now, u.id, u.tile);
+        let draw_at = (at.0 + pose_off.0, at.1 + pose_off.1);
+        let animated_pose = pose_off.0.abs() > 0.01
+            || pose_off.1.abs() > 0.01
+            || (pose_scale.0 - 1.0).abs() > 0.005
+            || (pose_scale.1 - 1.0).abs() > 0.005
+            || pose_tilt.abs() > 0.005;
+        if animated_pose {
+            p = p
+                .save()
+                .translate(draw_at.0, draw_at.1)
+                .rotate(pose_tilt)
+                .scale(pose_scale.0, pose_scale.1)
+                .translate(-draw_at.0, -draw_at.1);
+        }
+        p = art::unit_piece(p, draw_at, u.kind, palette::player_in(g, u.owner), ur, 0.095 * ur);
+        if hit_flash > 0.02 {
+            p = circle(p, (draw_at.0, draw_at.1 - 0.06 * ur), ur * 0.92)
+                .fill_color(hexa(0xffffff, 0.55 * hit_flash))
+                .fill();
+        }
+        if animated_pose {
+            p = p.restore();
+        }
         // Minimal HP progress bar beneath multi-HP units (using leveled max HP).
         let max_hp = u.max_hp();
         if max_hp > 1 {
@@ -3342,8 +3438,25 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 }
                 p
             }
-            AnimKind::Burst { at } => {
-                let mut p = sprites::draw_centered_progress(p, sprites::FX_BOOM2, *at, 1.15 * S, t);
+            AnimKind::Burst { at, heavy } => {
+                let scale = if *heavy { 1.42 } else { 1.15 };
+                let mut p = if *heavy {
+                    sprites::draw_centered_progress(p, sprites::FX_DUST2, (at.0, at.1 + 0.08 * S), 1.38 * S, t)
+                } else {
+                    p
+                };
+                p = sprites::draw_centered_progress(p, sprites::FX_BOOM2, *at, scale * S, t);
+                if *heavy {
+                    let fire_k = phase(t, 0.08, 0.94);
+                    if fire_k > 0.0 && fire_k < 1.0 {
+                        let f_frame = (t * 14.0).floor() as u32;
+                        let fa = 1.0 - phase(fire_k, 0.65, 1.0);
+                        p = p.save().global_alpha(fa);
+                        p = sprites::draw_grounded_frame(p, sprites::FX_FIRE1, (at.0 - 0.16 * S, at.1 + 0.12 * S), 0.52 * S, f_frame);
+                        p = sprites::draw_grounded_frame(p, sprites::FX_FIRE1, (at.0 + 0.14 * S, at.1 + 0.08 * S), 0.44 * S, f_frame + 3);
+                        p = p.restore();
+                    }
+                }
                 p = p.stroke_color(hexa(palette::DANGER, 1.0 - t)).line_width(4.0 * px1);
                 for k in 0..10 {
                     let ang = k as f32 * TAU / 10.0;
@@ -3365,8 +3478,8 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             AnimKind::WindfallSwirl { player, gained } => windfall_swirl(p, g, *player, gained, t, px1),
             AnimKind::LureHook { from, to } => lure_hook(p, g, *from, *to, t, px1),
             AnimKind::WardZap { from, to, color } => ward_zap(p, g, *from, *to, *color, t, px1),
-            AnimKind::Clash { from, to, attacker_color, defender_color } => {
-                clash_anim(p, g, *from, *to, *attacker_color, *defender_color, t, px1)
+            AnimKind::Clash { attacker_kind, from, to, attacker_color, defender_color, .. } => {
+                clash_anim(p, *attacker_kind, *from, *to, *attacker_color, *defender_color, t, px1)
             }
             AnimKind::BlockadeAnim { tile, color, raising } => blockade_anim(p, g, *tile, *color, *raising, t, px1),
             AnimKind::MillSpin { tile } => mill_spin(p, g, *tile, t, px1),
@@ -3374,7 +3487,14 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             AnimKind::ShrineFlare { tile, color, snuffed } => shrine_flare(p, g, *tile, *color, *snuffed, t, px1),
             AnimKind::ItemHeist { tile } => item_heist(p, g, *tile, t, px1),
             AnimKind::ItemFade { tile } => item_fade(p, g, *tile, t, px1),
-            AnimKind::ArrowShot { from, to, color } => arrow_shot_anim(p, g, *from, *to, *color, t, px1),
+            AnimKind::ArrowShot { from, to, color, volley, .. } => {
+                arrow_shot_anim(p, *from, *to, *color, *volley, t, px1)
+            }
+            AnimKind::MageCast { from, to, spell, color, .. } => {
+                mage_cast_anim(p, *from, *to, *spell, *color, t, px1)
+            }
+            AnimKind::Heal { at } => heal_anim(p, *at, t, px1),
+            AnimKind::Repair { at, color } => repair_anim(p, *at, *color, t, px1),
             AnimKind::SpectatorFocus { at, color, radius } => {
                 let e = ease_out(t);
                 let fade = 1.0 - phase(t, 0.35, 1.0);
@@ -4342,17 +4462,187 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
             p = art::spell_emblem(p, Spell::Luck, (0.0, 0.0), 0.44 * S, 2.0 * px1);
             p.restore().global_alpha(1.0)
         }
+        Spell::Bolt => {
+            // Crackling violet-white sky & ground lightning flash + Tiny Swords `FX_ARCANE`.
+            let strike = phase(t, 0.0, 0.28);
+            let fade = 1.0 - phase(t, 0.40, 1.0);
+            p = poly(p, &hex_points(c, S * 0.96)).fill_color(hexa(0xffffff, 0.55 * fade)).fill();
+            p = poly(p, &hex_points(c, S * (0.85 + 0.80 * e)))
+                .stroke_color(hexa(glow, 1.0 - t))
+                .line_width(5.5 * px1 * (1.0 - t) + px1)
+                .stroke();
+            // Twin jagged arcane lightning forks converging onto the hex center.
+            if fade > 0.02 {
+                for fork in [-1.0_f32, 1.0] {
+                    let top = (c.0 + fork * 0.42 * S, c.1 - 1.65 * S);
+                    let mut pts = Vec::with_capacity(6);
+                    for i in 0..=5 {
+                        let u = (i as f32 / 5.0) * strike;
+                        let base = lerp(top, c, u);
+                        let jit = if i == 0 || i == 5 {
+                            0.0
+                        } else {
+                            let s = if i % 2 == 0 { 1.0 } else { -1.0 };
+                            s * fork * (0.14 + 0.08 * hash01(tile.0 as u32 * 23 + i as u32)) * S
+                        };
+                        pts.push((base.0 + jit, base.1));
+                    }
+                    let stroke_fork = |mut p: Painter, col: u32, a: f32, w: f32| {
+                        p = p.begin_path();
+                        for (i, &(x, y)) in pts.iter().enumerate() {
+                            p = if i == 0 { p.move_to(x, y) } else { p.line_to(x, y) };
+                        }
+                        p.stroke_color(hexa(col, a)).line_width(w).stroke()
+                    };
+                    p = stroke_fork(p, deep, 0.72 * fade, 7.5 * px1);
+                    p = stroke_fork(p, glow, 0.92 * fade, 4.2 * px1);
+                    p = stroke_fork(p, 0xffffff, 0.98 * fade, 2.0 * px1);
+                }
+            }
+            p = sprites::draw_centered_progress(p, sprites::FX_ARCANE, c, 1.50 * S, t);
+            for k in 0..8u32 {
+                let ang = k as f32 * TAU / 8.0 + 0.25;
+                let r0 = (0.20 + 0.35 * t) * S;
+                let r1 = (0.40 + 0.75 * e) * S;
+                p = p
+                    .begin_path()
+                    .move_to(c.0 + r0 * ang.cos(), c.1 + r0 * ang.sin())
+                    .line_to(c.0 + r1 * ang.cos(), c.1 + r1 * ang.sin())
+                    .stroke_color(hexa(if k % 2 == 0 { glow } else { 0xffffff }, 1.0 - t))
+                    .line_width(2.5 * px1)
+                    .stroke();
+            }
+            p
+        }
+        Spell::Shatter => {
+            // Fiery seismic fracture: radial shatter cracks + `FX_BOOM2` + crackling `FX_FIRE1` + flying debris!
+            let crack_k = ease_out(phase(t, 0.0, 0.42));
+            let fade = 1.0 - phase(t, 0.62, 1.0);
+            p = poly(p, &hex_points(c, S * 0.96)).fill_color(hexa(0xff8652, 0.45 * fade)).fill();
+            p = sprites::draw_centered_progress(p, sprites::FX_DUST2, (c.0, c.1 + 0.12 * S), 1.48 * S, t);
+            p = sprites::draw_centered_progress(p, sprites::FX_BOOM2, c, 1.55 * S, phase(t, 0.0, 0.88));
+            if fade > 0.02 {
+                for i in 0..6u32 {
+                    let ang = i as f32 * TAU / 6.0 + 0.3;
+                    let mid = (c.0 + ang.cos() * 0.44 * S * crack_k, c.1 + ang.sin() * 0.44 * S * crack_k);
+                    let tip = (
+                        c.0 + (ang + 0.16).cos() * 0.90 * S * crack_k,
+                        c.1 + (ang + 0.16).sin() * 0.90 * S * crack_k,
+                    );
+                    p = p
+                        .begin_path()
+                        .move_to(c.0, c.1)
+                        .line_to(mid.0, mid.1)
+                        .line_to(tip.0, tip.1)
+                        .stroke_color(hexa(deep, 0.95 * fade))
+                        .line_width(4.2 * px1)
+                        .stroke()
+                        .stroke_color(hexa(0xffd066, 0.90 * fade))
+                        .line_width(1.8 * px1)
+                        .stroke();
+                }
+                let f_frame = (t * 16.0).floor() as u32;
+                p = p.save().global_alpha(fade);
+                p = sprites::draw_grounded_frame(p, sprites::FX_FIRE1, (c.0 - 0.24 * S, c.1 + 0.16 * S), 0.56 * S, f_frame);
+                p = sprites::draw_grounded_frame(p, sprites::FX_FIRE1, (c.0 + 0.22 * S, c.1 + 0.10 * S), 0.52 * S, f_frame + 3);
+                p = p.restore();
+            }
+            for k in 0..8u32 {
+                let ang = k as f32 * TAU / 8.0 + hash01(tile.0 as u32 * 31 + k) * 0.4;
+                let dist = (0.18 + 0.78 * e) * S;
+                let sx = c.0 + ang.cos() * dist;
+                let sy = c.1 + ang.sin() * dist - (PI * t).sin() * 0.36 * S;
+                p = art::rrect(p, (sx, sy), 0.10 * S * (1.0 - t * 0.5), 0.08 * S * (1.0 - t * 0.5), 0.02 * S)
+                    .fill_color(hexa(if k % 2 == 0 { 0xb8c3cf } else { 0xff9a44 }, 1.0 - t))
+                    .fill();
+            }
+            p
+        }
+        Spell::Mend => {
+            // Tiny Swords Monk-inspired restoration bloom: radiant emerald-gold `FX_HEAL` + rising `+` glints.
+            let fade = 1.0 - phase(t, 0.70, 1.0);
+            p = poly(p, &hex_points(c, S * (0.90 + 0.70 * e)))
+                .stroke_color(hexa(glow, 0.9 * (1.0 - t)))
+                .line_width(5.0 * px1 * (1.0 - t) + px1)
+                .stroke();
+            p = circle(p, c, (0.28 + 0.58 * e) * S)
+                .fill_color(hexa(0x6ae89e, 0.22 * fade))
+                .fill();
+            p = sprites::draw_centered_progress(p, sprites::FX_HEAL, (c.0, c.1 - 0.10 * S), 1.62 * S, t);
+            for k in 0..7u32 {
+                let local = phase(t, k as f32 * 0.06, 0.72 + k as f32 * 0.04);
+                if local > 0.0 && local < 1.0 {
+                    let ang = k as f32 * TAU / 7.0 + 0.4;
+                    let r = (0.22 + 0.42 * hash01(tile.0 as u32 * 13 + k)) * S;
+                    let px_ = c.0 + ang.cos() * r;
+                    let py_ = c.1 + ang.sin() * r * 0.65 - ease_out(local) * 0.65 * S;
+                    let a = phase(local, 0.0, 0.2) * (1.0 - phase(local, 0.65, 1.0));
+                    let col = if k % 2 == 0 { 0x6ae89e } else { palette::GOLD };
+                    p = art::heal_plus(p, (px_, py_), 0.10 * S, col, a, 1.4 * px1);
+                }
+            }
+            p
+        }
+        Spell::Ward => {
+            // Hexagonal runic ward barrier snapping open with `FX_ARCANE` & glowing corner runes.
+            let snap = ease_out_back(phase(t, 0.0, 0.36)).max(0.05);
+            let fade = 1.0 - phase(t, 0.68, 1.0);
+            p = poly(p, &hex_points(c, S * 0.94 * snap))
+                .fill_color(hexa(glow, 0.30 * fade))
+                .fill()
+                .stroke_color(hexa(0xffffff, 0.92 * fade))
+                .line_width(4.2 * px1)
+                .stroke();
+            p = poly(p, &hex_points(c, S * (0.94 + 0.68 * e)))
+                .stroke_color(hexa(glow, 0.85 * (1.0 - t)))
+                .line_width(4.5 * px1 * (1.0 - t) + px1)
+                .stroke();
+            p = art::rune_circle(p, c, 0.68 * S * snap, t * 2.2, glow, fade, px1);
+            p = sprites::draw_centered_progress(p, sprites::FX_ARCANE, c, 1.40 * S, t);
+            let pop = ease_out_back(phase(t, 0.0, 0.35)).max(0.01);
+            let p = p.global_alpha(fade);
+            art::spell_emblem(p, spell, c, 0.40 * S * pop, 2.0 * px1).global_alpha(1.0)
+        }
+        Spell::SummonWolf | Spell::SummonGiant => {
+            // Arcane conjuring portal: spinning rune circle -> `FX_ARCANE` swirl -> `FX_DUST2` landing cloud!
+            let portal = ease_out_back(phase(t, 0.0, 0.32)).max(0.05);
+            let fade = 1.0 - phase(t, 0.68, 1.0);
+            let big = spell == Spell::SummonGiant;
+            let ring_r = if big { 0.86 * S } else { 0.72 * S };
+            p = art::rune_circle(p, (c.0, c.1 + 0.10 * S), ring_r * portal, t * 4.5, 0xa876ff, fade, px1);
+            p = sprites::draw_centered_progress(
+                p,
+                sprites::FX_ARCANE,
+                c,
+                if big { 1.70 * S } else { 1.42 * S },
+                phase(t, 0.0, 0.82),
+            );
+            let dust_t = phase(t, 0.14, 1.0);
+            if dust_t > 0.0 {
+                p = sprites::draw_centered_progress(
+                    p,
+                    sprites::FX_DUST2,
+                    (c.0, c.1 + 0.14 * S),
+                    if big { 1.60 * S } else { 1.25 * S },
+                    dust_t,
+                );
+            }
+            for k in 0..8u32 {
+                let ang = k as f32 * TAU / 8.0 + t * 3.5;
+                let r = (0.28 + 0.78 * e) * S;
+                p = art::sparkle(p, (c.0 + r * ang.cos(), c.1 + r * ang.sin()), 0.13 * S * (1.0 - t) + px1)
+                    .fill_color(hexa(if k % 2 == 0 { 0xc9a3ff } else { palette::GOLD }, 1.0 - t * 0.5))
+                    .fill();
+            }
+            p
+        }
         _ => {
             let mut p = poly(p, &hex_points(c, S * 0.96)).fill_color(hexa(0xffffff, 0.6 * (1.0 - t))).fill();
             p = poly(p, &hex_points(c, S * (0.9 + 0.9 * e)))
                 .stroke_color(hexa(glow, 1.0 - t))
                 .line_width(6.0 * px1 * (1.0 - t) + px1)
                 .stroke();
-            let fx = match spell {
-                Spell::Mend | Spell::Windfall | Spell::SummonWolf | Spell::SummonGiant => sprites::FX_HEAL,
-                _ => sprites::FX_ARCANE,
-            };
-            p = sprites::draw_centered_progress(p, fx, c, 1.45 * S, t);
+            p = sprites::draw_centered_progress(p, sprites::FX_ARCANE, c, 1.45 * S, t);
             for k in 0..12 {
                 let ang = k as f32 * TAU / 12.0 + 0.2;
                 let r = (0.3 + 1.1 * e) * S;
@@ -4474,97 +4764,398 @@ fn ward_zap(mut p: Painter, g: &Game, from: TileId, to: TileId, color: u32, t: f
     p
 }
 
-/// Combat clash: combatants lunge to the shared border, crossed steel blades
-/// clang with sparks inside a dust cloud, and a shield/dagger tumbles out.
+/// Live pose offset, scale, tilt, and hit-flash alpha for a unit participating
+/// in a running attack, mage spell cast, or receiving a hit.
+fn unit_combat_pose(
+    anims: &[Anim],
+    now: f64,
+    unit_id: UnitId,
+    unit_tile: TileId,
+) -> ((f32, f32), (f32, f32), f32, f32) {
+    let mut off = (0.0_f32, 0.0_f32);
+    let mut scale = (1.0_f32, 1.0_f32);
+    let mut tilt = 0.0_f32;
+
+    for a in anims.iter().filter(|a| a.running(now)) {
+        let t = a.t(now);
+        match &a.kind {
+            AnimKind::ArrowShot { attacker, from, to, .. } if *attacker == Some(unit_id) => {
+                let dx = to.0 - from.0;
+                let dy = to.1 - from.1;
+                let len = dx.hypot(dy).max(1.0);
+                let (ux, uy) = (dx / len, dy / len);
+                let facing = if dx >= 0.0 { 1.0_f32 } else { -1.0 };
+                // Tiny Swords Archer bow-draw anticipation -> crisp forward snap on loose.
+                if t < 0.24 {
+                    let draw = ease_in_out(phase(t, 0.0, 0.24));
+                    off.0 -= ux * 0.11 * S * draw;
+                    off.1 -= uy * 0.09 * S * draw;
+                    scale.0 *= 1.0 - 0.09 * draw;
+                    scale.1 *= 1.0 + 0.08 * draw;
+                    tilt -= facing * 0.14 * draw;
+                } else if t < 0.50 {
+                    let snap = (PI * phase(t, 0.22, 0.48)).sin();
+                    off.0 += ux * 0.07 * S * snap;
+                    off.1 += uy * 0.05 * S * snap;
+                    scale.0 *= 1.0 + 0.08 * snap;
+                    scale.1 *= 1.0 - 0.06 * snap;
+                    tilt += facing * 0.10 * snap;
+                }
+            }
+            AnimKind::Clash { attacker, attacker_kind, from, to, .. } if *attacker == Some(unit_id) => {
+                let dx = to.0 - from.0;
+                let dy = to.1 - from.1;
+                let dist = dx.hypot(dy).max(1.0);
+                let (ux, uy) = (dx / dist, dy / dist);
+                let reach = dist.min(1.55 * S);
+                let facing = if dx >= 0.0 { 1.0_f32 } else { -1.0 };
+                match attacker_kind {
+                    UnitKind::BatteringRam => {
+                        // Heavy siege wind-up pull-back, thunderous ram charge, squash on slam, slow recoil.
+                        if t < 0.26 {
+                            let pull = ease_in_out(phase(t, 0.0, 0.26));
+                            off.0 -= ux * 0.18 * S * pull;
+                            off.1 -= uy * 0.14 * S * pull;
+                            scale.0 *= 1.0 - 0.08 * pull;
+                            scale.1 *= 1.0 + 0.06 * pull;
+                        } else if t < 0.50 {
+                            let charge = ease_in(phase(t, 0.26, 0.48));
+                            let d = lerp((-0.18 * S, 0.0), (0.60 * reach, 0.0), charge).0;
+                            off.0 += ux * d;
+                            off.1 += uy * d;
+                            scale.0 *= 1.0 + 0.14 * charge;
+                            scale.1 *= 1.0 - 0.10 * charge;
+                        } else {
+                            let rec = ease_out(phase(t, 0.50, 0.96));
+                            let squash = (PI * phase(t, 0.48, 0.68)).sin();
+                            let d = 0.60 * reach * (1.0 - rec);
+                            off.0 += ux * d;
+                            off.1 += uy * d;
+                            scale.0 *= 1.0 - 0.16 * squash;
+                            scale.1 *= 1.0 + 0.18 * squash;
+                        }
+                    }
+                    UnitKind::Giant => {
+                        // Towering overhead wind-up lift -> crushing ground-pound slam.
+                        if t < 0.28 {
+                            let lift = ease_out(phase(t, 0.0, 0.28));
+                            off.0 -= ux * 0.08 * S * lift;
+                            off.1 -= 0.24 * S * lift;
+                            scale.0 *= 1.0 - 0.10 * lift;
+                            scale.1 *= 1.0 + 0.18 * lift;
+                            tilt -= facing * 0.14 * lift;
+                        } else if t < 0.50 {
+                            let slam = ease_in(phase(t, 0.28, 0.48));
+                            off.0 += ux * (0.48 * reach * slam);
+                            off.1 += uy * (0.48 * reach * slam) - 0.24 * S * (1.0 - slam);
+                            tilt += facing * 0.22 * slam;
+                        } else {
+                            let rec = ease_out(phase(t, 0.50, 0.95));
+                            let squash = (PI * phase(t, 0.46, 0.70)).sin();
+                            off.0 += ux * (0.48 * reach * (1.0 - rec));
+                            off.1 += uy * (0.48 * reach * (1.0 - rec));
+                            scale.0 *= 1.0 + 0.20 * squash;
+                            scale.1 *= 1.0 - 0.18 * squash;
+                            tilt += facing * 0.18 * (1.0 - rec);
+                        }
+                    }
+                    UnitKind::Wolf => {
+                        // Nimble crouch -> high parabolic feral pounce -> agile hop back.
+                        if t < 0.18 {
+                            let crouch = ease_out(phase(t, 0.0, 0.18));
+                            off.0 -= ux * 0.10 * S * crouch;
+                            scale.0 *= 1.0 + 0.10 * crouch;
+                            scale.1 *= 1.0 - 0.14 * crouch;
+                        } else if t < 0.50 {
+                            let pounce = ease_in_out(phase(t, 0.18, 0.46));
+                            let hop = (PI * pounce).sin() * 0.28 * S;
+                            off.0 += ux * (0.62 * reach * pounce);
+                            off.1 += uy * (0.62 * reach * pounce) - hop;
+                            scale.0 *= 1.0 + 0.14 * (PI * pounce).sin();
+                            scale.1 *= 1.0 - 0.08 * (PI * pounce).sin();
+                            tilt += facing * 0.18 * (PI * pounce).sin();
+                        } else {
+                            let rec = ease_out(phase(t, 0.50, 0.90));
+                            let hop = (PI * rec).sin() * 0.14 * S;
+                            off.0 += ux * (0.62 * reach * (1.0 - rec));
+                            off.1 += uy * (0.62 * reach * (1.0 - rec)) - hop;
+                        }
+                    }
+                    _ => {
+                        // Knight / Warrior: crisp Tiny Swords wind-up -> swift dash slash -> poised recovery.
+                        if t < 0.18 {
+                            let wind = ease_out(phase(t, 0.0, 0.18));
+                            off.0 -= ux * 0.10 * S * wind;
+                            off.1 -= uy * 0.08 * S * wind;
+                            tilt -= facing * 0.16 * wind;
+                        } else if t < 0.48 {
+                            let dash = ease_out(phase(t, 0.18, 0.45));
+                            off.0 += ux * (0.56 * reach * dash);
+                            off.1 += uy * (0.56 * reach * dash);
+                            scale.0 *= 1.0 + 0.12 * dash;
+                            scale.1 *= 1.0 - 0.08 * dash;
+                            tilt += facing * 0.22 * dash;
+                        } else {
+                            let rec = ease_out(phase(t, 0.48, 0.92));
+                            off.0 += ux * (0.56 * reach * (1.0 - rec));
+                            off.1 += uy * (0.56 * reach * (1.0 - rec));
+                            tilt += facing * 0.16 * (1.0 - rec);
+                        }
+                    }
+                }
+            }
+            AnimKind::MageCast { caster, .. } if *caster == Some(unit_id) => {
+                // Arcane levitation bob + energetic release flourish as the spell leaves the staff.
+                let float = (PI * phase(t, 0.0, 0.56)).sin();
+                let burst = (PI * phase(t, 0.24, 0.46)).sin();
+                off.1 -= 0.13 * S * float;
+                scale.0 *= 1.0 + 0.07 * burst;
+                scale.1 *= 1.0 + 0.10 * burst;
+            }
+            _ => {}
+        }
+    }
+
+    let (hit_off, hit_flash) = target_hit_reaction(anims, now, unit_tile, Some(unit_id));
+    off.0 += hit_off.0;
+    off.1 += hit_off.1;
+    (off, scale, tilt, hit_flash)
+}
+
+/// Knockback nudge + white impact flash for any defender (unit or robber) on `tile`
+/// when an arrow or melee blow lands.
+fn target_hit_reaction(
+    anims: &[Anim],
+    now: f64,
+    tile: TileId,
+    self_unit: Option<UnitId>,
+) -> ((f32, f32), f32) {
+    let mut off = (0.0_f32, 0.0_f32);
+    let mut flash = 0.0_f32;
+    for a in anims.iter().filter(|a| a.running(now)) {
+        let t = a.t(now);
+        let hit_spec = match &a.kind {
+            AnimKind::ArrowShot { attacker, from, to, target_tile, .. }
+                if *target_tile == Some(tile) && (*attacker != self_unit || self_unit.is_none()) =>
+            {
+                Some((*from, *to, phase(t, 0.62, 0.94)))
+            }
+            AnimKind::Clash { attacker, from, to, target_tile, .. }
+                if *target_tile == Some(tile) && (*attacker != self_unit || self_unit.is_none()) =>
+            {
+                Some((*from, *to, phase(t, 0.44, 0.84)))
+            }
+            _ => None,
+        };
+        if let Some((from, to, k)) = hit_spec
+            && k > 0.0
+            && k < 1.0
+        {
+            let dx = to.0 - from.0;
+            let dy = to.1 - from.1;
+            let len = dx.hypot(dy).max(1.0);
+            let recoil = (PI * k).sin() * (1.0 - k * 0.5);
+            let shake = (k * TAU * 3.0).sin() * (1.0 - k) * 0.06 * S;
+            off.0 += (dx / len) * 0.14 * S * recoil + (-dy / len) * shake;
+            off.1 += (dy / len) * 0.14 * S * recoil + (dx / len) * shake;
+            flash = flash.max(1.0 - phase(k, 0.0, 0.55));
+        }
+    }
+    (off, flash)
+}
+
+/// Unit-specific melee & siege combat VFX inspired by Tiny Swords Warrior slashes,
+/// siege ram impacts, colossus club smashes, and feral wolf claw rends.
 #[allow(clippy::too_many_arguments)]
 fn clash_anim(
     mut p: Painter,
-    g: &Game,
-    from: TileId,
-    to: TileId,
+    attacker_kind: UnitKind,
+    from: (f32, f32),
+    to: (f32, f32),
     attacker_color: u32,
-    defender_color: Option<u32>,
+    _defender_color: Option<u32>,
     t: f32,
     px1: f32,
 ) -> Painter {
-    let a = piece_pos(g, from);
-    let b = piece_pos(g, to);
-    let mid = lerp(a, b, 0.5);
-    // Phase 1 (0..0.32): rapid lunge into the border.
-    if t < 0.34 {
-        let lunge = ease_in_out(phase(t, 0.0, 0.32));
-        let alpha = 1.0 - phase(t, 0.26, 0.34);
-        let pos_a = lerp(a, mid, lunge * 0.78);
-        let pos_b = lerp(b, mid, lunge * 0.78);
-        p = p.global_alpha(alpha);
-        p = art::knight(p, pos_a, attacker_color, 0.24 * S, 0.095 * 0.24 * S);
-        p = match defender_color {
-            Some(col) => art::knight(p, pos_b, col, 0.24 * S, 0.095 * 0.24 * S),
-            None => art::bandit(p, pos_b, 0.22 * S, 0.095 * 0.22 * S),
-        };
-        p = p.global_alpha(1.0);
-    }
-    // Phase 2 (0.24..1.0): Tiny Swords dust & explosion burst, crossed steel swords & bright clang sparks!
-    let k = phase(t, 0.22, 1.0);
-    if k > 0.0 {
-        let e = ease_out(k);
-        // Tiny Swords dust cloud & impact burst centered on the clash.
-        p = sprites::draw_centered_progress(p, sprites::FX_DUST2, mid, 1.10 * S, k);
-        p = sprites::draw_centered_progress(p, sprites::FX_BOOM1, mid, 1.05 * S, phase(k, 0.0, 0.85));
-        // Crossed steel blades snapping in at impact.
-        let slash = ease_out_back(phase(k, 0.0, 0.32)).max(0.05);
-        let blade_fade = 1.0 - phase(k, 0.45, 0.85);
-        if blade_fade > 0.01 {
-            let bl = 0.34 * S * slash;
-            for dir in [-1.0_f32, 1.0] {
-                let p0 = (mid.0 - dir * bl * 0.8, mid.1 + bl * 0.8);
-                let p1 = (mid.0 + dir * bl * 0.8, mid.1 - bl * 0.8);
-                p = p
-                    .begin_path()
-                    .move_to(p0.0, p0.1)
-                    .line_to(p1.0, p1.1)
-                    .stroke_color(hexa(palette::INK, blade_fade))
-                    .line_width(6.0 * px1)
-                    .stroke()
-                    .begin_path()
-                    .move_to(p0.0, p0.1)
-                    .line_to(p1.0, p1.1)
-                    .stroke_color(hexa(0xf4f7fb, blade_fade))
-                    .line_width(3.2 * px1)
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let ang = dy.atan2(dx);
+    let hit_pt = lerp(from, to, 0.82);
+
+    match attacker_kind {
+        UnitKind::BatteringRam => {
+            // Rolling charge dust puff at wheels during wind-up & charge.
+            let charge_k = phase(t, 0.16, 0.54);
+            if charge_k > 0.0 && charge_k < 1.0 {
+                let trail = lerp(from, to, charge_k * 0.45);
+                p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (trail.0, trail.1 + 0.18 * S), 0.56 * S, charge_k);
+            }
+            // Thunderous ram slam impact!
+            let k = phase(t, 0.44, 1.0);
+            if k > 0.0 {
+                let e = ease_out(k);
+                let a = 1.0 - k;
+                p = sprites::draw_centered_progress(p, sprites::FX_DUST2, (to.0, to.1 + 0.10 * S), 1.48 * S, k);
+                p = sprites::draw_centered_progress(p, sprites::FX_BOOM2, to, 1.32 * S, phase(k, 0.0, 0.90));
+                // Heavy shockwave rings radiating from the ram head.
+                p = circle(p, to, (0.18 + 0.82 * e) * S)
+                    .stroke_color(hexa(0xffe082, 0.92 * a))
+                    .line_width((5.5 * a + 1.2) * px1)
+                    .stroke();
+                p = circle(p, to, (0.12 + 0.52 * e) * S)
+                    .stroke_color(hexa(0xffffff, 0.85 * a))
+                    .line_width((3.2 * a + 1.0) * px1)
+                    .stroke();
+                // Flying wood splinters & stone chips bursting forward in a cone.
+                for i in 0..8u32 {
+                    let spread = ang + (i as f32 - 3.5) * 0.28;
+                    let dist = (0.16 + 0.72 * e) * S;
+                    let sx = to.0 + spread.cos() * dist;
+                    let sy = to.1 + spread.sin() * dist + 0.24 * S * k * k;
+                    let col = if i % 2 == 0 { 0xc98842 } else { 0xd0dae4 };
+                    p = art::rrect(p, (sx, sy), 0.10 * S * a + 2.0 * px1, 0.055 * S * a + px1, 0.015 * S)
+                        .fill_color(hexa(col, a))
+                        .fill();
+                }
+            }
+            p
+        }
+        UnitKind::Giant => {
+            // Massive overhead club smash arc swinging down onto the target!
+            let swing = phase(t, 0.26, 0.62);
+            if swing > 0.0 && swing < 1.0 {
+                let sweep = ease_out(phase(swing, 0.0, 0.65));
+                let fade = 1.0 - phase(swing, 0.55, 1.0);
+                let dir = if dx >= 0.0 { 1.0_f32 } else { -1.0 };
+                let start_a = -PI * 0.5 - dir * 1.1;
+                p = art::slash_arc(
+                    p,
+                    lerp(from, to, 0.60),
+                    0.72 * S,
+                    start_a,
+                    dir * 2.15 * sweep,
+                    0.26 * S,
+                    0xffd078,
+                    fade,
+                );
+            }
+            // Earth-shaking crater shockwave + Tiny Swords dust & boom!
+            let k = phase(t, 0.44, 1.0);
+            if k > 0.0 {
+                let e = ease_out(k);
+                let a = 1.0 - k;
+                p = art::ellipse(p, (to.0, to.1 + 0.14 * S), (0.24 + 0.88 * e) * S, (0.14 + 0.46 * e) * S, 0.0)
+                    .stroke_color(hexa(0xe8bc7a, 0.90 * a))
+                    .line_width((5.0 * a + 1.2) * px1)
+                    .stroke();
+                p = art::ellipse(p, (to.0, to.1 + 0.14 * S), (0.14 + 0.54 * e) * S, (0.08 + 0.28 * e) * S, 0.0)
+                    .stroke_color(hexa(0xffffff, 0.85 * a))
+                    .line_width((3.0 * a + px1) * px1)
+                    .stroke();
+                p = sprites::draw_centered_progress(p, sprites::FX_DUST2, (to.0, to.1 + 0.12 * S), 1.56 * S, k);
+                p = sprites::draw_centered_progress(p, sprites::FX_BOOM2, to, 1.28 * S, phase(k, 0.0, 0.88));
+                // Bouncing stone pebbles popping up around the impact.
+                for i in 0..6u32 {
+                    let pa = i as f32 * TAU / 6.0 + 0.4;
+                    let r = (0.20 + 0.58 * e) * S;
+                    let bounce = (PI * k).sin() * 0.34 * S;
+                    p = circle(p, (to.0 + pa.cos() * r, to.1 + pa.sin() * r * 0.6 - bounce), 0.055 * S * a + px1)
+                        .fill_color(hexa(0xa0aebc, a))
+                        .fill()
+                        .stroke_color(hexa(palette::INK, 0.7 * a))
+                        .line_width(px1)
+                        .stroke();
+                }
+            }
+            p
+        }
+        UnitKind::Wolf => {
+            // Nimble kick-up dust on launch + leaping feral claw-rend slashes!
+            let launch_k = phase(t, 0.12, 0.55);
+            if launch_k > 0.0 && launch_k < 1.0 {
+                p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (from.0, from.1 + 0.16 * S), 0.44 * S, launch_k);
+            }
+            let k = phase(t, 0.38, 1.0);
+            if k > 0.0 {
+                let a = 1.0 - k;
+                p = sprites::draw_centered_progress(p, sprites::FX_BOOM1, to, 0.86 * S, phase(k, 0.0, 0.85));
+                p = art::claw_slashes(p, to, ang - 0.32, 0.86 * S, k, px1);
+                let flash = 1.0 - phase(k, 0.0, 0.45);
+                if flash > 0.02 {
+                    p = art::sparkle(p, to, 0.32 * S * flash).fill_color(hexa(0xffffff, flash)).fill();
+                }
+                p = circle(p, to, (0.14 + 0.45 * ease_out(k)) * S)
+                    .stroke_color(hexa(0xdbe8f5, 0.75 * a))
+                    .line_width((2.8 * a + px1) * px1)
                     .stroke();
             }
-            p = art::sparkle(p, mid, 0.36 * S * blade_fade).fill_color(hexa(palette::GOLD, blade_fade)).fill();
-            p = art::sparkle(p, mid, 0.20 * S * blade_fade).fill_color(hexa(0xffffff, blade_fade)).fill();
+            p
         }
-        // Metallic clang sparks flying outward.
-        for i in 0..8u32 {
-            let ang = i as f32 * TAU / 8.0 + 0.25;
-            let r0 = (0.16 + 0.35 * k) * S;
-            let r1 = (0.32 + 0.58 * e) * S;
-            p = p
-                .begin_path()
-                .move_to(mid.0 + r0 * ang.cos(), mid.1 + r0 * ang.sin())
-                .line_to(mid.0 + r1 * ang.cos(), mid.1 + r1 * ang.sin())
-                .stroke_color(hexa(if i % 2 == 0 { palette::GOLD } else { 0xffffff }, 1.0 - k))
-                .line_width(2.5 * px1)
-                .stroke();
-        }
-        // Tiny shield tumbling away as the dust settles.
-        let tumble = phase(k, 0.12, 1.0);
-        if tumble > 0.0 {
-            let sx = mid.0 + 0.58 * S * tumble;
-            let sy = mid.1 - (PI * tumble).sin() * 0.45 * S + 0.18 * S * tumble;
-            p = p
-                .save()
-                .global_alpha(1.0 - tumble)
-                .translate(sx, sy)
-                .rotate(tumble * TAU * 1.4)
-                .translate(-sx, -sy);
-            p = art::knight(p, (sx, sy), attacker_color, 0.13 * S, 0.095 * 0.13 * S);
-            p = p.restore();
+        _ => {
+            // Knight / Warrior (inspired by Tiny Swords Warrior Attack1/Attack2):
+            // Sweeping curved crescent sword-slash smear + counter glint + `FX_DUST2` + `FX_BOOM1` + metallic sparks!
+            let dash_k = phase(t, 0.12, 0.52);
+            if dash_k > 0.0 && dash_k < 1.0 {
+                p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (from.0, from.1 + 0.18 * S), 0.46 * S, dash_k);
+            }
+            let slash_k = phase(t, 0.28, 0.78);
+            if slash_k > 0.0 && slash_k < 1.0 {
+                let sweep = ease_out(phase(slash_k, 0.0, 0.55));
+                let fade = 1.0 - phase(slash_k, 0.48, 1.0);
+                // Primary broad sweeping steel/faction crescent smear centered right in front of the lunge.
+                p = art::slash_arc(
+                    p,
+                    lerp(from, to, 0.54),
+                    0.56 * S,
+                    ang - 1.35,
+                    2.55 * sweep,
+                    0.22 * S,
+                    palette::lighten(attacker_color, 0.45),
+                    fade,
+                );
+                // Crisp inner golden counter-glint trailing slightly behind.
+                let sub = phase(slash_k, 0.14, 0.90);
+                if sub > 0.0 && sub < 1.0 {
+                    p = art::slash_arc(
+                        p,
+                        lerp(from, to, 0.58),
+                        0.44 * S,
+                        ang + 1.05,
+                        -1.85 * ease_out(phase(sub, 0.0, 0.6)),
+                        0.13 * S,
+                        palette::GOLD,
+                        (1.0 - phase(sub, 0.5, 1.0)) * 0.85,
+                    );
+                }
+            }
+            let k = phase(t, 0.40, 1.0);
+            if k > 0.0 {
+                let e = ease_out(k);
+                let a = 1.0 - k;
+                p = sprites::draw_centered_progress(p, sprites::FX_DUST2, hit_pt, 1.12 * S, k);
+                p = sprites::draw_centered_progress(p, sprites::FX_BOOM1, to, 1.02 * S, phase(k, 0.0, 0.85));
+                let flash = 1.0 - phase(k, 0.0, 0.48);
+                if flash > 0.02 {
+                    p = art::sparkle(p, to, 0.42 * S * flash).fill_color(hexa(palette::GOLD, flash)).fill();
+                    p = art::sparkle(p, to, 0.24 * S * flash).fill_color(hexa(0xffffff, flash)).fill();
+                }
+                // Metallic clang sparks flying outward from the blow.
+                for i in 0..8u32 {
+                    let sa = ang + (i as f32 - 3.5) * 0.46 + 0.15;
+                    let r0 = (0.14 + 0.30 * k) * S;
+                    let r1 = (0.30 + 0.56 * e) * S;
+                    p = p
+                        .begin_path()
+                        .move_to(to.0 + r0 * sa.cos(), to.1 + r0 * sa.sin())
+                        .line_to(to.0 + r1 * sa.cos(), to.1 + r1 * sa.sin())
+                        .stroke_color(hexa(if i % 2 == 0 { palette::GOLD } else { 0xffffff }, a))
+                        .line_width(2.6 * px1)
+                        .stroke();
+                }
+            }
+            p
         }
     }
-    p
 }
 
 /// Blockade palisade stakes popping up one-by-one clockwise (`raising: true`)
@@ -4919,37 +5510,462 @@ fn enchanted_tile(mut p: Painter, g: &Game, e: &Enchantment, tile: TileId, now: 
     p
 }
 
-/// Ranged arrow/bolt streaking from `from` to a target on `to`.
-fn arrow_shot_anim(mut p: Painter, g: &Game, from: TileId, to: TileId, color: u32, t: f32, px1: f32) -> Painter {
-    let a = (tile_pos(g, from).0, tile_pos(g, from).1 - 0.25 * S);
-    let b = piece_pos(g, to);
-    let fly = ease_out(phase(t, 0.0, 0.68));
-    let head = lerp(a, b, fly);
-    let tail = lerp(a, b, (fly - 0.35).max(0.0));
-    if t < 0.75 {
-        p = p
-            .begin_path()
-            .move_to(tail.0, tail.1)
-            .line_to(head.0, head.1)
-            .stroke_color(hex(palette::GOLD))
-            .line_width(4.0 * px1)
-            .stroke()
-            .begin_path()
-            .move_to(tail.0, tail.1)
-            .line_to(head.0, head.1)
-            .stroke_color(hex(0xffffff))
-            .line_width(1.6 * px1)
+/// Tiny Swords Archer-inspired parabolic arrow shot:
+/// 1. Bow-draw anticipation sparkle + footstep dust puff (`FX_DUST1`) on loose
+/// 2. Inked wooden/steel/fletched arrow(s) arcing along a quadratic trajectory, rotating tangent to flight
+/// 3. Target impact burst (`FX_BOOM1`) + quivering embedded arrow twang wobble!
+fn arrow_shot_anim(
+    mut p: Painter,
+    from: (f32, f32),
+    to: (f32, f32),
+    color: u32,
+    volley: u8,
+    t: f32,
+    px1: f32,
+) -> Painter {
+    let bow_pos = (from.0, from.1 - 0.10 * S);
+    let dx = to.0 - bow_pos.0;
+    let dy = to.1 - bow_pos.1;
+    let dist = dx.hypot(dy).max(1.0);
+    let aim_ang = dy.atan2(dx);
+
+    // Stage 1: Bow-draw tension glint + release whoosh & Tiny Swords foot dust.
+    let draw_k = phase(t, 0.0, 0.28);
+    if draw_k > 0.0 && draw_k < 1.0 {
+        let glint = (PI * draw_k).sin();
+        let tip = (bow_pos.0 + aim_ang.cos() * 0.24 * S, bow_pos.1 + aim_ang.sin() * 0.24 * S);
+        p = art::sparkle(p, tip, 0.18 * S * glint).fill_color(hexa(0xffffff, glint)).fill();
+        p = circle(p, tip, (0.06 + 0.14 * draw_k) * S)
+            .stroke_color(hexa(palette::GOLD, 0.75 * (1.0 - draw_k)))
+            .line_width(2.0 * px1)
             .stroke();
-        p = circle(p, head, 0.08 * S).fill_color(hex(color)).fill();
     }
+    let dust_k = phase(t, 0.14, 0.56);
+    if dust_k > 0.0 && dust_k < 1.0 {
+        p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (from.0, from.1 + 0.20 * S), 0.42 * S, dust_k);
+    }
+
+    // Helper to render one parabolic arrow (supporting twin-arrow volley for promoted archers).
+    let draw_one_arrow = |mut p: Painter, delay: f32, lift_mult: f32, target_offset: (f32, f32)| -> Painter {
+        let start = bow_pos;
+        let end = (to.0 + target_offset.0, to.1 + target_offset.1);
+        let mid = lerp(start, end, 0.5);
+        let lift = (dist * 0.34 * lift_mult).clamp(0.46 * S, 1.48 * S);
+        let ctrl = (mid.0, mid.1 - lift);
+        let quad = |u: f32| {
+            let v = 1.0 - u;
+            (
+                v * v * start.0 + 2.0 * v * u * ctrl.0 + u * u * end.0,
+                v * v * start.1 + 2.0 * v * u * ctrl.1 + u * u * end.1,
+            )
+        };
+        let tangent = |u: f32| {
+            let ddx = 2.0 * (1.0 - u) * (ctrl.0 - start.0) + 2.0 * u * (end.0 - ctrl.0);
+            let ddy = 2.0 * (1.0 - u) * (ctrl.1 - start.1) + 2.0 * u * (end.1 - ctrl.1);
+            ddy.atan2(ddx)
+        };
+
+        let flight_start = 0.16 + delay;
+        let flight_end = 0.64 + delay;
+        let arrow_len = 0.46 * S;
+        let arrow_line = 0.032 * S;
+
+        if t >= flight_start && t < flight_end {
+            let u = phase(t, flight_start, flight_end);
+            // Tapered curved white/gold whoosh ribbon trailing behind the arrow.
+            let tail_u = (u - 0.34).max(0.0);
+            let segs = 8;
+            for i in 0..segs {
+                let u0 = tail_u + (u - tail_u) * (i as f32 / segs as f32);
+                let u1 = tail_u + (u - tail_u) * ((i + 1) as f32 / segs as f32);
+                let frac = (i + 1) as f32 / segs as f32;
+                let (p0, p1) = (quad(u0), quad(u1));
+                p = p
+                    .begin_path()
+                    .move_to(p0.0, p0.1)
+                    .line_to(p1.0, p1.1)
+                    .stroke_color(hexa(0xfff6d6, 0.45 * frac))
+                    .line_width((0.095 * S * frac).max(2.2 * px1))
+                    .line_cap(LineCap::Round)
+                    .stroke()
+                    .begin_path()
+                    .move_to(p0.0, p0.1)
+                    .line_to(p1.0, p1.1)
+                    .stroke_color(hexa(0xffffff, 0.78 * frac))
+                    .line_width((0.042 * S * frac).max(1.1 * px1))
+                    .line_cap(LineCap::Round)
+                    .stroke();
+            }
+            let pos = quad(u);
+            let ang = tangent(u);
+            p = art::arrow(p, pos, ang, arrow_len, color, arrow_line);
+        } else if t >= flight_end {
+            // Signature Tiny Swords detail: arrow sticks into target and twangs/wobbles!
+            let embed = phase(t, flight_end, 1.0);
+            let fade = 1.0 - phase(embed, 0.62, 1.0);
+            if fade > 0.02 {
+                let impact_ang = tangent(0.98);
+                let twang = (embed * TAU * 3.5).sin() * (1.0 - embed) * 0.24;
+                let ang = impact_ang + twang;
+                // Anchor the arrowhead at `end` so the shaft pivots cleanly around the stuck point.
+                let center = (
+                    end.0 - ang.cos() * arrow_len * 0.34,
+                    end.1 - ang.sin() * arrow_len * 0.34,
+                );
+                p = p.save().global_alpha(fade);
+                p = art::arrow(p, center, ang, arrow_len, color, arrow_line);
+                p = p.restore();
+            }
+        }
+        p
+    };
+
+    if volley >= 2 {
+        p = draw_one_arrow(p, 0.07, 1.24, (-0.11 * S, -0.07 * S));
+    }
+    p = draw_one_arrow(p, 0.0, 1.0, (0.0, 0.0));
+
+    // Stage 3: Impact burst (`FX_BOOM1` + crisp star flash + directional splinter streaks).
     let hit = phase(t, 0.62, 1.0);
     if hit > 0.0 {
-        let a_ = 1.0 - hit;
-        p = sprites::draw_centered_progress(p, sprites::FX_BOOM1, b, 0.72 * S, hit);
-        p = circle(p, b, (0.1 + 0.42 * ease_out(hit)) * S)
-            .stroke_color(hexa(palette::DANGER, a_))
-            .line_width((3.5 * a_ + 1.0) * px1)
+        let a = 1.0 - hit;
+        let e = ease_out(hit);
+        p = sprites::draw_centered_progress(p, sprites::FX_BOOM1, to, 0.86 * S, hit);
+        p = circle(p, to, (0.10 + 0.46 * e) * S)
+            .stroke_color(hexa(palette::GOLD, 0.90 * a))
+            .line_width((3.6 * a + 1.0) * px1)
             .stroke();
+        let flash = 1.0 - phase(hit, 0.0, 0.45);
+        if flash > 0.02 {
+            p = art::sparkle(p, to, 0.30 * S * flash).fill_color(hexa(0xffffff, flash)).fill();
+        }
+        for k in 0..6u32 {
+            let sa = aim_ang + PI + (k as f32 - 2.5) * 0.42;
+            let r0 = (0.10 + 0.22 * hit) * S;
+            let r1 = (0.24 + 0.46 * e) * S;
+            p = p
+                .begin_path()
+                .move_to(to.0 + r0 * sa.cos(), to.1 + r0 * sa.sin())
+                .line_to(to.0 + r1 * sa.cos(), to.1 + r1 * sa.sin())
+                .stroke_color(hexa(if k % 2 == 0 { 0xffffff } else { palette::GOLD }, a))
+                .line_width(2.2 * px1)
+                .stroke();
+        }
+    }
+    p
+}
+
+/// Two-stage Tiny Swords magic casting animation from a Mage's staff to the target:
+/// Stage 1: Rotating arcane rune circle + gathering mana orb at staff tip + cast release burst
+/// Stage 2: Spell-typed projectile/channel (`Bolt`, `Shatter`, `Mend`, `Frost`, `Bounty`, `Ward`, Summons)
+fn mage_cast_anim(
+    mut p: Painter,
+    from: (f32, f32),
+    to: (f32, f32),
+    spell: Spell,
+    _color: u32,
+    t: f32,
+    px1: f32,
+) -> Painter {
+    let (_, deep, glow) = art::spell_colors(spell);
+    let staff = (from.0 + 0.21 * S, from.1 - 0.20 * S);
+
+    // Stage 1: Rune circle beneath the Mage's feet + gathering orb at staff crystal.
+    let charge = phase(t, 0.0, 0.44);
+    let caster_fade = phase(t, 0.0, 0.14) * (1.0 - phase(t, 0.42, 0.68));
+    if caster_fade > 0.01 {
+        let r = (0.42 + 0.16 * ease_out(charge)) * S;
+        p = art::rune_circle(p, (from.0, from.1 + 0.16 * S), r, t * 4.2, glow, caster_fade, px1);
+        // Converging arcane sparks drawn into the staff crystal during charge.
+        if charge < 0.92 {
+            for k in 0..6u32 {
+                let ang = k as f32 * TAU / 6.0 + t * 5.0;
+                let dist = (1.0 - ease_in(charge)) * 0.44 * S;
+                let sp = (staff.0 + ang.cos() * dist, staff.1 + ang.sin() * dist);
+                p = art::sparkle(p, sp, 0.10 * S * (1.0 - charge * 0.4))
+                    .fill_color(hexa(if k % 2 == 0 { 0xffffff } else { glow }, caster_fade))
+                    .fill();
+            }
+        }
+        // Pulsing staff orb glow.
+        let orb_r = (0.10 + 0.16 * (PI * phase(t, 0.0, 0.48)).sin()) * S;
+        p = circle(p, staff, orb_r * 1.65).fill_color(hexa(glow, 0.42 * caster_fade)).fill();
+        p = circle(p, staff, orb_r).fill_color(hexa(0xffffff, 0.92 * caster_fade)).fill();
+    }
+
+    // Tiny Swords burst right at the staff crystal on spell release!
+    let release = phase(t, 0.18, 0.56);
+    if release > 0.0 && release < 1.0 {
+        let fx = match spell {
+            Spell::Mend | Spell::Bounty => sprites::FX_HEAL,
+            _ => sprites::FX_ARCANE,
+        };
+        p = sprites::draw_centered_progress(p, fx, staff, 0.72 * S, release);
+    }
+
+    // Stage 2: Spell-typed projectile / beam traveling from staff tip to target (`0.22..0.66`).
+    let fly = phase(t, 0.22, 0.64);
+    let impact = phase(t, 0.56, 1.0);
+    let dx = to.0 - staff.0;
+    let dy = to.1 - staff.1;
+    let len = dx.hypot(dy).max(1.0);
+    let perp = (-dy / len, dx / len);
+
+    match spell {
+        Spell::Bolt => {
+            // Crackling jagged arcane lightning bolt zipping from staff to target!
+            let bolt_fade = 1.0 - phase(t, 0.58, 0.92);
+            if fly > 0.0 && bolt_fade > 0.01 {
+                let reach = ease_out(fly);
+                let segs = 7;
+                let mut pts = Vec::with_capacity(segs + 1);
+                for i in 0..=segs {
+                    let u = (i as f32 / segs as f32) * reach;
+                    let base = lerp(staff, to, u);
+                    let jit = if i == 0 || i == segs {
+                        0.0
+                    } else {
+                        let s = if i % 2 == 0 { 1.0 } else { -1.0 };
+                        s * (0.11 + 0.09 * hash01(i as u32 * 29 + (t * 24.0) as u32)) * S
+                    };
+                    pts.push((base.0 + perp.0 * jit, base.1 + perp.1 * jit));
+                }
+                let draw_seg = |mut p: Painter, col: u32, a: f32, w: f32| {
+                    p = p.begin_path();
+                    for (i, &(x, y)) in pts.iter().enumerate() {
+                        p = if i == 0 { p.move_to(x, y) } else { p.line_to(x, y) };
+                    }
+                    p.stroke_color(hexa(col, a)).line_width(w).line_cap(LineCap::Round).stroke()
+                };
+                p = draw_seg(p, deep, 0.68 * bolt_fade, 8.5 * px1);
+                p = draw_seg(p, glow, 0.92 * bolt_fade, 4.6 * px1);
+                p = draw_seg(p, 0xffffff, 0.98 * bolt_fade, 2.0 * px1);
+                if let Some(&tip) = pts.last() {
+                    p = art::sparkle(p, tip, 0.24 * S * bolt_fade).fill_color(hexa(0xffffff, bolt_fade)).fill();
+                }
+            }
+            if impact > 0.0 {
+                p = sprites::draw_centered_progress(p, sprites::FX_ARCANE, to, 1.32 * S, impact);
+            }
+        }
+        Spell::Shatter => {
+            // Blazing fiery meteoric orb arcing from staff to target -> fiery explosion + `FX_FIRE1`!
+            let mid = lerp(staff, to, 0.5);
+            let lift = (len * 0.36).clamp(0.55 * S, 1.65 * S);
+            let ctrl = (mid.0, mid.1 - lift);
+            let quad = |u: f32| {
+                let v = 1.0 - u;
+                (
+                    v * v * staff.0 + 2.0 * v * u * ctrl.0 + u * u * to.0,
+                    v * v * staff.1 + 2.0 * v * u * ctrl.1 + u * u * to.1,
+                )
+            };
+            if fly > 0.0 && fly < 1.0 {
+                let head_u = ease_in_out(fly);
+                let tail_u = (head_u - 0.36).max(0.0);
+                let steps = 10;
+                for i in 0..steps {
+                    let u0 = tail_u + (head_u - tail_u) * (i as f32 / steps as f32);
+                    let u1 = tail_u + (head_u - tail_u) * ((i + 1) as f32 / steps as f32);
+                    let frac = (i + 1) as f32 / steps as f32;
+                    let (p0, p1) = (quad(u0), quad(u1));
+                    p = p
+                        .begin_path()
+                        .move_to(p0.0, p0.1)
+                        .line_to(p1.0, p1.1)
+                        .stroke_color(hexa(deep, 0.55 * frac))
+                        .line_width((0.24 * S * frac).max(3.2 * px1))
+                        .line_cap(LineCap::Round)
+                        .stroke()
+                        .begin_path()
+                        .move_to(p0.0, p0.1)
+                        .line_to(p1.0, p1.1)
+                        .stroke_color(hexa(0xffe066, 0.90 * frac))
+                        .line_width((0.11 * S * frac).max(1.8 * px1))
+                        .line_cap(LineCap::Round)
+                        .stroke();
+                }
+                let head = quad(head_u);
+                p = circle(p, head, 0.20 * S).fill_color(hexa(deep, 0.85)).fill();
+                p = circle(p, head, 0.13 * S).fill_color(hex(0xffe066)).fill();
+                p = circle(p, head, 0.07 * S).fill_color(hex(0xffffff)).fill();
+            }
+            if impact > 0.0 {
+                let e = ease_out(impact);
+                let a = 1.0 - impact;
+                p = sprites::draw_centered_progress(p, sprites::FX_DUST2, (to.0, to.1 + 0.08 * S), 1.35 * S, impact);
+                p = sprites::draw_centered_progress(p, sprites::FX_BOOM2, to, 1.38 * S, impact);
+                let f_frame = (t * 16.0).floor() as u32;
+                p = p.save().global_alpha(a);
+                p = sprites::draw_grounded_frame(p, sprites::FX_FIRE1, (to.0 - 0.18 * S, to.1 + 0.12 * S), 0.52 * S, f_frame);
+                p = sprites::draw_grounded_frame(p, sprites::FX_FIRE1, (to.0 + 0.18 * S, to.1 + 0.10 * S), 0.46 * S, f_frame + 4);
+                p = p.restore();
+                p = circle(p, to, (0.16 + 0.72 * e) * S)
+                    .stroke_color(hexa(glow, 0.90 * a))
+                    .line_width((4.5 * a + 1.0) * px1)
+                    .stroke();
+            }
+        }
+        Spell::Mend => {
+            // Flowing emerald-gold healing ribbon + floating `+` motes arcing to the healed target!
+            let mid = lerp(staff, to, 0.5);
+            let ctrl = (mid.0, mid.1 - (len * 0.28).clamp(0.45 * S, 1.2 * S));
+            let quad = |u: f32| {
+                let v = 1.0 - u;
+                (
+                    v * v * staff.0 + 2.0 * v * u * ctrl.0 + u * u * to.0,
+                    v * v * staff.1 + 2.0 * v * u * ctrl.1 + u * u * to.1,
+                )
+            };
+            if fly > 0.0 && fly < 1.0 {
+                let head_u = ease_in_out(fly);
+                let tail_u = (head_u - 0.45).max(0.0);
+                let steps = 10;
+                for i in 0..steps {
+                    let u0 = tail_u + (head_u - tail_u) * (i as f32 / steps as f32);
+                    let u1 = tail_u + (head_u - tail_u) * ((i + 1) as f32 / steps as f32);
+                    let frac = (i + 1) as f32 / steps as f32;
+                    let (p0, p1) = (quad(u0), quad(u1));
+                    p = p
+                        .begin_path()
+                        .move_to(p0.0, p0.1)
+                        .line_to(p1.0, p1.1)
+                        .stroke_color(hexa(glow, 0.65 * frac))
+                        .line_width((0.18 * S * frac).max(2.6 * px1))
+                        .line_cap(LineCap::Round)
+                        .stroke()
+                        .begin_path()
+                        .move_to(p0.0, p0.1)
+                        .line_to(p1.0, p1.1)
+                        .stroke_color(hexa(0xffffff, 0.90 * frac))
+                        .line_width((0.07 * S * frac).max(1.2 * px1))
+                        .line_cap(LineCap::Round)
+                        .stroke();
+                }
+                let head = quad(head_u);
+                p = art::heal_plus(p, head, 0.13 * S, 0x6ae89e, 0.95, 1.4 * px1);
+            }
+            if impact > 0.0 {
+                p = sprites::draw_centered_progress(p, sprites::FX_HEAL, (to.0, to.1 - 0.08 * S), 1.38 * S, impact);
+            }
+        }
+        _ => {
+            // Frost / Bounty / Ward / Summons: graceful spell-colored arcane comet arc from staff to target!
+            let mid = lerp(staff, to, 0.5);
+            let lift = (len * 0.30).clamp(0.45 * S, 1.4 * S);
+            let ctrl = (mid.0 - perp.0 * 0.14 * S, mid.1 - lift);
+            let quad = |u: f32| {
+                let v = 1.0 - u;
+                (
+                    v * v * staff.0 + 2.0 * v * u * ctrl.0 + u * u * to.0,
+                    v * v * staff.1 + 2.0 * v * u * ctrl.1 + u * u * to.1,
+                )
+            };
+            if fly > 0.0 && fly < 1.0 {
+                let head_u = ease_in_out(fly);
+                let tail_u = (head_u - 0.40).max(0.0);
+                let steps = 10;
+                for i in 0..steps {
+                    let u0 = tail_u + (head_u - tail_u) * (i as f32 / steps as f32);
+                    let u1 = tail_u + (head_u - tail_u) * ((i + 1) as f32 / steps as f32);
+                    let frac = (i + 1) as f32 / steps as f32;
+                    let (p0, p1) = (quad(u0), quad(u1));
+                    p = p
+                        .begin_path()
+                        .move_to(p0.0, p0.1)
+                        .line_to(p1.0, p1.1)
+                        .stroke_color(hexa(deep, 0.42 * frac))
+                        .line_width((0.22 * S * frac).max(2.8 * px1))
+                        .line_cap(LineCap::Round)
+                        .stroke()
+                        .begin_path()
+                        .move_to(p0.0, p0.1)
+                        .line_to(p1.0, p1.1)
+                        .stroke_color(hexa(glow, 0.85 * frac))
+                        .line_width((0.12 * S * frac).max(1.8 * px1))
+                        .line_cap(LineCap::Round)
+                        .stroke()
+                        .begin_path()
+                        .move_to(p0.0, p0.1)
+                        .line_to(p1.0, p1.1)
+                        .stroke_color(hexa(0xffffff, 0.92 * frac))
+                        .line_width((0.05 * S * frac).max(1.0 * px1))
+                        .line_cap(LineCap::Round)
+                        .stroke();
+                }
+                let head = quad(head_u);
+                p = circle(p, head, 0.16 * S).fill_color(hexa(glow, 0.72)).fill();
+                p = art::sparkle(p, head, 0.24 * S).fill_color(hex(0xffffff)).fill();
+            }
+            if impact > 0.0 {
+                let e = ease_out(impact);
+                let a = 1.0 - impact;
+                p = circle(p, to, (0.16 + 0.56 * e) * S)
+                    .stroke_color(hexa(glow, 0.85 * a))
+                    .line_width((3.5 * a + 1.0) * px1)
+                    .stroke();
+            }
+        }
+    }
+    p
+}
+
+/// Tiny Swords Monk-inspired heal burst: vibrant `FX_HEAL` + gentle emerald ring + rising `+` glints.
+fn heal_anim(mut p: Painter, at: (f32, f32), t: f32, px1: f32) -> Painter {
+    let e = ease_out(t);
+    let a = 1.0 - t;
+    p = circle(p, at, (0.18 + 0.56 * e) * S)
+        .stroke_color(hexa(0x6ae89e, 0.88 * a))
+        .line_width((4.2 * a + 1.0) * px1)
+        .stroke();
+    p = sprites::draw_centered_progress(p, sprites::FX_HEAL, (at.0, at.1 - 0.10 * S), 1.32 * S, t);
+    for k in 0..6u32 {
+        let local = phase(t, k as f32 * 0.07, 0.74 + k as f32 * 0.04);
+        if local > 0.0 && local < 1.0 {
+            let ang = k as f32 * TAU / 6.0 + 0.35;
+            let r = (0.20 + 0.28 * hash01(k * 17 + 5)) * S;
+            let x = at.0 + ang.cos() * r;
+            let y = at.1 + ang.sin() * r * 0.55 - ease_out(local) * 0.58 * S;
+            let pa = phase(local, 0.0, 0.2) * (1.0 - phase(local, 0.65, 1.0));
+            let col = if k % 2 == 0 { 0x6ae89e } else { palette::GOLD };
+            p = art::heal_plus(p, (x, y), 0.095 * S, col, pa, 1.3 * px1);
+        }
+    }
+    p
+}
+
+/// Tiny Swords Pawn-inspired repair flourish: dust puff + golden hammer spark ticks + `FX_HEAL` sheen.
+fn repair_anim(mut p: Painter, at: (f32, f32), color: u32, t: f32, px1: f32) -> Painter {
+    let e = ease_out(t);
+    let a = 1.0 - t;
+    p = circle(p, at, (0.14 + 0.48 * e) * S)
+        .stroke_color(hexa(color, 0.78 * a))
+        .line_width((3.6 * a + 1.0) * px1)
+        .stroke();
+    p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (at.0, at.1 + 0.12 * S), 0.70 * S, phase(t, 0.0, 0.78));
+    p = sprites::draw_centered_progress(p, sprites::FX_HEAL, (at.0, at.1 - 0.06 * S), 1.04 * S, t);
+    // Two brisk golden hammer-strike spark bursts.
+    for strike_start in [0.05_f32, 0.38] {
+        let local = phase(t, strike_start, strike_start + 0.48);
+        if local > 0.0 && local < 1.0 {
+            let la = 1.0 - local;
+            let le = ease_out(local);
+            p = art::sparkle(p, (at.0, at.1 - 0.08 * S), 0.24 * S * la)
+                .fill_color(hexa(0xffffff, la))
+                .fill();
+            for k in 0..5u32 {
+                let sa = -PI * 0.85 + k as f32 * (PI * 0.70 / 4.0);
+                let r0 = (0.08 + 0.16 * local) * S;
+                let r1 = (0.20 + 0.36 * le) * S;
+                p = p
+                    .begin_path()
+                    .move_to(at.0 + r0 * sa.cos(), at.1 + r0 * sa.sin())
+                    .line_to(at.0 + r1 * sa.cos(), at.1 + r1 * sa.sin())
+                    .stroke_color(hexa(if k % 2 == 0 { palette::GOLD } else { 0xffffff }, la))
+                    .line_width(2.2 * px1)
+                    .stroke();
+            }
+        }
     }
     p
 }

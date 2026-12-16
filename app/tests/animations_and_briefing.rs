@@ -390,3 +390,177 @@ fn bot_turn_replay_syncs_hud_events_and_board_state_with_animations() {
     }
     assert!(has_text_containing(&app, "End turn"), "Alice's turn should activate once replay completes");
 }
+
+#[test]
+fn tiny_swords_arrow_volley_siege_melee_mage_casts_and_repair_render_cleanly() {
+    let mut game = base_playing_game();
+    game.next_piece_id = 700;
+    game.players[0].resources = Resources { wood: 12, stone: 12, food: 12, iron: 12, mana: 20 };
+
+    // Pick a cluster of non-barren, robber-free tiles.
+    let tiles: Vec<_> = game
+        .board
+        .tiles
+        .iter()
+        .filter(|t| !t.barren && game.robber_at(t.id).is_none())
+        .map(|t| t.id)
+        .collect();
+    let t_center = tiles[0];
+    let n0 = game.board.tile(t_center).neighbors[0];
+    let n1 = game.board.tile(t_center).neighbors[1];
+    let n2 = game.board.tile(t_center).neighbors[2];
+    let far_tile = game
+        .board
+        .tile(n0)
+        .neighbors
+        .iter()
+        .copied()
+        .find(|&t| t != t_center && t != n1 && t != n2 && game.robber_at(t).is_none())
+        .expect("range-2 tile for archer");
+    let enemy_v = game.board.tile(n1).vertices[0];
+    let enemy_anchor_v = game.board.tile(far_tile).vertices[0];
+    let ally_v = game.board.tile(n2).vertices[0];
+
+    // Enemy outpost to besiege, a second enemy town so player 1 isn't eliminated, and a damaged friendly town to repair.
+    game.buildings[enemy_v.index()] = Some(building(PlayerId(1), BuildingKind::Outpost));
+    if enemy_anchor_v != enemy_v && enemy_anchor_v != ally_v {
+        game.buildings[enemy_anchor_v.index()] = Some(building(PlayerId(1), BuildingKind::Town));
+    }
+    let mut ally_b = building(PlayerId(0), BuildingKind::Town);
+    ally_b.hp = 1;
+    game.buildings[ally_v.index()] = Some(ally_b);
+
+    // Promoted Lv2 Archer (twin arrow volley), Battering Ram, Wolf, Giant, Lv3 Battlemage, Lv3 Warden, Lv2 Summoner, Villager.
+    let archer_id = UnitId(701);
+    let mut archer = Unit::new(archer_id, PlayerId(0), UnitKind::Archer, t_center);
+    archer.level = 2;
+    archer.action_ready = true;
+
+    let ram_id = UnitId(702);
+    let mut ram = Unit::new(ram_id, PlayerId(0), UnitKind::BatteringRam, n1);
+    ram.action_ready = true;
+
+    let wolf_id = UnitId(703);
+    let mut wolf = Unit::new(wolf_id, PlayerId(0), UnitKind::Wolf, n0);
+    wolf.action_ready = true;
+
+    let mage_battle_id = UnitId(704);
+    let mut mage_battle = Unit::new(mage_battle_id, PlayerId(0), UnitKind::Mage, n0);
+    mage_battle.level = 3;
+    mage_battle.mage_branch = Some(kings_cove_engine::MageBranch::Battlemage);
+    mage_battle.action_ready = true;
+
+    let mage_ward_id = UnitId(705);
+    let mut mage_ward = Unit::new(mage_ward_id, PlayerId(0), UnitKind::Mage, t_center);
+    mage_ward.level = 3;
+    mage_ward.mage_branch = Some(kings_cove_engine::MageBranch::Warden);
+    mage_ward.action_ready = true;
+
+    let mage_sum_id = UnitId(706);
+    let mut mage_sum = Unit::new(mage_sum_id, PlayerId(0), UnitKind::Mage, n2);
+    mage_sum.level = 2;
+    mage_sum.mage_branch = Some(kings_cove_engine::MageBranch::Summoner);
+    mage_sum.action_ready = true;
+
+    let villager_id = UnitId(707);
+    let mut villager = Unit::new(villager_id, PlayerId(0), UnitKind::Villager, n2);
+    villager.action_ready = true;
+
+    let enemy_k_id = UnitId(708);
+    let mut enemy_k = Unit::new(enemy_k_id, PlayerId(1), UnitKind::Giant, far_tile);
+    enemy_k.hp = 10;
+
+    // Make wounded friendly knight on n0 for Mend.
+    let wounded_id = UnitId(709);
+    let mut wounded = Unit::new(wounded_id, PlayerId(0), UnitKind::Knight, n0);
+    wounded.hp = 1;
+
+    game.units.extend([archer, ram, wolf, mage_battle, mage_ward, mage_sum, villager, enemy_k, wounded]);
+
+    let before = game.clone();
+    let mut after = before.clone();
+    let mut rng = Rng::new(123);
+    // 1. Promoted Lv2 Archer fires twin parabolic arrows at range 2!
+    after.apply(PlayerId(0), Action::Attack { unit: archer_id, target: Target::Unit(enemy_k_id) }, &mut rng).unwrap();
+    // 2. Battering Ram smashes enemy corner outpost!
+    after.apply(PlayerId(0), Action::Attack { unit: ram_id, target: Target::Building(enemy_v) }, &mut rng).unwrap();
+    // 3. Wolf pounces & claw-slashes enemy Giant!
+    after.apply(PlayerId(0), Action::Attack { unit: wolf_id, target: Target::Unit(enemy_k_id) }, &mut rng).unwrap();
+    // 4. Battlemage casts Bolt from staff to enemy Giant!
+    after
+        .apply(
+            PlayerId(0),
+            Action::CastMageSpell { unit: mage_battle_id, spell: Spell::Bolt, target: MageSpellTarget::Tile(far_tile) },
+            &mut rng,
+        )
+        .unwrap();
+    // 5. Warden Mage casts Mend on wounded ally!
+    after
+        .apply(
+            PlayerId(0),
+            Action::CastMageSpell { unit: mage_ward_id, spell: Spell::Mend, target: MageSpellTarget::Tile(n0) },
+            &mut rng,
+        )
+        .unwrap();
+    // 6. Summoner Mage conjures a Wolf on an empty neighbor!
+    if let Some(empty_n) = after
+        .board
+        .tile(n2)
+        .neighbors
+        .iter()
+        .copied()
+        .find(|&t| !after.occupied(t) && after.robber_at(t).is_none())
+    {
+        after
+            .apply(
+                PlayerId(0),
+                Action::CastMageSpell {
+                    unit: mage_sum_id,
+                    spell: Spell::SummonWolf,
+                    target: MageSpellTarget::Tile(empty_n),
+                },
+                &mut rng,
+            )
+            .unwrap();
+    }
+    // 7. Villager repairs the damaged Town!
+    after
+        .apply(
+            PlayerId(0),
+            Action::Repair { unit: villager_id, target: kings_cove_engine::RepairTarget::Building(ally_v) },
+            &mut rng,
+        )
+        .unwrap();
+
+    let session = Session { code: "ABCD".into(), token: "tok".into(), seat: PlayerId(0) };
+    let session_json = serde_json::to_string(&session).unwrap();
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = PHONE;
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    cfg.clock = clock.clone();
+    cfg.storage = Some(MemoryStorage::new([("session".to_owned(), session_json)]));
+    let mut p2 = json_ok(&match_view(2, PlayerId(0), after));
+    p2.delay = Duration::from_millis(150);
+    let network = StubNetwork::new([
+        (
+            "http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=0".to_owned(),
+            json_ok(&match_view(1, PlayerId(0), before)),
+        ),
+        ("http://127.0.0.1:8787/poll?code=ABCD&token=tok&since=1".to_owned(), p2),
+    ])
+    .with_clock(clock.clone());
+    cfg.network = Some(std::sync::Arc::new(network));
+
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("End turn").unwrap();
+    // Step finely across every phase (windup, flight, slash, impact, wobble, fade).
+    for _ in 0..45 {
+        clock.advance_to(clock.now() + Duration::from_millis(50));
+        app.fast_forward(Duration::ZERO).unwrap();
+    }
+    assert!(
+        has_text_containing(&app, "End turn"),
+        "HUD and board should remain intact after all combat, arrow, magic, and repair animations"
+    );
+}

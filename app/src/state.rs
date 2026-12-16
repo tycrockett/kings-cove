@@ -3257,6 +3257,7 @@ impl AppState {
         let mut last_road_damage: Option<(kings_cove_engine::EdgeId, f64)> = None;
         let mut last_tb_damage: Option<(TileId, f64)> = None;
         let mut last_kill_at: Option<f64> = None;
+        let mut matched_structure_attackers: Vec<UnitId> = Vec::new();
         // When a Bandit's Hoard spawns a bandit, delay its dramatic ambush until after the icon reveals.
         let mut pending_hoard_ambush: Option<f64> = None;
         // When Lure is cast, delay the bandit's slide briefly so the hook casts out before reeling it in.
@@ -3602,24 +3603,33 @@ impl AppState {
                 }
                 Event::SeasonalEventEnded { .. } => {}
                 Event::UnitAttacked { attacker, unit, from, to, damage } => {
-                    let is_ranged = cur_game
-                        .unit(unit)
-                        .or_else(|| after.unit(unit))
-                        .is_some_and(|u| u.kind.attack_range() > 1);
+                    let attacker_unit = cur_game.unit(unit).or_else(|| after.unit(unit));
+                    let attacker_kind = attacker_unit.map_or(kings_cove_engine::UnitKind::Knight, |u| u.kind);
+                    let attacker_level = attacker_unit.map_or(1, |u| u.level);
+                    let is_ranged = attacker_kind.attack_range() > 1;
+                    let from_pos = board::unit_pos(cur_game, unit).unwrap_or_else(|| board::piece_pos(cur_game, from));
+                    let to_pos = board::piece_pos(cur_game, to);
                     let attack_start = cursor;
                     let (attack_dur, impact) = if is_ranged {
                         let d = if slow_bot { board::ARROW_SHOT_MS * BOT_ANIM_SCALE } else { board::ARROW_SHOT_MS };
-                        let impact = attack_start + d * 0.65;
+                        let impact = attack_start + d * board::ARROW_IMPACT_FRAC;
                         anims.push(Anim {
                             start: attack_start,
                             dur: d,
-                            kind: AnimKind::ArrowShot { from, to, color: palette::player_in(cur_game, attacker) },
+                            kind: AnimKind::ArrowShot {
+                                attacker: Some(unit),
+                                from: from_pos,
+                                to: to_pos,
+                                target_tile: Some(to),
+                                color: palette::player_in(cur_game, attacker),
+                                volley: if attacker_level >= 2 { 2 } else { 1 },
+                            },
                         });
                         anims.push(Anim {
                             start: impact,
                             dur: 1100.0,
                             kind: AnimKind::Float {
-                                at: board::piece_pos(cur_game, to),
+                                at: to_pos,
                                 color: palette::DANGER,
                                 label: format!("-{damage} HP"),
                             },
@@ -3627,15 +3637,18 @@ impl AppState {
                         (d, impact)
                     } else {
                         let d = if slow_bot { board::CLASH_MS * BOT_ANIM_SCALE } else { board::CLASH_MS };
-                        let impact = attack_start + if slow_bot { 340.0 } else { 220.0 };
+                        let impact = attack_start + d * board::CLASH_IMPACT_FRAC;
                         let defender_color =
                             cur_game.unit_at(to).map(|u| palette::player_in(cur_game, u.owner));
                         anims.push(Anim {
                             start: attack_start,
                             dur: d,
                             kind: AnimKind::Clash {
-                                from,
-                                to,
+                                attacker: Some(unit),
+                                attacker_kind,
+                                from: from_pos,
+                                to: to_pos,
+                                target_tile: Some(to),
                                 attacker_color: palette::player_in(cur_game, attacker),
                                 defender_color,
                             },
@@ -3644,7 +3657,7 @@ impl AppState {
                             start: impact,
                             dur: 1100.0,
                             kind: AnimKind::Float {
-                                at: board::piece_pos(cur_game, to),
+                                at: to_pos,
                                 color: palette::DANGER,
                                 label: format!("-{damage} HP"),
                             },
@@ -3654,7 +3667,7 @@ impl AppState {
                     pending_attack_impact = Some((to, impact));
                     pending_tile_impact = Some((to, impact));
                     if let Some(cue) = sound::cue_for(event) {
-                        cues.push((attack_start + 160.0, cue));
+                        cues.push((impact - 40.0, cue));
                     }
                     if !own {
                         advance_cursor(&mut cursor, attack_dur, slow_bot);
@@ -3758,7 +3771,7 @@ impl AppState {
                         anims.push(Anim {
                             start: impact,
                             dur: if slow_bot { 500.0 * BOT_ANIM_SCALE } else { 500.0 },
-                            kind: AnimKind::Burst { at: board::tile_pos(cur_game, tile) },
+                            kind: AnimKind::Burst { at: board::tile_pos(cur_game, tile), heavy: false },
                         });
                         last_tb_damage = Some((tile, impact));
                         visual_at = Some(impact);
@@ -3797,8 +3810,58 @@ impl AppState {
                     last_kill_at = Some(at_t);
                     visual_at = Some(at_t);
                 }
-                Event::BuildingDamaged { vertex, .. } => {
-                    let at_t = pending_spell_impact.unwrap_or(cursor);
+                Event::BuildingDamaged { owner, vertex, .. } => {
+                    let target_pos = board::vertex_pos(cur_game, vertex);
+                    let mut at_t = pending_spell_impact.unwrap_or(cursor);
+                    let mut lead_dur = None;
+                    if pending_spell_impact.is_none()
+                        && let Some(u) = find_structure_attacker(
+                            cur_game,
+                            after,
+                            &cur_game.board.vertex(vertex).tiles,
+                            owner,
+                            &matched_structure_attackers,
+                        )
+                    {
+                        matched_structure_attackers.push(u.id);
+                        let from_pos =
+                            board::unit_pos(cur_game, u.id).unwrap_or_else(|| board::piece_pos(cur_game, u.tile));
+                        let atk_col = palette::player_in(cur_game, u.owner);
+                        if u.kind.attack_range() > 1 {
+                            let d = if slow_bot { board::ARROW_SHOT_MS * BOT_ANIM_SCALE } else { board::ARROW_SHOT_MS };
+                            at_t = cursor + d * board::ARROW_IMPACT_FRAC;
+                            lead_dur = Some(d);
+                            anims.push(Anim {
+                                start: cursor,
+                                dur: d,
+                                kind: AnimKind::ArrowShot {
+                                    attacker: Some(u.id),
+                                    from: from_pos,
+                                    to: target_pos,
+                                    target_tile: None,
+                                    color: atk_col,
+                                    volley: if u.level >= 2 { 2 } else { 1 },
+                                },
+                            });
+                        } else {
+                            let d = if slow_bot { board::CLASH_MS * BOT_ANIM_SCALE } else { board::CLASH_MS };
+                            at_t = cursor + d * board::CLASH_IMPACT_FRAC;
+                            lead_dur = Some(d);
+                            anims.push(Anim {
+                                start: cursor,
+                                dur: d,
+                                kind: AnimKind::Clash {
+                                    attacker: Some(u.id),
+                                    attacker_kind: u.kind,
+                                    from: from_pos,
+                                    to: target_pos,
+                                    target_tile: None,
+                                    attacker_color: atk_col,
+                                    defender_color: Some(palette::player_in(cur_game, owner)),
+                                },
+                            });
+                        }
+                    }
                     let mut shown = board::anims_for(cur_game, event, at_t);
                     if slow_bot {
                         scale_for_bot_anims(&mut shown);
@@ -3806,8 +3869,11 @@ impl AppState {
                     if let Some(cue) = sound::cue_for(event) {
                         cues.push((at_t, cue));
                     }
-                    if pending_spell_impact.is_none() && !own && let Some(lead) = shown.first() {
-                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    if pending_spell_impact.is_none()
+                        && !own
+                        && let Some(d) = lead_dur.or_else(|| shown.first().map(|a| a.dur))
+                    {
+                        advance_cursor(&mut cursor, d, slow_bot);
                     }
                     anims.extend(shown);
                     last_building_damage = Some((vertex, at_t));
@@ -3830,14 +3896,67 @@ impl AppState {
                     last_kill_at = Some(at_t);
                     visual_at = Some(at_t);
                 }
-                Event::RoadDamaged { edge, .. } => {
-                    let at_t = pending_spell_impact.unwrap_or(cursor);
+                Event::RoadDamaged { owner, edge, .. } => {
+                    let target_pos = board::edge_mid(cur_game, edge);
+                    let mut at_t = pending_spell_impact.unwrap_or(cursor);
+                    let mut lead_dur = None;
+                    if pending_spell_impact.is_none()
+                        && let Some(u) = find_structure_attacker(
+                            cur_game,
+                            after,
+                            &cur_game.board.edge(edge).tiles,
+                            owner,
+                            &matched_structure_attackers,
+                        )
+                    {
+                        matched_structure_attackers.push(u.id);
+                        let from_pos =
+                            board::unit_pos(cur_game, u.id).unwrap_or_else(|| board::piece_pos(cur_game, u.tile));
+                        let atk_col = palette::player_in(cur_game, u.owner);
+                        if u.kind.attack_range() > 1 {
+                            let d = if slow_bot { board::ARROW_SHOT_MS * BOT_ANIM_SCALE } else { board::ARROW_SHOT_MS };
+                            at_t = cursor + d * board::ARROW_IMPACT_FRAC;
+                            lead_dur = Some(d);
+                            anims.push(Anim {
+                                start: cursor,
+                                dur: d,
+                                kind: AnimKind::ArrowShot {
+                                    attacker: Some(u.id),
+                                    from: from_pos,
+                                    to: target_pos,
+                                    target_tile: None,
+                                    color: atk_col,
+                                    volley: if u.level >= 2 { 2 } else { 1 },
+                                },
+                            });
+                        } else {
+                            let d = if slow_bot { board::CLASH_MS * BOT_ANIM_SCALE } else { board::CLASH_MS };
+                            at_t = cursor + d * board::CLASH_IMPACT_FRAC;
+                            lead_dur = Some(d);
+                            anims.push(Anim {
+                                start: cursor,
+                                dur: d,
+                                kind: AnimKind::Clash {
+                                    attacker: Some(u.id),
+                                    attacker_kind: u.kind,
+                                    from: from_pos,
+                                    to: target_pos,
+                                    target_tile: None,
+                                    attacker_color: atk_col,
+                                    defender_color: Some(palette::player_in(cur_game, owner)),
+                                },
+                            });
+                        }
+                    }
                     let mut shown = board::anims_for(cur_game, event, at_t);
                     if slow_bot {
                         scale_for_bot_anims(&mut shown);
                     }
-                    if pending_spell_impact.is_none() && !own && let Some(lead) = shown.first() {
-                        advance_cursor(&mut cursor, lead.dur, slow_bot);
+                    if pending_spell_impact.is_none()
+                        && !own
+                        && let Some(d) = lead_dur.or_else(|| shown.first().map(|a| a.dur))
+                    {
+                        advance_cursor(&mut cursor, d, slow_bot);
                     }
                     anims.extend(shown);
                     last_road_damage = Some((edge, at_t));
@@ -4194,18 +4313,31 @@ impl AppState {
                 Event::MageSpellCast { .. } => {
                     let spell_start = cursor;
                     let mut shown = board::anims_for(cur_game, event, spell_start);
+                    let has_channel = shown.iter().any(|a| matches!(a.kind, AnimKind::MageCast { .. }));
                     if slow_bot {
+                        for a in &mut shown {
+                            if a.start > spell_start {
+                                a.start = spell_start + (a.start - spell_start) * BOT_ANIM_SCALE;
+                            }
+                        }
                         scale_for_bot_anims(&mut shown);
                     }
                     if let Some(cue) = sound::cue_for(event) {
                         cues.push((spell_start, cue));
                     }
-                    pending_spell_impact = Some(spell_start + if slow_bot { 300.0 } else { 200.0 });
+                    let impact_offset = if has_channel {
+                        if slow_bot { board::MAGE_CAST_IMPACT_MS * BOT_ANIM_SCALE } else { board::MAGE_CAST_IMPACT_MS }
+                    } else if slow_bot {
+                        300.0
+                    } else {
+                        200.0
+                    };
+                    pending_spell_impact = Some(spell_start + impact_offset);
                     if !own && let Some(lead) = shown.first() {
                         advance_cursor(&mut cursor, lead.dur, slow_bot);
                     }
                     anims.extend(shown);
-                    visual_at = Some(spell_start);
+                    visual_at = Some(spell_start + impact_offset);
                 }
                 Event::RobberRelocated { robber, from, to, .. } if pending_lure_reel.is_some() => {
                     let reel_start = pending_lure_reel.take().unwrap();
@@ -4290,7 +4422,7 @@ impl AppState {
                     if slow_bot {
                         scale_for_bot_anims(&mut shown);
                     }
-                    if !own {
+                    if !own || (matches!(event, Event::Summoned { .. }) && pending_spell_impact.is_some()) {
                         anims.push(Anim { start: spawn_at, dur: 1.0, kind: AnimKind::UnitAppear { unit } });
                     }
                     if let Some(cue) = sound::cue_for(event) {
@@ -4688,6 +4820,46 @@ fn decode_status<R: DeserializeOwned>(response: HttpResponse) -> Result<R, (u16,
     }
 }
 
+/// Finds the enemy unit that struck a corner building or road (when not caused by a spell)
+/// by matching a unit in `cur_game` whose attack action was consumed in `after` within range.
+fn find_structure_attacker<'a>(
+    cur_game: &'a Game,
+    after: &Game,
+    target_tiles: &[TileId],
+    victim_owner: PlayerId,
+    already_matched: &[UnitId],
+) -> Option<&'a kings_cove_engine::Unit> {
+    let mut best: Option<(&kings_cove_engine::Unit, bool, u32)> = None;
+    for u in &cur_game.units {
+        if already_matched.contains(&u.id) || cur_game.are_allies(u.owner, victim_owner) {
+            continue;
+        }
+        let range = u.kind.attack_range();
+        if range == 0 {
+            continue;
+        }
+        let min_dist = target_tiles
+            .iter()
+            .map(|&t| cur_game.board.tile_hex_distance(u.tile, t))
+            .min()
+            .unwrap_or(u32::MAX);
+        if min_dist > range.saturating_sub(1) {
+            continue;
+        }
+        let consumed_attack = after
+            .unit(u.id)
+            .is_some_and(|au| (!u.attacked_this_turn && au.attacked_this_turn) || (u.action_ready && !au.action_ready));
+        if !consumed_attack && u.owner != cur_game.current {
+            continue;
+        }
+        let rank = (consumed_attack, std::cmp::Reverse(min_dist));
+        if best.is_none_or(|(_, b_consumed, b_dist)| rank > (b_consumed, std::cmp::Reverse(b_dist))) {
+            best = Some((u, consumed_attack, min_dist));
+        }
+    }
+    best.map(|(u, _, _)| u)
+}
+
 /// Scales animation durations for slowed-down bot replay in Spectator mode so
 /// players can easily watch each unit move, combat strike, build, and spell.
 fn scale_for_bot_anims(anims: &mut [Anim]) {
@@ -4698,6 +4870,9 @@ fn scale_for_bot_anims(anims: &mut [Anim]) {
             AnimKind::BuildDrop { .. } => a.dur = (a.dur * 1.8).max(640.0),
             AnimKind::Clash { .. }
             | AnimKind::ArrowShot { .. }
+            | AnimKind::MageCast { .. }
+            | AnimKind::Heal { .. }
+            | AnimKind::Repair { .. }
             | AnimKind::Cast { .. }
             | AnimKind::Pop { .. }
             | AnimKind::Burst { .. }
@@ -5456,7 +5631,15 @@ mod tests {
             Anim {
                 start: 100.0,
                 dur: board::CLASH_MS,
-                kind: AnimKind::Clash { from: t0, to: t1, attacker_color: 0xff0000, defender_color: None },
+                kind: AnimKind::Clash {
+                    attacker: Some(UnitId(1)),
+                    attacker_kind: kings_cove_engine::UnitKind::Knight,
+                    from: board::piece_pos(&g, t0),
+                    to: board::piece_pos(&g, t1),
+                    target_tile: Some(t1),
+                    attacker_color: 0xff0000,
+                    defender_color: None,
+                },
             },
             Anim {
                 start: 100.0,
@@ -5478,6 +5661,70 @@ mod tests {
         assert_eq!(event_actor(&build_ev), Some(PlayerId(1)));
         assert!(event_focus_tile(&g, &build_ev).is_some());
         assert!(event_focus_spot(&g, &build_ev).is_some());
+    }
+
+    #[test]
+    fn mage_cast_heal_repair_and_structure_attacker_anims_wire_cleanly() {
+        let mut rng = Rng::new(77);
+        let mut g =
+            Game::new(&["Alice".into(), "Bob".into()], &kings_cove_engine::balance::Settings::default(), &mut rng);
+        g.phase = Phase::Playing;
+        g.current = PlayerId(0);
+        let t0 = TileId(0);
+        let t1 = g.board.tile(t0).neighbors[0];
+        let v0 = g.board.tile(t0).vertices[0];
+        let e0 = g.board.tile(t0).edges[0];
+
+        let mage_id = UnitId(401);
+        let archer_id = UnitId(402);
+        let mut mage = kings_cove_engine::Unit::new(mage_id, PlayerId(0), kings_cove_engine::UnitKind::Mage, t0);
+        mage.action_ready = true;
+        let mut archer = kings_cove_engine::Unit::new(archer_id, PlayerId(0), kings_cove_engine::UnitKind::Archer, t1);
+        archer.action_ready = true;
+        g.units.extend([mage, archer]);
+
+        let cast_anims = board::anims_for(
+            &g,
+            &Event::MageSpellCast {
+                player: PlayerId(0),
+                unit: mage_id,
+                spell: Spell::Bolt,
+                target: kings_cove_engine::MageSpellTarget::Tile(t1),
+            },
+            1000.0,
+        );
+        assert!(
+            cast_anims.iter().any(|a| matches!(a.kind, AnimKind::MageCast { caster: Some(id), spell: Spell::Bolt, .. } if id == mage_id)),
+            "MageSpellCast should emit a MageCast channel from the casting mage"
+        );
+        let cast_impact = cast_anims
+            .iter()
+            .find(|a| matches!(a.kind, AnimKind::Cast { tile, spell: Spell::Bolt } if tile == t1))
+            .expect("target tile Cast anim should follow MageCast");
+        assert!(
+            (cast_impact.start - (1000.0 + board::MAGE_CAST_IMPACT_MS)).abs() < 0.01,
+            "target Cast anim should start on projectile arrival"
+        );
+
+        let heal_anims = board::anims_for(
+            &g,
+            &Event::UnitHealed { player: PlayerId(0), unit: archer_id, tile: t1, hp: 2 },
+            500.0,
+        );
+        assert!(heal_anims.iter().any(|a| matches!(a.kind, AnimKind::Heal { .. })));
+
+        let repair_anims = board::anims_for(
+            &g,
+            &Event::Repaired { player: PlayerId(0), target: kings_cove_engine::RepairTarget::Road(e0), hp: 3 },
+            500.0,
+        );
+        assert!(repair_anims.iter().any(|a| matches!(a.kind, AnimKind::Repair { .. })));
+
+        let mut after = g.clone();
+        after.units.iter_mut().find(|u| u.id == archer_id).unwrap().attacked_this_turn = true;
+        after.units.iter_mut().find(|u| u.id == archer_id).unwrap().action_ready = false;
+        let found = find_structure_attacker(&g, &after, &g.board.vertex(v0).tiles, PlayerId(1), &[]);
+        assert_eq!(found.map(|u| u.id), Some(archer_id), "archer shooting a corner building should be matched");
     }
 
     #[test]
