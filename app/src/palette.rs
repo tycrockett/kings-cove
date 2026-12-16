@@ -1,23 +1,28 @@
-//! The tabletop look: muted terrain, distinct player colours.
+//! The Tiny Swords storybook-medieval palette: vibrant turquoise seas, lush
+//! sunlit terrain, warm parchment UI, chunky ink outlines, and bold faction
+//! colours.
 
 use kings_cove_engine::{Game, PlayerId, Resource, Season, Team};
 use kings_cove_protocol::MatchView;
 use nsh_core::prelude::*;
 
-pub const TABLE: u32 = 0x31505c;
-pub const INK: u32 = 0x1f2328;
-pub const PAPER: u32 = 0xf6f1e4;
-pub const PAPER_DIM: u32 = 0xe7dfcb;
-pub const MUTED: u32 = 0x6b6658;
-pub const GOLD: u32 = 0xf2c14e;
-pub const DANGER: u32 = 0xd8453b;
-pub const GO: u32 = 0x3f8f5a;
-pub const REPAIR: u32 = 0x2a9d8f;
-pub const RECRUIT: u32 = 0x3b82f6;
-pub const MANA: u32 = 0x3c7fd6;
-pub const WARM: u32 = 0xa85214;
+pub const TABLE: u32 = 0x2f8fa4;
+pub const INK: u32 = 0x1d2230;
+pub const PAPER: u32 = 0xfaf0d7;
+pub const PAPER_DIM: u32 = 0xe9d8b4;
+pub const WOOD: u32 = 0x9b6434;
+pub const WOOD_DARK: u32 = 0x5c371b;
+pub const MUTED: u32 = 0x6c5a44;
+pub const GOLD: u32 = 0xf7c23e;
+pub const DANGER: u32 = 0xd93e3e;
+pub const GO: u32 = 0x3ca850;
+pub const REPAIR: u32 = 0x28a496;
+pub const RECRUIT: u32 = 0x2f82e6;
+pub const MANA: u32 = 0x368ce8;
+pub const WARM: u32 = 0xc45a1a;
 
-pub const PLAYERS: [u32; 4] = [0xc8423a, 0x2f6db5, 0xf2eee3, 0x8a4fb0];
+/// Vibrant Tiny Swords faction hues: Crimson Red, Royal Blue, Ivory-Cream, Amethyst Purple.
+pub const PLAYERS: [u32; 4] = [0xd94343, 0x2d7de0, 0xf7f1e1, 0x934ed8];
 
 pub fn hex(c: u32) -> Rgba {
     rgb(c)
@@ -49,10 +54,10 @@ pub fn seat_in(mv: &MatchView, p: PlayerId) -> u32 {
 
 pub fn resource(r: Resource) -> u32 {
     match r {
-        Resource::Wood => 0x5f8a4a,
-        Resource::Stone => 0x9b978c,
-        Resource::Food => 0xd9b75a,
-        Resource::Iron => 0xa5674b,
+        Resource::Wood => 0x4ca644,
+        Resource::Stone => 0x8e99a4,
+        Resource::Food => 0xebb93c,
+        Resource::Iron => 0xb56942,
         Resource::Mana => MANA,
     }
 }
@@ -92,10 +97,10 @@ pub fn ink_on(c: u32) -> u32 {
 /// Accent colour used for season indicators, badges, and transition banners.
 pub const fn season_accent(season: Season) -> u32 {
     match season {
-        Season::Spring => 0x3b9652,
-        Season::Summer => 0xd49622,
-        Season::Autumn => 0xc45824,
-        Season::Winter => 0x457ea6,
+        Season::Spring => 0x44ad4f,
+        Season::Summer => 0xe6a11e,
+        Season::Autumn => 0xd45b24,
+        Season::Winter => 0x4387b8,
     }
 }
 
@@ -126,36 +131,36 @@ impl SeasonTheme {
     pub const fn for_season(season: Season) -> Self {
         match season {
             Season::Spring => SeasonTheme {
-                sea_near: 0x3e8c9e,
-                sea_mid: 0x2b697a,
-                sea_far: 0x163a48,
-                shallows: 0x92dad6,
-                sand: 0xe6d4a0,
-                seam: 0xcab682,
-                clearing: 0xbfc48d,
-                wood: 0x529b46,
-                stone: 0x929b8e,
-                food: 0xb6c758,
-                iron: 0xa66a4a,
+                sea_near: 0x48b5c2,
+                sea_mid: 0x3191a6,
+                sea_far: 0x1d5f75,
+                shallows: 0xd2fbf6,
+                sand: 0xf4dc9c,
+                seam: 0xb97c4a,
+                clearing: 0x89d058,
+                wood: 0x56b048,
+                stone: 0x95a49c,
+                food: 0xbdd64e,
+                iron: 0xc2744a,
                 flowers: 1.0,
                 warm_glow: 0.0,
-                dense_foliage: 0.25,
+                dense_foliage: 0.3,
                 autumn_leaves: 0.0,
                 harvested: 0.0,
                 snow: 0.0,
             },
             Season::Summer => SeasonTheme {
-                sea_near: 0x3895a8,
-                sea_mid: 0x256f82,
-                sea_far: 0x154050,
-                shallows: 0x96e0d8,
-                sand: 0xebd394,
-                seam: 0xd0b87c,
-                clearing: 0xd4c28e,
-                wood: 0x45803c,
-                stone: 0xa29c8b,
-                food: 0xe2bc4d,
-                iron: 0xb06c45,
+                sea_near: 0x42b8c7,
+                sea_mid: 0x2b92a8,
+                sea_far: 0x185d75,
+                shallows: 0xdcfdf8,
+                sand: 0xf8e096,
+                seam: 0xc28149,
+                clearing: 0x82ca4f,
+                wood: 0x459e40,
+                stone: 0xa6a89b,
+                food: 0xedc444,
+                iron: 0xc97344,
                 flowers: 0.0,
                 warm_glow: 1.0,
                 dense_foliage: 1.0,
@@ -164,17 +169,17 @@ impl SeasonTheme {
                 snow: 0.0,
             },
             Season::Autumn => SeasonTheme {
-                sea_near: 0x397385,
-                sea_mid: 0x275464,
-                sea_far: 0x16313e,
-                shallows: 0x87b8b8,
-                sand: 0xd6bc86,
-                seam: 0xba9f6c,
-                clearing: 0xc2a978,
-                wood: 0x7b7840,
-                stone: 0x948d83,
-                food: 0xc99348,
-                iron: 0x9d5c3d,
+                sea_near: 0x3f93a8,
+                sea_mid: 0x297187,
+                sea_far: 0x18495c,
+                shallows: 0xb8e2e4,
+                sand: 0xe6c88a,
+                seam: 0xa1693e,
+                clearing: 0xc2b068,
+                wood: 0x808e44,
+                stone: 0x989690,
+                food: 0xde9f42,
+                iron: 0xb5623d,
                 flowers: 0.0,
                 warm_glow: 0.2,
                 dense_foliage: 0.0,
@@ -183,19 +188,19 @@ impl SeasonTheme {
                 snow: 0.0,
             },
             Season::Winter => SeasonTheme {
-                sea_near: 0x4d768c,
-                sea_mid: 0x305268,
-                sea_far: 0x172b3b,
-                shallows: 0xb5d6e0,
-                sand: 0xd0dce2,
-                seam: 0xb4c6cf,
-                clearing: 0xd9e4eb,
+                sea_near: 0x5292ab,
+                sea_mid: 0x336d87,
+                sea_far: 0x1b4359,
+                shallows: 0xddf4fa,
+                sand: 0xe0ebf0,
+                seam: 0x95adb9,
+                clearing: 0xe6f1f7,
                 // Preserves distinct undertones per resource so tiles stay readable under snow:
-                // Wood = frosted pine-teal, Stone = icy grey, Food = snowy pale straw, Iron = frosted russet.
-                wood: 0x8fb0a5,
-                stone: 0xb7c4cc,
-                food: 0xdcdcc9,
-                iron: 0xb5978b,
+                // Wood = frosted pine-teal, Stone = icy slate, Food = snowy pale straw, Iron = frosted russet.
+                wood: 0x8eb8a8,
+                stone: 0xbccad4,
+                food: 0xe6e5cf,
+                iron: 0xc19f91,
                 flowers: 0.0,
                 warm_glow: 0.0,
                 dense_foliage: 0.0,

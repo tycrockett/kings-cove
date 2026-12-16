@@ -12,6 +12,14 @@ use nsh_platform_windows as platform;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> impl std::process::Termination {
     env_logger::init();
+    let asset_base = [
+        std::path::PathBuf::from("app/assets"),
+        std::path::PathBuf::from("assets"),
+        std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets")),
+    ]
+    .into_iter()
+    .find(|p| p.is_dir())
+    .map(platform::AssetBase::Directory);
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<kings_cove_app::App>()),
         platform::AppOptions {
@@ -23,6 +31,7 @@ fn main() -> impl std::process::Termination {
             // `KC_DATA_DIR` gives a window its own storage, and so its own
             // seat: several local players on one machine.
             data_dir: std::env::var_os("KC_DATA_DIR").map(std::path::PathBuf::from),
+            asset_base,
             ..Default::default()
         },
     )

@@ -35,15 +35,17 @@ pub fn bold(s: impl Into<String>, size: f32, color: u32) -> Text {
     label(s, size, color).font_weight(FontWeight::BOLD)
 }
 
-/// A pill button: `fill` colors it, `enabled` dims it.
+/// A pill button: `fill` colors it, `enabled` dims it, framed with crisp Tiny Swords ink rim.
 pub fn pill(text_: impl Into<String>, fill: u32, fg: u32, enabled: bool, on: impl Fn() + 'static) -> View {
     let v = view()
         .px(px(14.0))
         .py(px(9.0))
-        .rounded(px(18.0))
+        .rounded(px(16.0))
         .items_center()
         .justify_center()
         .bg(hex(fill))
+        .border_1()
+        .border_color(hexa(palette::INK, 0.35))
         .opacity(if enabled { 1.0 } else { 0.4 })
         .child(bold(text_, 14.0, fg));
     if enabled {
@@ -106,10 +108,10 @@ pub fn side_dock_width(w: f32) -> f32 {
 
 pub(crate) fn panel() -> View {
     view()
-        .bg(hexa(palette::PAPER, 0.97))
+        .bg(hexa(palette::PAPER, 0.98))
         .rounded(px(14.0))
-        .border_1()
-        .border_color(hexa(palette::INK, 0.15))
+        .border_2()
+        .border_color(hexa(palette::WOOD, 0.72))
         .shadow_md()
 }
 
@@ -993,6 +995,8 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
             let ctx = g.tile_context(seat, t);
             let mut s = match ctx.structure {
                 Some(kind) => rules::structure_title(kind).to_owned(),
+                None if ctx.plains => "Plains".to_owned(),
+                None if ctx.barren => "Barren".to_owned(),
                 None => format!("{}{}", ctx.resource.name(), if ctx.rich { " · Rich (2×)" } else { "" }),
             };
             if let Some(tb) = ctx.tile_building {

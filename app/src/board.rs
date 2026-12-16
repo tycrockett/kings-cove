@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use kings_cove_engine::{
     Action, Blockade, BuildingKind, CombatPreview, EdgeId, Enchantment, Event, Game, InactiveReason, ItemKind,
-    MageSpellTarget, Phase, PlayerId, RepairTarget, Resource, Resources, RobberId, Season, SeasonalEvent,
+    MageSpellTarget, Phase, PlayerId, RepairTarget, Resource, Resources, RobberId, SeasonalEvent,
     SetupPlacing, Spell, StructureKind, Target, TileId, UnitId, UnitKind, VertexId, balance,
 };
 use kings_cove_protocol::{ActivityKind, TurnActivity};
@@ -19,15 +19,17 @@ use nsh_core::{
 
 use crate::{
     art::{
-        self, circle, ease_in_out, ease_in_out_sine, ease_out, ease_out_back, hash01, hex_points, lerp,
-        phase, poly, text_at,
+        self, circle, ease_in_out, ease_in_out_sine, ease_out, ease_out_back, hash01, lerp, phase, poly, text_at,
     },
     palette::{self, hex, hexa},
-    state::{AppState, DockSide, Hud, Inspect, Mode, now_ms},
+    sprites,
+    state::{AppState, DockSide, Hud, Inspect, Mode},
 };
 
 /// A hex's corner radius, in world units.
 pub const S: f32 = 50.0;
+/// Vertical scale of the hex ground plane (`1.0` = regular un-squashed hexes).
+const PERSP_Y: f32 = 1.0;
 const HALF_SQRT3: f32 = 0.866_025_4;
 /// Space the HUD covers at the top, bottom, or side, kept clear when fitting
 /// before it is measured.
@@ -39,10 +41,15 @@ const FIT_MARGIN: f32 = 8.0;
 /// How long the camera takes to fly to a tile or back to the whole island.
 const FLY_MS: f64 = 300.0;
 /// The farthest the camera zooms out: a tile's corner radius never drawn
-/// smaller than this many points, so number tokens stay readable. A
-/// sprawling wild island then fills the screen and pans instead of fitting.
+/// smaller than this many points, allowing full-island strategic overview.
 const MIN_TILE_PT: f32 = 18.0;
 const MIN_SCALE: f32 = MIN_TILE_PT / S;
+/// Comfortable default playable tile radius (in points): ~3.5–4 lush tiles
+/// across on mobile so every miniature building, grove & unit has generous
+/// breathing room (Northgard diorama feel), while players can pan freely or
+/// pinch out for full-island overview.
+const DEFAULT_TILE_PT: f32 = 58.0;
+const DEFAULT_SCALE: f32 = DEFAULT_TILE_PT / S;
 /// How far the board's layers reach past each side of the viewport, as a
 /// fraction of its size. A pan or pinch moves the layers as drawn, and
 /// draws them again only once they no longer cover the view. Kept modest so
@@ -62,8 +69,16 @@ fn overscan((w, h): (f32, f32)) -> (f32, f32) {
 
 // ----- Geometry -----
 
+/// The corners of a pointy-top hexagon projected onto the 2.5D oblique ground plane.
+fn hex_points((cx, cy): (f32, f32), r: f32) -> [(f32, f32); 6] {
+    std::array::from_fn(|i| {
+        let a = -PI / 2.0 + i as f32 * PI / 3.0;
+        (cx + r * a.cos(), cy + r * a.sin() * PERSP_Y)
+    })
+}
+
 fn lattice(x: i32, y: i32) -> (f32, f32) {
-    (x as f32 * HALF_SQRT3 * S, y as f32 * 0.5 * S)
+    (x as f32 * HALF_SQRT3 * S, y as f32 * 0.5 * S * PERSP_Y)
 }
 
 pub fn tile_pos(g: &Game, t: TileId) -> (f32, f32) {
@@ -94,14 +109,14 @@ pub fn edge_mid(g: &Game, e: EdgeId) -> (f32, f32) {
     ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
 }
 
-/// Where a unit or robber stands on its tile: below the number token.
+/// Where a unit or robber stands on its tile: cleanly in the open lower meadow.
 pub fn piece_pos(g: &Game, t: TileId) -> (f32, f32) {
     let (x, y) = tile_pos(g, t);
-    (x, y + 0.44 * S)
+    (x, y + 0.34 * S * PERSP_Y)
 }
 
 /// Visual position and scale `(pos, scale)` of unit `id` on its tile,
-/// fanning out cleanly when 2 or 3 friendly units share a tile.
+/// fanning out cleanly across the open meadow when 2 or 3 friendly units share a tile.
 pub fn unit_slot(g: &Game, id: UnitId) -> Option<((f32, f32), f32)> {
     let u = g.unit(id)?;
     let tile = u.tile;
@@ -117,18 +132,18 @@ pub fn unit_slot(g: &Game, id: UnitId) -> Option<((f32, f32), f32)> {
     }
     let (x, y) = tile_pos(g, tile);
     let (pos, scale) = match total {
-        0 | 1 => ((x, y + 0.44 * S), 1.0),
+        0 | 1 => ((x, y + 0.32 * S * PERSP_Y), 1.0),
         2 => {
-            let dx = if slot == 0 { -0.25 * S } else { 0.25 * S };
-            ((x + dx, y + 0.42 * S), 0.82)
+            let dx = if slot == 0 { -0.29 * S } else { 0.29 * S };
+            ((x + dx, y + 0.30 * S * PERSP_Y), 0.80)
         }
         _ => {
             let (dx, dy) = match slot {
-                0 => (-0.36 * S, 0.36 * S),
-                1 => (0.0, 0.50 * S),
-                _ => (0.36 * S, 0.36 * S),
+                0 => (-0.38 * S, 0.24 * S * PERSP_Y),
+                1 => (0.0, 0.46 * S * PERSP_Y),
+                _ => (0.38 * S, 0.24 * S * PERSP_Y),
             };
-            ((x + dx, y + dy), 0.74)
+            ((x + dx, y + dy), 0.72)
         }
     };
     Some((pos, scale))
@@ -139,22 +154,29 @@ pub fn unit_pos(g: &Game, id: UnitId) -> Option<(f32, f32)> {
     unit_slot(g, id).map(|(pos, _)| pos)
 }
 
-/// Where a structure stands on its tile: in the middle, a little above the
-/// spot a knight or bandit takes.
+/// Where a structure stands on its tile: centered in the sunlit clearing above units.
 pub fn structure_pos(g: &Game, t: TileId) -> (f32, f32) {
     let (x, y) = tile_pos(g, t);
-    (x, y - 0.12 * S)
+    (x, y - 0.14 * S * PERSP_Y)
 }
 
 /// Where a specialist tile building (Armory, Archery Range, Market, Arcanum, Siegeworks)
-/// stands on its tile: above the unit/bandit spot.
+/// stands on its tile: above the unit/bandit meadow spot.
 pub fn tile_building_pos(g: &Game, t: TileId) -> (f32, f32) {
     let (x, y) = tile_pos(g, t);
-    (x, y - 0.14 * S)
+    (x, y - 0.16 * S * PERSP_Y)
 }
 
 fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
     ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+/// Distance in un-foreshortened hex-plane coordinates so tapping inside a
+/// 2.5D oblique hex is equally accurate horizontally and vertically.
+fn hex_dist(a: (f32, f32), b: (f32, f32)) -> f32 {
+    let dx = a.0 - b.0;
+    let dy = (a.1 - b.1) / PERSP_Y;
+    (dx * dx + dy * dy).sqrt()
 }
 
 /// Screen = world × scale + offset.
@@ -173,8 +195,8 @@ impl Camera {
     }
 
     /// Fits the board into the rectangle `(left, top, width, height)` the HUD
-    /// leaves clear; an island too big to fit readably is centred at the
-    /// farthest zoom instead ([`MIN_SCALE`]).
+    /// leaves clear; `fit` stores the full-island strategic overview scale so
+    /// players can always pinch out to view the entire map.
     pub fn fit(g: &Game, (left, top, usable_w, usable_h): (f32, f32, f32, f32)) -> Camera {
         let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for v in &g.board.vertices {
@@ -188,25 +210,77 @@ impl Camera {
         max_x += S * 0.4;
         min_y -= S * 0.4;
         max_y += S * 0.4;
-        let scale = ((usable_w - 16.0).max(40.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(MIN_SCALE);
+        let fit = ((usable_w - 16.0).max(40.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(MIN_SCALE);
         Camera {
-            x: left + usable_w / 2.0 - (min_x + max_x) / 2.0 * scale,
-            y: top + usable_h / 2.0 - (min_y + max_y) / 2.0 * scale,
+            x: left + usable_w / 2.0 - (min_x + max_x) / 2.0 * fit,
+            y: top + usable_h / 2.0 - (min_y + max_y) / 2.0 * fit,
+            scale: fit,
+            fit,
+        }
+    }
+
+    /// Default Northgard-style playable view: zoomed comfortably into a
+    /// miniature-world scale (~58pt tile radius) centered on `seat`'s territory
+    /// (falling back to the island center when `seat` has no pieces yet), while
+    /// preserving `fit` so players can pinch out for full-island overview.
+    pub fn home(g: &Game, seat: Option<PlayerId>, rect: (f32, f32, f32, f32)) -> Camera {
+        let base = Camera::fit(g, rect);
+        if matches!(g.phase, Phase::Setup { .. }) {
+            return base;
+        }
+        let (left, top, usable_w, usable_h) = rect;
+        let max_scale = (base.fit * 4.5).max(3.2);
+        let scale = base.fit.max(DEFAULT_SCALE).min(max_scale);
+        let mut sx = 0.0_f32;
+        let mut sy = 0.0_f32;
+        let mut count = 0u32;
+        if let Some(p) = seat {
+            for (i, b) in g.buildings.iter().enumerate() {
+                if b.as_ref().is_some_and(|b| b.owner == p) {
+                    let (vx, vy) = vertex_pos(g, VertexId(i as u16));
+                    let w = match b.as_ref().unwrap().kind {
+                        BuildingKind::City => 3,
+                        BuildingKind::Town => 2,
+                        BuildingKind::Outpost => 1,
+                    };
+                    sx += vx * w as f32;
+                    sy += vy * w as f32;
+                    count += w;
+                }
+            }
+            if count == 0 {
+                for u in &g.units {
+                    if u.owner == p {
+                        let (ux, uy) = tile_pos(g, u.tile);
+                        sx += ux;
+                        sy += uy;
+                        count += 1;
+                    }
+                }
+            }
+        }
+        let (cx, cy) = if count > 0 {
+            (sx / count as f32, sy / count as f32)
+        } else {
+            ((left + usable_w / 2.0 - base.x) / base.scale, (top + usable_h / 2.0 - base.y) / base.scale)
+        };
+        Camera {
+            x: left + usable_w / 2.0 - cx * scale,
+            y: top + usable_h / 2.0 - cy * scale,
             scale,
-            fit: scale,
+            fit: base.fit,
         }
     }
 
     /// Close on tile `t` in the rectangle `(left, top, width, height)` the
-    /// HUD leaves clear: the tile and two rings of tiles around it fill the
-    /// area, never smaller than the whole island.
+    /// HUD leaves clear: frames the selected tile and all adjacent tiles fully
+    /// while barely peeking into the next ring beyond them.
     pub fn focus(g: &Game, t: TileId, rect: (f32, f32, f32, f32)) -> Camera {
         let fit = Camera::fit(g, rect).fit;
         let (left, top, usable_w, usable_h) = rect;
-        // Pointy-top hexes: five tiles across, and two rows of 1½ S plus a
-        // corner above and below the middle.
-        let (half_w, half_h) = (5.0 * HALF_SQRT3 * S + 0.2 * S, 4.2 * S);
-        let scale = ((usable_w - 16.0).max(40.0) / (2.0 * half_w)).min(usable_h / (2.0 * half_h)).clamp(fit, fit * 4.0);
+        let max_scale = (fit * 4.5).max(3.2);
+        let (half_w, half_h) = (3.8 * HALF_SQRT3 * S, 3.2 * S * PERSP_Y);
+        let scale = ((usable_w - 16.0).max(40.0) / (2.0 * half_w)).min(usable_h / (2.0 * half_h)).clamp(fit, max_scale);
         let (cx, cy) = tile_pos(g, t);
         Camera { x: left + usable_w / 2.0 - cx * scale, y: top + usable_h / 2.0 - cy * scale, scale, fit }
     }
@@ -231,7 +305,8 @@ impl Camera {
         if !factor.is_finite() || factor <= 0.0 || !sx.is_finite() || !sy.is_finite() {
             return;
         }
-        let next = (self.scale * factor).clamp((self.fit * 0.6).max(MIN_SCALE), self.fit * 4.0);
+        let max_scale = (self.fit * 4.5).max(3.2);
+        let next = (self.scale * factor).clamp((self.fit * 0.72).max(MIN_SCALE), max_scale);
         let f = next / self.scale;
         self.x = sx - (sx - self.x) * f;
         self.y = sy - (sy - self.y) * f;
@@ -275,7 +350,7 @@ fn clear_rect((w, h): (f32, f32), hud: Hud, side: DockSide) -> (f32, f32, f32, f
 fn tile_under(g: &Game, p: (f32, f32)) -> Option<TileId> {
     g.board
         .tile_ids()
-        .map(|t| (dist(tile_pos(g, t), p), t))
+        .map(|t| (hex_dist(tile_pos(g, t), p), t))
         .filter(|(d, _)| *d <= S)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, t)| t)
@@ -801,11 +876,57 @@ pub enum Tap {
     Inspect(Option<Inspect>),
 }
 
+/// Normalized elliptical distance (`<= 1.0` inside) from world point `p` to a
+/// rendered corner settlement on vertex `v`.
+fn building_hit_norm(g: &Game, v: VertexId, kind: BuildingKind, p: (f32, f32)) -> f32 {
+    let (vx, vy) = vertex_pos(g, v);
+    let (cy_off, rx, ry) = match kind {
+        BuildingKind::City => (-0.14 * S, 0.50 * S, 0.48 * S),
+        BuildingKind::Town => (-0.10 * S, 0.42 * S, 0.44 * S),
+        BuildingKind::Outpost => (-0.11 * S, 0.40 * S, 0.44 * S),
+    };
+    let dx = (p.0 - vx) / rx;
+    let dy = (p.1 - (vy + cy_off)) / ry;
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Closest built corner settlement whose visual hitbox contains world point `p`.
+fn built_vertex_at(g: &Game, p: (f32, f32)) -> Option<VertexId> {
+    g.board
+        .vertices
+        .iter()
+        .filter_map(|v| {
+            let b = g.building(v.id)?;
+            let norm = building_hit_norm(g, v.id, b.kind, p).min(dist(vertex_pos(g, v.id), p) / (0.32 * S));
+            (norm <= 1.0).then_some((norm, v.id))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, v)| v)
+}
+
+/// Distance from world point `p` to the vertical visual body of unit `id`
+/// (spanning feet to helmet so clicking a sprite's head registers reliably).
+fn unit_hit_dist(g: &Game, id: UnitId, p: (f32, f32)) -> Option<f32> {
+    let (pos, scale) = unit_slot(g, id)?;
+    let top_y = pos.1 - 0.16 * scale * S;
+    let bot_y = pos.1 + 0.08 * scale * S;
+    Some(dist((pos.0, p.1.clamp(top_y, bot_y)), p))
+}
+
 fn spot_distance(g: &Game, spot: Spot, p: (f32, f32)) -> f32 {
     match spot {
-        Spot::Vertex(v) => dist(vertex_pos(g, v), p) / (0.42 * S),
-        Spot::Edge(e) => dist(edge_mid(g, e), p) / (0.4 * S),
-        Spot::Tile(t) => dist(tile_pos(g, t), p).min(dist(piece_pos(g, t), p)) / (0.86 * S),
+        Spot::Vertex(v) => {
+            let base = dist(vertex_pos(g, v), p) / (0.42 * S);
+            g.building(v).map_or(base, |b| base.min(building_hit_norm(g, v, b.kind, p)))
+        }
+        Spot::Edge(e) => dist(edge_mid(g, e), p) / (0.40 * S),
+        Spot::Tile(t) => {
+            if tile_under(g, p) == Some(t) {
+                (hex_dist(tile_pos(g, t), p) / S).min(1.0)
+            } else {
+                f32::INFINITY
+            }
+        }
     }
 }
 
@@ -854,12 +975,20 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
         };
     }
     let my_move = g.is_active(seat) && matches!(g.phase, Phase::Playing);
-    let tile = g.board.tile_ids().find(|&t| dist(tile_pos(g, t), p) <= 0.86 * S);
+    let tile = tile_under(g, p);
+    let on_built_vertex = built_vertex_at(g, p);
     if let Some(t) = tile
         && my_move
     {
         let all = tile_interactive_units(g, seat, t);
         let group = tile_group_units(g, seat, t);
+        // When the click lands directly on a corner settlement (e.g. a Castle's
+        // towers/roof) and not directly on a unit body, inspect the settlement
+        // rather than letting units on an adjacent tile steal the tap.
+        let hit_unit_directly = all.iter().any(|&uid| unit_hit_dist(g, uid, p).is_some_and(|d| d <= 0.30 * S));
+        if on_built_vertex.is_some() && !hit_unit_directly {
+            return Tap::Inspect(inspect_at(g, Some(seat), p));
+        }
         if group.len() >= 2 {
             // While already in single-unit mode on this tile, tapping another stacked unit
             // (including a Villager) switches to it (or deselects the same unit); tapping
@@ -871,8 +1000,7 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
                     .iter()
                     .copied()
                     .filter_map(|uid| {
-                        let pos = unit_pos(g, uid)?;
-                        let d = dist(pos, p);
+                        let d = unit_hit_dist(g, uid, p)?;
                         (d <= 0.45 * S).then_some((d, uid))
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -894,9 +1022,8 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
                     .iter()
                     .copied()
                     .filter_map(|uid| {
-                        let pos = unit_pos(g, uid)?;
-                        let d = dist(pos, p);
-                        (d <= 0.28 * S).then_some((d, uid))
+                        let d = unit_hit_dist(g, uid, p)?;
+                        (d <= 0.30 * S).then_some((d, uid))
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .map(|(_, id)| id);
@@ -910,8 +1037,7 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
                 .iter()
                 .copied()
                 .filter_map(|uid| {
-                    let pos = unit_pos(g, uid)?;
-                    let d = dist(pos, p);
+                    let d = unit_hit_dist(g, uid, p)?;
                     (d <= 0.45 * S).then_some((d, uid))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -936,17 +1062,7 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
 pub fn inspect_at(g: &Game, seat: Option<PlayerId>, p: (f32, f32)) -> Option<Inspect> {
     let active_seat = seat.filter(|&s| g.is_active(s) && matches!(g.phase, Phase::Playing));
     // Prefer built vertices first, then empty connected vertices for the active player.
-    let built_vertex = g
-        .board
-        .vertices
-        .iter()
-        .map(|v| v.id)
-        .filter(|&v| g.building(v).is_some())
-        .map(|v| (dist(vertex_pos(g, v), p), v))
-        .filter(|(d, _)| *d <= 0.32 * S)
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, v)| v);
-    if let Some(v) = built_vertex {
+    if let Some(v) = built_vertex_at(g, p) {
         return Some(Inspect::Vertex(v));
     }
     if let Some(s) = active_seat {
@@ -993,7 +1109,7 @@ pub fn inspect_at(g: &Game, seat: Option<PlayerId>, p: (f32, f32)) -> Option<Ins
             return Some(Inspect::Edge(e));
         }
     }
-    g.board.tile_ids().find(|&t| dist(tile_pos(g, t), p) <= 0.86 * S).map(Inspect::Tile)
+    tile_under(g, p).map(Inspect::Tile)
 }
 
 // ----- Animations -----
@@ -1069,8 +1185,10 @@ pub enum AnimKind {
     ShrineFlare { tile: TileId, color: u32, snuffed: bool },
     /// Road zip-laying from its connected end to its far end.
     RoadBuild { edge: EdgeId, from_vertex: VertexId, color: u32 },
-    /// Building squash-and-stretch drop-in (with chimney smoke / castle pennant snap).
+    /// Building squash-and-stretch drop-in with Tiny Swords dust puffs.
     BuildDrop { vertex: VertexId, kind: BuildingKind, color: u32 },
+    /// Specialist tile building construction dust cloud (`FX_DUST2` + `FX_DUST1`).
+    BuildDust { at: (f32, f32), color: u32 },
     /// Bandit snatching a chest in a puff of smoke & stray coins.
     ItemHeist { tile: TileId },
     /// Unclaimed chest dissolving upward into drifting golden fireflies.
@@ -1168,7 +1286,7 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             vec![a(ROAD_BUILD_MS, AnimKind::RoadBuild { edge, from_vertex, color: color(player) })]
         }
         Event::TileBuildingBuilt { player, tile, kind } => vec![
-            a(650.0, AnimKind::Pop { at: tile_pos(g, tile), color: color(player) }),
+            a(680.0, AnimKind::BuildDust { at: tile_building_pos(g, tile), color: color(player) }),
             a(
                 1300.0,
                 AnimKind::Float {
@@ -1567,6 +1685,8 @@ fn anim_secs(now_ms: f64) -> f32 {
 
 /// Tiles smaller on screen than this radius (points) draw simpler scenery.
 const DETAIL_RADIUS: f32 = 30.0;
+/// Idle sprite animation cadence (12 FPS = ~83 ms per beat, matching `SHIMMER_MS`).
+const AMBIENT_FPS: f32 = 12.0;
 
 /// Whether the world point `at` is within `margin` world units of the canvas.
 fn on_screen(s: &Scene, at: (f32, f32), margin: f32) -> bool {
@@ -1600,10 +1720,21 @@ pub fn jelly_tiles(anims: &[Anim]) -> Vec<TileId> {
     tiles
 }
 
+/// Edges currently animating in via `RoadBuild` so `draw_ground` doesn't snap
+/// the finished road into place before the build animation finishes.
+fn road_build_edges(anims: &[Anim]) -> Vec<EdgeId> {
+    anims
+        .iter()
+        .filter_map(|a| match a.kind {
+            AnimKind::RoadBuild { edge, .. } => Some(edge),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The bottom layer, which changes only with the game and the camera: the
-/// sea, the beach and every tile but those in `skip`. Off-screen tiles are
-/// left out, and small ones get simpler scenery.
-pub fn draw_ground(s: &Scene, skip: &[TileId]) -> Painter {
+/// sea, the beach and every tile but those in `skip` (and roads in `skip_roads`).
+pub fn draw_ground(s: &Scene, skip: &[TileId], skip_roads: &[EdgeId]) -> Painter {
     let g = s.game;
     let ((w, h), (pad_x, pad_y)) = (s.size, s.pad);
     let px1 = 1.0 / s.cam.scale; // one screen point in world units
@@ -1619,37 +1750,125 @@ pub fn draw_ground(s: &Scene, skip: &[TileId]) -> Painter {
     let rings = g.board.tiles.iter().map(|t| t.q.abs().max(t.r.abs()).max((t.q + t.r).abs())).max().unwrap_or(2);
     p = waves(p, px1, rings as f32);
 
-    // Shallows and the beach. Inland, the neighbours' beaches cover a tile's
-    // shallows and sand, so only the coast draws them; every tile draws its
-    // beach, which shows between the tiles.
-    let visible: Vec<TileId> = g.board.tile_ids().filter(|&t| on_screen(s, tile_pos(g, t), 1.4 * S)).collect();
+    // Shallows, coastal seafoam, 2.5D terracotta island cliff rim, sandy beach,
+    // and one continuous lush meadow landmass (Northgard style — no heavy seams
+    // chopping the island into separate board tiles).
+    let visible: Vec<TileId> = g.board.tile_ids().filter(|&t| on_screen(s, tile_pos(g, t), 1.6 * S)).collect();
     let coast: Vec<TileId> = visible.iter().copied().filter(|&t| g.board.tile(t).neighbors.len() < 6).collect();
+    // Bright turquoise shallow shelf.
     for &t in &coast {
-        p = poly(p, &hex_points(tile_pos(g, t), S * 1.34)).fill_color(hexa(theme.shallows, 0.22)).fill();
+        p = poly(p, &hex_points(tile_pos(g, t), S * 1.44)).fill_color(hexa(theme.shallows, 0.24)).fill();
+    }
+    // Crisp Tiny Swords stylized white seafoam ring around the coastline.
+    for &t in &coast {
+        let c = tile_pos(g, t);
+        p = poly(p, &hex_points((c.0, c.1 + 0.08 * S), S * 1.25))
+            .fill_color(hexa(0xf4fffd, 0.44))
+            .fill();
     }
     for &t in &coast {
-        p = poly(p, &hex_points(tile_pos(g, t), S * 1.14)).fill_color(hex(theme.sand)).fill();
+        let c = tile_pos(g, t);
+        p = poly(p, &hex_points((c.0, c.1 + 0.08 * S), S * 1.22))
+            .stroke_color(hexa(0xffffff, 0.74))
+            .line_width(2.0 * px1)
+            .line_join(LineJoin::Round)
+            .stroke();
     }
+    // Deep 2.5D extruded terracotta cliff base shifted downward so the entire
+    // island rises cleanly out of the turquoise sea.
+    let cliff_col = palette::mix(0x965a2c, 0x768fa0, theme.snow);
+    let cliff_dark = palette::shade(cliff_col, 0.68);
+    for &t in &coast {
+        let c = tile_pos(g, t);
+        p = poly(p, &hex_points((c.0, c.1 + 0.24 * S), S * 1.13))
+            .fill_color(hex(cliff_dark))
+            .fill()
+            .stroke_color(hex(palette::INK))
+            .line_width(2.0 * px1)
+            .line_join(LineJoin::Round)
+            .stroke();
+    }
+    for &t in &coast {
+        let c = tile_pos(g, t);
+        p = poly(p, &hex_points((c.0, c.1 + 0.13 * S), S * 1.13))
+            .fill_color(hex(cliff_col))
+            .fill();
+    }
+    // Warm sunlit sandy shore rim.
+    for &t in &coast {
+        p = poly(p, &hex_points(tile_pos(g, t), S * 1.12))
+            .fill_color(hex(theme.sand))
+            .fill()
+            .stroke_color(hexa(palette::INK, 0.50))
+            .line_width(1.5 * px1)
+            .line_join(LineJoin::Round)
+            .stroke();
+    }
+    // Warm hex tile seam bed showing cleanly between adjacent tiles.
     for &t in &visible {
         p = poly(p, &hex_points(tile_pos(g, t), S * 1.04)).fill_color(hex(theme.seam)).fill();
     }
+    let drawn_tiles: Vec<TileId> = visible.iter().copied().filter(|t| !skip.contains(t)).collect();
+    // Pass 1: clipped painterly ground textures.
+    for &t in &drawn_tiles {
+        p = tile_ground(p, g, t, px1, theme);
+    }
+    // Pass 2: static territory borders & chunky flagstone roads (strictly behind rocks, trees, buildings, units).
+    // Rendered in 3 passes (ink foundation -> player-colored bed -> chunky flagstones) so
+    // connected roads merge seamlessly at corners and junctions.
+    p = draw_buildable_regions(p, s, px1);
+    let road_w = 0.142 * S;
+    let visible_roads: Vec<(u32, u32, (f32, f32), (f32, f32), (f32, f32), u32)> = g
+        .roads
+        .iter()
+        .enumerate()
+        .filter_map(|(i, road)| {
+            let road = road.as_ref()?;
+            let edge = EdgeId(i as u16);
+            if skip_roads.contains(&edge) {
+                return None;
+            }
+            let (a, b) = edge_ends(g, edge);
+            let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            if !on_screen(s, mid, 0.75 * S) {
+                return None;
+            }
+            Some((i as u32, palette::player_in(g, road.owner), a, b, mid, road.hp))
+        })
+        .collect();
+    for &(_, _, a, b, _, _) in &visible_roads {
+        p = art::road_layer_outline(p, a, b, road_w);
+    }
+    for &(_, color, a, b, _, _) in &visible_roads {
+        p = art::road_layer_sides(p, a, b, color, road_w);
+    }
+    for &(seed, _, a, b, mid, hp) in &visible_roads {
+        p = art::road_layer_stones(p, a, b, seed, road_w, 1.0, false);
+        if hp < balance::ROAD_HP {
+            p = art::hp_bar(p, mid, hp, balance::ROAD_HP, 0.26 * S, 0.060 * S);
+        }
+    }
+    // Pass 3: static unclipped 2.5D terrain props (stone quarry outcrops, iron ore
+    // clusters, stumps, winter dead trees) — sorted north-to-south, 0 redraws/sec idle!
     let detail = S * s.cam.scale >= DETAIL_RADIUS;
-    for &t in visible.iter().filter(|t| !skip.contains(t)) {
-        p = tile_art(p, g, t, px1, detail, theme);
+    let mut static_tiles = drawn_tiles;
+    static_tiles.sort_by(|&a, &b| tile_pos(g, a).1.total_cmp(&tile_pos(g, b).1));
+    for &t in &static_tiles {
+        p = tile_scenery_static(p, g, t, px1, detail, theme);
     }
     p.restore()
 }
 
-/// The middle layer, the only one that moves on its own: tiles whose number
-/// came up wobble, and spells shimmer on their tiles. It redraws every tick
-/// of the clock, so it holds only what moves; the spells' seals, which do
-/// not, are on the top layer. Tiles off screen are left out.
+/// The middle layer: animated ocean clouds & foaming sea rocks, spells,
+/// ground highlights/previews, and animated living nature (swaying trees,
+/// grazing sheep, rustling bushes) — strictly above ground/borders/roads and
+/// strictly below buildings & units.
 pub fn draw_spells(s: &Scene) -> Painter {
     let g = s.game;
     let px1 = 1.0 / s.cam.scale;
     let mut p = world(s, Painter::new());
-    // Subtle drifting ocean glints & distant sailboat far out in the sea.
-    p = ocean_ambience(p, g, s.now, px1);
+    // Culled drifting ocean clouds, foaming sea rocks, wave glints & medieval caravel.
+    p = ocean_ambience(p, s, px1);
     // Windfall cast: a wave of light rippling underneath the board, visible
     // only along the edges (seams) between adjacent tiles.
     for a in s.anims.iter().filter(|a| a.running(s.now)) {
@@ -1679,8 +1898,23 @@ pub fn draw_spells(s: &Scene) -> Painter {
     for (e, t) in spelled(g).filter(|&(_, t)| seen(t)) {
         p = enchanted_tile(p, g, e, t, s.now, px1);
     }
-    // Always-on striped animated outer perimeter of the local player's territory.
-    p = draw_buildable_regions(p, s, px1);
+    // Ground-plane highlights, influence overlay, ward rings, structure rings & road previews
+    // drawn strictly behind swaying trees, sheep, buildings, and units.
+    p = draw_ground_highlights(p, s, px1);
+    // Animated living 2.5D terrain props (swaying trees, grazing sheep, rustling bushes),
+    // sorted north-to-south and strictly behind buildings & units.
+    let anim_frame = (anim_secs(s.now) * AMBIENT_FPS).floor() as u32;
+    let detail = S * s.cam.scale >= DETAIL_RADIUS;
+    let skip_scenery = jelly_tiles(s.anims);
+    let mut living_tiles: Vec<TileId> = g
+        .board
+        .tile_ids()
+        .filter(|&t| !skip_scenery.contains(&t) && on_screen(s, tile_pos(g, t), 1.5 * S))
+        .collect();
+    living_tiles.sort_by(|&a, &b| tile_pos(g, a).1.total_cmp(&tile_pos(g, b).1));
+    for &t in &living_tiles {
+        p = tile_scenery_animated(p, g, t, detail, s.theme, anim_frame);
+    }
     // Subtle seasonal atmospheric particles (petals, autumn leaves, winter snowfall).
     p = draw_seasonal_atmosphere(p, g, s.theme, s.now, px1);
     p.restore()
@@ -1700,7 +1934,7 @@ fn opt_color(kind: OptKind) -> u32 {
     }
 }
 
-/// Floating high-contrast combat preview badge rendered directly over a
+/// Floating high-contrast combat preview ribbon rendered directly over a
 /// target when awaiting 2-tap inline attack confirmation.
 fn combat_preview_pill(p: Painter, at: (f32, f32), preview: &CombatPreview, px1: f32) -> Painter {
     let label = crate::rules::combat_preview_badge(preview);
@@ -1708,15 +1942,10 @@ fn combat_preview_pill(p: Painter, at: (f32, f32), preview: &CombatPreview, px1:
     let w = (label.chars().count() as f32 * 8.2 + 24.0) * px1;
     let h = 26.0 * px1;
     let fill = if preview.eliminates_player.is_some() { 0x8f1814 } else { palette::DANGER };
-    let p = art::shadow(p, 0.48, 8.0, 2.0);
-    let p = art::rrect(p, (at.0, y), w, h, 13.0 * px1)
-        .fill_color(hex(fill))
-        .fill()
-        .stroke_color(hex(palette::GOLD))
-        .line_width(2.0 * px1)
-        .stroke();
+    let p = art::shadow(p, 0.45, 8.0, 2.0);
+    let p = art::small_ribbon_banner(p, (at.0, y), w, h, fill);
     let p = art::no_shadow(p);
-    text_at(p, &label, (at.0, y + 0.5 * px1), 13.0 * px1, 0xffffff, 900, px1)
+    text_at(p, &label, (at.0, y - 0.5 * px1), 12.5 * px1, 0xffffff, 900, px1)
 }
 
 fn group_combat_preview_pill(p: Painter, at: (f32, f32), plan: &GroupAttackPlan, px1: f32) -> Painter {
@@ -1729,32 +1958,22 @@ fn group_combat_preview_pill(p: Painter, at: (f32, f32), plan: &GroupAttackPlan,
     let w = (label.chars().count() as f32 * 8.2 + 24.0) * px1;
     let h = 26.0 * px1;
     let fill = if plan.eliminates_player.is_some() { 0x8f1814 } else { palette::DANGER };
-    let p = art::shadow(p, 0.48, 8.0, 2.0);
-    let p = art::rrect(p, (at.0, y), w, h, 13.0 * px1)
-        .fill_color(hex(fill))
-        .fill()
-        .stroke_color(hex(palette::GOLD))
-        .line_width(2.0 * px1)
-        .stroke();
+    let p = art::shadow(p, 0.45, 8.0, 2.0);
+    let p = art::small_ribbon_banner(p, (at.0, y), w, h, fill);
     let p = art::no_shadow(p);
-    text_at(p, &label, (at.0, y + 0.5 * px1), 13.0 * px1, 0xffffff, 900, px1)
+    text_at(p, &label, (at.0, y - 0.5 * px1), 12.5 * px1, 0xffffff, 900, px1)
 }
 
-/// Floating warning badge over a warded tile when awaiting 2-tap ward move confirmation.
+/// Floating warning ribbon over a warded tile when awaiting 2-tap ward move confirmation.
 fn ward_confirm_pill(p: Painter, at: (f32, f32), px1: f32) -> Painter {
     let label = format!("Ward! -{} HP", balance::WARD_DAMAGE);
     let y = at.1 - 0.52 * S;
     let w = (label.chars().count() as f32 * 8.2 + 24.0) * px1;
     let h = 26.0 * px1;
-    let p = art::shadow(p, 0.48, 8.0, 2.0);
-    let p = art::rrect(p, (at.0, y), w, h, 13.0 * px1)
-        .fill_color(hex(palette::DANGER))
-        .fill()
-        .stroke_color(hex(palette::GOLD))
-        .line_width(2.0 * px1)
-        .stroke();
+    let p = art::shadow(p, 0.45, 8.0, 2.0);
+    let p = art::small_ribbon_banner(p, (at.0, y), w, h, palette::DANGER);
     let p = art::no_shadow(p);
-    text_at(p, &label, (at.0, y + 0.5 * px1), 13.0 * px1, 0xffffff, 900, px1)
+    text_at(p, &label, (at.0, y - 0.5 * px1), 12.5 * px1, 0xffffff, 900, px1)
 }
 
 /// All tiles inside `seat`'s Town (3-tile) and Castle (6-tile) territorial
@@ -2040,15 +2259,13 @@ fn draw_influence_overlay(mut p: Painter, s: &Scene, px1: f32) -> Painter {
     p
 }
 
-/// The top layer: highlights, roads, buildings, pieces and the effects of
-/// events. It redraws with the player's choices, and every frame only while
-/// something animates.
-pub fn draw_pieces(s: &Scene) -> Painter {
+/// Ground-plane overlays (production ring borders, influence highlights, tile/edge
+/// options, ward zones, structure rings, road build animation) rendered strictly
+/// behind living trees, sheep, buildings, and units.
+fn draw_ground_highlights(mut p: Painter, s: &Scene, px1: f32) -> Painter {
     let g = s.game;
-    let px1 = 1.0 / s.cam.scale;
-    let mut p = world(s, Painter::new());
 
-    // Production Ring visual indicator on ringed tiles (+1 yield per adjacent settlement).
+    // Production Ring hex borders.
     for tile in g.board.tile_ids() {
         let Some(owner) = g.ring_owner(tile) else {
             continue;
@@ -2066,29 +2283,12 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             .stroke_color(hexa(col, 0.55))
             .line_width(1.8 * px1)
             .stroke();
-        // Small "+1" ring crest at top-left of the tile.
-        let crest = (c.0 - 0.52 * S, c.1 - 0.46 * S);
-        p = circle(p, crest, 0.14 * S)
-            .fill_color(hex(palette::GOLD))
-            .fill()
-            .stroke_color(hex(0x6e470c))
-            .line_width(1.4 * px1)
-            .stroke();
-        p = text_at(p, "+1", (crest.0, crest.1 + 0.01 * S), 0.14 * S, palette::INK, 900, px1);
     }
 
     // Territorial Influence Overlay when inspecting a settlement or tile.
     p = draw_influence_overlay(p, s, px1);
 
-    // Each spell's seal, counting the rounds it has left.
-    for (e, t) in spelled(g).filter(|&(_, t)| on_screen(s, tile_pos(g, t), 1.4 * S)) {
-        p = spell_seal(p, g, e, t, px1);
-    }
-
-    // Tile highlights (distinguishing Move gold, Attack red, Repair teal, Recruit blue).
-    // Deduplicate per tile so a tile with multiple legal options (e.g., an enemy unit +
-    // enemy tile building, or move + attack) only renders one crisp highlight, preferring
-    // confirming > attack > repair/recruit > move.
+    // Tile highlights (Move gold, Attack red, Repair teal, Recruit blue).
     let mut tile_opts: Vec<(TileId, OptKind, bool)> = Vec::new();
     let kind_rank = |k: OptKind| match k {
         OptKind::Attack => 3u8,
@@ -2144,8 +2344,6 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     }
 
     // Tile outlines: the tile looked at, and a two-tile spell's first pick.
-    // Under the roads and buildings, and set out past the roads on the
-    // tile's sides so they stay in sight.
     let outline = |t: TileId| hex_points(tile_pos(g, t), S * 1.14);
     if let Mode::Cast(spell, Some(t)) = s.mode {
         let (_, _, glow) = art::spell_colors(spell);
@@ -2177,10 +2375,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         }
     }
 
-    // Structures: an owned one rings its tile in its owner's team colour and flies it even after
-    // the capturing unit leaves; a structure being captured shows a pulsing ring and "1T CAP" badge;
-    // a bandit's flies dark. Never smaller on screen than a badge.
-    let u = (0.24 * S).max(7.0 * px1);
+    // Structure ownership & capture ground rings.
     for st in &g.structures {
         let c = tile_pos(g, st.tile);
         if !on_screen(s, c, S) {
@@ -2191,7 +2386,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         if let Some(owner) = holder {
             p = poly(p, &hex_points(c, S * 0.9))
                 .stroke_color(hex(palette::player_in(g, owner)))
-                .line_width(4.0 * px1)
+                .line_width(3.0 * px1)
                 .stroke();
         }
         if let Some(cap) = capturer {
@@ -2200,110 +2395,19 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             let ring_scale = if holder.is_some() { 0.80 } else { 0.88 };
             p = poly(p, &hex_points(c, S * ring_scale))
                 .stroke_color(hexa(cap_col, 0.45 + 0.45 * pulse))
-                .line_width(3.0 * px1)
+                .line_width(2.5 * px1)
                 .stroke();
-        }
-        let mark = match holder {
-            Some(owner) => palette::player_in(g, owner),
-            None if g.robber_at(st.tile).is_some() => 0x2b2b2e,
-            None => palette::GOLD,
-        };
-        let at = structure_pos(g, st.tile);
-        p = match st.kind {
-            StructureKind::Shrine => {
-                let p = art::shrine(p, at, u, mark, px1);
-                // Living shrine flame flicker halo when not seized by a bandit.
-                if g.robber_at(st.tile).is_none() {
-                    let flick = 0.5 + 0.5 * (anim_secs(s.now) * (1000.0 / 210.0) + st.tile.0 as f32 * 1.7).sin();
-                    circle(p, (at.0, at.1 - 0.08 * u), u * (0.42 + 0.14 * flick))
-                        .fill_color(hexa(mark, 0.16 + 0.12 * flick))
-                        .fill()
-                } else {
-                    p
-                }
-            }
-            StructureKind::Mine => art::mine(p, at, u, mark, px1),
-            StructureKind::LumberMill => art::lumber_mill(p, at, u, mark, px1),
-        };
-        if let Some(cap) = capturer {
-            let cap_col = palette::player_in(g, cap);
-            let by = at.1 - 1.15 * u;
-            let bw = 54.0 * px1;
-            p = art::rrect(p, (at.0, by), bw, 15.0 * px1, 7.5 * px1)
-                .fill_color(hex(cap_col))
-                .fill()
-                .stroke_color(hex(palette::INK))
-                .line_width(1.2 * px1)
-                .stroke();
-            p = text_at(p, "1T CAP", (at.0, by + 0.4 * px1), 8.5 * px1, palette::ink_on(cap_col), 900, px1);
         }
     }
 
-    // Specialist tile buildings (Market, Armory, Archery Range, Arcanum, Siegeworks).
-    let tb_u = (0.23 * S).max(6.5 * px1);
-    for (i, tb) in g.tile_buildings.iter().enumerate() {
-        let Some(tb) = tb else { continue };
-        let tile = TileId(i as u16);
-        let c = tile_pos(g, tile);
-        if !on_screen(s, c, S) {
-            continue;
-        }
-        let at = tile_building_pos(g, tile);
-        let active = tb.inactive.is_none();
-        p = p.save().global_alpha(if active { 1.0 } else { 0.6 });
-        p = art::tile_building(p, at, tb.kind, palette::player_in(g, tb.owner), active, tb_u, 1.5 * px1);
-        if s.theme.snow > 0.02 {
-            p = art::tile_building_snow(p, at, tb.kind, tb_u, 1.5 * px1, s.theme.snow);
-        }
-        p = p.restore();
-        if let Some(reason) = tb.inactive {
-            let (badge_txt, badge_bg) = match reason {
-                InactiveReason::NoInfluence => ("No Infl.", 0x5c574d),
-                InactiveReason::Unfunded => ("Unfunded", palette::WARM),
-                InactiveReason::Paused if tb.resume_pending => ("Resuming", 0x3b6ea5),
-                InactiveReason::Paused => ("Paused", 0x5c574d),
-            };
-            let by = at.1 - 1.25 * tb_u;
-            let bw = (badge_txt.chars().count() as f32 * 6.5 + 12.0) * px1;
-            p = art::rrect(p, (at.0, by), bw, 16.0 * px1, 8.0 * px1)
-                .fill_color(hex(badge_bg))
-                .fill()
-                .stroke_color(hex(0xffffff))
-                .line_width(1.2 * px1)
-                .stroke();
-            p = text_at(p, badge_txt, (at.0, by + 0.4 * px1), 9.5 * px1, 0xffffff, 800, px1);
-        }
-        if tb.hp < tb.kind.max_hp() {
-            p = art::hp_bar(p, (at.0, at.1 + 1.15 * tb_u), tb.hp, tb.kind.max_hp(), 0.44 * S, 0.085 * S);
-        }
-    }
-
-    // Magic flash racing around a newly completed ring — drawn underneath
-    // the roads and buildings, wide enough to shine past them.
+    // Magic flash racing around a newly completed ring.
     for a in s.anims.iter().filter(|a| a.running(s.now)) {
         if let AnimKind::RingComplete { tile, castle_corner, color } = a.kind {
             p = ring_flash_under(p, g, tile, castle_corner, color, a.t(s.now), px1);
         }
     }
 
-    // Roads (skip any edge currently zip-laying via `RoadBuild`).
-    for (i, road) in g.roads.iter().enumerate() {
-        if let Some(road) = road {
-            let edge = EdgeId(i as u16);
-            if s.anims.iter().any(|a| a.running(s.now) && matches!(a.kind, AnimKind::RoadBuild { edge: e, .. } if e == edge)) {
-                continue;
-            }
-            let (a, b) = edge_ends(g, edge);
-            let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-            if !on_screen(s, mid, 0.7 * S) {
-                continue;
-            }
-            p = art::road(p, lerp(a, b, 0.17), lerp(a, b, 0.83), palette::player_in(g, road.owner), 0.2 * S);
-            if road.hp < balance::ROAD_HP {
-                p = art::hp_bar(p, mid, road.hp, balance::ROAD_HP, 0.34 * S, 0.075 * S);
-            }
-        }
-    }
+    // Animated road-build sweep & edge highlights.
     for a in s.anims.iter().filter(|a| a.running(s.now)) {
         if let AnimKind::RoadBuild { edge, from_vertex, color } = a.kind {
             p = road_build_anim(p, g, edge, from_vertex, color, a.t(s.now), px1);
@@ -2318,7 +2422,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             }
             let (a, b) = (lerp(a, b, 0.2), lerp(a, b, 0.8));
             let col = opt_color(o.kind);
-            let w_outer = if o.confirming { 0.27 * S } else { 0.2 * S };
+            let w_outer = if o.confirming { 0.19 * S } else { 0.14 * S };
             p = p
                 .begin_path()
                 .move_to(a.0, a.1)
@@ -2330,52 +2434,273 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 .move_to(a.0, a.1)
                 .line_to(b.0, b.1)
                 .stroke_color(hexa(if o.confirming { palette::GOLD } else { 0xffffff }, 0.95))
-                .line_width(0.09 * S)
+                .line_width(0.065 * S)
                 .stroke();
         }
     }
-
-    // Buildings (skip any vertex currently dropping in via `BuildDrop`).
-    for (i, b) in g.buildings.iter().enumerate() {
-        if let Some(b) = b {
-            let v = VertexId(i as u16);
-            if s.anims.iter().any(|a| a.running(s.now) && matches!(a.kind, AnimKind::BuildDrop { vertex, .. } if vertex == v)) {
-                continue;
-            }
-            let at = vertex_pos(g, v);
-            if !on_screen(s, at, 0.7 * S) {
-                continue;
-            }
-            p = art::building(p, at, b.kind, palette::player_in(g, b.owner), 0.155 * S, 2.0 * px1);
-            if s.theme.snow > 0.02 {
-                p = art::building_snow(p, at, b.kind, 0.155 * S, 2.0 * px1, s.theme.snow);
-            }
-            let max_hp = g.building_max_hp(v);
-            if b.hp < max_hp {
-                p = art::hp_bar(p, (at.0, at.1 + 0.28 * S), b.hp, max_hp, 0.40 * S, 0.08 * S);
-            }
-            // Final Stand defensive shield indicator on a player's last remaining settlement.
-            if g.is_final_settlement(v) {
-                p = art::final_stand_shield(p, (at.0 + 0.24 * S, at.1 - 0.22 * S), 0.14 * S, 1.3 * px1);
-            }
-            // Gentle animated wind glint on castle pennants.
-            if b.kind == BuildingKind::City {
-                let bu = 0.155 * S;
-                let wave = (anim_secs(s.now) * (1000.0 / 280.0) + i as f32 * 0.9).sin() * 0.14 * bu;
-                p = poly(
-                    p,
-                    &[
-                        (at.0 - 1.4 * bu, at.1 - 3.1 * bu),
-                        (at.0 - 0.42 * bu, at.1 - 2.85 * bu + wave),
-                        (at.0 - 1.4 * bu, at.1 - 2.6 * bu),
-                    ],
-                )
-                .fill_color(hex(palette::GOLD))
-                .fill()
-                .stroke_color(hex(palette::INK))
-                .line_width(1.6 * px1)
+    if let Some(Inspect::Edge(e)) = s.inspect {
+        let at = edge_mid(g, e);
+        if let Some(actor) = s.spectator_actor {
+            p = circle(p, at, 0.26 * S + 3.0 * px1)
+                .stroke_color(hex(palette::player_in(g, actor)))
+                .line_width(4.5 * px1)
                 .stroke();
+        }
+        p = draw_selection_corners(p, at, 0.68 * S, 0.68 * S, 0.28 * S, s.now);
+    }
+    p
+}
+
+/// Big chunky Tiny Swords 4-corner selection brackets framing `center` with a subtle pulse.
+fn draw_selection_corners(p: Painter, center: (f32, f32), w: f32, h: f32, corner_h: f32, now: f64) -> Painter {
+    let pulse = if now > 0.0 { 1.0 + 0.04 * (anim_secs(now) * 4.5).sin() } else { 1.0 };
+    sprites::draw_selection_box(p, center, w * pulse, h * pulse, corner_h)
+}
+
+/// The top layer: badges, buildings, animated units/bandits/mines, and combat
+/// overlays — lightweight and fast to repaint at ~7 FPS idle / 60 FPS active.
+pub fn draw_pieces(s: &Scene) -> Painter {
+    let g = s.game;
+    let px1 = 1.0 / s.cam.scale;
+    let mut p = world(s, Painter::new());
+
+    let skip_scenery = jelly_tiles(s.anims);
+    for t in g.board.tile_ids().filter(|&t| !skip_scenery.contains(&t) && on_screen(s, tile_pos(g, t), 1.4 * S)) {
+        p = tile_overlay(p, g, t, px1);
+    }
+    // Production Ring "+1" crests & Spell seals above scenery.
+    for tile in g.board.tile_ids() {
+        if g.ring_owner(tile).is_none() {
+            continue;
+        }
+        let c = tile_pos(g, tile);
+        if !on_screen(s, c, S) {
+            continue;
+        }
+        let crest = (c.0 - 0.52 * S, c.1 - 0.46 * S);
+        p = circle(p, crest, 0.14 * S)
+            .fill_color(hex(palette::GOLD))
+            .fill()
+            .stroke_color(hex(0x6e470c))
+            .line_width(1.4 * px1)
+            .stroke();
+        p = text_at(p, "+1", (crest.0, crest.1 + 0.01 * S), 0.14 * S, palette::INK, 900, px1);
+    }
+    for (e, t) in spelled(g).filter(|&(_, t)| on_screen(s, tile_pos(g, t), 1.4 * S)) {
+        p = spell_seal(p, g, e, t, px1);
+    }
+
+    // Selection & target circles that belong directly behind buildings/units.
+    let confirm_target_ring = match s.mode {
+        Mode::ConfirmAttack(_, target) | Mode::ConfirmGroupAttack(_, target) => {
+            target_world_pos(g, target).map(|at| {
+                let r = match target {
+                    Target::Road(_) => 0.26 * S,
+                    Target::TileBuilding(_) => 0.34 * S,
+                    _ => 0.38 * S,
+                };
+                (at, r)
+            })
+        }
+        _ => None,
+    };
+    if let Some((at, r)) = confirm_target_ring {
+        p = circle(p, at, r + 2.0 * px1).stroke_color(hex(palette::GOLD)).line_width(3.0 * px1).stroke();
+        p = circle(p, at, r).stroke_color(hex(palette::DANGER)).line_width(2.5 * px1).stroke();
+    }
+    if let Some(Inspect::Vertex(v)) = s.inspect {
+        let at = vertex_pos(g, v);
+        let (center, w, h, ch) = match g.building(v).map(|b| b.kind) {
+            Some(BuildingKind::City) => ((at.0, at.1 - 0.12 * S), 0.86 * S, 0.80 * S, 0.25 * S),
+            Some(BuildingKind::Town) => ((at.0, at.1 - 0.05 * S), 0.68 * S, 0.64 * S, 0.22 * S),
+            Some(BuildingKind::Outpost) => ((at.0, at.1 - 0.04 * S), 0.62 * S, 0.58 * S, 0.21 * S),
+            None => (at, 0.52 * S, 0.52 * S, 0.20 * S),
+        };
+        if let Some(actor) = s.spectator_actor {
+            p = circle(p, at, 0.4 * S + 3.0 * px1)
+                .stroke_color(hex(palette::player_in(g, actor)))
+                .line_width(4.5 * px1)
+                .stroke();
+        }
+        p = draw_selection_corners(p, center, w, h, ch, s.now);
+    }
+    // Option rings around existing buildings (behind the building sprite so it never
+    // cuts across roofs or battlements).
+    for o in s.opts {
+        if let Spot::Vertex(v) = o.spot
+            && g.building(v).is_some()
+        {
+            let at = vertex_pos(g, v);
+            if !on_screen(s, at, 0.6 * S) {
+                continue;
             }
+            let color = opt_color(o.kind);
+            let r = 0.34 * S;
+            p = circle(p, at, r)
+                .fill_color(hexa(color, if o.confirming { 0.22 } else { 0.0 }))
+                .fill()
+                .stroke_color(hex(color))
+                .line_width(if o.confirming { 4.2 * px1 } else { 3.0 * px1 })
+                .stroke();
+            if o.confirming {
+                p = circle(p, at, r + 0.06 * S)
+                    .stroke_color(hex(palette::GOLD))
+                    .line_width(2.0 * px1)
+                    .stroke();
+            }
+        }
+    }
+
+    // Structures: sorted back-to-front by Y for natural 2.5D depth.
+    let fx_frame = if s.now > 0.0 { (anim_secs(s.now) * AMBIENT_FPS).floor() as u32 } else { 0 };
+    let u = (0.235 * S).max(7.2 * px1);
+    let mut sorted_structures: Vec<_> = g.structures.iter().collect();
+    sorted_structures.sort_by(|a, b| structure_pos(g, a.tile).1.total_cmp(&structure_pos(g, b.tile).1));
+    for st in sorted_structures {
+        let c = tile_pos(g, st.tile);
+        if !on_screen(s, c, S) {
+            continue;
+        }
+        let holder = g.structure_holder(st.tile);
+        let capturer = g.structure_capturer(st.tile);
+        let mark = match holder {
+            Some(owner) => palette::player_in(g, owner),
+            None if g.robber_at(st.tile).is_some() => 0x2b2b2e,
+            None => palette::GOLD,
+        };
+        let at = structure_pos(g, st.tile);
+        let st_line = 0.08 * u;
+        p = match st.kind {
+            StructureKind::Shrine => {
+                let mut p = art::shrine(p, at, u, mark, st_line);
+                // Living Tiny Swords brazier flame + warm flicker halo when not seized by a bandit.
+                if g.robber_at(st.tile).is_none() {
+                    let flick = 0.5 + 0.5 * (anim_secs(s.now) * (1000.0 / 210.0) + st.tile.0 as f32 * 1.7).sin();
+                    p = circle(p, (at.0, at.1 - 0.08 * u), u * (0.42 + 0.14 * flick))
+                        .fill_color(hexa(mark, 0.16 + 0.12 * flick))
+                        .fill();
+                    p = sprites::draw_grounded_frame(
+                        p,
+                        sprites::FX_FIRE1,
+                        (at.0, at.1 + 0.34 * u),
+                        0.92 * u,
+                        fx_frame + st.tile.0 as u32 * 3,
+                    );
+                }
+                p
+            }
+            StructureKind::Mine => art::mine(p, at, u, mark, st_line),
+            StructureKind::LumberMill => art::lumber_mill(p, at, u, mark, st_line),
+        };
+        if let Some(cap) = capturer {
+            let cap_col = palette::player_in(g, cap);
+            let by = at.1 - 1.2 * u;
+            let bw = 54.0 * px1;
+            p = art::small_ribbon_banner(p, (at.0, by), bw, 16.0 * px1, cap_col);
+            p = text_at(p, "1T CAP", (at.0, by - 0.3 * px1), 8.5 * px1, palette::ink_on(cap_col), 900, px1);
+        }
+    }
+
+    // Specialist tile buildings (Market, Armory, Archery Range, Arcanum, Siegeworks),
+    // world-scaled & sorted back-to-front by Y.
+    let tb_u = (0.235 * S).max(7.2 * px1);
+    let mut sorted_tbs: Vec<(TileId, _)> = g
+        .tile_buildings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, tb)| tb.as_ref().map(|tb| (TileId(i as u16), tb)))
+        .collect();
+    sorted_tbs.sort_by(|(a, _), (b, _)| tile_building_pos(g, *a).1.total_cmp(&tile_building_pos(g, *b).1));
+    for (tile, tb) in sorted_tbs {
+        let c = tile_pos(g, tile);
+        if !on_screen(s, c, S) {
+            continue;
+        }
+        let at = tile_building_pos(g, tile);
+        let active = tb.inactive.is_none();
+        p = p.save().global_alpha(if active { 1.0 } else { 0.6 });
+        let tb_line = 0.085 * tb_u;
+        p = art::tile_building(p, at, tb.kind, palette::player_in(g, tb.owner), active, tb_u, tb_line);
+        if s.theme.snow > 0.02 {
+            p = art::tile_building_snow(p, at, tb.kind, tb_u, tb_line, s.theme.snow);
+        }
+        p = p.restore();
+        if let Some(reason) = tb.inactive {
+            let (badge_txt, badge_bg) = match reason {
+                InactiveReason::NoInfluence => ("No Infl.", 0x5c574d),
+                InactiveReason::Unfunded => ("Unfunded", palette::WARM),
+                InactiveReason::Paused if tb.resume_pending => ("Resuming", 0x3b6ea5),
+                InactiveReason::Paused => ("Paused", 0x5c574d),
+            };
+            let by = at.1 - 1.3 * tb_u;
+            let bw = (badge_txt.chars().count() as f32 * 6.5 + 12.0) * px1;
+            p = art::rrect(p, (at.0, by), bw, 16.0 * px1, 8.0 * px1)
+                .fill_color(hex(badge_bg))
+                .fill()
+                .stroke_color(hex(0xffffff))
+                .line_width(1.2 * px1)
+                .stroke();
+            p = text_at(p, badge_txt, (at.0, by + 0.4 * px1), 9.5 * px1, 0xffffff, 800, px1);
+        }
+        if tb.hp < tb.kind.max_hp() {
+            // Crackling Tiny Swords siege fire on damaged tile buildings.
+            p = sprites::draw_grounded_frame(
+                p,
+                sprites::FX_FIRE1,
+                (at.0 + 0.42 * tb_u, at.1 - 0.15 * tb_u),
+                0.85 * tb_u,
+                fx_frame + tile.0 as u32 * 5,
+            );
+            p = art::hp_bar(p, (at.0, at.1 + 1.2 * tb_u), tb.hp, tb.kind.max_hp(), 0.32 * S, 0.065 * S);
+        }
+    }
+
+    // Corner settlements (sorted back-to-front by Y; skip any vertex currently dropping in via `BuildDrop`).
+    let bu = 0.165 * S;
+    let mut sorted_buildings: Vec<(usize, VertexId, _)> = g
+        .buildings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| b.as_ref().map(|b| (i, VertexId(i as u16), b)))
+        .collect();
+    sorted_buildings.sort_by(|(_, a, _), (_, b, _)| vertex_pos(g, *a).1.total_cmp(&vertex_pos(g, *b).1));
+    for (_i, v, b) in sorted_buildings {
+        if s.anims.iter().any(|a| a.running(s.now) && matches!(a.kind, AnimKind::BuildDrop { vertex, .. } if vertex == v)) {
+            continue;
+        }
+        let at = vertex_pos(g, v);
+        if !on_screen(s, at, 0.9 * S) {
+            continue;
+        }
+        let b_line = 0.115 * bu;
+        p = art::building(p, at, b.kind, palette::player_in(g, b.owner), bu, b_line);
+        if s.theme.snow > 0.02 {
+            p = art::building_snow(p, at, b.kind, bu, b_line, s.theme.snow);
+        }
+        let max_hp = g.building_max_hp(v);
+        if b.hp < max_hp {
+            // Crackling siege flames on damaged settlements (extra flame if badly hurt).
+            p = sprites::draw_grounded_frame(
+                p,
+                sprites::FX_FIRE1,
+                (at.0 + 0.18 * S, at.1 - 0.14 * S),
+                0.24 * S,
+                fx_frame + v.0 as u32 * 3,
+            );
+            if b.hp * 2 <= max_hp {
+                p = sprites::draw_grounded_frame(
+                    p,
+                    sprites::FX_FIRE1,
+                    (at.0 - 0.20 * S, at.1 - 0.06 * S),
+                    0.20 * S,
+                    fx_frame + v.0 as u32 * 7 + 4,
+                );
+            }
+            p = art::hp_bar(p, (at.0, at.1 + 0.28 * S), b.hp, max_hp, 0.36 * S, 0.072 * S);
+        }
+        // Final Stand defensive shield indicator on a player's last remaining settlement.
+        if g.is_final_settlement(v) {
+            p = art::final_stand_shield(p, (at.0 + 0.24 * S, at.1 - 0.24 * S), 0.12 * S, 1.3 * px1);
         }
     }
     for a in s.anims.iter().filter(|a| a.running(s.now)) {
@@ -2383,25 +2708,27 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             p = build_drop_anim(p, g, vertex, kind, color, a.t(s.now), px1);
         }
     }
+    // Empty-corner buildable dots (built-vertex option rings were drawn behind settlements above).
     for o in s.opts {
-        if let Spot::Vertex(v) = o.spot {
+        if let Spot::Vertex(v) = o.spot
+            && g.building(v).is_none()
+        {
             let at = vertex_pos(g, v);
             if !on_screen(s, at, 0.6 * S) {
                 continue;
             }
             let color = opt_color(o.kind);
-            let built = g.building(v).is_some();
-            let r = if built { 0.44 * S } else { 0.17 * S };
+            let r = 0.135 * S;
             p = circle(p, at, r)
-                .fill_color(hexa(if o.confirming { color } else { 0xffffff }, if built { if o.confirming { 0.22 } else { 0.0 } } else { 0.85 }))
+                .fill_color(hexa(if o.confirming { color } else { 0xffffff }, 0.85))
                 .fill()
                 .stroke_color(hex(color))
-                .line_width(if o.confirming { 5.0 * px1 } else { 3.5 * px1 })
+                .line_width(if o.confirming { 4.2 * px1 } else { 3.0 * px1 })
                 .stroke();
             if o.confirming {
-                p = circle(p, at, r + 0.08 * S)
+                p = circle(p, at, r + 0.06 * S)
                     .stroke_color(hex(palette::GOLD))
-                    .line_width(2.2 * px1)
+                    .line_width(2.0 * px1)
                     .stroke();
             }
         }
@@ -2410,16 +2737,16 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     // Items waiting for a unit, with the rounds left before they vanish.
     for item in &g.items {
         let at = piece_pos(g, item.tile);
-        if !on_screen(s, at, 0.8 * S) {
+        if !on_screen(s, at, 0.9 * S) {
             continue;
         }
-        let u = (0.25 * S).max(5.0 * px1);
-        p = art::chest(p, at, u, 1.6 * px1);
+        let u = (0.255 * S).max(7.2 * px1);
+        p = art::chest(p, at, u, 0.085 * u);
         let left = (item.last_round + 1).saturating_sub(g.round);
         p = count_badge(p, (at.0 + 1.05 * u + 4.0 * px1, at.1 - 0.55 * u - 3.0 * px1), left, palette::INK, px1);
     }
 
-    // Units and robbers (sliding when they just moved).
+    // Units and robbers (sliding when they just moved, sorted back-to-front by Y).
     let slide_pos = |piece: &Piece, final_pos: (f32, f32)| {
         s.anims
             .iter()
@@ -2432,32 +2759,43 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             })
             .unwrap_or(final_pos)
     };
-    for r in &g.robbers {
-        // Hold back a bandit waiting on a dramatic ambush entrance.
-        let ambushing = s.anims.iter().any(|a| {
-            a.running(s.now) && matches!(a.kind, AnimKind::BanditAmbush { robber, .. } if robber == r.id)
-        });
-        if ambushing {
-            continue;
-        }
-        let at = slide_pos(&Piece::Robber(r.id), piece_pos(g, r.tile));
-        if on_screen(s, at, 0.7 * S) {
-            p = art::bandit(p, at, 0.22 * S, 1.6 * px1);
+    let mut sorted_robbers: Vec<_> = g
+        .robbers
+        .iter()
+        .filter(|r| {
+            !s.anims.iter().any(|a| {
+                a.running(s.now) && matches!(a.kind, AnimKind::BanditAmbush { robber, .. } if robber == r.id)
+            })
+        })
+        .map(|r| (r, slide_pos(&Piece::Robber(r.id), piece_pos(g, r.tile))))
+        .collect();
+    sorted_robbers.sort_by(|(_, a), (_, b)| a.1.total_cmp(&b.1));
+    for (r, at) in sorted_robbers {
+        if on_screen(s, at, 0.8 * S) {
+            let br = 0.255 * S;
+            p = art::bandit(p, at, br, 0.095 * br);
             if r.hp < balance::ROBBER_HP {
-                p = art::hp_bar(p, (at.0, at.1 + 0.28 * S), r.hp, balance::ROBBER_HP, 0.36 * S, 0.08 * S);
+                p = art::hp_bar(p, (at.0, at.1 + 0.32 * S), r.hp, balance::ROBBER_HP, 0.38 * S, 0.080 * S);
             }
         }
     }
     let my_turn = !s.spectating && g.is_active(s.seat) && matches!(g.phase, Phase::Playing);
-    for u in &g.units {
-        let waiting_spawn = s.anims.iter().any(|a| {
-            s.now < a.start && matches!(a.kind, AnimKind::UnitAppear { unit } if unit == u.id)
-        });
-        if waiting_spawn {
-            continue;
-        }
-        let (base_pos, scale) = unit_slot(g, u.id).unwrap_or((piece_pos(g, u.tile), 1.0));
-        let at = slide_pos(&Piece::Unit(u.id), base_pos);
+    let mut sorted_units: Vec<_> = g
+        .units
+        .iter()
+        .filter(|u| {
+            !s.anims.iter().any(|a| {
+                s.now < a.start && matches!(a.kind, AnimKind::UnitAppear { unit } if unit == u.id)
+            })
+        })
+        .map(|u| {
+            let (base_pos, scale) = unit_slot(g, u.id).unwrap_or((piece_pos(g, u.tile), 1.0));
+            let at = slide_pos(&Piece::Unit(u.id), base_pos);
+            (u, at, scale)
+        })
+        .collect();
+    sorted_units.sort_by(|(_, a, _), (_, b, _)| a.1.total_cmp(&b.1));
+    for (u, at, scale) in sorted_units {
         if !on_screen(s, at, S) {
             continue;
         }
@@ -2470,65 +2808,9 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 p = palisade(p, g, u.tile, u.owner, b, px1);
             }
         }
-        p = art::unit_piece(p, at, u.kind, palette::player_in(g, u.owner), 0.25 * scale * S, 2.0 * px1);
-        // Minimal HP progress bar beneath multi-HP units (using leveled max HP).
-        let max_hp = u.max_hp();
-        if max_hp > 1 {
-            p = art::hp_bar(p, (at.0, at.1 + 0.30 * scale * S), u.hp, max_hp, 0.36 * scale * S, 0.078 * scale * S);
-        }
-        // Per-unit veterancy stars (1 gold star for Lv 2, 2 gold stars for Lv 3).
-        if u.level > 1 {
-            let badge = (at.0 - 0.24 * scale * S, at.1 - 0.25 * scale * S);
-            p = art::veterancy_stars(p, badge, u.level, 0.095 * scale * S, 1.1 * px1);
-        }
-        // Unsupplied indicator (-1 combat damage) when spawner is unfunded, paused, no influence, or destroyed.
-        if g.is_unit_unsupplied(u) {
-            let deg = (at.0 + 0.26 * scale * S, at.1 + 0.12 * scale * S);
-            p = circle(p, deg, 0.11 * scale * S)
-                .fill_color(hex(palette::DANGER))
-                .fill()
-                .stroke_color(hex(0xffffff))
-                .line_width(1.2 * px1)
-                .stroke();
-            p = text_at(p, "-1", (deg.0, deg.1 + 0.01 * scale * S), 0.105 * scale * S, 0xffffff, 900, px1);
-        }
-        if my_turn && u.owner == s.seat && u.ready() {
-            let show_action = u.action_ready
-                && u.blockade.is_none()
-                && (u.kind.attack_range() > 0
-                    || u.kind == UnitKind::Mage
-                    || !g.repair_targets(s.seat, u.id).is_empty());
-            let total = u.ap + u32::from(show_action);
-            if total > 0 {
-                let step = (if total > 3 { 0.12 } else { 0.14 }) * scale;
-                let start = (0.24 * scale).max((total as f32 - 1.0) * step * 0.5);
-                let py = at.1 - 0.24 * scale * S;
-                let mut slot = 0u32;
-                if show_action {
-                    let px_ = at.0 + (start - slot as f32 * step) * S;
-                    let dr = 0.085 * scale * S;
-                    p = poly(
-                        p,
-                        &[(px_, py - dr), (px_ + dr, py), (px_, py + dr), (px_ - dr, py)],
-                    )
-                    .fill_color(hex(0xf97316))
-                    .fill()
-                    .stroke_color(hex(palette::INK))
-                    .line_width(1.4 * px1)
-                    .stroke();
-                    slot += 1;
-                }
-                for _ in 0..u.ap {
-                    p = circle(p, (at.0 + (start - slot as f32 * step) * S, py), 0.075 * scale * S)
-                        .fill_color(hex(palette::GOLD))
-                        .fill()
-                        .stroke_color(hex(palette::INK))
-                        .line_width(1.4 * px1)
-                        .stroke();
-                    slot += 1;
-                }
-            }
-        }
+        let ur = 0.285 * scale * S;
+        // Grounded selection ring drawn BEHIND the unit so it hugs its feet
+        // instead of slicing across its face/body.
         let selected_in_group = matches!(
             s.mode,
             Mode::TileUnits(t) | Mode::ConfirmGroupAttack(t, _) | Mode::ConfirmGroupWardMove(t, _)
@@ -2545,38 +2827,95 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             )
         {
             if let Some(actor) = s.spectator_actor {
-                p = circle(p, at, 0.43 * scale * S)
+                let ring_c = (at.0, at.1 + 0.55 * ur);
+                p = art::ellipse(p, ring_c, 1.24 * ur, 0.62 * ur, 0.0)
                     .stroke_color(hex(palette::player_in(g, actor)))
                     .line_width(4.5 * px1)
                     .stroke();
             }
-            p = circle(p, at, 0.38 * scale * S).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
+            p = draw_selection_corners(p, (at.0, at.1 - 0.05 * ur), 2.65 * ur, 2.75 * ur, 0.96 * ur, s.now);
+        }
+        // Kick up Tiny Swords footstep dust behind sliding units.
+        for a in s.anims.iter().filter(|a| a.running(s.now)) {
+            if let AnimKind::Slide { piece, from, to } = &a.kind
+                && *piece == Piece::Unit(u.id)
+            {
+                let st = a.t(s.now);
+                let trail = lerp(*from, *to, (ease_out(st) - 0.18).max(0.0));
+                p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (trail.0, trail.1 + 0.55 * ur), 0.36 * S, st);
+            }
+        }
+        p = art::unit_piece(p, at, u.kind, palette::player_in(g, u.owner), ur, 0.095 * ur);
+        // Minimal HP progress bar beneath multi-HP units (using leveled max HP).
+        let max_hp = u.max_hp();
+        if max_hp > 1 {
+            p = art::hp_bar(p, (at.0, at.1 + 1.24 * ur), u.hp, max_hp, 0.34 * scale * S, 0.068 * scale * S);
+        }
+        // Per-unit veterancy stars (1 gold star for Lv 2, 2 gold stars for Lv 3).
+        if u.level > 1 {
+            let badge = (at.0 - 1.05 * ur, at.1 - 1.15 * ur);
+            p = art::veterancy_stars(p, badge, u.level, 0.088 * scale * S, 1.1 * px1);
+        }
+        // Unsupplied indicator (-1 combat damage) when spawner is unfunded, paused, no influence, or destroyed.
+        if g.is_unit_unsupplied(u) {
+            let deg = (at.0 + 1.12 * ur, at.1 + 0.50 * ur);
+            p = circle(p, deg, 0.10 * scale * S)
+                .fill_color(hex(palette::DANGER))
+                .fill()
+                .stroke_color(hex(0xffffff))
+                .line_width(1.2 * px1)
+                .stroke();
+            p = text_at(p, "-1", (deg.0, deg.1 + 0.01 * scale * S), 0.095 * scale * S, 0xffffff, 900, px1);
+        }
+        if my_turn && u.owner == s.seat && u.ready() {
+            let show_action = u.action_ready
+                && u.blockade.is_none()
+                && (u.kind.attack_range() > 0
+                    || u.kind == UnitKind::Mage
+                    || !g.repair_targets(s.seat, u.id).is_empty());
+            let total = u.ap + u32::from(show_action);
+            if total > 0 {
+                let step = (if total > 3 { 0.11 } else { 0.135 }) * scale;
+                let start = (0.22 * scale).max((total as f32 - 1.0) * step * 0.5);
+                let py = at.1 - 1.32 * ur;
+                let mut slot = 0u32;
+                if show_action {
+                    let px_ = at.0 + (start - slot as f32 * step) * S;
+                    let dr = 0.075 * scale * S;
+                    p = poly(
+                        p,
+                        &[(px_, py - dr), (px_ + dr, py), (px_, py + dr), (px_ - dr, py)],
+                    )
+                    .fill_color(hex(0xf97316))
+                    .fill()
+                    .stroke_color(hex(palette::INK))
+                    .line_width(1.3 * px1)
+                    .stroke();
+                    slot += 1;
+                }
+                for _ in 0..u.ap {
+                    p = circle(p, (at.0 + (start - slot as f32 * step) * S, py), 0.066 * scale * S)
+                        .fill_color(hex(palette::GOLD))
+                        .fill()
+                        .stroke_color(hex(palette::INK))
+                        .line_width(1.3 * px1)
+                        .stroke();
+                    slot += 1;
+                }
+            }
         }
     }
 
-    // Inline CombatPreview / Ward-entry badge over the armed confirmation target.
+    // Inline CombatPreview / Ward-entry floating badge over the armed confirmation target
+    // (its targeting ring was drawn behind the target object above).
     match s.mode {
         Mode::ConfirmAttack(unit, target) => {
             if let (Ok(preview), Some(at)) = (g.combat_preview(unit, target), target_world_pos(g, target)) {
-                let r = match target {
-                    Target::Road(_) => 0.26 * S,
-                    Target::TileBuilding(_) => 0.34 * S,
-                    _ => 0.38 * S,
-                };
-                p = circle(p, at, r + 2.0 * px1).stroke_color(hex(palette::GOLD)).line_width(3.0 * px1).stroke();
-                p = circle(p, at, r).stroke_color(hex(palette::DANGER)).line_width(2.5 * px1).stroke();
                 p = combat_preview_pill(p, at, &preview, px1);
             }
         }
         Mode::ConfirmGroupAttack(tile, target) => {
             if let (Some(plan), Some(at)) = (plan_group_attack(g, s.seat, tile, target), target_world_pos(g, target)) {
-                let r = match target {
-                    Target::Road(_) => 0.26 * S,
-                    Target::TileBuilding(_) => 0.34 * S,
-                    _ => 0.38 * S,
-                };
-                p = circle(p, at, r + 2.0 * px1).stroke_color(hex(palette::GOLD)).line_width(3.0 * px1).stroke();
-                p = circle(p, at, r).stroke_color(hex(palette::DANGER)).line_width(2.5 * px1).stroke();
                 p = group_combat_preview_pill(p, at, &plan, px1);
             }
         }
@@ -2584,22 +2923,6 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             p = ward_confirm_pill(p, piece_pos(g, tile), px1);
         }
         _ => {}
-    }
-
-    // The building or road looked at.
-    let ring = match s.inspect {
-        Some(Inspect::Vertex(v)) => Some((vertex_pos(g, v), 0.4 * S)),
-        Some(Inspect::Edge(e)) => Some((edge_mid(g, e), 0.26 * S)),
-        Some(Inspect::Tile(_)) | None => None,
-    };
-    if let Some((at, r)) = ring {
-        if let Some(actor) = s.spectator_actor {
-            p = circle(p, at, r + 3.0 * px1)
-                .stroke_color(hex(palette::player_in(g, actor)))
-                .line_width(4.5 * px1)
-                .stroke();
-        }
-        p = circle(p, at, r).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
     }
 
     // Effects, at screen size whatever the zoom.
@@ -2622,12 +2945,29 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 let p = art::rrect(p, (at.0, y), w, 28.0 * px1, 14.0 * px1).fill_color(hex(*color)).fill();
                 text_at(p, label, (at.0, y), 15.0 * px1, palette::ink_on(*color), 800, px1).global_alpha(1.0)
             }
+            AnimKind::BuildDust { at, color } => {
+                let e = ease_out(t);
+                let mut p = circle(p, (at.0, at.1 + 0.10 * S), (0.14 + 0.48 * e) * S)
+                    .stroke_color(hexa(*color, 0.7 * (1.0 - t)))
+                    .line_width(3.2 * px1 * (1.0 - t) + px1)
+                    .stroke();
+                p = sprites::draw_centered_progress(p, sprites::FX_DUST2, (at.0, at.1 + 0.08 * S), 1.05 * S, t);
+                let spread = (0.18 + 0.24 * e) * S;
+                let puff_t = phase(t, 0.08, 0.96);
+                if puff_t > 0.0 {
+                    p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (at.0 - spread, at.1 + 0.16 * S), 0.56 * S, puff_t);
+                    p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (at.0 + spread, at.1 + 0.16 * S), 0.56 * S, puff_t);
+                }
+                p
+            }
             AnimKind::Pop { at, color } => {
                 let e = ease_out(t);
                 let mut p = circle(p, *at, (0.15 + 0.65 * e) * S)
                     .stroke_color(hexa(*color, 1.0 - t))
                     .line_width(5.0 * px1 * (1.0 - t) + px1)
                     .stroke();
+                let fx = if *color == palette::DANGER { sprites::FX_DUST2 } else { sprites::FX_HEAL };
+                p = sprites::draw_centered_progress(p, fx, *at, 0.95 * S, t);
                 for k in 0..10 {
                     let ang = k as f32 * TAU / 10.0 + 0.3;
                     let r = (0.25 + 0.7 * e) * S;
@@ -2639,7 +2979,8 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 p
             }
             AnimKind::Burst { at } => {
-                let mut p = p.stroke_color(hexa(palette::DANGER, 1.0 - t)).line_width(4.0 * px1);
+                let mut p = sprites::draw_centered_progress(p, sprites::FX_BOOM2, *at, 1.15 * S, t);
+                p = p.stroke_color(hexa(palette::DANGER, 1.0 - t)).line_width(4.0 * px1);
                 for k in 0..10 {
                     let ang = k as f32 * TAU / 10.0;
                     let (r0, r1) = ((0.1 + 0.35 * t) * S, (0.3 + 0.55 * ease_out(t)) * S);
@@ -2649,7 +2990,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                         .line_to(at.0 + r1 * ang.cos(), at.1 + r1 * ang.sin())
                         .stroke();
                 }
-                circle(p, *at, 0.28 * S * (1.0 - t)).fill_color(hexa(palette::GOLD, 1.0 - t)).fill()
+                p
             }
             AnimKind::Cast { tile, spell } => cast_spell_anim(p, g, *tile, *spell, t, px1),
             AnimKind::RingComplete { tile, castle_corner, color } => {
@@ -2697,9 +3038,9 @@ pub fn draw_pieces(s: &Scene) -> Painter {
     p.restore()
 }
 
-/// Wave marks in a band of sea around an island of `rings` rings.
+/// Tiny Swords stylized wave crests in the sea around an island of `rings` rings.
 fn waves(mut p: Painter, px1: f32, rings: f32) -> Painter {
-    p = p.stroke_color(hexa(0xffffff, 0.13)).line_width(2.0 * px1);
+    p = p.stroke_color(hexa(0xe8fffd, 0.24)).line_width(2.2 * px1).line_cap(LineCap::Round);
     // Each ring widens the island by about √3 tile sizes.
     let shore = 5.3 + (rings - 2.0) * 1.73;
     for i in 0..(44.0 * (rings + 3.0) / 5.0) as u32 {
@@ -2707,19 +3048,30 @@ fn waves(mut p: Painter, px1: f32, rings: f32) -> Painter {
         let d = (shore + hash01(i + 100) * 4.0) * S;
         let (x, y) = (d * ang.cos() * 1.1, d * ang.sin());
         let r = (0.16 + hash01(i + 200) * 0.12) * S;
-        p = p.begin_path().arc(x, y, r, PI * 1.15, PI * 1.85).stroke();
-        p = p.begin_path().arc(x + r * 1.3, y + r * 0.1, r * 0.8, PI * 1.2, PI * 1.8).stroke();
+        p = p.begin_path().arc(x, y, r, PI * 1.16, PI * 1.84).stroke();
+        p = p.begin_path().arc(x + r * 1.28, y + r * 0.08, r * 0.8, PI * 1.2, PI * 1.8).stroke();
     }
-    p
+    p.line_cap(LineCap::Butt)
 }
 
 /// Places on a tile for scenery, clear of the token and the piece spot.
 const SPOTS: [(f32, f32); 8] =
     [(-0.5, -0.42), (0.5, -0.42), (-0.2, -0.62), (0.22, -0.6), (-0.64, 0.1), (0.64, 0.1), (-0.44, 0.5), (0.44, 0.5)];
 
-/// One tile: terrain, its seasonal scenery (simpler without `detail`) and its
-/// rich badge; a structure's tile is a bare clearing.
-fn tile_art(mut p: Painter, g: &Game, t: TileId, px1: f32, detail: bool, theme: palette::SeasonTheme) -> Painter {
+/// One tile on the continuous landmass: vibrant full-tile biome graphics and
+/// seasonal Tiny Swords scenery, with subtle seamless territory edges and its
+/// rich badge.
+fn tile_art(p: Painter, g: &Game, t: TileId, px1: f32, detail: bool, theme: palette::SeasonTheme) -> Painter {
+    let p = tile_ground(p, g, t, px1, theme);
+    let p = tile_scenery_static(p, g, t, px1, detail, theme);
+    let p = tile_scenery_animated(p, g, t, detail, theme, 0);
+    tile_overlay(p, g, t, px1)
+}
+
+/// Pass 1 of a tile: cel-shaded biome ground for Wood/Stone/Iron (matching the
+/// cel-shaded buildings & units), Tiny Swords painterly ground for Food &
+/// Plains/Barren, seasonal blends, and crisp hex bevel + border.
+fn tile_ground(mut p: Painter, g: &Game, t: TileId, px1: f32, theme: palette::SeasonTheme) -> Painter {
     let tile = g.board.tile(t);
     let c = tile_pos(g, t);
     let barren = g.structure_at(t).is_some() || tile.barren;
@@ -2727,37 +3079,64 @@ fn tile_art(mut p: Painter, g: &Game, t: TileId, px1: f32, detail: bool, theme: 
     let base = if barren {
         theme.clearing
     } else if plains {
-        palette::mix(theme.clearing, theme.sand, 0.28)
+        palette::mix(theme.clearing, theme.sand, 0.22)
     } else {
         theme.tile_color(tile.resource)
     };
     let outline = hex_points(c, S * 0.96);
-    p = poly(p, &outline)
-        .fill_style(art::vgrad(c.1 - S, c.1 + S, palette::lighten(base, 0.2), palette::shade(base, 0.8)))
-        .fill();
-    if barren {
-        p = art::ellipse(p, (c.0, c.1 + 0.1 * S), 0.7 * S, 0.5 * S, 0.0).fill_color(hexa(0xffffff, 0.16)).fill();
-    } else if plains {
-        p = poly(p.save(), &outline).clip();
-        let tuft = palette::shade(base, 0.78);
-        for &(ox, oy, rx, ry) in &[
-            (-0.28, -0.12, 0.22, 0.09),
-            (0.24, 0.16, 0.25, 0.10),
-            (-0.08, 0.28, 0.20, 0.08),
-            (0.18, -0.22, 0.18, 0.07),
-        ] {
-            p = art::ellipse(p, (c.0 + ox * S, c.1 + oy * S), rx * S, ry * S, 0.0)
-                .fill_color(hexa(tuft, 0.30))
-                .fill();
+    let use_sprite_ground = barren || plains || matches!(tile.resource, Resource::Food | Resource::Mana);
+    p = poly(p.save(), &outline).clip();
+    if use_sprite_ground {
+        let ground_sp = if barren || plains || tile.resource == Resource::Mana {
+            sprites::GROUND_PLAINS
+        } else {
+            sprites::GROUND_FOOD
+        };
+        p = sprites::draw_centered(p, ground_sp, c, 2.08 * S);
+        if theme.autumn_leaves > 0.04 {
+            p = p.save().global_alpha(0.55 * theme.autumn_leaves);
+            p = sprites::draw_centered(p, sprites::GROUND_AUTUMN, c, 2.08 * S).restore();
         }
-        p = p.restore();
+        if theme.snow > 0.04 {
+            p = p.save().global_alpha(0.82 * theme.snow);
+            p = sprites::draw_centered(p, sprites::GROUND_WINTER, c, 2.08 * S).restore();
+        }
     } else {
-        p = poly(p.save(), &outline).clip();
-        p = scenery(p, tile.resource, c, t.0 as u32, base, px1, detail, theme).restore();
+        p = poly(p, &outline)
+            .fill_style(art::vgrad(
+                c.1 - S * PERSP_Y,
+                c.1 + S * PERSP_Y,
+                palette::lighten(base, 0.18),
+                palette::shade(base, 0.84),
+            ))
+            .fill();
+        if theme.snow > 0.04 {
+            let snow_alpha = match tile.resource {
+                Resource::Stone | Resource::Iron => 0.32 * theme.snow,
+                _ => 0.52 * theme.snow,
+            };
+            p = poly(p, &outline).fill_color(hexa(0xf4fbff, snow_alpha)).fill();
+        }
     }
     if theme.warm_glow > 0.02 {
-        p = poly(p, &outline).fill_color(hexa(0xffe69c, 0.07 * theme.warm_glow)).fill();
+        p = poly(p, &outline).fill_color(hexa(0xffe896, 0.07 * theme.warm_glow)).fill();
     }
+    if barren {
+        p = poly(p, &outline).fill_color(hexa(0xfffbe0, 0.10)).fill();
+    } else if !plains && tile.resource == Resource::Food {
+        // Subtle sunlit golden pasture bands (clipped to the Food hex).
+        p = p.line_width(0.11 * S);
+        for i in (-6..=6).step_by(2) {
+            let x = c.0 + i as f32 * 0.22 * S;
+            p = p
+                .stroke_color(hexa(0xfff5b8, 0.14 * (1.0 - theme.snow * 0.8)))
+                .begin_path()
+                .move_to(x - 0.55 * S, c.1 + 1.0 * S)
+                .line_to(x + 0.55 * S, c.1 - 1.0 * S)
+                .stroke();
+        }
+    }
+    p = p.restore();
     if theme.snow > 0.02 {
         // Soft frosty rim highlight so snowy tiles stay crisp and readable.
         p = poly(p, &hex_points(c, S * 0.91))
@@ -2765,15 +3144,72 @@ fn tile_art(mut p: Painter, g: &Game, t: TileId, px1: f32, detail: bool, theme: 
             .line_width(2.6 * px1)
             .stroke();
     }
-    p = poly(p, &hex_points(c, S * 0.9)).stroke_color(hexa(0xffffff, 0.2)).line_width(2.0 * px1).stroke();
-    p = poly(p, &outline).stroke_color(hex(palette::shade(base, 0.6))).line_width(1.5 * px1).stroke();
+    p = poly(p, &hex_points(c, S * 0.90))
+        .stroke_color(hexa(0xffffff, 0.22))
+        .line_width(2.0 * px1)
+        .line_join(LineJoin::Round)
+        .stroke();
+    poly(p, &outline)
+        .stroke_color(hex(palette::shade(base, 0.6)))
+        .line_width(1.5 * px1)
+        .line_join(LineJoin::Round)
+        .stroke()
+}
+
+/// Static unclipped 2.5D cel-shaded resource scenery (fluffy rounded trees,
+/// faceted mountain crags, iron-veined mounds) rendered once on `ground`.
+fn tile_scenery_static(
+    p: Painter,
+    g: &Game,
+    t: TileId,
+    px1: f32,
+    detail: bool,
+    theme: palette::SeasonTheme,
+) -> Painter {
+    let tile = g.board.tile(t);
+    let barren = g.structure_at(t).is_some() || tile.barren;
+    if barren || tile.plains {
+        return p;
+    }
+    let base = theme.tile_color(tile.resource);
+    scenery_static(p, tile.resource, tile_pos(g, t), t.0 as u32, base, px1, detail, theme)
+}
+
+/// Animated unclipped 2.5D living nature (swaying trees, grazing sheep, rustling
+/// bushes) rendered on `spells` above borders/roads/highlights and below buildings.
+fn tile_scenery_animated(
+    p: Painter,
+    g: &Game,
+    t: TileId,
+    detail: bool,
+    theme: palette::SeasonTheme,
+    anim_frame: u32,
+) -> Painter {
+    let tile = g.board.tile(t);
+    let c = tile_pos(g, t);
+    let barren = g.structure_at(t).is_some() || tile.barren;
+    let plains = !barren && tile.plains;
+    let center_clear = g.tile_building(t).is_none() && g.structure_at(t).is_none() && !tile.rich;
+    if barren || plains {
+        p
+    } else {
+        scenery_animated(p, tile.resource, c, t.0 as u32, detail, center_clear, theme, anim_frame)
+    }
+}
+
+/// Pass 3 of a tile: rich 2x badge and robbed shadow over ground & scenery.
+fn tile_overlay(mut p: Painter, g: &Game, t: TileId, px1: f32) -> Painter {
+    let tile = g.board.tile(t);
+    let c = tile_pos(g, t);
+    let barren = g.structure_at(t).is_some() || tile.barren;
+    let plains = !barren && tile.plains;
     let robbed = g.robber_at(t).is_some();
     if !barren && !plains && tile.rich {
         let (pos, r) = rich_badge_pos(g, t);
-        p = art::rich_badge(p, pos, r, 1.5 * px1);
+        p = art::rich_badge(p, pos, r, 1.4 * px1);
     }
     if robbed {
-        p = poly(p, &outline).fill_color(hexa(0x000000, 0.25)).fill();
+        p = poly(p, &hex_points(c, S * 0.96)).fill_color(hexa(0x101824, 0.26)).fill();
     }
     p
 }
@@ -3019,13 +3455,14 @@ fn ring_sky_beam(
         .fill_style(castle_core)
         .fill_rect(castle.0 - castle_core_w * 0.5, castle.1 - castle_h * 0.95, castle_core_w, castle_h * 0.95 + 0.15 * S);
 
-    // Radiant burst ring & flare at the castle base.
+    // Radiant burst ring & Tiny Swords sparkle flourish at the castle base.
     let burst = ease_out(phase(k, 0.0, 0.65));
     p = circle(p, castle, (0.22 + 0.95 * burst) * S)
         .stroke_color(hexa(palette::GOLD, 0.85 * (1.0 - burst)))
         .line_width(4.5 * px1)
         .stroke();
     p = circle(p, castle, 0.42 * S * fade).fill_color(hexa(0xffffff, 0.7 * fade)).fill();
+    p = sprites::draw_centered_progress(p, sprites::FX_HEAL, (castle.0, castle.1 - 0.18 * S), 1.25 * S, k);
 
     // Rising golden motes drifting up the sky beam.
     for i in 0..10u32 {
@@ -3096,6 +3533,7 @@ fn magic_arc(mut p: Painter, g: &Game, from: TileId, to: TileId, resource: Resou
     if impact > 0.0 {
         let e = ease_out(impact);
         let alpha = 1.0 - impact;
+        p = sprites::draw_centered_progress(p, sprites::FX_ARCANE, end, 0.95 * S, impact);
         p = circle(p, end, (0.18 + 0.72 * e) * S)
             .stroke_color(hexa(bright, alpha))
             .line_width(4.5 * px1)
@@ -3143,15 +3581,16 @@ fn bandit_ambush(mut p: Painter, g: &Game, tile: TileId, t: f32, px1: f32) -> Pa
         .translate(pos.0, pos.1)
         .scale(scale.max(0.1), scale.max(0.1))
         .translate(-pos.0, -pos.1);
-    p = art::bandit(p, pos, 0.22 * S, 1.6 * px1);
+    p = art::bandit(p, pos, 0.22 * S, 0.095 * 0.22 * S);
     p = p.restore();
     let _ = bounce;
 
-    // Shockwave rings & jagged crimson slashes on impact.
+    // Shockwave rings, Tiny Swords cartoon explosion & jagged crimson slashes on impact.
     let slam = phase(t, 0.30, 0.85);
     if slam > 0.0 && slam < 1.0 {
         let e = ease_out(slam);
         let a = 1.0 - slam;
+        p = sprites::draw_centered_progress(p, sprites::FX_BOOM2, (at.0, at.1 - 0.12 * S), 1.35 * S, slam);
         p = circle(p, at, (0.2 + 1.05 * e) * S)
             .stroke_color(hexa(palette::DANGER, 0.95 * a))
             .line_width(6.0 * px1 * a + px1)
@@ -3192,20 +3631,39 @@ fn bandit_ambush(mut p: Painter, g: &Game, tile: TileId, t: f32, px1: f32) -> Pa
     p
 }
 
-/// Subtle living-ocean touches far out in the sea margins: shimmering wave
-/// glints and an occasional tiny sailboat & whale fin gliding slowly past.
-fn ocean_ambience(mut p: Painter, g: &Game, now: f64, px1: f32) -> Painter {
+/// Subtle living-ocean touches far out in the sea margins: foaming sea rocks,
+/// shimmering wave glints, a drifting medieval caravel, and ocean clouds (all viewport-culled).
+fn ocean_ambience(mut p: Painter, s: &Scene, px1: f32) -> Painter {
+    let g = s.game;
+    let now = s.now;
     if now <= 0.0 {
         return p;
     }
-    let t = ((now / 1000.0) % 10_000.0) as f32;
+    let t = anim_secs(now);
     let rings = g.board.tiles.iter().map(|tl| tl.q.abs().max(tl.r.abs()).max((tl.q + tl.r).abs())).max().unwrap_or(2);
     let shore = (5.6 + (rings as f32 - 2.0) * 1.73) * S;
+    let sea_frame = (t * AMBIENT_FPS).floor() as u32;
+    // Animated foaming Tiny Swords sea rocks scattered in the surrounding waters.
+    let rocks = (6 + rings) as u32;
+    for i in 0..rocks {
+        let ang = (i as f32 + hash01(i + 410) * 0.65) * TAU / rocks as f32;
+        let d = shore + (0.4 + hash01(i + 510) * 2.8) * S;
+        let (x, y) = (d * ang.cos() * 1.08, d * ang.sin());
+        if !on_screen(s, (x, y), 0.7 * S) {
+            continue;
+        }
+        let sp = sprites::WATER_ROCKS[(i as usize) % sprites::WATER_ROCKS.len()];
+        let h = (0.38 + hash01(i + 610) * 0.18) * S;
+        p = sprites::draw_centered_frame(p, sp, (x, y), h, sea_frame + i * 2);
+    }
     // Gentle twinkling wave glints drifting slowly around the sea.
-    for i in 0..14u32 {
+    for i in 0..10u32 {
         let ang = hash01(i * 41 + 9) * TAU + t * 0.012;
         let d = shore + (0.6 + hash01(i * 17 + 3) * 3.0) * S;
         let (x, y) = (d * ang.cos() * 1.08, d * ang.sin());
+        if !on_screen(s, (x, y), 0.4 * S) {
+            continue;
+        }
         let shimmer = ((t * 1.6 + hash01(i * 23) * TAU).sin() * 0.5 + 0.5).powi(2);
         if shimmer > 0.15 {
             let r = (0.14 + 0.06 * hash01(i * 11)) * S;
@@ -3217,36 +3675,98 @@ fn ocean_ambience(mut p: Painter, g: &Game, now: f64, px1: f32) -> Painter {
                 .stroke();
         }
     }
-    // A tiny sailboat drifting peacefully in a wide orbit outside the island.
+    // Periodic Tiny Swords water splashes breaking out across the surrounding sea.
+    for i in 0..5u32 {
+        let cycle = 3.6 + hash01(i * 31 + 17) * 1.8;
+        let phase_t = ((t + hash01(i * 53 + 7) * cycle) % cycle) / 0.85;
+        if phase_t >= 0.0 && phase_t <= 1.0 {
+            let ang = (i as f32 + 0.35 + hash01(i * 19 + 4) * 0.45) * TAU / 5.0;
+            let d = shore + (0.85 + hash01(i * 43 + 9) * 2.4) * S;
+            let (sx, sy) = (d * ang.cos() * 1.08, d * ang.sin());
+            if on_screen(s, (sx, sy), 0.7 * S) {
+                p = sprites::draw_centered_progress(p, sprites::FX_SPLASH, (sx, sy), 0.52 * S, phase_t);
+            }
+        }
+    }
+    // A chunky Tiny Swords medieval caravel drifting peacefully outside the island.
     let boat_ang = t * 0.045 + 0.6;
     let boat_r = shore + 1.85 * S;
     let (bx, by) = (boat_r * boat_ang.cos() * 1.08, boat_r * boat_ang.sin());
-    let bob = (t * 2.4).sin() * 0.05 * S;
-    let dir = if boat_ang.sin() > 0.0 { -1.0_f32 } else { 1.0 };
-    let u = 0.18 * S;
-    p = p.save().translate(bx, by + bob).scale(dir, 1.0);
-    // Tiny wake ripple.
-    p = p
-        .stroke_color(hexa(0xffffff, 0.28))
-        .line_width(1.6 * px1)
-        .begin_path()
-        .move_to(-1.4 * u, 0.35 * u)
-        .line_to(-0.5 * u, 0.35 * u)
-        .stroke();
-    // Hull & white triangular sail.
-    p = poly(p, &[(-0.75 * u, 0.05 * u), (0.85 * u, 0.05 * u), (0.55 * u, 0.45 * u), (-0.55 * u, 0.45 * u)])
-        .fill_color(hex(0x7c4a26))
-        .fill()
-        .stroke_color(hex(palette::INK))
-        .line_width(1.1 * px1)
-        .stroke();
-    p = poly(p, &[(0.0, 0.02 * u), (0.0, -1.15 * u), (0.72 * u, -0.08 * u)])
-        .fill_color(hex(0xfffaf0))
-        .fill()
-        .stroke_color(hex(palette::INK))
-        .line_width(1.0 * px1)
-        .stroke();
-    p = p.restore();
+    if on_screen(s, (bx, by), 0.8 * S) {
+        let bob = (t * 2.4).sin() * 0.05 * S;
+        let dir = if boat_ang.sin() > 0.0 { -1.0_f32 } else { 1.0 };
+        let u = 0.20 * S;
+        // Occasional bow wave splash as the caravel cuts through the swell.
+        let bow_splash = ((t + 0.4) % 2.8) / 0.75;
+        if bow_splash <= 1.0 {
+            p = sprites::draw_centered_progress(
+                p,
+                sprites::FX_SPLASH,
+                (bx + dir * 0.85 * u, by + bob + 0.42 * u),
+                0.38 * S,
+                bow_splash,
+            );
+        }
+        p = p.save().translate(bx, by + bob).scale(dir, 1.0).line_join(LineJoin::Round).line_cap(LineCap::Round);
+        p = p
+            .stroke_color(hexa(0xffffff, 0.55))
+            .line_width(1.8 * px1)
+            .begin_path()
+            .move_to(-1.55 * u, 0.42 * u)
+            .line_to(-0.55 * u, 0.42 * u)
+            .move_to(-1.25 * u, 0.56 * u)
+            .line_to(-0.68 * u, 0.56 * u)
+            .stroke();
+        p = p
+            .stroke_color(hex(palette::INK))
+            .line_width(1.6 * px1)
+            .begin_path()
+            .move_to(0.0, 0.08 * u)
+            .line_to(0.0, -1.32 * u)
+            .stroke();
+        p = poly(p, &[(0.0, -1.32 * u), (-0.52 * u, -1.16 * u), (0.0, -u)])
+            .fill_color(hex(0xd94343))
+            .fill()
+            .stroke_color(hex(palette::INK))
+            .line_width(1.1 * px1)
+            .stroke();
+        p = poly(p, &[(-0.82 * u, 0.04 * u), (0.92 * u, 0.04 * u), (0.60 * u, 0.50 * u), (-0.60 * u, 0.50 * u)])
+            .fill_color(hex(0x9b5e2c))
+            .fill()
+            .stroke_color(hex(palette::INK))
+            .line_width(1.3 * px1)
+            .stroke();
+        p = poly(p, &[(0.0, -0.02 * u), (0.0, -1.12 * u), (0.82 * u, -0.34 * u), (0.72 * u, -0.04 * u)])
+            .fill_color(hex(0xfff9ea))
+            .fill()
+            .stroke_color(hex(palette::INK))
+            .line_width(1.2 * px1)
+            .stroke();
+        p = p.restore();
+    }
+
+    // Drifting Tiny Swords clouds floating peacefully over the surrounding ocean
+    // outside the island coastline so they frame the sea without covering tiles.
+    let cloud_count = (7 + rings) as u32;
+    let ocean_span = shore + 5.2 * S;
+    for i in 0..cloud_count {
+        let sp = sprites::CLOUDS[(i as usize) % sprites::CLOUDS.len()];
+        let speed = (0.14 + hash01(i * 19 + 5) * 0.16) * S;
+        let base_x = (hash01(i * 31 + 11) - 0.5) * 2.0 * ocean_span;
+        let x = ((base_x + t * speed + ocean_span).rem_euclid(2.0 * ocean_span)) - ocean_span;
+        let y = (hash01(i * 47 + 19) - 0.5) * 2.0 * (shore + 3.8 * S);
+        if !on_screen(s, (x, y), 2.8 * S) {
+            continue;
+        }
+        let dist_from_center = (x / 1.06).hypot(y);
+        let clear = ((dist_from_center - (shore - 0.25 * S)) / (1.5 * S)).clamp(0.0, 1.0);
+        if clear > 0.04 {
+            let h = (0.95 + hash01(i * 59 + 3) * 0.65) * S;
+            let alpha = clear * (0.76 + hash01(i * 67 + 7) * 0.18);
+            p = p.save().global_alpha(alpha);
+            p = sprites::draw_centered(p, sp, (x, y), h).restore();
+        }
+    }
     p
 }
 
@@ -3404,6 +3924,7 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
                 p = art::snowflake(p, at, 0.13 * S * (1.0 - t) + px1, 0xffffff, 1.6 * px1);
             }
             let pop = ease_out_back(phase(t, 0.0, 0.35)).max(0.01);
+            p = sprites::draw_centered_progress(p, sprites::FX_ARCANE, c, 1.35 * S, t);
             let p = p.global_alpha(1.0 - phase(t, 0.72, 1.0));
             art::spell_emblem(p, spell, c, 0.40 * S * pop, 2.0 * px1).global_alpha(1.0)
         }
@@ -3419,6 +3940,7 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
                 .stroke_color(hexa(palette::GOLD, 1.0 - t))
                 .line_width(5.5 * px1 * (1.0 - t) + px1)
                 .stroke();
+            p = sprites::draw_centered_progress(p, sprites::FX_HEAL, (c.0, c.1 - 0.1 * S), 1.45 * S, t);
             for k in 0..10u32 {
                 let x = c.0 + (hash01(tile.0 as u32 * 23 + k) - 0.5) * 1.3 * S;
                 let fall = ease_in_out(phase(t, k as f32 * 0.03, 0.7 + k as f32 * 0.03));
@@ -3444,6 +3966,7 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
                 .stroke_color(hexa(glow, 1.0 - t))
                 .line_width(5.5 * px1 * (1.0 - t) + px1)
                 .stroke();
+            p = sprites::draw_centered_progress(p, sprites::FX_HEAL, c, 1.40 * S, t);
             for k in 0..8u32 {
                 let ang = k as f32 * TAU / 8.0 + t * 4.0;
                 let r = (0.3 + 0.85 * e) * S;
@@ -3461,6 +3984,11 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
                 .stroke_color(hexa(glow, 1.0 - t))
                 .line_width(6.0 * px1 * (1.0 - t) + px1)
                 .stroke();
+            let fx = match spell {
+                Spell::Mend | Spell::Windfall | Spell::SummonWolf | Spell::SummonGiant => sprites::FX_HEAL,
+                _ => sprites::FX_ARCANE,
+            };
+            p = sprites::draw_centered_progress(p, fx, c, 1.45 * S, t);
             for k in 0..12 {
                 let ang = k as f32 * TAU / 12.0 + 0.2;
                 let r = (0.3 + 1.1 * e) * S;
@@ -3567,8 +4095,12 @@ fn ward_zap(mut p: Painter, g: &Game, from: TileId, to: TileId, color: u32, t: f
     p = draw_bolt(p, glow, 0.9 * fade, 5.0 * px1);
     p = draw_bolt(p, 0xffffff, 0.98 * fade, 2.2 * px1);
 
-    // Electric impact ring & sparks at the struck piece.
-    let e = ease_out(phase(t, 0.12, 1.0));
+    // Electric impact ring, Tiny Swords arcane explosion & sparks at the struck piece.
+    let hit_k = phase(t, 0.12, 1.0);
+    let e = ease_out(hit_k);
+    if hit_k > 0.0 {
+        p = sprites::draw_centered_progress(p, sprites::FX_ARCANE, end, 1.25 * S, hit_k);
+    }
     p = circle(p, end, (0.18 + 0.78 * e) * S)
         .stroke_color(hexa(glow, fade))
         .line_width(4.5 * px1)
@@ -3601,27 +4133,20 @@ fn clash_anim(
         let pos_a = lerp(a, mid, lunge * 0.78);
         let pos_b = lerp(b, mid, lunge * 0.78);
         p = p.global_alpha(alpha);
-        p = art::knight(p, pos_a, attacker_color, 0.24 * S, 2.0 * px1);
+        p = art::knight(p, pos_a, attacker_color, 0.24 * S, 0.095 * 0.24 * S);
         p = match defender_color {
-            Some(col) => art::knight(p, pos_b, col, 0.24 * S, 2.0 * px1),
-            None => art::bandit(p, pos_b, 0.22 * S, 1.6 * px1),
+            Some(col) => art::knight(p, pos_b, col, 0.24 * S, 0.095 * 0.24 * S),
+            None => art::bandit(p, pos_b, 0.22 * S, 0.095 * 0.22 * S),
         };
         p = p.global_alpha(1.0);
     }
-    // Phase 2 (0.24..1.0): cartoon dust cloud, crossed steel swords & bright clang sparks!
+    // Phase 2 (0.24..1.0): Tiny Swords dust & explosion burst, crossed steel swords & bright clang sparks!
     let k = phase(t, 0.22, 1.0);
     if k > 0.0 {
         let e = ease_out(k);
-        let fade = 1.0 - phase(k, 0.58, 1.0);
-        // Cartoon dust cloud puffs expanding around the clash.
-        for i in 0..6u32 {
-            let ang = i as f32 * TAU / 6.0 + 0.3;
-            let r = (0.12 + 0.34 * e) * S;
-            let puff = (mid.0 + r * ang.cos(), mid.1 + r * ang.sin());
-            p = circle(p, puff, (0.16 + 0.08 * (1.0 - k)) * S)
-                .fill_color(hexa(0xede6d3, 0.72 * fade))
-                .fill();
-        }
+        // Tiny Swords dust cloud & impact burst centered on the clash.
+        p = sprites::draw_centered_progress(p, sprites::FX_DUST2, mid, 1.10 * S, k);
+        p = sprites::draw_centered_progress(p, sprites::FX_BOOM1, mid, 1.05 * S, phase(k, 0.0, 0.85));
         // Crossed steel blades snapping in at impact.
         let slash = ease_out_back(phase(k, 0.0, 0.32)).max(0.05);
         let blade_fade = 1.0 - phase(k, 0.45, 0.85);
@@ -3671,7 +4196,7 @@ fn clash_anim(
                 .translate(sx, sy)
                 .rotate(tumble * TAU * 1.4)
                 .translate(-sx, -sy);
-            p = art::knight(p, (sx, sy), attacker_color, 0.13 * S, 1.2 * px1);
+            p = art::knight(p, (sx, sy), attacker_color, 0.13 * S, 0.095 * 0.13 * S);
             p = p.restore();
         }
     }
@@ -3699,12 +4224,10 @@ fn blockade_anim(mut p: Painter, g: &Game, tile: TileId, color: u32, raising: bo
                 .line_width(px1)
                 .stroke();
         }
-        // Little dust puff right as each stake thunks into place or sinks away.
-        if local > 0.15 && local < 0.85 {
-            let d = (local - 0.15) / 0.7;
-            p = circle(p, (x, y + 0.05 * S), 0.06 * S * (0.4 + d))
-                .fill_color(hexa(0xede6d3, 0.65 * (1.0 - d)))
-                .fill();
+        // Tiny Swords dust puff right as stakes thunk into place or sink away.
+        if i % 3 == 0 && local > 0.12 && local < 0.95 {
+            let d = (local - 0.12) / 0.83;
+            p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (x, y + 0.04 * S), 0.36 * S, d);
         }
     }
     p
@@ -3732,6 +4255,8 @@ fn mill_spin(mut p: Painter, g: &Game, tile: TileId, t: f32, px1: f32) -> Painte
             .stroke();
     }
     p = p.restore();
+    // Tiny Swords sawdust puff kicking off the spinning saw blade.
+    p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (blade.0, blade.1 - 0.12 * u), 0.44 * S, t);
     // Spray of woodchips arcing upward & to the right.
     for k in 0..7u32 {
         let local = phase(t, k as f32 * 0.07, 0.58 + k as f32 * 0.06);
@@ -3753,6 +4278,8 @@ fn mine_spark(mut p: Painter, g: &Game, tile: TileId, t: f32, px1: f32) -> Paint
     let at = structure_pos(g, tile);
     let u = (0.24 * S).max(7.0 * px1);
     let mouth = (at.0, at.1 + 0.35 * u);
+    // Tiny Swords ore-dust puff billowing from the mine tunnel mouth.
+    p = sprites::draw_centered_progress(p, sprites::FX_DUST1, mouth, 0.46 * S, t);
     // Two quick pickaxe-clink flashes inside the tunnel.
     for burst_start in [0.0_f32, 0.36] {
         let local = phase(t, burst_start, burst_start + 0.56);
@@ -3779,7 +4306,8 @@ fn shrine_flare(mut p: Painter, g: &Game, tile: TileId, color: u32, snuffed: boo
     let u = (0.24 * S).max(7.0 * px1);
     let bowl = (at.0, at.1 + 0.05 * u);
     if snuffed {
-        // Curling dark smoke wisps rising as the flame goes out.
+        // Tiny Swords dust/smoke puff + curling dark smoke wisps as the flame goes out.
+        p = sprites::draw_centered_progress(p, sprites::FX_DUST2, (bowl.0, bowl.1 - 0.18 * S), 0.78 * S, t);
         for k in 0..5u32 {
             let local = phase(t, k as f32 * 0.08, 0.72 + k as f32 * 0.07);
             if local > 0.0 && local < 1.0 {
@@ -3800,11 +4328,19 @@ fn shrine_flare(mut p: Painter, g: &Game, tile: TileId, color: u32, snuffed: boo
             .line_width(4.0 * px1)
             .stroke();
         if flare > 0.02 {
+            let fire_frame = (t * 16.0).round() as u32;
+            p = sprites::draw_grounded_frame(
+                p,
+                sprites::FX_FIRE1,
+                (bowl.0, bowl.1 + 0.14 * S),
+                (0.55 + 0.55 * flare) * S,
+                fire_frame,
+            );
             p = poly(
                 p,
                 &[(bowl.0, bowl.1 - h), (bowl.0 + w, bowl.1 - h * 0.25), (bowl.0, bowl.1 + 0.1 * S), (bowl.0 - w, bowl.1 - h * 0.25)],
             )
-            .fill_color(hexa(color, 0.78 * flare))
+            .fill_color(hexa(color, 0.52 * flare))
             .fill();
             p = poly(
                 p,
@@ -3815,7 +4351,7 @@ fn shrine_flare(mut p: Painter, g: &Game, tile: TileId, color: u32, snuffed: boo
                     (bowl.0 - w * 0.45, bowl.1 - h * 0.25),
                 ],
             )
-            .fill_color(hexa(0xffffff, 0.88 * flare))
+            .fill_color(hexa(0xffffff, 0.65 * flare))
             .fill();
         }
     }
@@ -3833,19 +4369,16 @@ fn road_build_anim(
     _px1: f32,
 ) -> Painter {
     let [va, vb] = g.board.edge(edge).vertices;
-    let (a, b) = if from_vertex == vb {
-        (vertex_pos(g, vb), vertex_pos(g, va))
-    } else {
-        (vertex_pos(g, va), vertex_pos(g, vb))
-    };
-    let start = lerp(a, b, 0.17);
-    let end = lerp(a, b, 0.83);
-    let tip = lerp(start, end, ease_out(t));
-    p = art::road(p, start, tip, color, 0.2 * S);
-    if t < 0.92 {
-        p = circle(p, tip, (0.08 + 0.1 * t) * S)
-            .fill_color(hexa(0xede6d3, 0.7 * (1.0 - t)))
-            .fill();
+    let (a, b) = (vertex_pos(g, va), vertex_pos(g, vb));
+    let reversed = from_vertex == vb;
+    let prog = ease_out(t);
+    let (start, tip) = if reversed { (b, lerp(b, a, prog)) } else { (a, lerp(a, b, prog)) };
+    let road_w = 0.142 * S;
+    p = art::road_layer_outline(p, start, tip, road_w);
+    p = art::road_layer_sides(p, start, tip, color, road_w);
+    p = art::road_layer_stones(p, a, b, edge.0 as u32, road_w, prog, reversed);
+    if t < 0.96 {
+        p = sprites::draw_centered_progress(p, sprites::FX_DUST1, tip, 0.46 * S, t);
     }
     p
 }
@@ -3859,7 +4392,7 @@ fn build_drop_anim(
     kind: BuildingKind,
     color: u32,
     t: f32,
-    px1: f32,
+    _px1: f32,
 ) -> Painter {
     let at = vertex_pos(g, vertex);
     let drop = ease_out(phase(t, 0.0, 0.48));
@@ -3870,32 +4403,26 @@ fn build_drop_anim(
     let sy = (1.0 - squash).max(0.7);
     let pos = (at.0, at.1 - lift);
     p = p.save().translate(pos.0, pos.1).scale(sx, sy).translate(-pos.0, -pos.1);
-    p = art::building(p, pos, kind, color, 0.155 * S, 2.0 * px1);
+    p = art::building(p, pos, kind, color, 0.165 * S, 0.115 * 0.165 * S);
     p = p.restore();
-    // Landing dust ring.
+    // Landing Tiny Swords dust clouds (`FX_DUST2` main burst + flanking `FX_DUST1` puffs).
     if land > 0.0 {
-        for i in 0..6u32 {
-            let ang = i as f32 * TAU / 6.0;
-            let r = (0.12 + 0.26 * ease_out(land)) * S;
-            p = circle(p, (at.0 + r * ang.cos(), at.1 + 0.12 * S + r * 0.35 * ang.sin()), 0.07 * S * (1.0 - land))
-                .fill_color(hexa(0xede6d3, 0.75 * (1.0 - land)))
-                .fill();
-        }
+        let spread = (0.16 + 0.22 * ease_out(land)) * S;
+        p = sprites::draw_centered_progress(p, sprites::FX_DUST2, (at.0, at.1 + 0.14 * S), 1.05 * S, land);
+        p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (at.0 - spread, at.1 + 0.18 * S), 0.50 * S, land);
+        p = sprites::draw_centered_progress(p, sprites::FX_DUST1, (at.0 + spread, at.1 + 0.18 * S), 0.50 * S, land);
     }
-    // Town: warm chimney smoke wisp; Castle: golden pennant flash.
+    // Town: Tiny Swords chimney dust wisp; Castle: golden pennant flash.
     match kind {
         BuildingKind::Town if land > 0.1 => {
             let sm = phase(t, 0.48, 1.0);
-            for k in 0..3u32 {
-                let local = phase(sm, k as f32 * 0.18, 0.65 + k as f32 * 0.18);
-                if local > 0.0 && local < 1.0 {
-                    let sx = at.0 + 0.1 * S + (local * 4.0).sin() * 0.05 * S;
-                    let sy = at.1 - 0.24 * S - local * 0.38 * S;
-                    p = circle(p, (sx, sy), (0.05 + 0.06 * local) * S)
-                        .fill_color(hexa(0xf5f0e4, 0.7 * (1.0 - local)))
-                        .fill();
-                }
-            }
+            p = sprites::draw_centered_progress(
+                p,
+                sprites::FX_DUST1,
+                (at.0 + 0.14 * S, at.1 - 0.28 * S - ease_out(sm) * 0.22 * S),
+                0.38 * S,
+                sm,
+            );
         }
         BuildingKind::City if land > 0.05 => {
             let bu = 0.155 * S;
@@ -3916,12 +4443,13 @@ fn item_heist(mut p: Painter, g: &Game, tile: TileId, t: f32, px1: f32) -> Paint
     let at = piece_pos(g, tile);
     let e = ease_out(t);
     let fade = 1.0 - phase(t, 0.55, 1.0);
-    // Cheeky shadow puff.
+    // Cheeky Tiny Swords dust/smoke getaway puff.
+    p = sprites::draw_centered_progress(p, sprites::FX_DUST2, (at.0, at.1 - 0.08 * S * e), 0.92 * S, t);
     for i in 0..5u32 {
         let ang = i as f32 * TAU / 5.0 + 0.2;
         let r = (0.08 + 0.3 * e) * S;
-        p = circle(p, (at.0 + r * ang.cos(), at.1 + r * ang.sin() - 0.12 * S * e), (0.14 - 0.04 * t) * S)
-            .fill_color(hexa(0x282321, 0.62 * fade))
+        p = circle(p, (at.0 + r * ang.cos(), at.1 + r * ang.sin() - 0.12 * S * e), (0.11 - 0.04 * t) * S)
+            .fill_color(hexa(0x282321, 0.42 * fade))
             .fill();
     }
     // Stray gold coins tumbling out.
@@ -3942,12 +4470,12 @@ fn item_heist(mut p: Painter, g: &Game, tile: TileId, t: f32, px1: f32) -> Paint
 /// Unclaimed chest dissolving upward into drifting golden fireflies.
 fn item_fade(mut p: Painter, g: &Game, tile: TileId, t: f32, px1: f32) -> Painter {
     let at = piece_pos(g, tile);
-    let u = (0.25 * S).max(5.0 * px1);
+    let u = (0.255 * S).max(7.2 * px1);
     let chest_alpha = 1.0 - phase(t, 0.0, 0.48);
     if chest_alpha > 0.02 {
         let s = 1.0 - 0.35 * phase(t, 0.0, 0.48);
         p = p.save().global_alpha(chest_alpha).translate(at.0, at.1).scale(s, s).translate(-at.0, -at.1);
-        p = art::chest(p, at, u, 1.6 * px1);
+        p = art::chest(p, at, u, 0.085 * u);
         p = p.restore();
     }
     for k in 0..8u32 {
@@ -4053,6 +4581,7 @@ fn arrow_shot_anim(mut p: Painter, g: &Game, from: TileId, to: TileId, color: u3
     let hit = phase(t, 0.62, 1.0);
     if hit > 0.0 {
         let a_ = 1.0 - hit;
+        p = sprites::draw_centered_progress(p, sprites::FX_BOOM1, b, 0.72 * S, hit);
         p = circle(p, b, (0.1 + 0.42 * ease_out(hit)) * S)
             .stroke_color(hexa(palette::DANGER, a_))
             .line_width((3.5 * a_ + 1.0) * px1)
@@ -4194,10 +4723,50 @@ fn count_badge(p: Painter, at: (f32, f32), n: u32, fill: u32, pt: f32) -> Painte
     text_at(p, &n.to_string(), (at.0, at.1 + 0.5 * pt), 10.0 * pt, 0xffffff, 900, pt)
 }
 
-/// Trees, peaks, fields or ore hills, rendered with seasonal foliage, flowers,
-/// golden/harvested fields, fallen leaves, and winter snow caps.
+/// Full-tile Tiny Swords seasonal scenery: fluffy rounded trees, faceted
+/// mountain crags, plowed golden wheat fields with stalks/hay bales, and
+/// rocky iron-veined hills.
+/// Interior spots used when a tile has no tile building, structure, or 2x badge
+/// so tiles feel like lush organic groves and outcrops rather than empty rings.
+const CENTER_SPOTS: [(f32, f32); 4] = [(-0.22, -0.18), (0.24, -0.12), (-0.12, 0.18), (0.20, 0.20)];
+
+fn scenery_spots(c: (f32, f32), seed: u32, detail: bool, center_clear: bool, max_edge: usize, max_center: usize) -> Vec<((f32, f32), f32, usize)> {
+    let mut spots: Vec<((f32, f32), f32, usize)> = SPOTS
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| hash01(seed * 8 + i as u32) > 0.18)
+        .take(if detail { max_edge } else { max_edge.min(3) })
+        .map(|(i, &(x, y))| {
+            let jx = (hash01(seed * 13 + i as u32 + 11) - 0.5) * 0.16;
+            let jy = (hash01(seed * 17 + i as u32 + 23) - 0.5) * 0.14;
+            (
+                (c.0 + (x + jx) * S, c.1 + (y + jy) * S * PERSP_Y),
+                0.90 + hash01(seed * 8 + i as u32 + 50) * 0.26,
+                i,
+            )
+        })
+        .collect();
+    if center_clear {
+        for (j, &(x, y)) in CENTER_SPOTS.iter().take(if detail { max_center } else { max_center.min(1) }).enumerate() {
+            let idx = SPOTS.len() + j;
+            let jx = (hash01(seed * 31 + idx as u32) - 0.5) * 0.16;
+            let jy = (hash01(seed * 37 + idx as u32 + 5) - 0.5) * 0.14;
+            spots.push((
+                (c.0 + (x + jx) * S, c.1 + (y + jy) * S * PERSP_Y),
+                0.94 + hash01(seed * 41 + idx as u32) * 0.24,
+                idx,
+            ));
+        }
+    }
+    spots.sort_by(|a, b| a.0.1.total_cmp(&b.0.1));
+    spots
+}
+
+/// Static cel-shaded resource scenery (fluffy rounded trees, faceted mountain
+/// crags, and iron-veined mounds) painted once on the static `ground` layer so
+/// they match the cel-shaded buildings & units and cost 0 redraws/sec idle.
 #[allow(clippy::too_many_arguments)]
-fn scenery(
+fn scenery_static(
     mut p: Painter,
     r: Resource,
     c: (f32, f32),
@@ -4207,169 +4776,170 @@ fn scenery(
     detail: bool,
     theme: palette::SeasonTheme,
 ) -> Painter {
-    let spots: Vec<((f32, f32), f32, usize)> = SPOTS
+    if matches!(r, Resource::Food | Resource::Mana) {
+        return p;
+    }
+    let mut spots: Vec<((f32, f32), f32, usize)> = SPOTS
         .iter()
         .enumerate()
         .filter(|&(i, _)| hash01(seed * 8 + i as u32) > 0.18)
         .take(if detail { SPOTS.len() } else { 3 })
-        .map(|(i, &(x, y))| ((c.0 + x * S, c.1 + y * S), 0.85 + hash01(seed * 8 + i as u32 + 50) * 0.35, i))
+        .map(|(i, &(x, y))| ((c.0 + x * S, c.1 + y * S * PERSP_Y), 0.85 + hash01(seed * 8 + i as u32 + 50) * 0.35, i))
         .collect();
+    spots.sort_by(|a, b| a.0.1.total_cmp(&b.0.1));
+    let ink = hex(palette::INK);
+    let lw = 0.018 * S;
+    let _ = px1;
+    p = p.line_join(LineJoin::Round).line_cap(LineCap::Round);
     match r {
         Resource::Wood => {
-            let autumn_palette = [0xd65e28, 0xc43b24, 0xdf8f28, 0xb84722];
-            for &((x, y), k, idx) in &spots {
-                let dense_scale = 1.0 + 0.14 * theme.dense_foliage;
-                let u = 0.15 * S * k * dense_scale;
-                let green_leaf = palette::shade(base, if theme.snow > 0.5 { 0.45 } else { 0.62 });
-                let autumn_leaf = autumn_palette[(seed as usize + idx) % autumn_palette.len()];
-                let leaf_col = palette::mix(green_leaf, autumn_leaf, theme.autumn_leaves);
-                let leaf_dark = palette::shade(leaf_col, 0.76);
-                p = p.fill_color(hex(0x6b4a2f)).fill_rect(x - 0.12 * u, y + 0.55 * u, 0.24 * u, 0.4 * u);
-                // Dense Summer secondary bush cluster behind trunk.
-                if theme.dense_foliage > 0.25 && detail {
-                    p = circle(p, (x - 0.42 * u, y + 0.28 * u), 0.38 * u)
-                        .fill_color(hexa(leaf_dark, 0.55 * theme.dense_foliage))
-                        .fill();
-                }
-                p = poly(p, &[(x, y - 1.1 * u), (x + 0.75 * u, y + 0.6 * u), (x - 0.75 * u, y + 0.6 * u)])
-                    .fill_color(hex(leaf_col))
-                    .fill();
-                p = poly(p, &[(x, y - 1.1 * u), (x + 0.75 * u, y + 0.6 * u), (x, y + 0.6 * u)])
-                    .fill_color(hex(leaf_dark))
-                    .fill();
-                p = poly(p, &[(x, y - 1.1 * u), (x - 0.3 * u, y - 0.2 * u), (x, y - 0.35 * u)])
-                    .fill_color(hexa(0xffffff, 0.18))
-                    .fill();
-                // Winter snow caps draped over pine crowns.
-                if theme.snow > 0.05 {
-                    p = poly(
-                        p,
-                        &[
-                            (x, y - 1.12 * u),
-                            (x + 0.46 * u, y - 0.16 * u),
-                            (x + 0.15 * u, y - 0.32 * u),
-                            (x, y - 0.12 * u),
-                            (x - 0.18 * u, y - 0.32 * u),
-                            (x - 0.46 * u, y - 0.16 * u),
-                        ],
-                    )
-                    .fill_color(hexa(0xf4faff, 0.92 * theme.snow))
-                    .fill();
-                }
-            }
-            // Spring wildflowers or Autumn fallen leaves scattered across forest floor.
             if detail && theme.flowers > 0.05 {
                 p = scatter_wildflowers(p, c, seed, theme.flowers);
             }
             if detail && theme.autumn_leaves > 0.05 {
                 p = scatter_fallen_leaves(p, c, seed, theme.autumn_leaves);
             }
-            p
-        }
-        Resource::Stone => {
-            for &((x, y), k, _) in &spots {
-                let u = 0.17 * S * k;
-                let peak = [(x - 1.0 * u, y + 0.6 * u), (x, y - 0.9 * u), (x + 1.0 * u, y + 0.6 * u)];
-                p = poly(p, &peak).fill_color(hex(palette::shade(base, 0.82))).fill();
-                p = poly(p, &[(x, y - 0.9 * u), (x + 1.0 * u, y + 0.6 * u), (x + 0.15 * u, y + 0.6 * u)])
-                    .fill_color(hex(palette::shade(base, 0.62)))
+            let autumn_palette = [0xe86c28, 0xd43e24, 0xf2a428, 0xc74e22];
+            for &((x, y), k, idx) in &spots {
+                let dense_scale = 1.0 + 0.14 * theme.dense_foliage;
+                let u = 0.14 * S * k * dense_scale;
+                let green_leaf = palette::mix(0x3ea642, 0x2d7a46, if theme.snow > 0.5 { 0.45 } else { 0.0 });
+                let autumn_leaf = autumn_palette[(seed as usize + idx) % autumn_palette.len()];
+                let leaf_col = palette::mix(green_leaf, autumn_leaf, theme.autumn_leaves);
+                let leaf_lit = palette::lighten(leaf_col, 0.26);
+                let leaf_dark = palette::shade(leaf_col, 0.68);
+                p = art::ellipse(p, (x, y + 0.78 * u), 0.72 * u, 0.24 * u, 0.0)
+                    .fill_color(hexa(0x101c26, 0.24))
                     .fill();
-                let cap_drop = 0.33 - 0.42 * theme.snow;
-                let cap_w = 0.38 + 0.32 * theme.snow;
-                p = poly(
-                    p,
-                    &[
-                        (x, y - 0.9 * u),
-                        (x - cap_w * u, y - cap_drop * u),
-                        (x, y - (cap_drop + 0.12) * u),
-                        (x + cap_w * u, y - cap_drop * u),
-                    ],
-                )
-                .fill_color(hex(palette::mix(0xf4f2ec, 0xf6fbff, theme.snow)))
-                .fill();
-            }
-            p
-        }
-        Resource::Food => {
-            p = p.line_width(0.075 * S);
-            // Furrows; small tiles keep only the light ones.
-            for i in (-9..=9).filter(|i| detail || i % 2 == 0) {
-                let x = c.0 + i as f32 * 0.15 * S;
-                let tone = if i % 2 == 0 { palette::lighten(base, 0.16) } else { palette::shade(base, 0.9) };
-                p = p
-                    .stroke_color(hex(tone))
-                    .begin_path()
-                    .move_to(x - 0.6 * S, c.1 + 1.0 * S)
-                    .line_to(x + 0.6 * S, c.1 - 1.0 * S)
+                p = art::rrect(p, (x, y + 0.48 * u), 0.34 * u, 0.64 * u, 0.08 * u)
+                    .fill_color(hex(0x824f26))
+                    .fill()
+                    .stroke_color(ink)
+                    .line_width(lw)
                     .stroke();
-            }
-            // Wheat stalks (lush in Spring/Summer, cut stubble + hay sheaves in Autumn, sparse frosted stalks in Winter).
-            let stalk_col = palette::mix(palette::shade(base, 0.6), 0x8f6b32, theme.harvested);
-            p = p.stroke_color(hex(stalk_col)).line_width(1.6 * px1);
-            for &((x, y), k, idx) in spots.iter().take(5) {
-                let u = 0.1 * S * k;
-                if theme.harvested > 0.5 && idx % 2 == 0 {
-                    // Harvested autumn hay sheaf / bale.
-                    p = art::rrect(p, (x, y + 0.15 * u), 1.3 * u, 0.9 * u, 0.3 * u)
-                        .fill_color(hexa(0xdba23b, 0.92 * theme.harvested))
-                        .fill()
-                        .stroke_color(hexa(0x7c4e18, 0.8 * theme.harvested))
-                        .line_width(1.2 * px1)
-                        .stroke();
-                } else {
-                    let h = 1.0 - 0.35 * theme.harvested - 0.35 * theme.snow;
-                    for dx in [-0.5, 0.0, 0.5] {
-                        p = p.begin_path().move_to(x + dx * 0.4 * u, y + u).line_to(x + dx * u, y - u * h).stroke();
-                        if theme.snow < 0.7 && theme.harvested < 0.7 {
-                            let head_col = palette::mix(palette::shade(base, 0.7), 0xd4961a, theme.warm_glow);
-                            p = art::ellipse(p, (x + dx * u, y - u * h), 0.16 * u, 0.32 * u, dx * 0.8)
-                                .fill_color(hex(head_col))
-                                .fill();
-                        }
-                    }
-                }
-            }
-            if detail && theme.flowers > 0.05 {
-                p = scatter_wildflowers(p, c, seed + 17, theme.flowers * 0.85);
-            }
-            if detail && theme.snow > 0.05 {
-                // Soft snowdrifts over dormant winter fields.
-                for i in 0..3u32 {
-                    let dx = (hash01(seed * 23 + i) - 0.5) * 0.9 * S;
-                    let dy = (hash01(seed * 29 + i + 7) - 0.5) * 0.8 * S;
-                    p = art::ellipse(p, (c.0 + dx, c.1 + dy), 0.28 * S, 0.12 * S, 0.15)
-                        .fill_color(hexa(0xf5fbff, 0.55 * theme.snow))
+                p = circle(p, (x - 0.38 * u, y - 0.02 * u), 0.46 * u)
+                    .fill_color(hex(leaf_dark))
+                    .fill()
+                    .stroke_color(ink)
+                    .line_width(lw)
+                    .stroke();
+                p = circle(p, (x + 0.38 * u, y - 0.02 * u), 0.46 * u)
+                    .fill_color(hex(leaf_dark))
+                    .fill()
+                    .stroke();
+                p = circle(p, (x, y - 0.42 * u), 0.54 * u)
+                    .fill_color(hex(leaf_col))
+                    .fill()
+                    .stroke();
+                p = circle(p, (x - 0.32 * u, y - 0.05 * u), 0.38 * u).fill_color(hex(leaf_col)).fill();
+                p = circle(p, (x + 0.28 * u, y - 0.02 * u), 0.34 * u).fill_color(hex(leaf_dark)).fill();
+                p = circle(p, (x - 0.06 * u, y - 0.42 * u), 0.44 * u).fill_color(hex(leaf_col)).fill();
+                p = circle(p, (x - 0.16 * u, y - 0.56 * u), 0.22 * u).fill_color(hex(leaf_lit)).fill();
+                if theme.snow > 0.05 {
+                    p = art::ellipse(p, (x, y - 0.62 * u), 0.46 * u, 0.24 * u, 0.0)
+                        .fill_color(hexa(0xf5fbff, 0.94 * theme.snow))
                         .fill();
                 }
             }
             p
         }
-        Resource::Iron => {
+        Resource::Stone => {
             for &((x, y), k, _) in &spots {
                 let u = 0.16 * S * k;
-                p = p
-                    .begin_path()
-                    .move_to(x - 1.0 * u, y + 0.5 * u)
-                    .quadratic_curve_to(point(px(x), px(y - 1.2 * u)), point(px(x + 1.0 * u), px(y + 0.5 * u)))
-                    .close_path()
-                    .fill_color(hex(palette::shade(base, 0.78)))
+                p = art::ellipse(p, (x, y + 0.62 * u), 0.96 * u, 0.26 * u, 0.0)
+                    .fill_color(hexa(0x101c26, 0.22))
                     .fill();
+                let peak = [
+                    (x - 0.96 * u, y + 0.56 * u),
+                    (x - 0.58 * u, y - 0.22 * u),
+                    (x - 0.04 * u, y - 0.88 * u),
+                    (x + 0.52 * u, y - 0.24 * u),
+                    (x + 0.96 * u, y + 0.56 * u),
+                ];
+                p = poly(p, &peak).fill_color(hex(palette::lighten(base, 0.14))).fill();
+                p = poly(
+                    p,
+                    &[
+                        (x - 0.04 * u, y - 0.88 * u),
+                        (x + 0.52 * u, y - 0.24 * u),
+                        (x + 0.96 * u, y + 0.56 * u),
+                        (x + 0.08 * u, y + 0.56 * u),
+                        (x + 0.06 * u, y - 0.08 * u),
+                    ],
+                )
+                .fill_color(hex(palette::shade(base, 0.68)))
+                .fill();
+                let cap_drop = 0.30 - 0.42 * theme.snow;
+                let cap_w = 0.36 + 0.30 * theme.snow;
+                p = poly(
+                    p,
+                    &[
+                        (x - 0.04 * u, y - 0.88 * u),
+                        (x - cap_w * u, y - cap_drop * u),
+                        (x, y - (cap_drop + 0.12) * u),
+                        (x + cap_w * u, y - cap_drop * u),
+                    ],
+                )
+                .fill_color(hex(palette::mix(0xf7f5ef, 0xf6fbff, theme.snow)))
+                .fill();
+                p = poly(p, &peak).stroke_color(ink).line_width(lw).stroke();
+            }
+            p
+        }
+        Resource::Iron => {
+            for &((x, y), k, _) in &spots {
+                let u = 0.155 * S * k;
+                p = art::ellipse(p, (x, y + 0.52 * u), 0.96 * u, 0.24 * u, 0.0)
+                    .fill_color(hexa(0x101c26, 0.22))
+                    .fill();
+                let mound = |p: Painter| {
+                    p.begin_path()
+                        .move_to(x - 0.98 * u, y + 0.48 * u)
+                        .quadratic_curve_to(point(px(x), px(y - 1.24 * u)), point(px(x + 0.98 * u), px(y + 0.48 * u)))
+                        .close_path()
+                };
+                p = mound(p).fill_color(hex(palette::shade(base, 0.80))).fill();
                 if theme.snow > 0.05 {
                     p = p
                         .begin_path()
                         .move_to(x - 0.55 * u, y - 0.05 * u)
                         .quadratic_curve_to(point(px(x), px(y - 1.08 * u)), point(px(x + 0.55 * u), px(y - 0.05 * u)))
                         .close_path()
-                        .fill_color(hexa(0xf3f9fc, 0.75 * theme.snow))
+                        .fill_color(hexa(0xf5fbff, 0.80 * theme.snow))
                         .fill();
                 }
-                p = circle(p, (x - 0.25 * u, y + 0.05 * u), 0.2 * u).fill_color(hex(0x3a2f2b)).fill();
-                p = circle(p, (x + 0.3 * u, y + 0.2 * u), 0.15 * u).fill_color(hex(0x3a2f2b)).fill();
-                p = circle(p, (x - 0.3 * u, y - 0.02 * u), 0.06 * u).fill_color(hex(0xd8dde2)).fill();
+                p = mound(p).stroke_color(ink).line_width(lw).stroke();
+                p = poly(
+                    p,
+                    &[
+                        (x - 0.46 * u, y + 0.08 * u),
+                        (x - 0.24 * u, y - 0.22 * u),
+                        (x + 0.02 * u, y + 0.06 * u),
+                        (x - 0.18 * u, y + 0.26 * u),
+                    ],
+                )
+                .fill_color(hex(0x6e7d8f))
+                .fill()
+                .stroke_color(ink)
+                .line_width((lw * 0.75).max(0.7))
+                .stroke();
+                p = circle(p, (x - 0.24 * u, y - 0.02 * u), 0.08 * u).fill_color(hex(0xf4f9ff)).fill();
+                p = poly(
+                    p,
+                    &[
+                        (x + 0.12 * u, y + 0.16 * u),
+                        (x + 0.34 * u, y - 0.04 * u),
+                        (x + 0.50 * u, y + 0.22 * u),
+                        (x + 0.26 * u, y + 0.34 * u),
+                    ],
+                )
+                .fill_color(hex(0x556270))
+                .fill()
+                .stroke();
             }
             p
         }
-        Resource::Mana => p,
+        Resource::Food | Resource::Mana => p,
     }
 }
 
@@ -4379,7 +4949,7 @@ fn scatter_wildflowers(mut p: Painter, c: (f32, f32), seed: u32, alpha: f32) -> 
         let a = hash01(seed * 31 + i) * TAU;
         let r = (0.2 + hash01(seed * 37 + i + 5) * 0.58) * S;
         let col = colors[(seed as usize + i as usize) % colors.len()];
-        p = circle(p, (c.0 + a.cos() * r, c.1 + a.sin() * r), 0.048 * S)
+        p = circle(p, (c.0 + a.cos() * r, c.1 + a.sin() * r * PERSP_Y), 0.048 * S)
             .fill_color(hexa(col, 0.85 * alpha))
             .fill();
     }
@@ -4393,14 +4963,43 @@ fn scatter_fallen_leaves(mut p: Painter, c: (f32, f32), seed: u32, alpha: f32) -
         let r = (0.18 + hash01(seed * 43 + i + 9) * 0.6) * S;
         let col = colors[(seed as usize + i as usize) % colors.len()];
         let rot = hash01(seed * 47 + i) * PI;
-        p = art::ellipse(p, (c.0 + a.cos() * r, c.1 + a.sin() * r), 0.055 * S, 0.028 * S, rot)
+        p = art::ellipse(p, (c.0 + a.cos() * r, c.1 + a.sin() * r * PERSP_Y), 0.055 * S, 0.028 * S, rot)
             .fill_color(hexa(col, 0.8 * alpha))
             .fill();
     }
     p
 }
 
-/// Light, non-intrusive drifting seasonal particles (spring petals, autumn leaves, winter snow).
+/// Animated living terrain props (Food pasture grazing sheep & rustling bushes)
+/// using pre-sliced cached frame URIs on `spells`.
+#[allow(clippy::too_many_arguments)]
+fn scenery_animated(
+    mut p: Painter,
+    r: Resource,
+    c: (f32, f32),
+    seed: u32,
+    detail: bool,
+    center_clear: bool,
+    _theme: palette::SeasonTheme,
+    anim_frame: u32,
+) -> Painter {
+    if r != Resource::Food {
+        return p;
+    }
+    let spots = scenery_spots(c, seed, detail, center_clear, 4, 2);
+    for (n, &((x, y), k, idx)) in spots.iter().enumerate() {
+        let f = anim_frame + seed * 2 + idx as u32;
+        if n % 2 == 0 {
+            p = sprites::draw_grounded_frame(p, sprites::SHEEP, (x, y + 0.08 * S * k), 0.24 * S * k, f);
+        } else if detail {
+            let bush = sprites::BUSHES[(seed as usize + idx) % sprites::BUSHES.len()];
+            p = sprites::draw_grounded_frame(p, bush, (x, y + 0.09 * S * k), 0.21 * S * k, f / 2);
+        }
+    }
+    p
+}
+
+/// Light, non-intrusive drifting seasonal pixel motes (spring petals, autumn leaves, winter snow).
 fn draw_seasonal_atmosphere(
     mut p: Painter,
     g: &Game,
@@ -4410,20 +5009,20 @@ fn draw_seasonal_atmosphere(
 ) -> Painter {
     let is_blizzard = g.season.active_event.is_some_and(|e| e.event == SeasonalEvent::Blizzard);
     let (count, alpha, color_a, color_b, size_k, fall_speed, drift_speed) = if theme.snow > 0.25 {
-        let mult = if is_blizzard { 1.7 } else { 1.0 };
+        let mult = if is_blizzard { 1.6 } else { 1.0 };
         (
             if is_blizzard { 32 } else { 18 },
             0.55 * theme.snow,
             0xffffff,
             0xd8effa,
-            (0.055 * S) * mult,
+            (0.036 * S) * mult,
             24.0 * mult,
             18.0 * mult,
         )
     } else if theme.autumn_leaves > 0.35 {
-        (12, 0.45 * theme.autumn_leaves, 0xe27229, 0xc83e22, 0.065 * S, 16.0, 22.0)
+        (12, 0.45 * theme.autumn_leaves, 0xe27229, 0xc83e22, 0.042 * S, 16.0, 22.0)
     } else if theme.flowers > 0.35 {
-        (10, 0.38 * theme.flowers, 0xffd1e6, 0xfff8cf, 0.052 * S, 12.0, 15.0)
+        (10, 0.34 * theme.flowers, 0xffd1e6, 0xfff8cf, 0.032 * S, 12.0, 15.0)
     } else {
         return p;
     };
@@ -4438,8 +5037,8 @@ fn draw_seasonal_atmosphere(
             - span;
         let y = ((by + t * fall_speed * (0.7 + 0.6 * hash01(seed + 7)) + span).rem_euclid(2.0 * span)) - span;
         let col = if i % 2 == 0 { color_a } else { color_b };
-        let r = (size_k * (0.75 + 0.5 * hash01(seed + 13))).max(1.8 * px1);
-        p = circle(p, (x, y), r).fill_color(hexa(col, alpha)).fill();
+        let s = (size_k * (0.75 + 0.5 * hash01(seed + 13))).max(1.6 * px1);
+        p = p.fill_color(hexa(col, alpha)).fill_rect(x - s * 0.5, y - s * 0.5, s, s);
     }
     p
 }
@@ -4550,13 +5149,16 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     });
     // The rectangle the HUD leaves clear, as laid out now.
     let rect = move || clear_rect(size.get_untracked(), app.hud.get_untracked(), app.dock_side.get_untracked());
-    // Where the camera belongs: close on the focused tile, else the whole
-    // island, centred in the clear area.
+    // Start zoomed into the player's home territory on initial load; once the
+    // player focuses a tile or taps Recenter (`app.look_at(None)`), `None`
+    // zooms all the way out to fit the whole island just like before.
+    let initial_home = stored(true);
     let goal = move || {
         let w = size.get_untracked().0;
         let g = app.game().filter(|_| w > 0.0)?;
         Some(match app.focus.get_untracked() {
             Some(t) => Camera::focus(&g, t, rect()),
+            None if initial_home.get() => Camera::home(&g, app.seat(), rect()),
             None => Camera::fit(&g, rect()),
         })
     };
@@ -4618,6 +5220,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     effect(move || {
         app.focus.with(|_| ());
         if !first.replace(false) {
+            initial_home.replace(false);
             untracked(fly);
         }
     });
@@ -4754,16 +5357,35 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     // changes (tile numbers, structures, robbers, or wobbling tiles), not on
     // every road, building, unit move, trade, or turn change.
     let jelly = computed(move || app.anims.with(|a| jelly_tiles(a)));
+    let building_roads = computed(move || app.anims.with(|a| road_build_edges(a)));
     let ground_key = computed(move || {
         app.replay_step.get();
+        let mode_idle = matches!(app.mode.get(), Mode::Idle);
+        let spectating = app.is_spectating();
         let now = app.clock.get_untracked();
         app.with_display_game(now, |v, g| {
+            let active_turn = g.is_active(v.seat);
             let tiles: Vec<(u8, bool, bool, bool)> =
                 g.board.tiles.iter().map(|t| (t.resource as u8, t.rich, t.barren, t.plains)).collect();
             let structures: Vec<u16> = g.structures.iter().map(|s| s.tile.0).collect();
             let robbers: Vec<u16> = g.robbers.iter().map(|r| r.tile.0).collect();
             let tile_buildings: Vec<bool> = g.tile_buildings.iter().map(Option::is_some).collect();
-            (v.code.clone(), g.season.current, tiles, structures, robbers, tile_buildings)
+            let roads: Vec<Option<(u8, u32)>> = g.roads.iter().map(|r| r.as_ref().map(|r| (r.owner.0, r.hp))).collect();
+            let buildings: Vec<Option<(u8, u8)>> =
+                g.buildings.iter().map(|b| b.as_ref().map(|b| (b.owner.0, b.kind as u8))).collect();
+            (
+                v.code.clone(),
+                g.season.current,
+                active_turn,
+                mode_idle,
+                spectating,
+                tiles,
+                structures,
+                robbers,
+                tile_buildings,
+                roads,
+                buildings,
+            )
         })
     });
     // Quantize season crossfade updates for the heavy `ground` canvas (~10 FPS
@@ -4775,8 +5397,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let elapsed = (app.clock.get() - start).max(0.0);
         Some((elapsed / 100.0).floor() as u32)
     });
-    // Precompute buildable-territory perimeter loops only when `view` changes,
-    // not on every animation tick of `spells`.
+    // Precompute buildable-territory perimeter loops only when `view` changes.
     let perimeter_loops = computed(move || {
         if app.is_spectating() {
             return Vec::new();
@@ -4790,75 +5411,6 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             })
             .unwrap_or_default()
     });
-    // Three layers, each redrawn only for what it shows. The ground (most of
-    // the drawing) follows only terrain/token/robber/season state and the camera;
-    // the spells layer the shimmer of spells and wobbling tiles; the pieces
-    // the player's choices, and every frame only while a piece animation runs.
-    let ground = canvas(move || {
-        let (w, h) = size.get();
-        ground_key.with(|_| ());
-        let step = season_ground_tick.get();
-        let now = if step.is_some() { app.clock.get_untracked() } else { app.clock.get_untracked() };
-        jelly.with(|skip| {
-            app.with_display_game_untracked(now, |v, g| {
-                let theme = app.current_season_theme(g.season.current, now);
-                drawn.get().map(|cam| draw_ground(&Scene { theme, ..Scene::bare(g, v.seat, cam, (w, h)) }, skip))
-            })
-            .flatten()
-            .unwrap_or_else(|| {
-                let (pad_x, pad_y) = overscan((w, h));
-                Painter::new().fill_color(hex(palette::TABLE)).fill_rect(0.0, 0.0, w + 2.0 * pad_x, h + 2.0 * pad_y)
-            })
-        })
-    })
-    .absolute()
-    .inset_0()
-    .pointer_events(PointerEvents::None);
-    let spells = canvas(move || {
-        let size = size.get();
-        let mode = app.mode.get();
-        let spectating = app.is_spectating();
-        let wobbling = jelly.with(|j| !j.is_empty());
-        let transitioning = app.season_transition.get().is_some();
-        app.replay_step.get();
-        let replaying = app.is_replaying(app.clock.get_untracked());
-        perimeter_loops.with(|perimeter| {
-            app.anims.with(|anims| {
-                let has_wave = anims.iter().any(|a| matches!(a.kind, AnimKind::WindfallWave));
-                let now_check = if wobbling || has_wave || transitioning || replaying {
-                    Some(app.clock.get())
-                } else {
-                    None
-                };
-                app.with_display_game(now_check.unwrap_or_else(|| app.clock.get_untracked()), |v, g| {
-                    let has_territory = !spectating && g.is_active(v.seat) && !perimeter.is_empty();
-                    let has_weather = matches!(g.season.current, Season::Spring | Season::Autumn | Season::Winter);
-                    let now = match now_check {
-                        Some(t) => t,
-                        None if g.spells_on_board() || has_territory || has_weather => app.clock.get(),
-                        None => app.clock.get_untracked(),
-                    };
-                    let theme = app.current_season_theme(g.season.current, now);
-                    drawn.get().map(|cam| {
-                        draw_spells(&Scene {
-                            anims,
-                            now,
-                            mode,
-                            spectating,
-                            theme,
-                            perimeter: Some(perimeter),
-                            ..Scene::bare(g, v.seat, cam, size)
-                        })
-                    })
-                })
-                .flatten()
-                .unwrap_or_default()
-            })
-        })
-    })
-    .absolute()
-    .inset_0()
-    .pointer_events(PointerEvents::None);
     // The highlighted places, worked out again only when the game, our mode,
     // or the remote active player's live Spectator selection changes.
     let opts = computed(move || {
@@ -4883,20 +5435,102 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             })
             .unwrap_or_default()
     });
+    // Three layers, each redrawn only for what it shows:
+    // 1. `ground`: static terrain, territory borders, roads, cel-shaded trees/rocks/ores (0 redraws/sec idle).
+    // 2. `spells`: ocean clouds/rocks, spells, ground highlights & animated Food sheep/bushes.
+    // 3. `pieces`: buildings, units/bandits/structures & combat/particle overlays.
+    let ground = canvas(move || {
+        let (w, h) = size.get();
+        ground_key.with(|_| ());
+        let step = season_ground_tick.get();
+        let now = if step.is_some() { app.clock.get_untracked() } else { app.clock.get_untracked() };
+        let mode = app.mode.get_untracked();
+        let spectating = app.is_spectating();
+        perimeter_loops.with(|perimeter| {
+            jelly.with(|skip| {
+                building_roads.with(|skip_roads| {
+                    app.with_display_game_untracked(now, |v, g| {
+                        let theme = app.current_season_theme(g.season.current, now);
+                        drawn.get().map(|cam| {
+                            draw_ground(
+                                &Scene {
+                                    theme,
+                                    mode,
+                                    spectating,
+                                    perimeter: Some(perimeter),
+                                    ..Scene::bare(g, v.seat, cam, (w, h))
+                                },
+                                skip,
+                                skip_roads,
+                            )
+                        })
+                    })
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        let (pad_x, pad_y) = overscan((w, h));
+                        Painter::new()
+                            .fill_color(hex(palette::TABLE))
+                            .fill_rect(0.0, 0.0, w + 2.0 * pad_x, h + 2.0 * pad_y)
+                    })
+                })
+            })
+        })
+    })
+    .absolute()
+    .inset_0()
+    .pointer_events(PointerEvents::None);
+    let spells = canvas(move || {
+        let size = size.get();
+        let mode = app.mode.get();
+        let inspect = app.inspect.get();
+        let spectating = app.is_spectating();
+        let spectator_on = app.spectator_on.get();
+        let now = app.clock.get();
+        app.replay_step.get();
+        app.anims.with(|anims| {
+            opts.with(|opts| {
+                app.with_display_game(now, |v, g| {
+                    let theme = app.current_season_theme(g.season.current, now);
+                    let cam = drawn.get()?;
+                    let (draw_mode, draw_inspect, spectator_actor) = if !spectating && g.is_active(v.seat) {
+                        (mode, inspect, None)
+                    } else if inspect.is_none()
+                        && let Some((actor, remote_mode, remote_inspect)) =
+                            spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
+                    {
+                        (remote_mode, remote_inspect, Some(actor))
+                    } else {
+                        (mode, inspect, None)
+                    };
+                    Some(draw_spells(&Scene {
+                        opts,
+                        anims,
+                        now,
+                        mode: draw_mode,
+                        inspect: draw_inspect,
+                        spectating,
+                        spectator_actor,
+                        theme,
+                        ..Scene::bare(g, v.seat, cam, size)
+                    }))
+                })
+                .flatten()
+            })
+            .unwrap_or_default()
+        })
+    })
+    .absolute()
+    .inset_0()
+    .pointer_events(PointerEvents::None);
     let pieces = canvas(move || {
         let size = size.get();
         let mode = app.mode.get();
         let inspect = app.inspect.get();
         let spectating = app.is_spectating();
         let spectator_on = app.spectator_on.get();
-        let transitioning = app.season_transition.get().is_some();
+        let now = app.clock.get();
         app.replay_step.get();
-        let replaying = app.is_replaying(app.clock.get_untracked());
         app.anims.with(|anims| {
-            let has_piece_anims = anims
-                .iter()
-                .any(|a| !matches!(a.kind, AnimKind::Jelly { .. } | AnimKind::TileRumble { .. } | AnimKind::WindfallWave));
-            let now = if has_piece_anims || transitioning || replaying { app.clock.get() } else { now_ms() };
             opts.with(|opts| {
                 app.with_display_game(now, |v, g| {
                     let theme = app.current_season_theme(g.season.current, now);
@@ -5090,8 +5724,8 @@ mod tests {
         assert_eq!(single[0].len(), 6);
         let c = tile_pos(&g, center);
         for &pt in &single[0] {
-            let d = dist(pt, c);
-            assert!((d - 0.925 * S).abs() < 0.02 * S, "expected inset radius ~0.925S, got {d}");
+            let d = hex_dist(pt, c);
+            assert!(d < 0.96 * S && d > 0.86 * S, "expected inset radius inside hex, got {d}");
         }
 
         // Two adjacent hexes: merged into 1 single outer loop of 10 vertices (shared edge omitted).
@@ -5566,5 +6200,71 @@ mod tests {
             hex(0xffffff),
             2.0,
         );
+    }
+
+    #[test]
+    fn resolve_tap_hits_castle_sprite_hex_corners_and_stacked_unit_heads() {
+        let mut g = playing_game();
+        let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
+        let castle_v = g.board.tile(center).vertices[0];
+        g.buildings[castle_v.index()] = Some(Building::new(PlayerId(0), BuildingKind::City));
+
+        // 2 Knights stacked on `center` adjacent to the Castle.
+        let k1 = UnitId(1);
+        let k2 = UnitId(2);
+        let mut u1 = Unit::new(k1, PlayerId(0), UnitKind::Knight, center);
+        let mut u2 = Unit::new(k2, PlayerId(0), UnitKind::Knight, center);
+        u1.ap = 1;
+        u2.ap = 1;
+        g.units.push(u1);
+        g.units.push(u2);
+
+        // Clicking the Castle's upper battlements / side tower inspects the Castle
+        // rather than missing it or letting stacked units on `center` steal the click.
+        let (vx, vy) = vertex_pos(&g, castle_v);
+        match resolve_tap(&g, PlayerId(0), Mode::Idle, (vx, vy - 0.34 * S)) {
+            Tap::Inspect(Some(Inspect::Vertex(v))) => assert_eq!(v, castle_v),
+            other => panic!("expected Castle upper roof click to inspect Castle, got {other:?}"),
+        }
+        match resolve_tap(&g, PlayerId(0), Mode::Idle, (vx + 0.32 * S, vy - 0.08 * S)) {
+            Tap::Inspect(Some(Inspect::Vertex(v))) => assert_eq!(v, castle_v),
+            other => panic!("expected Castle side tower click to inspect Castle, got {other:?}"),
+        }
+
+        // Clicking the helmet/head of stacked unit `k2` in `Mode::TileUnits` selects `k2`.
+        let p2 = unit_pos(&g, k2).unwrap();
+        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center), (p2.0, p2.1 - 0.28 * S)) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, k2),
+            other => panic!("expected stacked unit head click to select k2, got {other:?}"),
+        }
+
+        // Clicking deep into a hex corner of a reachable neighbor moves there (no dead zone).
+        let nb = g.board.tile(center).neighbors[0];
+        let nc = tile_pos(&g, nb);
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(k1), (nc.0, nc.1 - 0.91 * S)) {
+            Tap::Act(Action::MoveUnit { unit, to }, Mode::Idle) => {
+                assert_eq!(unit, k1);
+                assert_eq!(to, nb);
+            }
+            other => panic!("expected hex corner click inside reachable tile to move there, got {other:?}"),
+        }
+
+        // Clicking inside a non-reachable tile south of `nb` must NOT bleed into `nb`.
+        let south_far = g
+            .board
+            .tile(nb)
+            .neighbors
+            .iter()
+            .copied()
+            .find(|&t| t != center && !g.board.tile(center).neighbors.contains(&t) && tile_pos(&g, t).1 > nc.1)
+            .expect("expected a distance-2 tile south of nb");
+        let sc = tile_pos(&g, south_far);
+        // Point inside `south_far`, near the edge it shares with `nb`.
+        let near_shared_edge = lerp(sc, nc, 0.42);
+        assert_eq!(tile_under(&g, near_shared_edge), Some(south_far));
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(k1), near_shared_edge) {
+            Tap::Inspect(Some(Inspect::Tile(t))) => assert_eq!(t, south_far),
+            other => panic!("expected click inside non-reachable south tile not to trigger nb, got {other:?}"),
+        }
     }
 }

@@ -12,6 +12,7 @@ mod palette;
 mod rules;
 mod sheets;
 mod sound;
+mod sprites;
 mod state;
 mod synth;
 mod tournament;
@@ -136,9 +137,9 @@ fn field_with(placeholder: &str, value: Signal<String>, on_change: impl Fn(&str)
         .h(px(46.0))
         .px(px(14.0))
         .rounded(px(12.0))
-        .bg(hex(0xfffdf7))
-        .border_1()
-        .border_color(hexa(palette::INK, 0.2))
+        .bg(hex(0xfff9ea))
+        .border_2()
+        .border_color(hexa(palette::WOOD, 0.45))
         .text_size(px(16.0))
         .text_color(hex(palette::INK))
 }
@@ -147,22 +148,44 @@ fn name_field(app: AppState) -> impl IntoElement {
     field_with("Name", app.name, move |t: &str| app.set_name(t.to_owned()))
 }
 
-/// Primary action: solid gold accent button with dark ink label.
+/// Renders a Pixel Frog Tiny Swords 9-slice panel or button behind a view.
+pub(crate) fn ts_nine_slice_bg(ns: sprites::NineSlice, edge_scale: f32) -> View {
+    let sz = signal((0.0_f32, 0.0_f32));
+    view()
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::None)
+        .on_layout(move |f: &Bounds<Points>| sz.set((f.size.width.0, f.size.height.0)))
+        .child(
+            canvas(move || {
+                let (w, h) = sz.get();
+                if w > 1.0 && h > 1.0 {
+                    sprites::draw_nine_slice(Painter::new(), ns, (0.0, 0.0, w, h), edge_scale)
+                } else {
+                    Painter::new()
+                }
+            })
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::None),
+        )
+}
+
+
+/// Primary action: Pixel Frog Tiny Swords 9-slice crimson-and-gold button.
 pub(crate) fn primary_action(title: impl Into<String>, enabled: bool, on: impl Fn() + 'static) -> View {
     let v = view()
         .w_full()
         .min_h(px(48.0))
-        .px(px(20.0))
-        .py(px(12.0))
-        .rounded(px(12.0))
+        .px(px(22.0))
+        .py(px(10.0))
         .items_center()
         .justify_center()
-        .bg(hex(palette::GOLD))
-        .shadow_sm()
         .opacity(if enabled { 1.0 } else { 0.45 })
-        .child(bold(title, 15.0, palette::INK));
+        .child(ts_nine_slice_bg(sprites::UI_BTN_RED, 0.34))
+        .child(bold(title, 15.5, 0xfffdf6));
     if enabled {
-        v.active(|s| s.opacity(0.82).scale(0.98)).on_press(move || {
+        v.active(|s| s.opacity(0.84).scale(0.98)).on_press(move || {
             sound::play(Cue::Tap, 0.3, 1.0);
             on()
         })
@@ -171,25 +194,36 @@ pub(crate) fn primary_action(title: impl Into<String>, enabled: bool, on: impl F
     }
 }
 
-/// Secondary action: outlined button with matching shape and weight.
+/// Secondary action: Tiny Swords blue button on dark ocean hero, or crisp
+/// outlined button inside modals and cards.
 pub(crate) fn secondary_action(title: impl Into<String>, on_dark: bool, enabled: bool, on: impl Fn() + 'static) -> View {
-    let mut v = view()
-        .w_full()
-        .min_h(px(48.0))
-        .px(px(20.0))
-        .py(px(12.0))
-        .rounded(px(12.0))
-        .items_center()
-        .justify_center()
-        .border(px(1.5))
-        .border_color(if on_dark { hexa(palette::GOLD, 0.8) } else { hexa(palette::INK, 0.28) })
-        .opacity(if enabled { 1.0 } else { 0.45 })
-        .child(bold(title, 15.0, if on_dark { palette::GOLD } else { palette::INK }));
-    if on_dark {
-        v = v.bg(hexa(0x0b1f27, 0.28));
-    }
+    let v = if on_dark {
+        view()
+            .w_full()
+            .min_h(px(48.0))
+            .px(px(22.0))
+            .py(px(10.0))
+            .items_center()
+            .justify_center()
+            .opacity(if enabled { 1.0 } else { 0.45 })
+            .child(ts_nine_slice_bg(sprites::UI_BTN_BLUE, 0.34))
+            .child(bold(title, 15.0, 0xfffdf6))
+    } else {
+        view()
+            .w_full()
+            .min_h(px(48.0))
+            .px(px(20.0))
+            .py(px(12.0))
+            .rounded(px(12.0))
+            .items_center()
+            .justify_center()
+            .border(px(1.5))
+            .border_color(hexa(palette::INK, 0.28))
+            .opacity(if enabled { 1.0 } else { 0.45 })
+            .child(bold(title, 15.0, palette::INK))
+    };
     if enabled {
-        v.active(|s| s.opacity(0.72).scale(0.98)).on_press(move || {
+        v.active(|s| s.opacity(0.80).scale(0.98)).on_press(move || {
             sound::play(Cue::Tap, 0.3, 1.0);
             on()
         })
@@ -264,7 +298,11 @@ fn top_icon_button(
 }
 
 pub(crate) fn card() -> View {
-    view().bg(hex(palette::PAPER)).rounded(px(18.0)).p(px(18.0)).gap(px(12.0)).shadow_lg()
+    view()
+        .p(px(20.0))
+        .gap(px(12.0))
+        .shadow_lg()
+        .child(ts_nine_slice_bg(sprites::UI_PAPER, 0.38))
 }
 
 /// A titled row of chips, one per option, `current` picked; pressing another
@@ -318,30 +356,71 @@ fn home(app: AppState) -> impl IntoElement {
         )
         // Centered main menu: title, gameplay actions, tertiary links.
         .child(
-            view().flex_1().items_center().justify_center().pb(px(16.0)).child(
+            view().flex_1().items_center().justify_center().pb(px(6.0)).child(
                 view()
                     .w_full()
                     .max_w(px(HOME_MENU_WIDTH))
                     .items_center()
-                    .gap(px(36.0))
+                    .gap(px(18.0))
                     .child(
                         view()
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(px(4.0))
                             .child(
-                                text("King's Cove")
-                                    .font_family(TITLE_SERIF)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_size(px(44.0))
-                                    .letter_spacing(px(1.2))
-                                    .text_color(hex(palette::PAPER))
-                                    .text_center()
-                                    .text_shadow_md(),
+                                canvas(move || art::crown_icon(Painter::new(), 44.0, 28.0))
+                                    .w(px(44.0))
+                                    .h(px(28.0)),
+                            )
+                            .child(
+                                view()
+                                    .px(px(30.0))
+                                    .py(px(5.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        canvas(move || {
+                                            art::ribbon_banner(
+                                                Painter::new(),
+                                                (148.0, 30.0),
+                                                226.0,
+                                                48.0,
+                                                palette::PLAYERS[0],
+                                                2.0,
+                                            )
+                                        })
+                                        .absolute()
+                                        .w(px(296.0))
+                                        .h(px(60.0))
+                                        .pointer_events(PointerEvents::None),
+                                    )
+                                    .child(
+                                        text("King's Cove")
+                                            .font_family(TITLE_SERIF)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_size(px(32.0))
+                                            .letter_spacing(px(1.0))
+                                            .text_color(hex(0xfffdf6))
+                                            .text_center()
+                                            .text_shadow_md(),
+                                    ),
+                            )
+                            .child(
+                                canvas(move || {
+                                    sprites::draw_three_slice(
+                                        Painter::new(),
+                                        sprites::SWORD_YELLOW,
+                                        (96.0, 9.0),
+                                        184.0,
+                                        18.0,
+                                    )
+                                })
+                                .w(px(192.0))
+                                .h(px(18.0)),
                             )
                             .child(
                                 text("Build, trade and defend an island")
-                                    .text_size(px(15.0))
-                                    .text_color(hexa(palette::PAPER, 0.78))
+                                    .text_size(px(14.5))
+                                    .text_color(hexa(palette::PAPER, 0.92))
                                     .text_center(),
                             ),
                     )
@@ -349,11 +428,11 @@ fn home(app: AppState) -> impl IntoElement {
                         view()
                             .w_full()
                             .items_center()
-                            .gap(px(18.0))
+                            .gap(px(10.0))
                             .child(
                                 view()
                                     .w_full()
-                                    .gap(px(12.0))
+                                    .gap(px(8.0))
                                     .child(primary_action("Start Match", true, move || {
                                         app.open_start_match();
                                     }))
@@ -396,13 +475,11 @@ fn home_toast(app: AppState, screen: Memo<Screen>) -> impl IntoElement {
                 .pointer_events(PointerEvents::None)
                 .child(
                     view()
-                        .px(px(16.0))
-                        .py(px(10.0))
-                        .rounded(px(12.0))
-                        .bg(hexa(0x0b1f27, 0.9))
-                        .border_1()
-                        .border_color(hexa(palette::GOLD, 0.45))
-                        .child(bold(message, 13.0, palette::GOLD).text_center()),
+                        .px(px(20.0))
+                        .py(px(12.0))
+                        .shadow_md()
+                        .child(ts_nine_slice_bg(sprites::UI_WOOD_TABLE, 0.34))
+                        .child(bold(message, 13.0, 0xfffdf6).text_center()),
                 ),
         )
     })

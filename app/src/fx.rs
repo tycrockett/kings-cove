@@ -11,7 +11,7 @@ use crate::{
     art::{self, ease_in, ease_in_out, ease_out, ease_out_back, hash01, lerp, phase, text_at},
     nudge::Anchor,
     palette::{self, hex, hexa},
-    rules,
+    rules, sprites,
     state::{AppState, DockSide},
 };
 
@@ -52,9 +52,9 @@ impl Fx {
     }
 }
 
-pub const BANNER_MS: f64 = 950.0;
-/// A turn of your own is announced a little longer.
-pub const MY_BANNER_MS: f64 = 1150.0;
+pub const BANNER_MS: f64 = 1850.0;
+/// A turn of your own is announced a little longer so the scroll reads comfortably.
+pub const MY_BANNER_MS: f64 = 2300.0;
 pub const CONFETTI_MS: f64 = 3200.0;
 /// Large centered reveal of a collected item.
 pub const ITEM_REVEAL_MS: f64 = 1150.0;
@@ -121,16 +121,18 @@ fn banner(
     color: u32,
     mine: bool,
 ) -> Painter {
-    let enter = ease_out_back(phase(ms, 0.0, 420.0));
-    let leave = ease_in(phase(ms, dur - 380.0, dur));
-    let shown = phase(ms, 0.0, 200.0) * (1.0 - phase(ms, dur - 320.0, dur));
+    let enter = ease_out_back(phase(ms, 0.0, 560.0));
+    let leave = ease_in(phase(ms, dur - 520.0, dur));
+    let shown = phase(ms, 0.0, 240.0) * (1.0 - phase(ms, dur - 340.0, dur));
     let x = (enter - 1.0) * w + leave * w;
     let cy = h * 0.42;
     let bh = if mine { 128.0 } else { 100.0 };
+    let bw = (w * 0.68).clamp(240.0, 480.0);
+
     p = p.fill_color(hexa(0x000000, 0.34 * shown)).fill_rect(0.0, 0.0, w, h);
     if mine {
         // Sun rays turning behind the ribbon.
-        p = p.save().translate(w / 2.0, cy).rotate(ms / 1000.0 * 0.5).global_alpha(shown);
+        p = p.save().translate(w / 2.0, cy).rotate(ms / 1000.0 * 0.45).global_alpha(shown);
         let reach = w.max(h);
         for i in 0..16 {
             let a = i as f32 * TAU / 16.0;
@@ -147,29 +149,27 @@ fn banner(
         }
         p = p.restore().global_alpha(1.0);
     }
+
     p = p.save().translate(x, 0.0);
-    let (y0, y1) = (cy - bh / 2.0, cy + bh / 2.0);
-    p = art::shadow(p, 0.5, 20.0, 6.0);
-    p = p.fill_style(art::vgrad(y0, y1, palette::lighten(color, 0.25), palette::shade(color, 0.75))).fill_rect(
-        -40.0,
-        y0,
-        w + 80.0,
-        bh,
-    );
+    p = art::shadow(p, 0.45, 18.0, 6.0);
+    p = art::ribbon_banner(p, (w / 2.0, cy), bw, bh, color, 3.0);
     p = art::no_shadow(p);
-    let trim = if mine { hex(palette::GOLD) } else { hexa(0xffffff, 0.7) };
-    let trim_h = if mine { 6.0 } else { 3.0 };
-    p = p.fill_color(trim).fill_rect(-40.0, y0, w + 80.0, trim_h).fill_rect(-40.0, y1 - trim_h, w + 80.0, trim_h);
-    let ink = palette::ink_on(color);
-    let pop = ease_out_back(phase(ms, 120.0, 560.0)).max(0.01);
-    p = p.save().translate(w / 2.0, cy).scale(pop, pop);
-    if ink == 0xffffff {
-        p = art::shadow(p, 0.45, 6.0, 2.0);
+    if mine {
+        // Crackling Tiny Swords flames flanking both sides of the banner.
+        let fire_frame = (ms / 72.0).floor() as u32;
+        p = sprites::draw_grounded_frame(p, sprites::FX_FIRE1, (w / 2.0 - bw * 0.44, cy + 16.0), 74.0, fire_frame);
+        p = sprites::draw_grounded_frame(p, sprites::FX_FIRE1, (w / 2.0 + bw * 0.44, cy + 16.0), 74.0, fire_frame + 3);
     }
-    p = text_at(p, title, (0.0, -14.0), if mine { 46.0 } else { 36.0 }, ink, 900, 1.0);
-    p = text_at(p, subtitle, (0.0, bh * 0.27), 16.0, ink, 700, 1.0);
+    let ink = palette::ink_on(color);
+    let pop = ease_out_back(phase(ms, 180.0, 640.0)).max(0.01);
+    p = p.save().translate(w / 2.0, cy - bh * 0.06).scale(pop, pop);
+    if ink == 0xffffff {
+        p = art::shadow(p, 0.50, 6.0, 2.0);
+    }
+    p = text_at(p, title, (0.0, -14.0), if mine { 40.0 } else { 32.0 }, ink, 900, 1.0);
+    p = text_at(p, subtitle, (0.0, bh * 0.24), 15.0, ink, 700, 1.0);
     p = p.restore().restore();
-    if mine { confetti(p, ms - 260.0, (w / 2.0, cy), 70, 3) } else { p }
+    if mine { confetti(p, ms - 320.0, (w / 2.0, cy), 70, 3) } else { p }
 }
 
 /// `count` paper pieces thrown up from `origin` and falling, `ms` in.
@@ -177,7 +177,7 @@ fn confetti(mut p: Painter, ms: f32, origin: (f32, f32), count: u32, seed: u32) 
     if ms <= 0.0 {
         return p;
     }
-    let colors = [palette::GOLD, 0xc8423a, 0x2f6db5, 0x8a4fb0, 0xffffff, 0x3f8f5a];
+    let colors = [palette::GOLD, 0xd94343, 0x2d7de0, 0x934ed8, 0xfffaf0, 0x3ca850];
     let t = ms / 1000.0;
     let alpha = 1.0 - phase(ms, 1500.0, 2600.0);
     if alpha <= 0.0 {
@@ -279,22 +279,31 @@ fn item_reveal(
     }
     p = p.restore();
 
-    // Expanding aura ring & glowing circular medallion behind the item art.
+    // Expanding aura ring & Tiny Swords particle burst behind the item medallion.
     let ring_k = ease_out(phase(ms, 0.0, 620.0));
     p = art::circle(p, (cx + shake_x, icon_y), 58.0 + 76.0 * ring_k)
         .stroke_color(hexa(ray_col, 0.8 * (1.0 - ring_k) * shown))
         .line_width(4.0)
         .stroke();
+    let fx_k = phase(ms, 80.0, 820.0);
+    if fx_k > 0.0 && fx_k < 1.0 {
+        let fx_sp = match kind {
+            ItemKind::Trap => sprites::FX_BOOM2,
+            ItemKind::ManaCrystal | ItemKind::Scroll => sprites::FX_ARCANE,
+            _ => sprites::FX_HEAL,
+        };
+        p = sprites::draw_centered_progress(p, fx_sp, (cx + shake_x, icon_y), 210.0, fx_k);
+    }
 
     p = p.save().global_alpha(shown).translate(cx + shake_x, icon_y).scale(pop * shrink, pop * shrink);
-    // Soft medallion plate so art reads crisply on any tile background.
+    // Tiny Swords bold-outlined medallion plate so art reads crisply on any tile background.
     p = art::shadow(p, 0.45, 20.0, 6.0);
     p = art::circle(p, (0.0, 0.0), 66.0)
         .fill_style(art::vgrad(-66.0, 66.0, palette::lighten(accent, 0.35), palette::shade(accent, 0.65)))
         .fill();
     p = art::no_shadow(p);
-    p = art::circle(p, (0.0, 0.0), 66.0).stroke_color(hex(0xffffff)).line_width(3.5).stroke();
-    p = art::circle(p, (0.0, 0.0), 59.0).stroke_color(hexa(0xffffff, 0.45)).line_width(1.5).stroke();
+    p = art::circle(p, (0.0, 0.0), 66.0).stroke_color(hex(palette::INK)).line_width(4.0).stroke();
+    p = art::circle(p, (0.0, 0.0), 60.0).stroke_color(hex(palette::GOLD)).line_width(2.5).stroke();
 
     let bob = (ms / 1000.0 * 4.5).sin() * 3.0;
     match kind {
@@ -384,16 +393,11 @@ fn item_reveal(
     let subtitle = if mine { detail } else { format!("{player_name} · {detail}") };
     let text_pop = ease_out_back(phase(ms, 100.0, 420.0)).max(0.01);
     p = p.save().global_alpha(shown).translate(cx + shake_x, icon_y + 92.0).scale(text_pop, text_pop);
-    let pill_w = (title.chars().count() as f32 * 15.0 + 44.0).max(170.0);
+    let pill_w = (title.chars().count() as f32 * 15.0 + 44.0).max(176.0);
     p = art::shadow(p, 0.45, 12.0, 4.0);
-    p = art::rrect(p, (0.0, 0.0), pill_w, 40.0, 20.0)
-        .fill_style(art::vgrad(-20.0, 20.0, palette::lighten(accent, 0.15), palette::shade(accent, 0.78)))
-        .fill()
-        .stroke_color(hex(0xffffff))
-        .line_width(2.5)
-        .stroke();
+    p = art::ribbon_banner(p, (0.0, 0.0), pill_w, 40.0, accent, 2.5);
     p = art::no_shadow(p);
-    p = text_at(p, &title, (0.0, 1.0), 23.0, palette::ink_on(accent), 900, 1.0);
+    p = text_at(p, &title, (0.0, 1.0), 22.0, palette::ink_on(accent), 900, 1.0);
     p = p.restore();
 
     p = p.save().global_alpha(shown);
@@ -454,6 +458,7 @@ fn mana_refill(mut p: Painter, ms: f32, dur: f32, layout: FxLayout, amount: u32)
     if full_burst > 0.0 && full_burst < 1.0 {
         let e = ease_out(full_burst);
         let a = 1.0 - full_burst;
+        p = sprites::draw_centered_progress(p, sprites::FX_ARCANE, (cx, cy - 8.0), 190.0, full_burst);
         p = art::circle(p, (cx, cy - 8.0), 48.0 + 78.0 * e)
             .stroke_color(hexa(0x9fe0ff, 0.9 * a))
             .line_width(5.0 * a + 1.0)
@@ -495,28 +500,24 @@ fn mana_refill(mut p: Painter, ms: f32, dur: f32, layout: FxLayout, amount: u32)
         p = art::no_shadow(p).restore();
     }
 
-    // Caption while filling in center screen.
+    // Caption ribbon while filling in center screen.
     if scrim_alpha > 0.01 {
         let cap_pop = ease_out_back(phase(ms, 120.0, 420.0)).max(0.01);
         let label = format!("+{amount} Mana!");
         p = p.save().global_alpha(scrim_alpha).translate(cx, cy + 72.0).scale(cap_pop, cap_pop);
-        p = art::shadow(p, 0.6, 8.0, 2.0);
-        p = art::rrect(p, (0.0, 0.0), 196.0, 36.0, 18.0)
-            .fill_style(art::vgrad(-18.0, 18.0, 0x3f88e0, 0x1d4d96))
-            .fill()
-            .stroke_color(hex(0xb8e5ff))
-            .line_width(2.0)
-            .stroke();
+        p = art::shadow(p, 0.55, 8.0, 2.0);
+        p = art::ribbon_banner(p, (0.0, 0.0), 192.0, 36.0, 0x2e7de0, 2.2);
         p = art::no_shadow(p);
         p = text_at(p, &label, (0.0, 1.0), 17.5, 0xffffff, 800, 1.0);
         p = p.restore().global_alpha(1.0);
     }
 
-    // Splash ring right on the HUD Spells icon when the drop lands!
+    // Tiny Swords water splash & ring right on the HUD Spells icon when the liquid mana drop lands!
     let land = phase(ms, fly_end - 40.0, dur);
     if land > 0.0 {
         let e = ease_out(land);
         let a = 1.0 - land;
+        p = sprites::draw_centered_progress(p, sprites::FX_SPLASH, target, 76.0, land);
         p = art::circle(p, target, 10.0 + 34.0 * e)
             .stroke_color(hexa(0x8fd8ff, 0.95 * a))
             .line_width(3.5 * a + 1.0)
@@ -545,6 +546,8 @@ fn bank_coin(mut p: Painter, ms: f32, dur: f32, layout: FxLayout, resource: Reso
         return p;
     }
     p = p.save().global_alpha(alpha);
+    // Tiny Swords sparkle burst popping at the trade button.
+    p = sprites::draw_centered_progress(p, sprites::FX_HEAL, (origin.0, origin.1 - 18.0), 68.0, t);
     // Spinning gold coin glint right at the trade button.
     let coin_w = (1.0 - (t * TAU * 2.0).cos().abs() * 0.65).max(0.25);
     p = p.save().translate(origin.0, origin.1 - ease_out(t) * 28.0).scale(coin_w, 1.0);

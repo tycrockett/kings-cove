@@ -123,22 +123,43 @@ fn target_chip(app: AppState, title: String, player: Option<PlayerId>, selected:
         .child(bold(title, 12.0, if selected { 0xffffff } else { palette::INK }))
 }
 
+/// Fallback inner vertical height before `scroll().on_layout` reports the
+/// exact measured height of the Trade modal body.
+fn trade_body_fallback() -> f32 {
+    let win = window();
+    let chrome = if win.width.0 >= 700.0 { 365.0 } else { 515.0 };
+    (win.height.0 - chrome).max(160.0)
+}
+
 /// One side of an offer as four tradeable resource cells (never Mana).
-/// Decrement controls appear cleanly only once at least one resource is picked,
-/// avoiding empty dead space when a row is untouched.
+/// Dynamically sizes cards & icons to fill the measured `body_h` cleanly without scrolling.
 fn trade_cells(
     title: &'static str,
     side: Signal<Resources>,
     other: Signal<Resources>,
     cap: impl Fn() -> Resources + Copy + 'static,
-    large: bool,
+    body_h: Option<Signal<f32>>,
 ) -> View {
-    let icon = if large { 40.0 } else { 24.0 };
-    let active_font = if large { 17.0 } else { 15.0 };
-    let zero_font = if large { 15.0 } else { 13.0 };
     let row = dynamic(move || {
         let cur = side.get();
         let limits = cap();
+        let measured = body_h.map(|s| {
+            let h = s.get();
+            if h > 40.0 { h } else { trade_body_fallback() }
+        });
+        let large = measured.is_some();
+        let card_h = measured.map_or(0.0, |h| ((h - 154.0) * 0.5).clamp(46.0, 140.0));
+        let stacked = large && card_h >= 64.0;
+        let icon = if stacked {
+            (card_h - 36.0).clamp(28.0, 56.0)
+        } else if large {
+            (card_h - 16.0).clamp(24.0, 34.0)
+        } else {
+            24.0
+        };
+        let active_font = if stacked && card_h >= 96.0 { 19.0 } else if large { 16.0 } else { 15.0 };
+        let zero_font = if stacked && card_h >= 96.0 { 16.0 } else if large { 14.0 } else { 13.0 };
+        let dec_h = if stacked && card_h >= 96.0 { 20.0 } else { 18.0 };
         let cells: Vec<View> = Resource::TRADEABLE
             .iter()
             .map(|&r| {
@@ -149,14 +170,30 @@ fn trade_cells(
                 } else {
                     label("0", zero_font, palette::MUTED).opacity(0.45)
                 }
-                .min_w(px(12.0))
+                .min_w(px(14.0))
                 .text_center();
-                let tile = if large {
-                    view().w_full().items_center().justify_center().gap(px(4.0)).px(px(8.0)).py(px(8.0))
+                let tile = if stacked {
+                    view()
+                        .w_full()
+                        .h(px(card_h))
+                        .items_center()
+                        .justify_center()
+                        .gap(px(if card_h >= 96.0 { 6.0 } else { 3.0 }))
+                        .px(px(6.0))
+                        .py(px(4.0))
+                } else if large {
+                    view()
+                        .w_full()
+                        .h(px(card_h))
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .px(px(6.0))
                 } else {
                     view().w_full().flex_row().items_center().justify_center().gap(px(5.0)).px(px(6.0)).py(px(7.0))
                 }
-                .rounded(px(if large { 12.0 } else { 10.0 }))
+                .rounded(px(if large { 14.0 } else { 10.0 }))
                 .bg(hex(if n > 0 { 0xfff4d6 } else { 0xfffdf6 }))
                 .border_1()
                 .border_color(if n > 0 { hex(palette::GOLD) } else { hexa(palette::INK, 0.12) })
@@ -175,8 +212,8 @@ fn trade_cells(
                 let dec = if n > 0 {
                     view()
                         .w_full()
-                        .h(px(22.0))
-                        .rounded(px(8.0))
+                        .h(px(dec_h))
+                        .rounded(px(7.0))
                         .items_center()
                         .justify_center()
                         .bg(hexa(palette::INK, 0.08))
@@ -190,16 +227,16 @@ fn trade_cells(
                         })
                         .child(bold("−", 14.0, palette::INK))
                 } else {
-                    view().w_full().h(px(22.0))
+                    view().w_full().h(px(dec_h))
                 };
-                view().flex_1().items_stretch().gap(px(4.0)).child(tile).child(dec)
+                view().flex_1().items_stretch().gap(px(3.0)).child(tile).child(dec)
             })
             .collect();
-        Some(view().flex_row().gap(px(6.0)).child(cells))
+        Some(view().flex_row().gap(px(if stacked && card_h >= 96.0 { 8.0 } else { 6.0 })).child(cells))
     });
     view()
-        .gap(px(5.0))
-        .child(bold(title, if large { 13.0 } else { 11.5 }, palette::MUTED))
+        .gap(px(4.0))
+        .child(bold(title, if body_h.is_some() { 13.0 } else { 11.5 }, palette::MUTED))
         .child(row)
 }
 
@@ -379,10 +416,11 @@ fn counter_editor(app: AppState, give: Resources, want: Resources) -> View {
     let my_get = signal(start_get);
     let my_give = signal(start_give);
     let have = move || my_resources(app);
+    let body_h = signal(trade_body_fallback());
     view()
-        .gap(px(12.0))
-        .child(trade_cells("You give", my_give, my_get, have, true))
-        .child(trade_cells("You get", my_get, my_give, move || SIDE_MAX, true))
+        .gap(px(10.0))
+        .child(trade_cells("You give", my_give, my_get, have, Some(body_h)))
+        .child(trade_cells("You get", my_get, my_give, move || SIDE_MAX, Some(body_h)))
         .child(
             view()
                 .flex_row()
@@ -670,6 +708,7 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
     let (rec_give, rec_want, rec_to) = (app.recurring_give, app.recurring_want, app.recurring_to);
     let bank_pick = app.trade_bank_pick;
     let tab = app.trade_tab;
+    let body_h = signal(0.0_f32);
     let open = computed(move || {
         app.trade_open.get()
             && app.view.with(|v| {
@@ -711,9 +750,9 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
             )
         });
         view()
-            .gap(px(10.0))
-            .child(trade_cells("You give", give, want, mine, false))
-            .child(trade_cells("You get", want, give, move || SIDE_MAX, false))
+            .gap(px(8.0))
+            .child(trade_cells("You give", give, want, mine, Some(body_h)))
+            .child(trade_cells("You get", want, give, move || SIDE_MAX, Some(body_h)))
             .child(targets)
     };
 
@@ -791,19 +830,26 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                     } else {
                         format!("{min_r}-{max_r}:1")
                     };
+                    let avail = {
+                        let h = body_h.get();
+                        if h > 40.0 { h } else { trade_body_fallback() }
+                    };
+                    let sell_h = ((avail - 76.0) * 0.5).clamp(52.0, 136.0);
+                    let sell_icon = (sell_h - 34.0).clamp(26.0, 56.0);
                     let tile = view()
                         .flex_1()
+                        .h(px(sell_h))
                         .items_center()
                         .justify_center()
-                        .gap(px(3.0))
-                        .py(px(8.0))
-                        .rounded(px(10.0))
+                        .gap(px(if sell_h >= 90.0 { 6.0 } else { 3.0 }))
+                        .py(px(4.0))
+                        .rounded(px(14.0))
                         .bg(hex(if selected { palette::GOLD } else { 0xfffdf6 }))
                         .border_1()
                         .border_color(if selected { hex(0xb8860b) } else { hexa(palette::INK, 0.12) })
                         .opacity(if affordable { 1.0 } else { 0.36 })
-                        .child(resource_icon(r, 26.0))
-                        .child(bold(rate_label, 12.5, palette::INK));
+                        .child(resource_icon(r, sell_icon))
+                        .child(bold(rate_label, if sell_h >= 90.0 { 15.0 } else { 13.0 }, palette::INK));
                     if affordable {
                         tile.active(|s| s.opacity(0.7).scale(0.96)).on_press(move || {
                             sound::play(Cue::Tap, 0.25, 1.0);
@@ -831,19 +877,26 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                         .map(|&r| {
                             let rate = mods.bank_exchange_rate(p, r);
                             let can_buy = have.get(p) >= rate;
+                            let avail = {
+                                let h = body_h.get();
+                                if h > 40.0 { h } else { trade_body_fallback() }
+                            };
+                            let recv_h = ((avail - 86.0) * 0.5).clamp(50.0, 130.0);
+                            let recv_icon = (recv_h - 36.0).clamp(24.0, 52.0);
                             let base = view()
                                 .flex_1()
+                                .h(px(recv_h))
                                 .items_center()
                                 .justify_center()
-                                .gap(px(2.5))
-                                .py(px(8.0))
-                                .rounded(px(10.0))
+                                .gap(px(if recv_h >= 86.0 { 5.0 } else { 2.0 }))
+                                .py(px(4.0))
+                                .rounded(px(14.0))
                                 .bg(hex(0xfffdf6))
                                 .border_1()
                                 .border_color(hexa(palette::INK, 0.14))
                                 .opacity(if can_buy { 1.0 } else { 0.36 })
-                                .child(resource_icon(r, 24.0))
-                                .child(bold(r.name(), 11.5, palette::INK))
+                                .child(resource_icon(r, recv_icon))
+                                .child(bold(r.name(), if recv_h >= 86.0 { 14.0 } else { 12.0 }, palette::INK))
                                 .child(show_per_target_rate.then(|| {
                                     label(
                                         format!("{rate}:1"),
@@ -1084,10 +1137,11 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                                     .child(rows)
                             })
                         });
+                    let rec_body = active_section.is_none().then_some(body_h);
                     view()
-                        .gap(px(10.0))
-                        .child(trade_cells("Give / round", rec_give, rec_want, move || SIDE_MAX, false))
-                        .child(trade_cells("Get / round", rec_want, rec_give, move || SIDE_MAX, false))
+                        .gap(px(8.0))
+                        .child(trade_cells("Give / round", rec_give, rec_want, move || SIDE_MAX, rec_body))
+                        .child(trade_cells("Get / round", rec_want, rec_give, move || SIDE_MAX, rec_body))
                         .child(
                             view()
                                 .flex_row()
@@ -1306,15 +1360,24 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                 .bind_motion(&motion().entering(MotionPreset::FadeInUp))
                 .child(header)
                 .child(
-                    scroll().flex_1().min_h(px(0.0)).child(
-                        view()
-                            .w_full()
-                            .max_w(px(TRADE_CONTENT_WIDTH))
-                            .self_center()
-                            .px(px(14.0))
-                            .py(px(6.0))
-                            .child(body),
-                    ),
+                    scroll()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .on_layout(move |b: &Bounds<Points>| {
+                            let h = b.size.height.0;
+                            if (body_h.get_untracked() - h).abs() > 1.0 {
+                                body_h.set(h);
+                            }
+                        })
+                        .child(
+                            view()
+                                .w_full()
+                                .max_w(px(TRADE_CONTENT_WIDTH))
+                                .self_center()
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .child(body),
+                        ),
                 )
                 .child(bottom_bar),
         ))

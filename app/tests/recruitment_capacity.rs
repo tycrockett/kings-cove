@@ -98,7 +98,7 @@ fn lattice(x: i32, y: i32) -> (f32, f32) {
     (x as f32 * HALF_SQRT3 * S, y as f32 * 0.5 * S)
 }
 
-/// Computes the board camera's fitted screen coordinates for a world point, matching `board::Camera::fit`.
+/// Computes the board camera's initial screen coordinates for a world point, matching `board::Camera::home`.
 fn world_to_screen(app: &Headless, g: &Game, world: (f32, f32)) -> Point<Points> {
     let nodes = app.screen().layout_nodes();
     let (mut top_h, mut bottom_top) = (0.0_f32, WIDE.height.0);
@@ -107,7 +107,6 @@ fn world_to_screen(app: &Headless, g: &Game, world: (f32, f32)) -> Point<Points>
             top_h = top_h.max(n.bounds.origin.y.0 + n.bounds.size.height.0 + 18.0);
         }
         if n.text.as_ref().is_some_and(|t| t.text.text == "End turn") {
-            // Walk above the dock/action strip conservatively using layout bounds of the resource bar.
             bottom_top = bottom_top.min(n.bounds.origin.y.0);
         }
         if n.test_id.as_deref() == Some("res-wood") {
@@ -130,9 +129,35 @@ fn world_to_screen(app: &Headless, g: &Game, world: (f32, f32)) -> Point<Points>
     max_x += S * 0.4;
     min_y -= S * 0.4;
     max_y += S * 0.4;
-    let scale = ((usable_w - 16.0).max(40.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(18.0 / S);
-    let cx = usable_w / 2.0 - (min_x + max_x) / 2.0 * scale;
-    let cy = top + usable_h / 2.0 - (min_y + max_y) / 2.0 * scale;
+    let fit_scale = ((usable_w - 16.0).max(40.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(18.0 / S);
+    let scale = fit_scale.max(58.0 / S);
+    let mut pts: Vec<(f32, f32)> = (0..g.board.vertices.len())
+        .map(|i| VertexId(i as u16))
+        .filter(|&v| g.building(v).is_some_and(|b| b.owner == PlayerId(0)))
+        .map(|v| {
+            let vtx = g.board.vertex(v);
+            lattice(vtx.x, vtx.y)
+        })
+        .collect();
+    if pts.is_empty() {
+        pts = g
+            .units
+            .iter()
+            .filter(|u| u.owner == PlayerId(0))
+            .map(|u| {
+                let (x, y) = g.board.tile_center(u.tile);
+                lattice(x, y)
+            })
+            .collect();
+    }
+    let (fx, fy) = if pts.is_empty() {
+        ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0)
+    } else {
+        let n = pts.len() as f32;
+        (pts.iter().map(|p| p.0).sum::<f32>() / n, pts.iter().map(|p| p.1).sum::<f32>() / n)
+    };
+    let cx = usable_w / 2.0 - fx * scale;
+    let cy = top + usable_h / 2.0 - fy * scale;
     Point { x: Points(world.0 * scale + cx), y: Points(world.1 * scale + cy) }
 }
 

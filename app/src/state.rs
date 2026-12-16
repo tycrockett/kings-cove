@@ -62,10 +62,10 @@ const YIELD_MS: f64 = 100.0;
 /// The clock's period while something animates: every display frame, up to
 /// 60 a second (a 120 Hz screen gets every other one).
 const FRAME_MS: u64 = 16;
-/// Its period while only ambient effects shimmer on the board: ~15 frames a
-/// second keeps slow shimmer, snow and territory stripes smooth while cutting
-/// mobile GPU canvas repaints in half (crucial on iPhone Safari 3× Retina).
-const SHIMMER_MS: u64 = 66;
+/// Its period while only ambient effects shimmer on the board: vsync-aligned
+/// ~30 FPS (`33 ms`) so drifting clouds, bobbing boat, water splashes, and
+/// pulsing selection brackets stay silky smooth with zero timer drift.
+const SHIMMER_MS: u64 = 33;
 /// Client-side timeout for long-poll requests (`POLL_SECONDS` + slack) so a
 /// suspended/dropped iOS Safari socket can never hang the poll loop forever.
 const POLL_TIMEOUT: Duration = Duration::from_secs(kings_cove_protocol::POLL_SECONDS + 15);
@@ -2382,13 +2382,9 @@ impl AppState {
             && action.undoable(&fresh)
             && matches!(after.phase, Phase::Playing)
             && after.current == seat;
-        let enchanted =
-            after.spells_on_board() || (after.is_active(seat) && !after.tile_building_zone(seat).is_empty());
         mv.game = Some(after);
         self.view.set(Some(mv));
-        if enchanted {
-            self.shimmer();
-        }
+        self.shimmer();
         true
     }
 
@@ -2824,15 +2820,12 @@ impl AppState {
                 self.reconcile_unit_mode(game, view.seat);
             }
         }
-        let enchanted = view.game.as_ref().is_some_and(|g| {
-            g.spells_on_board()
-                || (!self.is_spectating() && g.is_active(view.seat) && !g.tile_building_zone(view.seat).is_empty())
-        });
+        let has_board = view.game.is_some();
         self.show_reactions(&view.reactions);
         self.follow_remote_activity(&view, spectating);
         self.view.set(Some(view));
-        // Spells on the board shimmer for as long as they last.
-        if enchanted {
+        // Keep ambient board animations (sprites, waves, clouds, spells) ticking.
+        if has_board {
             self.shimmer();
         }
         if jump_to_new_round {
@@ -3077,9 +3070,11 @@ impl AppState {
                 *cursor += dur.min(MOVE_STEP_MS);
             }
         };
-        // A turn's banner waits for the board to settle, so it hides none of it.
+        // A turn's banner waits for the board and any prior banner/overlay to settle, so it hides none of it.
         let queued = self.anims.with_untracked(|a| a.iter().map(Anim::end).fold(0.0, f64::max));
         let calm = |anims: &[Anim]| anims.iter().map(Anim::end).fold(queued, f64::max) + SETTLE_MS;
+        let queued_fx = self.fx.with_untracked(|f| f.iter().map(Fx::end).fold(0.0, f64::max));
+        let calm_fx = |effects: &[Fx]| effects.iter().map(Fx::end).fold(queued_fx, f64::max);
         // When this batch's tiles light up, each one's place in the wave, and
         // how many badges each has had.
         let mut harvest = cursor;
@@ -3201,6 +3196,7 @@ impl AppState {
                         }
                         self.gains_at.replace(self.gains_at.get().max(bounce));
                     }
+                    cursor = cursor.max(start + 320.0);
                     anims.push(anim);
                 }
                 Event::TurnStarted { player, round } => {
@@ -3210,12 +3206,13 @@ impl AppState {
                     if let Some(prev) = cur_roll.take() {
                         pending_roll_gains.push(prev);
                     }
-                    let b = banner(player, round, cursor.max(calm(&anims)));
+                    let b = banner(player, round, cursor.max(calm(&anims)).max(calm_fx(&effects)));
                     let banner_start = b.start;
                     let banner_end = b.end();
-                    cursor = banner_end - 220.0;
-                    // Overlap harvest wave with the turn banner so turns start briskly.
-                    harvest = banner_start + 220.0;
+                    // Play strictly one beat at a time: turn banner first, then
+                    // turn-start harvesting and map actions once the banner clears.
+                    cursor = banner_end;
+                    harvest = banner_end;
                     wave.clear();
                     badges.clear();
                     cur_roll = Some((harvest, Resources::ZERO));
@@ -3245,6 +3242,7 @@ impl AppState {
                             dur: 1300.0,
                             kind: AnimKind::Float { at, color: palette::MANA, label: format!("+{amount} Mana") },
                         });
+                        cursor = cursor.max(harvest + 520.0);
                         if is_mine(player) {
                             let bounce = harvest + 420.0;
                             self.gains_at.replace(self.gains_at.get().max(bounce));
@@ -4143,9 +4141,9 @@ impl AppState {
         }
         // Setup turns pass without a TurnStarted.
         if matches!(after.phase, Phase::Setup { .. }) && before.is_none_or(|b| b.current != after.current) {
-            let b = banner(after.current, 0, (cursor + 250.0).max(calm(&anims)));
+            let b = banner(after.current, 0, (cursor + 250.0).max(calm(&anims)).max(calm_fx(&effects)));
             setup_banner_start = Some(b.start);
-            cursor = b.end() - 300.0;
+            cursor = b.end();
             if spectator && is_mine(after.current) {
                 camera_steps.push((b.start, None));
             }
@@ -4265,10 +4263,17 @@ impl AppState {
             spawn(async move {
                 let mut last = f64::MIN;
                 loop {
-                    next_frame().await;
+                    // Active animations (`ms <= FRAME_MS`) pace directly to display
+                    // vsync (`next_frame`) on every frame (native 60Hz / 120Hz ProMotion)
+                    // with zero frame-skipping gate. Idle shimmer (`ms > FRAME_MS`) uses
+                    // a lightweight timer so the runloop sleeps between beats.
+                    if ms <= FRAME_MS {
+                        next_frame().await;
+                    } else {
+                        timer(Duration::from_millis(ms)).await;
+                    }
                     let now = now_ms();
-                    // A frame's slack, so a 60 Hz screen meets a 16 ms period.
-                    if now - last + 2.0 >= ms as f64 {
+                    if ms <= FRAME_MS || now - last + 2.0 >= ms as f64 {
                         last = now;
                         this.tick(ms);
                     }
@@ -4299,15 +4304,7 @@ impl AppState {
     }
 
     fn has_ambient_anim(&self) -> bool {
-        let spectating = self.is_spectating();
-        self.view.with_untracked(|v| {
-            let v = v.as_ref()?;
-            let g = v.game.as_ref()?;
-            Some(
-                g.spells_on_board()
-                    || (!spectating && g.is_active(v.seat) && !g.tile_building_zone(v.seat).is_empty()),
-            )
-        }).unwrap_or(false)
+        self.view.with_untracked(|v| v.as_ref().is_some_and(|v| v.game.is_some()))
     }
 
     fn tick(&self, period: u64) {

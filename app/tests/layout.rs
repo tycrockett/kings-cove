@@ -817,10 +817,11 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
 
 #[test]
 fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
-    const S: f32 = 44.0;
+    const S: f32 = 50.0;
+    const PERSP_Y: f32 = 1.0;
     const HALF_SQRT3: f32 = 0.8660254;
-    let lattice = |x: i32, y: i32| (x as f32 * HALF_SQRT3 * S, y as f32 * 0.5 * S);
-    let world_to_screen = |app: &Headless, g: &Game, world: (f32, f32)| -> Point<Points> {
+    let lattice = |x: i32, y: i32| (x as f32 * HALF_SQRT3 * S, y as f32 * 0.5 * S * PERSP_Y);
+    let world_to_screen = |app: &Headless, g: &Game, world: (f32, f32), cam_mode: u8| -> Point<Points> {
         let nodes = app.screen().layout_nodes();
         let (mut top_h, mut bottom_top) = (0.0_f32, WIDE.height.0);
         for n in &nodes {
@@ -849,9 +850,41 @@ fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
         max_x += S * 0.4;
         min_y -= S * 0.4;
         max_y += S * 0.4;
-        let scale = ((usable_w - 16.0).max(40.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(18.0 / S);
-        let cx = usable_w / 2.0 - (min_x + max_x) / 2.0 * scale;
-        let cy = top + usable_h / 2.0 - (min_y + max_y) / 2.0 * scale;
+        let fit = ((usable_w - 16.0).max(40.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(18.0 / S);
+        let max_scale = (fit * 4.5).max(3.2);
+        if cam_mode == 1 {
+            // `Camera::fit`
+            let cx = usable_w / 2.0 - (min_x + max_x) / 2.0 * fit;
+            let cy = top + usable_h / 2.0 - (min_y + max_y) / 2.0 * fit;
+            return Point { x: Points(world.0 * fit + cx), y: Points(world.1 * fit + cy) };
+        }
+        if cam_mode == 2 {
+            // `Camera::focus` on origin tile `(0, 0)`
+            let (half_w, half_h) = (3.8 * HALF_SQRT3 * S, 3.2 * S * PERSP_Y);
+            let scale = ((usable_w - 16.0).max(40.0) / (2.0 * half_w)).min(usable_h / (2.0 * half_h)).clamp(fit, max_scale);
+            let cx = usable_w / 2.0;
+            let cy = top + usable_h / 2.0;
+            return Point { x: Points(world.0 * scale + cx), y: Points(world.1 * scale + cy) };
+        }
+        let scale = fit.max(58.0 / S).min(max_scale);
+        let (mut sx, mut sy, mut count) = (0.0_f32, 0.0_f32, 0u32);
+        for (i, b) in g.buildings.iter().enumerate() {
+            if let Some(b) = b.as_ref().filter(|b| b.owner == PlayerId(0)) {
+                let v = &g.board.vertices[i];
+                let (vx, vy) = lattice(v.x, v.y);
+                let w = match b.kind {
+                    BuildingKind::City => 3,
+                    BuildingKind::Town => 2,
+                    BuildingKind::Outpost => 1,
+                };
+                sx += vx * w as f32;
+                sy += vy * w as f32;
+                count += w;
+            }
+        }
+        let (wx, wy) = if count > 0 { (sx / count as f32, sy / count as f32) } else { ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0) };
+        let cx = usable_w / 2.0 - wx * scale;
+        let cy = top + usable_h / 2.0 - wy * scale;
         Point { x: Points(world.0 * scale + cx), y: Points(world.1 * scale + cy) }
     };
 
@@ -947,7 +980,7 @@ fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
     app.settle();
 
     let vtx1 = game.board.vertex(outpost_v1);
-    let outpost_pt1 = world_to_screen(&app, &game, lattice(vtx1.x, vtx1.y));
+    let outpost_pt1 = world_to_screen(&app, &game, lattice(vtx1.x, vtx1.y), 0);
     app.press_at("board", outpost_pt1).unwrap();
     app.settle();
 
@@ -988,7 +1021,7 @@ fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
     app2.settle();
 
     let vtx2 = after_outpost1.board.vertex(outpost_v2);
-    let outpost_pt2 = world_to_screen(&app2, &after_outpost1, lattice(vtx2.x, vtx2.y));
+    let outpost_pt2 = world_to_screen(&app2, &after_outpost1, lattice(vtx2.x, vtx2.y), 0);
     app2.press_at("board", outpost_pt2).unwrap();
     app2.settle();
 
@@ -1041,15 +1074,16 @@ fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
     );
 
     // Select the Villager on the board while Units is open, then move it to spend its last MP.
+    // (Tapping water above triggered `look_at(None)`, zooming out to full-island `Camera::fit`.)
     let (cx, cy) = after_outpost2.board.tile_center(center);
     let (ux, uy) = lattice(cx, cy);
-    let unit_pt = world_to_screen(&app3, &after_outpost2, (ux, uy + 0.44 * S));
+    let unit_pt = world_to_screen(&app3, &after_outpost2, (ux, uy + 0.34 * S), 1);
     app3.press_at("board", unit_pt).unwrap();
     app3.wait_for("Hold").unwrap();
     app3.settle();
 
     let (tx, ty) = after_outpost2.board.tile_center(move_target);
-    let move_pt = world_to_screen(&app3, &after_outpost2, lattice(tx, ty));
+    let move_pt = world_to_screen(&app3, &after_outpost2, lattice(tx, ty), 2);
     app3.press_at("board", move_pt).unwrap();
     app3.wait_for("0 MP · 2 HP").unwrap();
     app3.settle();
