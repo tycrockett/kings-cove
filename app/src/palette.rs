@@ -2,7 +2,7 @@
 //! sunlit terrain, warm parchment UI, chunky ink outlines, and bold faction
 //! colours.
 
-use kings_cove_engine::{Game, PlayerId, Resource, Season, Team};
+use kings_cove_engine::{Game, PlayerColor, PlayerId, Resource, Season};
 use kings_cove_protocol::MatchView;
 use nsh_core::prelude::*;
 
@@ -18,6 +18,7 @@ pub const DANGER: u32 = 0xd93e3e;
 pub const GO: u32 = 0x3ca850;
 pub const REPAIR: u32 = 0x28a496;
 pub const RECRUIT: u32 = 0x2f82e6;
+pub const SPELL: u32 = 0xb84dff;
 pub const MANA: u32 = 0x368ce8;
 pub const WARM: u32 = 0xc45a1a;
 
@@ -33,8 +34,8 @@ pub fn hexa(c: u32, alpha: f32) -> Rgba {
     rgba((c << 8) | (alpha.clamp(0.0, 1.0) * 255.0).round() as u32)
 }
 
-pub const fn team(t: Team) -> u32 {
-    PLAYERS[t.index()]
+pub const fn player_color(c: PlayerColor) -> u32 {
+    PLAYERS[c.index()]
 }
 
 pub fn player(p: PlayerId) -> u32 {
@@ -42,14 +43,14 @@ pub fn player(p: PlayerId) -> u32 {
 }
 
 pub fn player_in(g: &Game, p: PlayerId) -> u32 {
-    team(g.team_of(p))
+    player_color(g.color_of(p))
 }
 
 pub fn seat_in(mv: &MatchView, p: PlayerId) -> u32 {
     if let Some(g) = mv.game.as_ref() {
         return player_in(g, p);
     }
-    mv.teams.get(p.index()).copied().map(team).unwrap_or_else(|| player(p))
+    mv.colors.get(p.index()).copied().map(player_color).unwrap_or_else(|| player(p))
 }
 
 pub fn resource(r: Resource) -> u32 {

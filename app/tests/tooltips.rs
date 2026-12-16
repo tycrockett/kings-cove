@@ -32,6 +32,7 @@ fn match_view(version: u64, seat: PlayerId, game: Game, can_undo: bool) -> Match
         seat,
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -451,7 +452,7 @@ fn tooltips_hide_under_modals_and_targeting_modes_and_resume_cleanly() {
     // Switching dock sides via Menu hides while open, then re-anchors cleanly on the new side.
     let mut app2 = start_and_trigger(after, WIDE, "right", false, "Free spell: Windfall");
     app2.press("Menu").unwrap();
-    app2.wait_for("Resume").unwrap();
+    app2.wait_for("Resume match").unwrap();
     app2.settle();
     assert!(
         !app2.screen().texts().iter().any(|t| *t == "Spells ready!" || *t == "Free spell: Windfall"),
@@ -459,8 +460,8 @@ fn tooltips_hide_under_modals_and_targeting_modes_and_resume_cleanly() {
     );
 
     app2.press("Left").unwrap();
-    app2.press("Resume").unwrap();
-    app2.wait_for_gone("Resume", Duration::from_secs(2)).unwrap();
+    app2.press("Resume match").unwrap();
+    app2.wait_for_gone("Resume match", Duration::from_secs(2)).unwrap();
     app2.wait_for("Spells ready!").unwrap();
     app2.settle();
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use kings_cove_engine::{
-    Action, Building, BuildingKind, Game, Phase, PlayerId, Rng, Team, TileId, Unit, UnitId, UnitKind,
+    Action, Building, BuildingKind, Game, Phase, PlayerId, Rng, TeamId, TileId, Unit, UnitId, UnitKind,
     balance::Settings,
 };
 use kings_cove_protocol::{ActivityKind, MatchView, Session, TurnActivity};
@@ -44,7 +44,8 @@ fn spectator_setting_defaults_on_and_renders_remote_activity_cleanly() {
         version: 2,
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into()],
-        teams: vec![Team::Red, Team::Blue],
+        teams: vec![TeamId(1), TeamId(2)],
+        colors: Vec::new(),
         game: Some(g),
         ended: false,
         settings: Settings::default(),
@@ -88,7 +89,7 @@ fn spectator_setting_defaults_on_and_renders_remote_activity_cleanly() {
 
     // Open the in-game menu and verify the Spectator setting is present.
     app.press("Menu").unwrap();
-    app.wait_for("Spectator").unwrap();
+    app.wait_for("Spectator mode").unwrap();
     app.wait_for("Follow other players' turns & slow bot moves").unwrap();
 }
 
@@ -132,7 +133,8 @@ fn end_turn_spawns_then_recenters_after_beat_and_resumes_spectator_follow() {
         version: 1,
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into(), "Charlie".into()],
-        teams: vec![Team::Red, Team::Blue, Team::White],
+        teams: vec![TeamId(1), TeamId(2), TeamId(3)],
+        colors: Vec::new(),
         game: Some(before),
         ended: false,
         settings: Settings::default(),
@@ -245,7 +247,8 @@ fn last_player_end_turn_recenters_shows_end_of_round_ui_without_spectator_follow
         version: 1,
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bot 1".into()],
-        teams: vec![Team::Red, Team::Blue],
+        teams: vec![TeamId(1), TeamId(2)],
+        colors: Vec::new(),
         game: Some(before),
         ended: false,
         settings: Settings::default(),
@@ -364,7 +367,8 @@ fn spectator_follows_multiple_bots_despite_noop_poll_when_turn_wraps_back_to_loc
         version: 1,
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bot 1".into(), "Bot 2".into()],
-        teams: vec![Team::Red, Team::Blue, Team::White],
+        teams: vec![TeamId(1), TeamId(2), TeamId(3)],
+        colors: Vec::new(),
         game: Some(before),
         ended: false,
         settings: Settings::default(),

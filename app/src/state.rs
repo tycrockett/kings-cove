@@ -12,15 +12,17 @@ use std::{
 use kings_cove_engine::{
     Action, ActionEconomyImpact, Blockade, Building, BuildingKind, Enchantment, Event, Game, InactiveReason, Item,
     ItemKind, LoggedEvent, MageSpellTarget, Phase, PlayerId, RepairTarget, Resource, Resources, Rng, Road, Robber,
-    Season, Spell, StructureKind, Target, Team, TileBuilding, TileId, Unit, UnitId, balance, bot::Style,
+    ScenarioGuidance, ScenarioId, ScenarioSpeaker, ScenarioState, Season, Spell, StructureKind, Target, TeamId,
+    TileBuilding, TileId, Unit, UnitId, balance, bot::Style,
+    scenario::{HUMAN_SEAT, RIVAL_SEAT},
 };
 use kings_cove_protocol::{
     AccountView, ActionRequest, ActivityKind, ActivityRequest, AddBotRequest, AdminGrantRequest, AuthSessionView,
     AuthStartRequest, AuthVerifyRequest, CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest,
     ConfigureRequest, CreateRequest, DeleteAccountRequest, ErrorBody, HOST_UNLOCK_PRODUCT_ID, Handoff,
     IapRestoreAppleRequest, IapRestoreGoogleRequest, IapVerifyAppleRequest, IapVerifyGoogleRequest, IapVerifyResponse,
-    JoinRequest, MatchView, OkResponse, ReactRequest, Reaction, ResendGiftRequest, SentReaction, Session,
-    SessionRequest, SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
+    JoinRequest, MatchView, OkResponse, ReactRequest, Reaction, RemoveBotRequest, ResendGiftRequest, SentReaction,
+    Session, SessionRequest, SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
 };
 use nsh_core::{prelude::*, share::ShareRequest, storage::Storage};
 use serde::{Serialize, de::DeserializeOwned};
@@ -445,6 +447,60 @@ struct ScheduledCameraStep {
     step: CameraStep,
 }
 
+/// Local client-side runtime for a solo scenario / tutorial match.
+struct LocalScenarioRuntime {
+    state: ScenarioState,
+    game: Game,
+    rng: Rng,
+    version: u64,
+    undo_snapshot: Option<(Game, ScenarioState)>,
+}
+
+/// Active reactive character bark displayed during a scenario.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveScenarioBark {
+    pub seq: u64,
+    pub speaker: ScenarioSpeaker,
+    pub line: String,
+    pub started_ms: f64,
+}
+
+#[derive(Clone, Debug)]
+struct DeferredScenarioTurnUi {
+    guidance: ScenarioGuidance,
+    expand_card: bool,
+    restart_typewriter: bool,
+    achievements: Vec<(String, usize, usize)>,
+    bark: Option<(ScenarioSpeaker, String)>,
+}
+
+/// Staged next-objective transition showing strictly 1 thing at a time:
+///   1. Board action lands cleanly (~450ms)
+///   2. Achievement toast shines alone (~900ms, or tap to advance)
+///   3. Character bark (Halvar/Torsten) pops alone and pauses until closed via `✕`
+///   4. Next objective commits: camera glides, Old Torsten opens, next hint appears.
+#[derive(Clone, Debug)]
+struct PendingScenarioBeat {
+    guidance: ScenarioGuidance,
+    expand_card: bool,
+    restart_typewriter: bool,
+    achievements: Vec<(String, usize, usize)>,
+    bark: Option<(ScenarioSpeaker, String)>,
+    focus_tile: Option<TileId>,
+    waiting_for_achievement: bool,
+    waiting_for_bark: bool,
+}
+
+/// Active celebratory achievement toast shown when a scenario objective is completed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScenarioAchievement {
+    pub seq: u64,
+    pub title: String,
+    pub completed: usize,
+    pub total: usize,
+    pub started_ms: f64,
+}
+
 #[derive(Copy, Clone)]
 pub struct AppState {
     pub server: Signal<String>,
@@ -637,6 +693,43 @@ pub struct AppState {
     poll_task: Stored<Option<Spawned<()>>>,
     /// The interval ticking `clock`, with its period (ms).
     ticker: Stored<Option<(u64, Spawned<()>)>>,
+    /// Active local solo scenario / tutorial runtime (no server session required).
+    local_scenario: Stored<Option<LocalScenarioRuntime>>,
+    /// Reactive mirror of whether a local solo scenario is active (`Screen` routing & UI).
+    pub active_scenario: Signal<Option<ScenarioId>>,
+    /// Live objective & non-intrusive hint state for the active scenario.
+    pub scenario_guidance: Signal<Option<ScenarioGuidance>>,
+    /// Whether Old Torsten's guide card below the objective chip is expanded.
+    pub scenario_guide_expanded: Signal<bool>,
+    /// Timestamp (ms) when the current Torsten dialogue line began its typewriter reveal.
+    pub scenario_guide_started_ms: Signal<f64>,
+    /// Whether the scenario's full objective checklist drawer is expanded.
+    pub scenario_checklist_open: Signal<bool>,
+    /// Brief hold while Torsten's card animates collapsing into the top pill, so the
+    /// next dock tooltip (e.g., Road/Outpost) pops right after the collapse completes.
+    pub scenario_hud_hint_hold: Signal<bool>,
+    scenario_hint_hold_seq: Stored<u64>,
+    /// Deferred tutorial objective focus tile queued when a rival turn replay or
+    /// turn banner is still playing, so the camera glides onto the active unit/tile
+    /// right when the player's turn settles.
+    pending_scenario_focus: Stored<Option<TileId>>,
+    /// True while a rival turn replay or the "Your turn!" banner is playing,
+    /// hiding the tutorial objective overlay, NPC card, and hints until the
+    /// player's turn banner finishes.
+    pub scenario_turn_waiting: Signal<bool>,
+    pending_scenario_deferred: Stored<Option<DeferredScenarioTurnUi>>,
+    /// True during the brief breathing beat right after a tutorial action completes,
+    /// hiding stale/upcoming tooltips while the board animation and achievement land.
+    pub scenario_beat_active: Signal<bool>,
+    scenario_beat_seq: Stored<u64>,
+    pending_scenario_beat: Stored<Option<PendingScenarioBeat>>,
+    /// Active achievement banner popped when an objective completes.
+    pub scenario_achievement: Signal<Option<ScenarioAchievement>>,
+    scenario_achievement_seq: Stored<u64>,
+    scenario_achievement_queue: Stored<Vec<(String, usize, usize)>>,
+    /// Active reactive character bark (Halvar / Torsten), auto-dismissed after a short beat.
+    pub scenario_bark: Signal<Option<ActiveScenarioBark>>,
+    scenario_bark_seq: Stored<u64>,
     /// The app's own scope: requests, polls and timers live as long as the
     /// app, not as long as the button that started them.
     pub(crate) root: Owner,
@@ -759,6 +852,25 @@ impl AppState {
             poll_generation: stored(0),
             poll_task: stored(None),
             ticker: stored(None),
+            local_scenario: stored(None),
+            active_scenario: signal(None),
+            scenario_guidance: signal(None),
+            scenario_guide_expanded: signal(true),
+            scenario_guide_started_ms: signal(0.0),
+            scenario_checklist_open: signal(false),
+            scenario_hud_hint_hold: signal(false),
+            scenario_hint_hold_seq: stored(0),
+            pending_scenario_focus: stored(None),
+            scenario_turn_waiting: signal(false),
+            pending_scenario_deferred: stored(None),
+            scenario_beat_active: signal(false),
+            scenario_beat_seq: stored(0),
+            pending_scenario_beat: stored(None),
+            scenario_achievement: signal(None),
+            scenario_achievement_seq: stored(0),
+            scenario_achievement_queue: stored(Vec::new()),
+            scenario_bark: signal(None),
+            scenario_bark_seq: stored(0),
             root: Owner::current(),
         };
         if session.is_some() {
@@ -1766,6 +1878,558 @@ impl AppState {
         self.request(async move { post::<_, Session>(&base, "/practice", &body).await }, move |s| this.enter(s));
     }
 
+    /// True while playing a local client-side solo scenario / tutorial.
+    pub fn is_local_scenario(&self) -> bool {
+        self.active_scenario.with(Option::is_some)
+    }
+
+    /// Untracked check for local solo scenario mode.
+    pub fn is_local_scenario_untracked(&self) -> bool {
+        self.active_scenario.with_untracked(Option::is_some)
+    }
+
+    /// Starts a local client-side solo scenario (free-tier accessible, zero sign-in
+    /// or server connection required).
+    pub fn start_scenario(&self, id: ScenarioId) {
+        self.stop_poll();
+        self.session_generation.with(|g| *g += 1);
+        self.poll_generation.with(|g| *g += 1);
+        self.session.set(None);
+        self.reset_match_state();
+
+        let saved_name = self.name.get_untracked();
+        let player_name = if saved_name.trim().is_empty() { "Commander".to_owned() } else { saved_name };
+        let (game, scen_state) = ScenarioState::start(id, &player_name);
+        let guidance = scen_state.guidance(&game);
+        let seed = (now_ms() as u64) ^ 0x5A17_C07E;
+        let rt = LocalScenarioRuntime {
+            state: scen_state,
+            game,
+            rng: Rng::new(seed),
+            version: 1,
+            undo_snapshot: None,
+        };
+        let mv = build_local_scenario_view(&rt);
+        self.local_scenario.replace(Some(rt));
+        self.active_scenario.set(Some(id));
+        let initial_focus = scenario_board_focus(&guidance);
+        self.scenario_guidance.set(Some(guidance));
+        self.scenario_guide_expanded.set(true);
+        self.scenario_guide_started_ms.set(now_ms());
+        self.scenario_checklist_open.set(true);
+        self.scenario_hud_hint_hold.set(false);
+        self.pending_scenario_focus.replace(None);
+        self.scenario_turn_waiting.set(false);
+        self.pending_scenario_deferred.replace(None);
+        self.cancel_scenario_beat();
+        self.scenario_achievement.set(None);
+        self.scenario_achievement_queue.replace(Vec::new());
+        self.scenario_bark.set(None);
+        self.connected.set(true);
+        self.apply_server_view(mv);
+        if let Some(tile) = initial_focus {
+            self.focus.set(Some(tile));
+        }
+        self.shimmer();
+    }
+
+    /// Restarts the currently active solo scenario from Turn 1.
+    pub fn restart_scenario(&self) {
+        if let Some(id) = self.active_scenario.get_untracked() {
+            self.start_scenario(id);
+        }
+    }
+
+    /// Pans gently to the current objective's suggested landmark tile (if any) and
+    /// toggles or expands Old Torsten's guide card.
+    pub fn focus_scenario_hint(&self) {
+        self.flush_scenario_beat();
+        let focus = self
+            .scenario_guidance
+            .with_untracked(|g| g.as_ref().and_then(|g| g.hint.as_ref().and_then(|h| h.focus_tile)));
+        if let Some(tile) = focus {
+            self.pending_scenario_focus.replace(None);
+            self.look_at(Some(tile));
+        }
+        self.scenario_guide_expanded.update(|open| {
+            *open = !*open;
+            if !*open {
+                self.scenario_checklist_open.set(false);
+            }
+        });
+    }
+
+    fn cancel_scenario_beat(&self) {
+        self.scenario_beat_seq.with(|n| *n += 1);
+        self.pending_scenario_beat.replace(None);
+        self.scenario_beat_active.set(false);
+    }
+
+    /// Starts a staged 1-at-a-time tutorial transition: hides stale hints and card
+    /// while the move settles, then steps cleanly through achievement -> bark -> next objective.
+    fn begin_scenario_beat(&self, beat: PendingScenarioBeat, lead_in_ms: u64) {
+        self.scenario_beat_active.set(true);
+        self.scenario_guide_expanded.set(false);
+        self.scenario_checklist_open.set(false);
+        self.pending_scenario_beat.replace(Some(beat));
+        let seq = self.scenario_beat_seq.with(|n| {
+            *n += 1;
+            *n
+        });
+        let this = *self;
+        self.root.run(|| {
+            set_timeout(Duration::from_millis(lead_in_ms), move || {
+                this.advance_scenario_beat(seq);
+            });
+        });
+    }
+
+    /// Advances the strict 1-at-a-time tutorial beat sequence:
+    /// 1. Pop achievement toast alone (wait ~900ms or until tapped).
+    /// 2. Pop character bark alone and pause until the player clicks `✕`.
+    /// 3. Commit the next objective, pan the camera, and open Old Torsten's card.
+    fn advance_scenario_beat(&self, seq: u64) {
+        if self.scenario_beat_seq.get() != seq {
+            return;
+        }
+        enum NextStage {
+            Achievement(Vec<(String, usize, usize)>),
+            Bark(ScenarioSpeaker, String),
+            Commit,
+            None,
+        }
+        let stage = self.pending_scenario_beat.with(|slot| {
+            let Some(beat) = slot.as_mut() else {
+                return NextStage::None;
+            };
+            if !beat.achievements.is_empty() {
+                beat.waiting_for_achievement = true;
+                return NextStage::Achievement(std::mem::take(&mut beat.achievements));
+            }
+            beat.waiting_for_achievement = false;
+            if let Some((speaker, line)) = beat.bark.take() {
+                beat.waiting_for_bark = true;
+                return NextStage::Bark(speaker, line);
+            }
+            beat.waiting_for_bark = false;
+            NextStage::Commit
+        });
+
+        match stage {
+            NextStage::Achievement(achs) => {
+                for (title, done, total) in achs {
+                    self.enqueue_scenario_achievement(title, done, total);
+                }
+                let this = *self;
+                self.root.run(|| {
+                    set_timeout(Duration::from_millis(900), move || {
+                        this.advance_scenario_beat(seq);
+                    });
+                });
+            }
+            NextStage::Bark(speaker, line) => {
+                // Show ONLY the bark and wait until the player closes it via `✕`.
+                self.show_scenario_bark(speaker, line);
+            }
+            NextStage::Commit => {
+                self.flush_scenario_beat();
+            }
+            NextStage::None => {}
+        }
+    }
+
+    /// Immediately completes any pending post-action breathing beat (used when
+    /// the player takes a fast follow-up action or taps the objective pill).
+    fn flush_scenario_beat(&self) {
+        self.scenario_beat_seq.with(|n| *n += 1);
+        self.scenario_beat_active.set(false);
+        let Some(beat) = self.pending_scenario_beat.replace(None) else {
+            return;
+        };
+        let now = now_ms();
+        self.scenario_guidance.set(Some(beat.guidance));
+        for (title, done_count, total_count) in beat.achievements {
+            self.enqueue_scenario_achievement(title, done_count, total_count);
+        }
+        if let Some((speaker, line)) = beat.bark {
+            self.show_scenario_bark(speaker, line);
+        }
+        if beat.expand_card {
+            self.scenario_guide_expanded.set(true);
+        }
+        if beat.restart_typewriter {
+            self.scenario_guide_started_ms.set(now);
+        }
+        if let Some(tile) = beat.focus_tile {
+            self.pan_to_scenario_focus(tile);
+        }
+        self.shimmer();
+    }
+
+    /// Smoothly pans the camera to `tile` immediately, or queues it until any active
+    /// rival-turn replay and turn-banner hold finishes.
+    pub fn pan_to_scenario_focus(&self, tile: TileId) {
+        let now = now_ms();
+        let busy = self.is_replaying(now)
+            || now < self.camera_hold_until.get()
+            || self.camera_steps.with(|q| !q.is_empty());
+        if busy {
+            self.pending_scenario_focus.replace(Some(tile));
+            self.run_clock();
+        } else {
+            self.pending_scenario_focus.replace(None);
+            self.look_at(Some(tile));
+        }
+    }
+
+    /// Pans to the current scenario objective's board focus tile (if any).
+    pub fn pan_to_current_scenario_focus(&self) {
+        if !self.is_local_scenario_untracked() {
+            return;
+        }
+        let focus = self.scenario_guidance.with_untracked(|g| g.as_ref().and_then(scenario_board_focus));
+        if let Some(tile) = focus {
+            self.pan_to_scenario_focus(tile);
+        }
+    }
+
+    /// Immediately finishes the current Torsten dialogue reveal (tap-to-complete).
+    pub fn reveal_scenario_guide_now(&self) {
+        self.scenario_guide_started_ms.set(0.0);
+    }
+
+    /// Collapses Torsten's guide card and checklist up into the slim top Objective Pill
+    /// so the map stays unobstructed while the player builds, trades, casts, or taps the board.
+    /// Holds the next dock tooltip briefly while the collapse animation finishes.
+    pub fn collapse_scenario_card(&self) {
+        if !self.is_local_scenario_untracked() {
+            return;
+        }
+        let was_expanded = self.scenario_guide_expanded.get_untracked();
+        self.scenario_guide_expanded.set(false);
+        self.scenario_checklist_open.set(false);
+        if was_expanded {
+            let seq = self.scenario_hint_hold_seq.with(|n| {
+                *n += 1;
+                *n
+            });
+            self.scenario_hud_hint_hold.set(true);
+            let this = *self;
+            self.root.run(|| {
+                set_timeout(Duration::from_millis(270), move || {
+                    if this.scenario_hint_hold_seq.get() == seq {
+                        this.scenario_hud_hint_hold.set(false);
+                    }
+                });
+            });
+        }
+    }
+
+    /// Dismisses the currently showing reactive character bark and, if a tutorial
+    /// objective transition was paused waiting for the player to read it, resumes
+    /// smoothly after a brief beat.
+    pub fn dismiss_scenario_bark(&self) {
+        self.scenario_bark.set(None);
+        let resume = self.pending_scenario_beat.with(|slot| {
+            let Some(beat) = slot.as_mut() else {
+                return false;
+            };
+            if beat.waiting_for_bark {
+                beat.waiting_for_bark = false;
+                true
+            } else {
+                false
+            }
+        });
+        if resume {
+            let seq = self.scenario_beat_seq.with(|n| {
+                *n += 1;
+                *n
+            });
+            let this = *self;
+            self.root.run(|| {
+                set_timeout(Duration::from_millis(250), move || {
+                    this.advance_scenario_beat(seq);
+                });
+            });
+        }
+    }
+
+    /// Immediately finishes the active bark's typewriter reveal (tap-to-complete).
+    pub fn reveal_scenario_bark_now(&self) {
+        self.scenario_bark.update(|b| {
+            if let Some(bark) = b.as_mut() {
+                bark.started_ms = 0.0;
+            }
+        });
+    }
+
+    /// Toggles the objective checklist drawer inside the tutorial panel.
+    pub fn toggle_scenario_checklist(&self) {
+        let next = !self.scenario_checklist_open.get_untracked();
+        self.scenario_checklist_open.set(next);
+        if next {
+            self.scenario_guide_expanded.set(true);
+        }
+    }
+
+    /// Dismisses the active achievement toast immediately and displays the next queued one, if any.
+    pub fn dismiss_scenario_achievement(&self) {
+        self.scenario_achievement.set(None);
+        self.pop_next_scenario_achievement();
+        // If a 1-at-a-time tutorial beat was waiting on this toast, move right along to the next beat!
+        let resume = self.pending_scenario_beat.with(|slot| {
+            slot.as_mut().is_some_and(|beat| {
+                if beat.waiting_for_achievement {
+                    beat.waiting_for_achievement = false;
+                    true
+                } else {
+                    false
+                }
+            })
+        });
+        if resume {
+            let seq = self.scenario_beat_seq.with(|n| {
+                *n += 1;
+                *n
+            });
+            let this = *self;
+            self.root.run(|| {
+                set_timeout(Duration::from_millis(160), move || {
+                    this.advance_scenario_beat(seq);
+                });
+            });
+        }
+    }
+
+    fn enqueue_scenario_achievement(&self, title: String, completed: usize, total: usize) {
+        self.scenario_achievement_queue.with(|q| q.push((title, completed, total)));
+        if self.scenario_achievement.with_untracked(Option::is_none) {
+            self.pop_next_scenario_achievement();
+        }
+    }
+
+    fn pop_next_scenario_achievement(&self) {
+        let next = self.scenario_achievement_queue.with(|q| if q.is_empty() { None } else { Some(q.remove(0)) });
+        let Some((title, completed, total)) = next else {
+            return;
+        };
+        let seq = self.scenario_achievement_seq.with(|n| {
+            *n += 1;
+            *n
+        });
+        let started_ms = now_ms();
+        self.scenario_achievement.set(Some(ScenarioAchievement { seq, title, completed, total, started_ms }));
+        sound::play(Cue::Item, 0.34, 1.14);
+        self.shimmer();
+        let this = *self;
+        self.root.run(|| {
+            set_timeout(Duration::from_millis(2900), move || {
+                if this.scenario_achievement.with_untracked(|a| a.as_ref().is_some_and(|a| a.seq == seq)) {
+                    this.scenario_achievement.set(None);
+                    this.pop_next_scenario_achievement();
+                }
+            });
+        });
+    }
+
+    fn show_scenario_bark(&self, speaker: ScenarioSpeaker, line: String) {
+        let seq = self.scenario_bark_seq.with(|n| {
+            *n += 1;
+            *n
+        });
+        let started_ms = now_ms();
+        self.scenario_bark.set(Some(ActiveScenarioBark { seq, speaker, line, started_ms }));
+        self.shimmer();
+    }
+
+    fn apply_local_scenario_action(&self, action: Action) {
+        let result = self.local_scenario.with(|slot| {
+            let rt = slot.as_mut()?;
+            let before_game = rt.game.clone();
+            let before_state = rt.state.clone();
+            let before_seq = rt.game.event_seq;
+            if let Err(err) = rt.game.apply(HUMAN_SEAT, action.clone(), &mut rt.rng) {
+                return Some(Err(err.to_string()));
+            }
+            let player_events: Vec<Event> =
+                rt.game.events.iter().filter(|e| e.seq > before_seq).map(|e| e.event.clone()).collect();
+            let undoable = action.is_undoable_kind()
+                && action.undoable(&player_events)
+                && matches!(rt.game.phase, Phase::Playing)
+                && rt.game.current == HUMAN_SEAT;
+            if matches!(rt.game.phase, Phase::Playing) && rt.game.current == RIVAL_SEAT {
+                rt.state.take_rival_turn(&mut rt.game, &mut rt.rng);
+                rt.undo_snapshot = None;
+            } else if undoable {
+                rt.undo_snapshot = Some((before_game, before_state));
+            } else {
+                rt.undo_snapshot = None;
+            }
+            let fresh: Vec<Event> =
+                rt.game.events.iter().filter(|e| e.seq > before_seq).map(|e| e.event.clone()).collect();
+            let bark = rt.state.observe_events(&fresh);
+            rt.state.sync_scripted_items(&mut rt.game);
+            let guidance = rt.state.guidance(&rt.game);
+            rt.version += 1;
+            let mv = build_local_scenario_view(rt);
+            Some(Ok((mv, guidance, bark)))
+        });
+
+        match result {
+            Some(Ok((mv, guidance, bark))) => {
+                if matches!(action, Action::TradeWithBank { .. } | Action::TradeAtMarket { .. }) {
+                    self.trade_open.set(false);
+                }
+                // If a previous breathing beat hasn't landed yet, commit its guidance and
+                // un-popped achievements first so fast play never drops or duplicates anything.
+                if let Some(prev_beat) = self.pending_scenario_beat.replace(None) {
+                    self.scenario_beat_seq.with(|n| *n += 1);
+                    self.scenario_beat_active.set(false);
+                    self.scenario_guidance.set(Some(prev_beat.guidance));
+                    for (title, done, total) in prev_beat.achievements {
+                        self.enqueue_scenario_achievement(title, done, total);
+                    }
+                    if let Some((speaker, line)) = prev_beat.bark {
+                        self.show_scenario_bark(speaker, line);
+                    }
+                }
+                let prev_info = self.scenario_guidance.with_untracked(|g| {
+                    g.as_ref().map(|g| {
+                        let done_ids: Vec<String> =
+                            g.objectives.iter().filter(|o| o.done).map(|o| o.id.clone()).collect();
+                        (g.step, g.title.clone(), g.guide_line.clone(), done_ids, scenario_board_focus(g))
+                    })
+                });
+                let newly_completed: Vec<String> = guidance
+                    .objectives
+                    .iter()
+                    .filter(|o| {
+                        o.done
+                            && !prev_info
+                                .as_ref()
+                                .is_some_and(|(_, _, _, prev_done, _)| prev_done.iter().any(|id| id == &o.id))
+                    })
+                    .map(|o| o.title.clone())
+                    .collect();
+                let done_count = guidance.objectives.iter().filter(|o| o.done).count();
+                let total_count = guidance.objectives.len().max(1);
+                let title_changed =
+                    prev_info.as_ref().is_none_or(|(_, prev_title, _, _, _)| prev_title != &guidance.title);
+                let line_changed =
+                    prev_info.as_ref().is_none_or(|(_, _, prev_line, _, _)| prev_line != &guidance.guide_line);
+                let step_changed = prev_info.as_ref().map(|(s, _, _, _, _)| *s) != Some(guidance.step);
+                let next_focus = scenario_board_focus(&guidance);
+                let focus_changed = prev_info.as_ref().and_then(|(_, _, _, _, f)| *f) != next_focus;
+                let should_pan = next_focus.filter(|_| step_changed || focus_changed);
+
+                // Apply server view first so rival-turn replays, end-of-round animations,
+                // and the "Your turn!" banner schedule `camera_hold_until`.
+                self.apply_server_view(mv);
+                let now = now_ms();
+                let waiting_for_turn = self.is_camera_held(now);
+                if waiting_for_turn {
+                    // Hide tutorial pill/card/hints during the rival's turn and "Your turn!" banner,
+                    // then step cleanly 1-at-a-time once the banner and harvest wave settle.
+                    self.scenario_turn_waiting.set(true);
+                    self.scenario_guide_expanded.set(false);
+                    self.scenario_checklist_open.set(false);
+                    let achievements: Vec<(String, usize, usize)> =
+                        newly_completed.into_iter().map(|t| (t, done_count, total_count)).collect();
+                    let bark_owned = bark.map(|b| (b.speaker, b.line.to_owned()));
+                    self.pending_scenario_deferred.with(|slot| {
+                        let mut prev_achs = Vec::new();
+                        let mut prev_bark = None;
+                        let mut prev_expand = false;
+                        let mut prev_restart = false;
+                        if let Some(prev) = slot.take() {
+                            prev_achs = prev.achievements;
+                            prev_bark = prev.bark;
+                            prev_expand = prev.expand_card;
+                            prev_restart = prev.restart_typewriter;
+                        }
+                        prev_achs.extend(achievements);
+                        *slot = Some(DeferredScenarioTurnUi {
+                            guidance,
+                            expand_card: prev_expand || step_changed || line_changed,
+                            restart_typewriter: prev_restart || line_changed || step_changed,
+                            achievements: prev_achs,
+                            bark: bark_owned.or(prev_bark),
+                        });
+                    });
+                    if let Some(tile) = should_pan {
+                        self.pan_to_scenario_focus(tile);
+                    }
+                    self.run_clock();
+                } else if !guidance.completed
+                    && (!newly_completed.is_empty() || bark.is_some() || step_changed || line_changed || title_changed)
+                {
+                    // Strictly 1 thing at a time:
+                    //   action settles (~450ms) -> achievement toast -> Halvar/Torsten bark (pauses until `✕`) -> next objective.
+                    let achievements: Vec<(String, usize, usize)> =
+                        newly_completed.into_iter().map(|t| (t, done_count, total_count)).collect();
+                    let bark_owned = bark.map(|b| (b.speaker, b.line.to_owned()));
+                    let lead_in_ms = if !achievements.is_empty() || bark_owned.is_some() { 450 } else { 650 };
+                    self.begin_scenario_beat(
+                        PendingScenarioBeat {
+                            guidance,
+                            expand_card: step_changed || line_changed,
+                            restart_typewriter: line_changed || step_changed,
+                            achievements,
+                            bark: bark_owned,
+                            focus_tile: should_pan,
+                            waiting_for_achievement: false,
+                            waiting_for_bark: false,
+                        },
+                        lead_in_ms,
+                    );
+                } else {
+                    if step_changed || line_changed {
+                        self.scenario_guide_expanded.set(true);
+                    }
+                    self.scenario_guidance.set(Some(guidance));
+                    if line_changed {
+                        self.scenario_guide_started_ms.set(now);
+                    }
+                    for title in newly_completed {
+                        self.enqueue_scenario_achievement(title, done_count, total_count);
+                    }
+                    if let Some(bark) = bark {
+                        self.show_scenario_bark(bark.speaker, bark.line.to_owned());
+                    }
+                    if let Some(tile) = should_pan {
+                        self.pan_to_scenario_focus(tile);
+                    }
+                }
+                self.shimmer();
+            }
+            Some(Err(msg)) => self.show_error(msg),
+            None => {}
+        }
+    }
+
+    fn undo_local_scenario(&self) {
+        let next = self.local_scenario.with(|slot| {
+            let rt = slot.as_mut()?;
+            let (prev_game, prev_state) = rt.undo_snapshot.take()?;
+            rt.game = prev_game;
+            rt.state = prev_state;
+            rt.version += 1;
+            let guidance = rt.state.guidance(&rt.game);
+            let mv = build_local_scenario_view(rt);
+            Some((mv, guidance))
+        });
+        if let Some((mv, guidance)) = next {
+            self.scenario_turn_waiting.set(false);
+            self.pending_scenario_deferred.replace(None);
+            self.cancel_scenario_beat();
+            self.scenario_guidance.set(Some(guidance));
+            self.last_seq.replace(mv.game.as_ref().map(|g| g.event_seq));
+            self.apply_server_view(mv);
+            self.shimmer();
+        }
+    }
+
     /// The host updates their display name from the game setup lobby and saves it locally.
     pub fn set_host_name(&self, name: String) {
         let trimmed = name.trim().to_owned();
@@ -1918,6 +2582,16 @@ impl AppState {
         self.request(async move { post::<_, MatchView>(&base, "/add-bot", &body).await }, move |v| this.receive(v));
     }
 
+    /// The host removes a bot seat from the lobby before the match starts.
+    pub fn remove_bot(&self, seat: PlayerId) {
+        let Some(s) = self.session.get_untracked() else {
+            return;
+        };
+        let (this, base) = (*self, self.base());
+        let body = RemoveBotRequest { code: s.code, token: s.token, seat };
+        self.request(async move { post::<_, MatchView>(&base, "/remove-bot", &body).await }, move |v| this.receive(v));
+    }
+
     /// The host changes a bot's difficulty (`Style`) in the lobby.
     pub fn set_bot_style(&self, seat: PlayerId, style: Style) {
         let Some(s) = self.session.get_untracked() else {
@@ -1931,8 +2605,8 @@ impl AppState {
         );
     }
 
-    /// Assigns `team` to `seat` (or our own seat when `None`) in the lobby.
-    pub fn set_team(&self, seat: Option<PlayerId>, team: Team) {
+    /// Assigns `team` (1–4) to `seat` (or our own seat when `None`) in the lobby.
+    pub fn set_team(&self, seat: Option<PlayerId>, team: TeamId) {
         let Some(s) = self.session.get_untracked() else {
             return;
         };
@@ -2171,6 +2845,20 @@ impl AppState {
         self.last_activity_seq.replace(0);
         self.last_sent_activity.replace(None);
         self.clear_camera_steps();
+        self.local_scenario.replace(None);
+        self.active_scenario.set(None);
+        self.scenario_guidance.set(None);
+        self.scenario_guide_expanded.set(true);
+        self.scenario_guide_started_ms.set(0.0);
+        self.scenario_checklist_open.set(false);
+        self.scenario_hud_hint_hold.set(false);
+        self.pending_scenario_focus.replace(None);
+        self.scenario_turn_waiting.set(false);
+        self.pending_scenario_deferred.replace(None);
+        self.cancel_scenario_beat();
+        self.scenario_achievement.set(None);
+        self.scenario_achievement_queue.replace(Vec::new());
+        self.scenario_bark.set(None);
         sound::hush();
     }
 
@@ -2227,6 +2915,10 @@ impl AppState {
         self.camera_steps.with(Vec::clear);
         self.camera_hold_until.replace(0.0);
         self.deferred_remote_activity.replace(false);
+        self.pending_scenario_focus.replace(None);
+        self.scenario_turn_waiting.set(false);
+        self.pending_scenario_deferred.replace(None);
+        self.cancel_scenario_beat();
         self.spectator_paused_until_recenter.replace(false);
     }
 
@@ -2271,7 +2963,9 @@ impl AppState {
             return;
         }
         let is_my_active_turn = self.view.with_untracked(|v| {
-            v.as_ref().and_then(|mv| mv.game.as_ref()).is_some_and(|g| g.winner().is_none() && g.is_active(sess.seat))
+            v.as_ref().and_then(|mv| mv.game.as_ref().map(|g| (g, mv.seat))).is_some_and(|(g, seat)| {
+                g.winner().is_none() && g.is_active(seat)
+            })
         });
         if !is_my_active_turn {
             return;
@@ -2375,7 +3069,8 @@ impl AppState {
     }
 
     pub fn send(&self, action: Action) {
-        if self.session.get_untracked().is_none() || self.is_spectating() {
+        let is_local = self.is_local_scenario_untracked();
+        if (!is_local && self.session.get_untracked().is_none()) || self.is_spectating() {
             return;
         }
         self.economy_preview.set(None);
@@ -2407,6 +3102,10 @@ impl AppState {
             }
             _ => {}
         }
+        if is_local {
+            self.apply_local_scenario_action(action);
+            return;
+        }
         let predicted = self.predict(&action);
         if !predicted {
             if self.busy.get_untracked() {
@@ -2419,9 +3118,10 @@ impl AppState {
     }
 
     /// Takes back the player's last action: the server answers with the view
-    /// from before it.
+    /// from before it (or restores the local scenario snapshot immediately).
     pub fn undo(&self) {
-        if self.session.get_untracked().is_none() || self.busy.get_untracked() {
+        let is_local = self.is_local_scenario_untracked();
+        if (!is_local && self.session.get_untracked().is_none()) || self.busy.get_untracked() {
             return;
         }
         self.mode.set(Mode::Idle);
@@ -2431,6 +3131,10 @@ impl AppState {
         self.units_open.set(false);
         self.clear_held_units();
         self.trade_open.set(false);
+        if is_local {
+            self.undo_local_scenario();
+            return;
+        }
         self.busy.set(true);
         self.pending_actions.with(|q| q.push(Queued::Undo));
         self.drain_actions();
@@ -2803,6 +3507,17 @@ impl AppState {
     }
 
     fn apply_server_view(&self, view: MatchView) {
+        if view.tournament.is_none()
+            && let Some(mut sess) = self.session.get_untracked()
+            && sess.code == view.code
+            && sess.seat != view.seat
+        {
+            sess.seat = view.seat;
+            if let Ok(json) = serde_json::to_string(&sess) {
+                let _ = Storage::set_item(SESSION_KEY, json);
+            }
+            self.session.set(Some(sess));
+        }
         let mut jump_to_new_round = false;
         let watching = view.tournament.as_ref().and_then(|t| t.watching_pod);
         let spectating = view.tournament.as_ref().is_some_and(|t| t.spectating)
@@ -3133,6 +3848,49 @@ impl AppState {
                 if let Some(latest) = self.view.get_untracked() {
                     self.follow_remote_activity(&latest, spectating);
                 }
+            }
+        }
+        if now >= self.camera_hold_until.get()
+            && !self.is_replaying(now)
+            && self.camera_steps.with(|q| q.is_empty())
+        {
+            if self.scenario_turn_waiting.get_untracked() {
+                self.scenario_turn_waiting.set(false);
+                let focus_tile = self.pending_scenario_focus.replace(None);
+                if let Some(deferred) = self.pending_scenario_deferred.replace(None) {
+                    if !deferred.achievements.is_empty() || deferred.bark.is_some() {
+                        // Step cleanly 1-at-a-time: achievement -> bark (pauses until `✕`) -> next objective.
+                        self.begin_scenario_beat(
+                            PendingScenarioBeat {
+                                guidance: deferred.guidance,
+                                expand_card: deferred.expand_card,
+                                restart_typewriter: deferred.restart_typewriter,
+                                achievements: deferred.achievements,
+                                bark: deferred.bark,
+                                focus_tile,
+                                waiting_for_achievement: false,
+                                waiting_for_bark: false,
+                            },
+                            180,
+                        );
+                    } else {
+                        self.scenario_guidance.set(Some(deferred.guidance));
+                        if deferred.expand_card {
+                            self.scenario_guide_expanded.set(true);
+                        }
+                        if deferred.restart_typewriter {
+                            self.scenario_guide_started_ms.set(now);
+                        }
+                        if let Some(tile) = focus_tile {
+                            self.look_at(Some(tile));
+                        }
+                        self.shimmer();
+                    }
+                } else if let Some(tile) = focus_tile {
+                    self.look_at(Some(tile));
+                }
+            } else if let Some(tile) = self.pending_scenario_focus.replace(None) {
+                self.look_at(Some(tile));
             }
         }
     }
@@ -4682,6 +5440,8 @@ impl AppState {
         let pending = self.is_replaying(now)
             || self.camera_steps.with(|q| !q.is_empty())
             || self.deferred_remote_activity.get()
+            || self.pending_scenario_focus.get().is_some()
+            || self.scenario_turn_waiting.get_untracked()
             || now < self.camera_hold_until.get()
             || self.anims.with_untracked(|a| !a.is_empty())
             || self.fx.with_untracked(|f| !f.is_empty())
@@ -4722,6 +5482,8 @@ impl AppState {
         self.advance_camera(now);
         let camera_pending = self.camera_steps.with(|q| !q.is_empty())
             || self.deferred_remote_activity.get()
+            || self.pending_scenario_focus.get().is_some()
+            || self.scenario_turn_waiting.get_untracked()
             || now < self.camera_hold_until.get();
         let busy = replaying
             || camera_pending
@@ -5271,7 +6033,7 @@ fn apply_visual_event(g: &mut Game, event: &Event, after: &Game) {
                 for i in 0..g.structures.len() {
                     let tile = g.structures[i].tile;
                     let occupied = g.units.iter().any(|u| u.tile == tile && u.owner == prev);
-                    if occupied && g.structures[i].owner != Some(prev) {
+                    if occupied && !g.structures[i].owner.is_some_and(|o| g.are_allies(o, prev)) {
                         g.structures[i].capturing = Some(prev);
                     } else if g.structures[i].capturing == Some(prev) {
                         g.structures[i].capturing = None;
@@ -5582,6 +6344,45 @@ fn apply_visual_enchantment(g: &mut Game, after: &Game, caster: PlayerId, spell:
         .copied()
         .unwrap_or(Enchantment { tile, spell, caster, last_round: g.round + 1 });
     g.enchantments.push(ench);
+}
+
+/// Returns the focus tile for a scenario objective when its active hint points
+/// at a board target (`Tile`, `Edge`, or `Vertex`), skipping pure HUD-button steps.
+fn scenario_board_focus(g: &ScenarioGuidance) -> Option<TileId> {
+    let hint = g.hint.as_ref()?;
+    match hint.target {
+        kings_cove_engine::ScenarioHintTarget::Tile(_)
+        | kings_cove_engine::ScenarioHintTarget::Edge(_)
+        | kings_cove_engine::ScenarioHintTarget::Vertex(_) => hint.focus_tile,
+        kings_cove_engine::ScenarioHintTarget::EndTurn
+        | kings_cove_engine::ScenarioHintTarget::Trade
+        | kings_cove_engine::ScenarioHintTarget::Spells => None,
+    }
+}
+
+fn build_local_scenario_view(rt: &LocalScenarioRuntime) -> MatchView {
+    let mut visible = rt.game.clone();
+    visible.redact_for_client();
+    let players: Vec<String> = visible.players.iter().map(|p| p.name.clone()).collect();
+    let teams: Vec<TeamId> = visible.players.iter().map(|p| p.team_id).collect();
+    let colors = visible.players.iter().map(|p| p.color).collect();
+    MatchView {
+        code: rt.state.id.ui_title().to_owned(),
+        version: rt.version,
+        seat: HUMAN_SEAT,
+        players,
+        teams,
+        colors,
+        game: Some(visible),
+        ended: false,
+        settings: balance::Settings::default(),
+        random: false,
+        reactions: Vec::new(),
+        bots: vec![None, Some(Style::Friendly)],
+        can_undo: rt.undo_snapshot.is_some(),
+        tournament: None,
+        activity: None,
+    }
 }
 
 #[cfg(test)]

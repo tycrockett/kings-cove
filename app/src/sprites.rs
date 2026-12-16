@@ -331,6 +331,9 @@ pub fn draw_nine_slice(
     p
 }
 
+pub const PORTRAIT_TORSTEN: &str = "asset:/@kings-cove-app/portraits/torsten.png";
+pub const PORTRAIT_HALVAR: &str = "asset:/@kings-cove-app/portraits/halvar.png";
+
 // ----- Animated Terrain, Sea & Clouds -----
 
 pub const BUSHES: [Sprite; 2] = [

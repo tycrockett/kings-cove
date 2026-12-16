@@ -46,10 +46,17 @@ pub enum Anchor {
     Spells = 1,
     /// The End turn button.
     EndTurn = 2,
+    /// The Build button in the action dock.
+    Build = 3,
+    /// The Road card inside the Build sub-tray.
+    Road = 4,
+    /// The Outpost card inside the Build sub-tray.
+    Outpost = 5,
 }
 
 impl Anchor {
-    pub const ALL: [Anchor; 3] = [Anchor::Trade, Anchor::Spells, Anchor::EndTurn];
+    pub const ALL: [Anchor; 6] =
+        [Anchor::Trade, Anchor::Spells, Anchor::EndTurn, Anchor::Build, Anchor::Road, Anchor::Outpost];
 }
 
 /// A handle on each element a tip can point at, used to measure its exact
@@ -59,11 +66,21 @@ pub struct Anchors {
     trade: ElementRef,
     spells: ElementRef,
     end_turn: ElementRef,
+    build: ElementRef,
+    road: ElementRef,
+    outpost: ElementRef,
 }
 
 impl Anchors {
     pub fn new() -> Self {
-        Anchors { trade: element_ref(), spells: element_ref(), end_turn: element_ref() }
+        Anchors {
+            trade: element_ref(),
+            spells: element_ref(),
+            end_turn: element_ref(),
+            build: element_ref(),
+            road: element_ref(),
+            outpost: element_ref(),
+        }
     }
 
     pub fn get(&self, anchor: Anchor) -> ElementRef {
@@ -71,6 +88,9 @@ impl Anchors {
             Anchor::Trade => self.trade,
             Anchor::Spells => self.spells,
             Anchor::EndTurn => self.end_turn,
+            Anchor::Build => self.build,
+            Anchor::Road => self.road,
+            Anchor::Outpost => self.outpost,
         }
     }
 }
@@ -109,6 +129,9 @@ impl Rect {
 /// while spectating, while in an active board targeting mode, or while any
 /// modal/sheet/popup covers the play area.
 pub fn shown(app: AppState) -> Option<Nudge> {
+    if app.is_local_scenario() {
+        return None;
+    }
     let nudge = app.nudge.get()?;
     if app.is_spectating()
         || app.dock_drag.get().is_some()
@@ -145,7 +168,10 @@ pub fn shown(app: AppState) -> Option<Nudge> {
 /// A gold ring around `anchor` while the tip shows it: put it inside the
 /// anchor, so it moves with it.
 pub fn ring(app: AppState, anchor: Anchor) -> impl IntoElement {
-    let active = move || shown(app).map(Nudge::anchor) == Some(anchor);
+    let active = move || {
+        shown(app).map(Nudge::anchor) == Some(anchor)
+            || crate::tutorial::hud_hint(app).map(|(a, _)| a) == Some(anchor)
+    };
     view()
         .absolute()
         .top(px(-RING_GAP))
@@ -163,7 +189,7 @@ pub fn ring(app: AppState, anchor: Anchor) -> impl IntoElement {
 /// from the layout engine via `ElementRef::measure()`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spots {
-    rects: [Option<Rect>; 3],
+    rects: [Option<Rect>; 6],
 }
 
 impl Spots {
@@ -472,22 +498,30 @@ pub fn layer(app: AppState) -> impl IntoElement {
         let _ = app.dock_side.get();
         let _ = app.hud.get();
         let _ = app.nudge.get();
+        let _ = app.build_open.get();
+        let _ = app.scenario_guidance.get();
+        let _ = app.scenario_hud_hint_hold.get();
+        let _ = app.scenario_beat_active.get();
+        let _ = app.scenario_turn_waiting.get();
         untracked(move || measure_all(app));
     });
 
-    let drawn = stored(None::<Nudge>);
-    let bubble_size = signal(None::<(Nudge, String, DockSide, i32, f32, f32)>);
+    let drawn = stored(None::<(Anchor, String)>);
+    let bubble_size = signal(None::<(Anchor, String, DockSide, i32, f32, f32)>);
 
     dynamic(move || {
-        let Some(nudge) = shown(app) else {
+        let (anchor, text, dismiss_on_outside) = if let Some((a, t)) = crate::tutorial::hud_hint(app) {
+            (a, t, false)
+        } else if let Some(nudge) = shown(app) {
+            let text = app.view.with(|v| {
+                let mv = v.as_ref()?;
+                mv.game.as_ref().map(|g| nudge.text(g, mv.seat))
+            })?;
+            (nudge.anchor(), text, true)
+        } else {
             drawn.replace(None);
             return None;
         };
-        let text = app.view.with(|v| {
-            let mv = v.as_ref()?;
-            mv.game.as_ref().map(|g| nudge.text(g, mv.seat))
-        })?;
-        let anchor = nudge.anchor();
         let side = app.dock_side.get();
         let hud = app.hud.get();
         if !hud.measured(side) || (side == DockSide::Bottom && hud.strip <= 0.0) {
@@ -512,8 +546,8 @@ pub fn layer(app: AppState) -> impl IntoElement {
                 return;
             }
             let same = bubble_size.with_untracked(|cur| {
-                cur.as_ref().is_some_and(|(cn, ct, cs, cm, cw, ch)| {
-                    *cn == nudge
+                cur.as_ref().is_some_and(|(ca, ct, cs, cm, cw, ch)| {
+                    *ca == anchor
                         && *ct == text_for_layout
                         && *cs == side
                         && *cm == max_bw_key
@@ -522,13 +556,13 @@ pub fn layer(app: AppState) -> impl IntoElement {
                 })
             });
             if !same {
-                bubble_size.set(Some((nudge, text_for_layout.clone(), side, max_bw_key, w, h)));
+                bubble_size.set(Some((anchor, text_for_layout.clone(), side, max_bw_key, w, h)));
             }
         };
 
         let measured = bubble_size.with(|cur| {
-            cur.as_ref().and_then(|(cn, ct, cs, cm, cw, ch)| {
-                (*cn == nudge && *ct == text && *cs == side && *cm == max_bw_key).then_some((*cw, *ch))
+            cur.as_ref().and_then(|(ca, ct, cs, cm, cw, ch)| {
+                (*ca == anchor && *ct == text && *cs == side && *cm == max_bw_key).then_some((*cw, *ch))
             })
         });
 
@@ -538,9 +572,9 @@ pub fn layer(app: AppState) -> impl IntoElement {
                 .px(px(12.0))
                 .py(px(7.0))
                 .rounded(px(16.0))
-                .bg(hexa(0x000000, 0.82))
+                .bg(hexa(0x000000, 0.86))
                 .border_1()
-                .border_color(hexa(palette::GOLD, 0.65))
+                .border_color(hexa(palette::GOLD, 0.78))
                 .shadow_md()
                 .pointer_events(PointerEvents::None)
                 .child(bold(text, 13.0, 0xffffff))
@@ -568,7 +602,8 @@ pub fn layer(app: AppState) -> impl IntoElement {
         let recenter = app.focus.with(Option::is_some);
         let layout = compute_layout(side, anchor, a, (bw, bh), (vw, vh), (sa.top.0, sa.bottom.0), hud, undo, recenter);
 
-        let pop = drawn.replace(Some(nudge)) != Some(nudge);
+        let key = (anchor, text.clone());
+        let pop = drawn.replace(Some(key.clone())) != Some(key);
         let bubble = make_bubble(text)
             .absolute()
             .left(px(layout.bubble_x))
@@ -584,7 +619,10 @@ pub fn layer(app: AppState) -> impl IntoElement {
                 .child(layout.segments[0].map(line_segment))
                 .child(layout.segments[1].map(line_segment))
                 .child(bubble)
-                .child(overlay().size(px(0.0)).on_press_outside(move |_: &Point<Points>| app.hide_nudge())),
+                .child(
+                    dismiss_on_outside
+                        .then(|| overlay().size(px(0.0)).on_press_outside(move |_: &Point<Points>| app.hide_nudge())),
+                ),
         )
     })
 }

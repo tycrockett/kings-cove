@@ -166,6 +166,28 @@ pub fn ribbon_banner(
     sprites::draw_three_slice(p, ts, (cx, cy), w + h * 0.85, h * 1.18)
 }
 
+/// Splash-screen variant of [`ribbon_banner`] that preserves the exact Tiny Swords
+/// artwork while softly glazing the inner front panel to calm fabric texture noise
+/// behind the title lettering.
+pub fn splash_ribbon_banner(p: Painter, (cx, cy): (f32, f32), w: f32, h: f32, color: u32) -> Painter {
+    let total_w = w + h * 0.85;
+    let total_h = h * 1.18;
+    let p = ribbon_banner(p, (cx, cy), w, h, color, 2.0);
+    // The 3-slice big ribbon PNG is 259×103; its front scroll panel spans
+    // ~72px inward from each side and y=10..76 vertically.
+    let sc = total_h / 103.0;
+    let face_w = (total_w - 144.0 * sc).max(0.0);
+    let face_h = 62.0 * sc;
+    let face_cy = cy - total_h * 0.5 + 43.0 * sc;
+    if face_w > 4.0 && face_h > 4.0 {
+        rrect(p, (cx, face_cy), face_w, face_h, 7.0 * sc)
+            .fill_color(hexa(0x9a3533, 0.32))
+            .fill()
+    } else {
+        p
+    }
+}
+
 /// A compact Pixel Frog Tiny Swords 3-slice ribbon pill centered at `(cx, cy)`.
 pub fn small_ribbon_banner(p: Painter, (cx, cy): (f32, f32), w: f32, h: f32, color: u32) -> Painter {
     let ts = sprites::small_ribbon(color);
@@ -323,25 +345,25 @@ pub fn resource_icon(p: Painter, r: Resource, (x, y): (f32, f32), s: f32, line: 
 
 // ----- Backgrounds -----
 
-/// A `w` × `h` Tiny Swords turquoise sea of hexagonal water tiles with bright
-/// stylized wave crests and gentle edge darkening so the title and main menu
-/// actions pop cleanly above it.
+/// A `w` × `h` Tiny Swords turquoise sea of hexagonal water tiles with softened
+/// borders and wave crests plus a subtle radial vignette that draws focus toward
+/// the centered logo and menu.
 pub fn water_tiles(p: Painter, w: f32, h: f32) -> Painter {
     const R: f32 = 36.0;
     let (dx, dy) = (R * 3f32.sqrt(), R * 1.5);
-    let mut p = p.fill_color(hex(0x1b5e73)).fill_rect(0.0, 0.0, w, h);
+    let mut p = p.fill_color(hex(0x247387)).fill_rect(0.0, 0.0, w, h);
     for row in -1..(h / dy) as i32 + 2 {
         for col in -1..(w / dx) as i32 + 2 {
             let c = (col as f32 * dx + if row % 2 != 0 { dx / 2.0 } else { 0.0 }, row as f32 * dy);
             let seed = (row + 1) as u32 * 131 + (col + 1) as u32;
-            let top = palette::lighten(0x3194a8, 0.14 * hash01(seed));
-            p = poly(p, &hex_points(c, R * 0.94))
-                .fill_style(vgrad(c.1 - R, c.1 + R, top, palette::shade(top, 0.82)))
+            let top = palette::lighten(0x2f8fa4, 0.08 * hash01(seed));
+            p = poly(p, &hex_points(c, R * 0.96))
+                .fill_style(vgrad(c.1 - R, c.1 + R, top, palette::shade(top, 0.89)))
                 .fill()
-                .stroke_color(hexa(0xc2faf5, 0.16))
-                .line_width(1.3)
+                .stroke_color(hexa(0xb8eef0, 0.08))
+                .line_width(1.0)
                 .stroke();
-            p = p.stroke_color(hexa(0xe8fffd, 0.18)).line_width(1.6).line_cap(LineCap::Round);
+            p = p.stroke_color(hexa(0xdaf6f8, 0.085)).line_width(1.25).line_cap(LineCap::Round);
             for i in 0..2 {
                 let at = (c.0 + (hash01(seed * 7 + i) - 0.5) * R * 0.85, c.1 + (hash01(seed * 11 + i) - 0.5) * R * 0.72);
                 let r = R * (0.14 + 0.08 * hash01(seed * 13 + i));
@@ -350,11 +372,12 @@ pub fn water_tiles(p: Painter, w: f32, h: f32) -> Painter {
             }
         }
     }
-    let middle = point(px(w / 2.0), px(h * 0.42));
-    let edges = CanvasGradient::radial(middle, px(0.0), middle, px(w.max(h) * 0.85))
-        .add_color_stop(percentage(0.0), hexa(0x103847, 0.16))
-        .add_color_stop(percentage(0.55), hexa(0x0d2f3d, 0.34))
-        .add_color_stop(percentage(1.0), hexa(0x081e29, 0.68));
+    let middle = point(px(w * 0.5), px(h * 0.46));
+    let edges = CanvasGradient::radial(middle, px(0.0), middle, px(w.max(h) * 0.78))
+        .add_color_stop(percentage(0.0), hexa(0x092430, 0.02))
+        .add_color_stop(percentage(0.45), hexa(0x092330, 0.14))
+        .add_color_stop(percentage(0.78), hexa(0x071b26, 0.42))
+        .add_color_stop(percentage(1.0), hexa(0x05131c, 0.64));
     p.fill_style(edges).fill_rect(0.0, 0.0, w, h)
 }
 
@@ -461,6 +484,335 @@ pub fn chevron_right_icon(p: Painter, s: f32, color: u32) -> Painter {
         .line_to(s * 0.66, s * 0.50)
         .line_to(s * 0.36, s * 0.78)
         .stroke()
+}
+
+/// Minimal downward-facing chevron icon for expandable sections.
+pub fn chevron_down_icon(p: Painter, s: f32, color: u32) -> Painter {
+    p.stroke_color(hex(color))
+        .line_width(s * 0.13)
+        .line_cap(LineCap::Round)
+        .line_join(LineJoin::Round)
+        .begin_path()
+        .move_to(s * 0.22, s * 0.36)
+        .line_to(s * 0.50, s * 0.66)
+        .line_to(s * 0.78, s * 0.36)
+        .stroke()
+}
+
+/// Compact two-sheet scroll copy icon in King's Cove ink stroke style.
+pub fn copy_icon(p: Painter, s: f32, color: u32) -> Painter {
+    let lw = (s * 0.11).max(1.2);
+    let mut p = p
+        .stroke_color(hex(color))
+        .line_width(lw)
+        .line_cap(LineCap::Round)
+        .line_join(LineJoin::Round);
+    // Back sheet (top-left L-edge peeking out behind front sheet).
+    p = p
+        .begin_path()
+        .move_to(s * 0.20, s * 0.64)
+        .line_to(s * 0.20, s * 0.22)
+        .line_to(s * 0.62, s * 0.22)
+        .stroke();
+    // Front sheet.
+    rrect(p, (s * 0.56, s * 0.58), s * 0.48, s * 0.54, s * 0.08).stroke()
+}
+
+/// Compact diagonal quill/pencil icon for inline name editing.
+pub fn edit_icon(p: Painter, s: f32, color: u32) -> Painter {
+    let lw = (s * 0.11).max(1.2);
+    let mut p = p
+        .stroke_color(hex(color))
+        .line_width(lw)
+        .line_cap(LineCap::Round)
+        .line_join(LineJoin::Round);
+    // Angled shaft + pointed tip.
+    p = poly(
+        p,
+        &[
+            (s * 0.18, s * 0.82),
+            (s * 0.26, s * 0.58),
+            (s * 0.68, s * 0.16),
+            (s * 0.84, s * 0.32),
+            (s * 0.42, s * 0.74),
+        ],
+    )
+    .stroke();
+    // Underline baseline.
+    p.begin_path().move_to(s * 0.56, s * 0.82).line_to(s * 0.84, s * 0.82).stroke()
+}
+
+/// Chunky Tiny Swords device handoff icon: two overlapping slate/parchment screens
+/// linked by a golden transfer arrow.
+pub fn switch_device_icon(p: Painter, s: f32) -> Painter {
+    let lw = (s * 0.075).max(1.1);
+    let mut p = ink_pen(p, lw);
+    // Back tablet frame (top-right).
+    p = rrect(p, (s * 0.60, s * 0.44), s * 0.50, s * 0.56, s * 0.09)
+        .fill_color(hex(0x4b7496))
+        .fill()
+        .stroke();
+    p = rrect(p, (s * 0.60, s * 0.41), s * 0.36, s * 0.36, s * 0.04)
+        .fill_color(hex(0xdfeff7))
+        .fill();
+    // Front phone frame (bottom-left).
+    p = rrect(p, (s * 0.34, s * 0.60), s * 0.36, s * 0.52, s * 0.08)
+        .fill_color(hex(palette::PAPER))
+        .fill()
+        .stroke();
+    p = rrect(p, (s * 0.34, s * 0.57), s * 0.22, s * 0.32, s * 0.03)
+        .fill_color(hex(0x63b2c4))
+        .fill();
+    // Golden handoff arrow crossing from left phone to right tablet.
+    p = p
+        .stroke_color(hex(palette::INK))
+        .line_width((s * 0.14).max(2.2))
+        .line_cap(LineCap::Round)
+        .begin_path()
+        .move_to(s * 0.28, s * 0.26)
+        .line_to(s * 0.54, s * 0.26)
+        .stroke()
+        .stroke_color(hex(palette::GOLD))
+        .line_width((s * 0.075).max(1.2))
+        .stroke();
+    let tip = [(s * 0.64, s * 0.26), (s * 0.48, s * 0.14), (s * 0.48, s * 0.38)];
+    ink_pen(p, (s * 0.06).max(0.9))
+        .pipe_poly(&tip)
+        .fill_color(hex(palette::GOLD))
+        .fill()
+        .stroke()
+}
+
+/// Chunky Tiny Swords circular resync/refresh arrows in ink & medieval steel-teal.
+pub fn refresh_icon(p: Painter, s: f32) -> Painter {
+    let c = s * 0.5;
+    let r = s * 0.31;
+    let outer_w = (s * 0.18).max(2.6);
+    let inner_w = (s * 0.095).max(1.4);
+    let mut p = p.line_cap(LineCap::Round);
+    // Upper clockwise arc.
+    p = p
+        .stroke_color(hex(palette::INK))
+        .line_width(outer_w)
+        .begin_path()
+        .arc(c, c, r, PI * 1.12, PI * 1.92)
+        .stroke()
+        .stroke_color(hex(0x4b9eb2))
+        .line_width(inner_w)
+        .stroke();
+    // Lower clockwise arc.
+    p = p
+        .stroke_color(hex(palette::INK))
+        .line_width(outer_w)
+        .begin_path()
+        .arc(c, c, r, PI * 0.12, PI * 0.92)
+        .stroke()
+        .stroke_color(hex(0x4b9eb2))
+        .line_width(inner_w)
+        .stroke();
+    // Arrowheads at top-right and bottom-left.
+    let top_head = [(s * 0.85, s * 0.44), (s * 0.67, s * 0.36), (s * 0.82, s * 0.22)];
+    let bot_head = [(s * 0.15, s * 0.56), (s * 0.33, s * 0.64), (s * 0.18, s * 0.78)];
+    let lw = (s * 0.06).max(0.9);
+    p = ink_pen(p, lw).pipe_poly(&top_head).fill_color(hex(palette::GOLD)).fill().stroke();
+    ink_pen(p, lw).pipe_poly(&bot_head).fill_color(hex(palette::GOLD)).fill().stroke()
+}
+
+/// Chunky Tiny Swords medieval brass speaker/horn icon for Sound effects.
+pub fn sound_icon(p: Painter, s: f32) -> Painter {
+    let lw = (s * 0.075).max(1.0);
+    let bell = [
+        (s * 0.14, s * 0.38),
+        (s * 0.32, s * 0.38),
+        (s * 0.56, s * 0.18),
+        (s * 0.56, s * 0.82),
+        (s * 0.32, s * 0.62),
+        (s * 0.14, s * 0.62),
+    ];
+    let mut p = ink_pen(p, lw)
+        .pipe_poly(&bell)
+        .fill_style(vgrad(s * 0.18, s * 0.82, 0xffe074, 0xc98a22))
+        .fill()
+        .stroke();
+    p = p.stroke_color(hex(palette::INK)).line_width((s * 0.085).max(1.1)).line_cap(LineCap::Round);
+    p = p.begin_path().arc(s * 0.58, s * 0.50, s * 0.16, -PI * 0.34, PI * 0.34).stroke();
+    p.begin_path().arc(s * 0.58, s * 0.50, s * 0.29, -PI * 0.38, PI * 0.38).stroke()
+}
+
+/// Chunky Tiny Swords medieval beamed eighth-notes icon for Music.
+pub fn music_icon(p: Painter, s: f32) -> Painter {
+    let lw = (s * 0.08).max(1.1);
+    let mut p = ink_pen(p, lw);
+    // Stems & top beam.
+    p = p
+        .stroke_color(hex(palette::INK))
+        .line_width((s * 0.105).max(1.4))
+        .line_cap(LineCap::Round)
+        .begin_path()
+        .move_to(s * 0.38, s * 0.72)
+        .line_to(s * 0.38, s * 0.24)
+        .line_to(s * 0.80, s * 0.16)
+        .line_to(s * 0.80, s * 0.62)
+        .stroke();
+    // Gold beam fill bar.
+    let beam = [(s * 0.38, s * 0.24), (s * 0.80, s * 0.16), (s * 0.80, s * 0.28), (s * 0.38, s * 0.36)];
+    p = ink_pen(p, (s * 0.06).max(0.9))
+        .pipe_poly(&beam)
+        .fill_color(hex(palette::GOLD))
+        .fill()
+        .stroke();
+    // Two plump noteheads.
+    p = ellipse(p, (s * 0.28, s * 0.75), s * 0.15, s * 0.11, -0.3)
+        .fill_color(hex(palette::GOLD))
+        .fill()
+        .stroke();
+    ellipse(p, (s * 0.70, s * 0.66), s * 0.15, s * 0.11, -0.3)
+        .fill_color(hex(palette::GOLD))
+        .fill()
+        .stroke()
+}
+
+/// Chunky Tiny Swords medieval lantern icon for Tips.
+pub fn tips_icon(p: Painter, s: f32) -> Painter {
+    let lw = (s * 0.075).max(1.0);
+    let mut p = ink_pen(p, lw);
+    // Hanging ring.
+    p = circle(p, (s * 0.50, s * 0.16), s * 0.08).stroke();
+    // Lantern cap.
+    let cap = [(s * 0.26, s * 0.30), (s * 0.50, s * 0.20), (s * 0.74, s * 0.30)];
+    p = poly(p, &cap).fill_color(hex(palette::WOOD)).fill().stroke();
+    // Glowing golden lantern glass body.
+    p = rrect(p, (s * 0.50, s * 0.54), s * 0.42, s * 0.44, s * 0.08)
+        .fill_style(vgrad(s * 0.32, s * 0.76, 0xfff5a8, palette::GOLD))
+        .fill()
+        .stroke();
+    // Inner warm flame glint.
+    p = circle(p, (s * 0.50, s * 0.54), s * 0.10).fill_color(hex(0xffffff)).fill();
+    // Base rim.
+    rrect(p, (s * 0.50, s * 0.80), s * 0.48, s * 0.11, s * 0.04)
+        .fill_color(hex(palette::WOOD))
+        .fill()
+        .stroke()
+}
+
+/// Chunky Tiny Swords watchful eye icon for Spectator mode.
+pub fn spectator_icon(p: Painter, s: f32) -> Painter {
+    let lw = (s * 0.08).max(1.1);
+    let eye_path = |p: Painter| {
+        p.begin_path()
+            .move_to(s * 0.10, s * 0.50)
+            .quadratic_curve_to(point(px(s * 0.50), px(s * 0.12)), point(px(s * 0.90), px(s * 0.50)))
+            .quadratic_curve_to(point(px(s * 0.50), px(s * 0.88)), point(px(s * 0.10), px(s * 0.50)))
+            .close_path()
+    };
+    let mut p = ink_pen(p, lw);
+    p = eye_path(p).fill_color(hex(0xfffdf6)).fill().stroke();
+    p = circle(p, (s * 0.50, s * 0.50), s * 0.18)
+        .fill_color(hex(0x2f8fa4))
+        .fill()
+        .stroke();
+    p = circle(p, (s * 0.50, s * 0.50), s * 0.08).fill_color(hex(palette::INK)).fill();
+    circle(p, (s * 0.44, s * 0.44), s * 0.045).fill_color(hex(0xffffff)).fill()
+}
+
+/// Chunky Tiny Swords map-and-dock layout icon for Dock position row.
+pub fn dock_icon(p: Painter, s: f32) -> Painter {
+    let lw = (s * 0.075).max(1.0);
+    let mut p = ink_pen(p, lw);
+    p = rrect(p, (s * 0.50, s * 0.50), s * 0.78, s * 0.66, s * 0.10)
+        .fill_color(hex(palette::PAPER))
+        .fill()
+        .stroke();
+    // Subtle sea-toned map area.
+    p = rrect(p, (s * 0.50, s * 0.39), s * 0.62, s * 0.30, s * 0.04)
+        .fill_color(hex(0x63b2c4))
+        .fill();
+    // Timber dock strip at bottom.
+    rrect(p, (s * 0.50, s * 0.69), s * 0.66, s * 0.17, s * 0.04)
+        .fill_color(hex(palette::WOOD))
+        .fill()
+        .stroke()
+}
+
+/// Compact 3-option Dock position selector glyph showing Bottom, Left, or Right placement.
+pub fn dock_option_icon(p: Painter, w: f32, h: f32, side: crate::state::DockSide, active: bool) -> Painter {
+    let border = if active { 0xfff8e6 } else { palette::MUTED };
+    let bar = if active { palette::GOLD } else { palette::WOOD };
+    let inset = 2.0;
+    let fw = w - inset * 2.0;
+    let fh = h - inset * 2.0;
+    let mut p = rrect(p, (w * 0.5, h * 0.5), fw, fh, 2.5)
+        .stroke_color(hex(border))
+        .line_width(1.3)
+        .stroke();
+    let pad = 2.2;
+    p = match side {
+        crate::state::DockSide::Bottom => rrect(
+            p,
+            (w * 0.5, h - inset - pad - 1.6),
+            fw - pad * 2.0,
+            3.2,
+            1.2,
+        ),
+        crate::state::DockSide::Left => rrect(
+            p,
+            (inset + pad + 2.0, h * 0.5),
+            4.0,
+            fh - pad * 2.0,
+            1.2,
+        ),
+        crate::state::DockSide::Right => rrect(
+            p,
+            (w - inset - pad - 2.0, h * 0.5),
+            4.0,
+            fh - pad * 2.0,
+            1.2,
+        ),
+    };
+    p.fill_color(hex(bar)).fill()
+}
+
+/// Compact medieval arched exit gate with outward arrow for Leave / End match controls.
+pub fn exit_door_icon(p: Painter, s: f32, color: u32) -> Painter {
+    let lw = (s * 0.11).max(1.2);
+    let p = p
+        .stroke_color(hex(color))
+        .line_width(lw)
+        .line_cap(LineCap::Round)
+        .line_join(LineJoin::Round)
+        // Left door frame.
+        .begin_path()
+        .move_to(s * 0.52, s * 0.18)
+        .line_to(s * 0.22, s * 0.18)
+        .line_to(s * 0.22, s * 0.82)
+        .line_to(s * 0.52, s * 0.82)
+        .stroke()
+        // Outward arrow.
+        .begin_path()
+        .move_to(s * 0.44, s * 0.50)
+        .line_to(s * 0.84, s * 0.50)
+        .move_to(s * 0.68, s * 0.34)
+        .line_to(s * 0.84, s * 0.50)
+        .line_to(s * 0.68, s * 0.66)
+        .stroke();
+    p
+}
+
+/// Compact medieval pennant flag icon for Forfeit map action.
+pub fn forfeit_flag_icon(p: Painter, s: f32, color: u32) -> Painter {
+    let lw = (s * 0.11).max(1.2);
+    let mut p = p
+        .stroke_color(hex(color))
+        .line_width(lw)
+        .line_cap(LineCap::Round)
+        .line_join(LineJoin::Round)
+        .begin_path()
+        .move_to(s * 0.24, s * 0.84)
+        .line_to(s * 0.24, s * 0.16)
+        .stroke();
+    let flag = [(s * 0.26, s * 0.20), (s * 0.82, s * 0.34), (s * 0.26, s * 0.52)];
+    p = poly(p, &flag).fill_color(hexa(color, 0.22)).fill().stroke();
+    p
 }
 
 /// Chunky Tiny Swords crossed broadswords icon for the Match mode card.
@@ -2783,6 +3135,57 @@ pub fn hp_bar(p: Painter, (cx, cy): (f32, f32), hp: u32, max_hp: u32, w: f32, h:
         .stroke_color(hex(palette::INK))
         .line_width(stroke)
         .stroke()
+}
+
+/// Dark charcoal background for the compact unit movement badge.
+pub const MOVEMENT_BADGE_BG: u32 = 0x202228;
+/// Bold gold accent for active remaining movement points (> 0).
+pub const MOVEMENT_BADGE_GOLD: u32 = palette::GOLD;
+/// Muted gray accent when remaining movement points reach zero.
+pub const MOVEMENT_BADGE_ZERO: u32 = 0x8c929c;
+
+/// Small crisp right-facing boot silhouette centered at `(x, y)` with size `s`.
+pub fn boot_icon(p: Painter, (x, y): (f32, f32), s: f32, color: u32) -> Painter {
+    let pt = |dx: f32, dy: f32| point(px(x + dx * s), px(y + dy * s));
+    p.begin_path()
+        .move_to(x - 0.38 * s, y - 0.44 * s)
+        .line_to(x + 0.08 * s, y - 0.44 * s)
+        .line_to(x + 0.04 * s, y - 0.26 * s)
+        .line_to(x + 0.04 * s, y - 0.02 * s)
+        .quadratic_curve_to(pt(0.18, 0.04), pt(0.36, 0.14))
+        .quadratic_curve_to(pt(0.46, 0.24), pt(0.40, 0.42))
+        .line_to(x - 0.02 * s, y + 0.42 * s)
+        .line_to(x - 0.06 * s, y + 0.34 * s)
+        .line_to(x - 0.14 * s, y + 0.34 * s)
+        .line_to(x - 0.16 * s, y + 0.42 * s)
+        .line_to(x - 0.36 * s, y + 0.42 * s)
+        .line_to(x - 0.34 * s, y - 0.26 * s)
+        .close_path()
+        .fill_color(hex(color))
+        .fill()
+}
+
+/// Compact movement-point badge centered at `(cx, cy)` in world units proportional
+/// to unit radius `ur`, displaying a small boot icon and remaining movement points.
+/// Uses gold accents when `mp > 0` and muted gray when `mp == 0`.
+pub fn movement_badge(p: Painter, (cx, cy): (f32, f32), mp: u32, ur: f32, px1: f32) -> Painter {
+    let w = 1.40 * ur;
+    let h = 0.76 * ur;
+    let r = 0.22 * ur;
+    let border_w = 0.085 * ur;
+    let accent = if mp > 0 { MOVEMENT_BADGE_GOLD } else { MOVEMENT_BADGE_ZERO };
+
+    let mut p = rrect(p, (cx, cy), w, h, r)
+        .fill_color(hex(MOVEMENT_BADGE_BG))
+        .fill()
+        .stroke_color(hex(accent))
+        .line_width(border_w)
+        .stroke();
+
+    p = boot_icon(p, (cx - 0.28 * ur, cy), 0.48 * ur, accent);
+
+    let font_size = if mp >= 10 { 0.48 * ur } else { 0.56 * ur };
+    text_at(p, &mp.to_string(), (cx + 0.28 * ur, cy + 0.02 * ur), font_size, accent, 800, px1)
 }
 
 /// Rich ("2×") tile indicator badge: chunky emerald medallion with gold rim & "2×".

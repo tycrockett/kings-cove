@@ -22,7 +22,8 @@ use kings_cove_protocol::{
     CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest,
     DeleteAccountRequest, ErrorBody, HOST_UNLOCK_PRODUCT_ID, IapRestoreAppleRequest, IapRestoreGoogleRequest,
     IapVerifyAppleRequest, IapVerifyGoogleRequest, IapVerifyResponse, JoinRequest, OkResponse, POLL_SECONDS,
-    ReactRequest, ResendGiftRequest, SessionRequest, SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
+    ReactRequest, RemoveBotRequest, ResendGiftRequest, SessionRequest, SetBotStyleRequest, SetTeamRequest,
+    UpdateGiftRequest,
 };
 use kings_cove_server::{
     Store,
@@ -651,6 +652,9 @@ fn dispatch(
         }),
         (Method::Post, "/add-bot") => with_body(body, |r: AddBotRequest| {
             mutate(shared, |s| s.add_bot_on_team(&r.code, &r.token, r.style, r.team).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/remove-bot") => with_body(body, |r: RemoveBotRequest| {
+            mutate(shared, |s| s.remove_bot(&r.code, &r.token, r.seat).map(|v| (v.code.clone(), v.version, v)))
         }),
         (Method::Post, "/set-bot-style") => with_body(body, |r: SetBotStyleRequest| {
             mutate(shared, |s| s.set_bot_style(&r.code, &r.token, r.seat, r.style).map(|v| (v.code.clone(), v.version, v)))

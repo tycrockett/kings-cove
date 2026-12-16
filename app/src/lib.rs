@@ -7,6 +7,7 @@ mod board;
 mod fx;
 mod hud;
 mod iap;
+mod lobby;
 mod nudge;
 mod palette;
 mod rules;
@@ -17,14 +18,9 @@ mod state;
 mod synth;
 mod tournament;
 mod trade;
+mod tutorial;
 
-use kings_cove_engine::{
-    PlayerId, Team, balance,
-    balance::{Amount, MapShape, MapSize},
-    bot::Style,
-    tournament as tourney,
-};
-use kings_cove_protocol::MatchView;
+use kings_cove_engine::ScenarioId;
 use nsh_core::prelude::*;
 
 use crate::{
@@ -74,6 +70,9 @@ pub fn App() -> impl IntoElement {
     on_back_press(move || app.handle_back_press());
     // Only a change of screen rebuilds it; new game states update in place.
     let screen = computed(move || {
+        if app.is_local_scenario() {
+            return Screen::Game(None);
+        }
         if app.session.with(Option::is_none) {
             return Screen::Home;
         }
@@ -100,7 +99,7 @@ pub fn App() -> impl IntoElement {
             Some(match screen.get() {
                 Screen::Home => view().flex_1().child(water_backdrop()).child(home(app)).into_element(),
                 Screen::Connecting => connecting(app).into_element(),
-                Screen::Lobby => lobby(app).into_element(),
+                Screen::Lobby => lobby::screen(app).into_element(),
                 Screen::Bracket => tournament::bracket_screen(app).into_element(),
                 Screen::Game(_) => hud::game_screen(app).into_element(),
             })
@@ -334,97 +333,130 @@ fn choice<T: Copy + PartialEq + 'static>(
     view().gap(px(6.0)).child(label(title, 12.0, palette::MUTED)).child(view().flex_row().gap(px(6.0)).child(chips))
 }
 
+/// Proportional scale factor for the splash emblem so it scales smoothly across
+/// narrow mobile phones and wide desktop viewports without clipping or stretching.
+fn splash_scale(vw: f32, vh: f32) -> f32 {
+    let vw = if vw > 0.0 { vw } else { 400.0 };
+    let vh = if vh > 0.0 { vh } else { 800.0 };
+    let by_w = ((vw - 48.0) / 328.0).clamp(0.82, 1.12);
+    let by_h = (vh / 660.0).clamp(0.80, 1.12);
+    by_w.min(by_h)
+}
+
 fn home(app: AppState) -> impl IntoElement {
+    let splash_emblem = dynamic(move || {
+        let win = window();
+        let s = splash_scale(win.width.0, win.height.0);
+        let crown_w = 42.0 * s;
+        let crown_h = 26.5 * s;
+        let inner_w = 228.0 * s;
+        let banner_h = 46.0 * s;
+        let banner_w = inner_w + banner_h * 0.85;
+        let banner_draw_h = banner_h * 1.18;
+        let canvas_w = banner_w + 4.0 * s;
+        let canvas_h = banner_draw_h + 4.0 * s;
+        // Sword is ~60% of the banner width while preserving its aspect ratio.
+        let sword_w = banner_w * 0.60;
+        let sword_h = sword_w * (18.0 / 184.0);
+        let title_shadow = TextShadow {
+            color: hexa(0x160a08, 0.58).into(),
+            offset_x: px(0.0),
+            offset_y: px(2.0),
+            radius: px(3.0),
+        };
+        let tagline_shadow = TextShadow {
+            color: hexa(0x0a1c24, 0.45).into(),
+            offset_x: px(0.0),
+            offset_y: px(1.0),
+            radius: px(2.0),
+        };
+        Some(
+            view()
+                .items_center()
+                .test_id("splash-emblem")
+                .child(
+                    canvas(move || art::crown_icon(Painter::new(), crown_w, crown_h))
+                        .w(px(crown_w))
+                        .h(px(crown_h))
+                        .mb(px(-6.0 * s))
+                        .z_index(1)
+                        .test_id("splash-crown"),
+                )
+                .child(
+                    view()
+                        .w(px(canvas_w))
+                        .h(px(canvas_h))
+                        .items_center()
+                        .justify_center()
+                        .test_id("splash-banner")
+                        .child(
+                            canvas(move || {
+                                art::splash_ribbon_banner(
+                                    Painter::new(),
+                                    (canvas_w * 0.5, canvas_h * 0.5),
+                                    inner_w,
+                                    banner_h,
+                                    palette::PLAYERS[0],
+                                )
+                            })
+                            .absolute()
+                            .inset_0()
+                            .pointer_events(PointerEvents::None),
+                        )
+                        .child(
+                            text("King's Cove")
+                                .font_family(TITLE_SERIF)
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(31.0 * s))
+                                .letter_spacing(px(0.9 * s))
+                                .text_color(hex(0xfffdf6))
+                                .text_center()
+                                .pb(px(6.0 * s))
+                                .text_shadow([title_shadow]),
+                        ),
+                )
+                .child(
+                    canvas(move || {
+                        sprites::draw_three_slice(
+                            Painter::new(),
+                            sprites::SWORD_YELLOW,
+                            (sword_w * 0.5, sword_h * 0.5),
+                            sword_w,
+                            sword_h,
+                        )
+                    })
+                    .w(px(sword_w))
+                    .h(px(sword_h))
+                    .mt(px(2.0 * s))
+                    .test_id("splash-sword"),
+                )
+                .child(
+                    text("Build, trade and defend an island")
+                        .text_size(px(12.0 * s))
+                        .text_color(hexa(0xf6e6c4, 0.94))
+                        .text_center()
+                        .text_shadow([tagline_shadow])
+                        .mt(px(4.0 * s))
+                        .test_id("splash-tagline"),
+                ),
+        )
+    });
+
     view()
         .flex_1()
         .pt_safe_area_plus(px(16.0))
         .pb_safe_area_plus(px(16.0))
         .px(px(24.0))
-        // Upper-right controls: Profile & Settings icons.
+        // Centered cohesive splash composition: emblem, gameplay actions, tertiary links.
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .justify_end()
-                .items_center()
-                .gap(px(10.0))
-                .child(top_icon_button("Profile", "profile-button", art::profile_icon, move || {
-                    app.open_account_modal();
-                }))
-                .child(top_icon_button("Settings", "settings-button", art::gear_icon, move || {
-                    app.open_home_modal(HomeModal::Settings);
-                })),
-        )
-        // Centered main menu: title, gameplay actions, tertiary links.
-        .child(
-            view().flex_1().items_center().justify_center().pb(px(6.0)).child(
+            view().flex_1().w_full().items_center().justify_center().child(
                 view()
                     .w_full()
                     .max_w(px(HOME_MENU_WIDTH))
                     .items_center()
-                    .gap(px(18.0))
-                    .child(
-                        view()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(
-                                canvas(move || art::crown_icon(Painter::new(), 44.0, 28.0))
-                                    .w(px(44.0))
-                                    .h(px(28.0)),
-                            )
-                            .child(
-                                view()
-                                    .px(px(30.0))
-                                    .py(px(5.0))
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        canvas(move || {
-                                            art::ribbon_banner(
-                                                Painter::new(),
-                                                (148.0, 30.0),
-                                                226.0,
-                                                48.0,
-                                                palette::PLAYERS[0],
-                                                2.0,
-                                            )
-                                        })
-                                        .absolute()
-                                        .w(px(296.0))
-                                        .h(px(60.0))
-                                        .pointer_events(PointerEvents::None),
-                                    )
-                                    .child(
-                                        text("King's Cove")
-                                            .font_family(TITLE_SERIF)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_size(px(32.0))
-                                            .letter_spacing(px(1.0))
-                                            .text_color(hex(0xfffdf6))
-                                            .text_center()
-                                            .text_shadow_md(),
-                                    ),
-                            )
-                            .child(
-                                canvas(move || {
-                                    sprites::draw_three_slice(
-                                        Painter::new(),
-                                        sprites::SWORD_YELLOW,
-                                        (96.0, 9.0),
-                                        184.0,
-                                        18.0,
-                                    )
-                                })
-                                .w(px(192.0))
-                                .h(px(18.0)),
-                            )
-                            .child(
-                                text("Build, trade and defend an island")
-                                    .text_size(px(14.5))
-                                    .text_color(hexa(palette::PAPER, 0.92))
-                                    .text_center(),
-                            ),
-                    )
+                    .gap(px(16.0))
+                    .test_id("splash-group")
+                    .child(splash_emblem)
                     .child(
                         view()
                             .w_full()
@@ -439,7 +471,15 @@ fn home(app: AppState) -> impl IntoElement {
                                     }))
                                     .child(secondary_action("Join Game", true, true, move || {
                                         app.open_home_modal(HomeModal::Join);
-                                    })),
+                                    }))
+                                    .child(
+                                        secondary_action("Play Tutorial", true, true, move || {
+                                            app.close_home_modal();
+                                            app.close_account_modal();
+                                            app.start_scenario(ScenarioId::Episode1);
+                                        })
+                                        .test_id("play-tutorial-button"),
+                                    ),
                             )
                             .child(
                                 view()
@@ -456,6 +496,24 @@ fn home(app: AppState) -> impl IntoElement {
                             ),
                     ),
             ),
+        )
+        // Upper-right overlay controls: Profile & Settings icons.
+        .child(
+            view()
+                .absolute()
+                .top_0()
+                .right_0()
+                .pt_safe_area_plus(px(16.0))
+                .pr(px(24.0))
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(top_icon_button("Profile", "profile-button", art::profile_icon, move || {
+                    app.open_account_modal();
+                }))
+                .child(top_icon_button("Settings", "settings-button", art::gear_icon, move || {
+                    app.open_home_modal(HomeModal::Settings);
+                })),
         )
 }
 
@@ -727,508 +785,4 @@ fn connecting(app: AppState) -> impl IntoElement {
         .child(bold("Connecting…", 18.0, palette::PAPER))
         .child(dynamic(move || app.toast.get().map(|t| label(t, 13.0, palette::GOLD))))
         .child(pill("Leave", 0x8a8070, 0xffffff, true, move || app.leave()))
-}
-
-/// What the lobby says about the match it waits to start: who may join and
-/// what it is played with, or that nobody knows yet.
-fn match_summary(v: &MatchView) -> String {
-    if let Some(tv) = v.tournament.as_ref() {
-        let cfg = tv.config;
-        let style = if cfg.random {
-            "random shape & structures per map".to_owned()
-        } else {
-            let structures: String = [
-                (cfg.shrines, "shrines"),
-                (cfg.mines, "mines"),
-                (cfg.mills, "lumber mills"),
-            ]
-            .iter()
-            .filter_map(|&(amount, name)| match amount {
-                Amount::Off => None,
-                Amount::Few => Some(format!(" · few {name}")),
-                Amount::Many => Some(format!(" · many {name}")),
-            })
-            .collect();
-            format!("{} islands{structures}", cfg.map_shape.label().to_lowercase())
-        };
-        return format!(
-            "Tournament ({}–{} players) · Conquest · auto-sized maps · {style}",
-            tourney::MIN_PLAYERS,
-            tourney::MAX_PLAYERS,
-        );
-    }
-    if v.random {
-        return "Share it: 2–4 players · random settings, revealed when the match starts".to_owned();
-    }
-    let s = v.settings;
-    let tiles = s.map_size.tiles();
-    let structures: String =
-        [(s.shrines, "shrine", "shrines"), (s.mines, "mine", "mines"), (s.mills, "lumber mill", "lumber mills")]
-            .iter()
-            .filter_map(|&(amount, one, many)| match amount.count(tiles) {
-                0 => None,
-                1 => Some(format!(" · 1 {one}")),
-                n => Some(format!(" · {n} {many}")),
-            })
-            .collect();
-    format!(
-        "Share it: 2–4 players · destroy all enemy buildings to win · {} {} island ({tiles} tiles){structures}",
-        s.map_size.label().to_lowercase(),
-        s.map_shape.label().to_lowercase(),
-    )
-}
-
-fn lobby(app: AppState) -> impl IntoElement {
-    let editing_name = signal(app.name.get_untracked().trim().is_empty());
-    let draft_name = signal(app.name.get_untracked());
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .child(scroll().flex_1().min_h(px(0.0)).child(view().p_safe_area().px(px(20.0)).py(px(28.0)).items_center().child(dynamic(
-            move || {
-                let busy = app.busy.get();
-                let is_editing_name = editing_name.get();
-                app.view.with(|v| {
-                    let view_ = v.as_ref()?;
-                    let tv = view_.tournament.as_ref();
-                    let is_tournament = tv.is_some();
-                    let host = match tv {
-                        Some(t) => t.my_seat == t.host,
-                        None => view_.seat == PlayerId(0),
-                    };
-                    let host_identity = host.then(|| {
-                        let current_name = view_
-                            .players
-                            .get(view_.seat.index())
-                            .cloned()
-                            .unwrap_or_else(|| app.name.get_untracked());
-                        if is_editing_name {
-                            view()
-                                .gap(px(6.0))
-                                .child(label("Your name", 12.0, palette::MUTED))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(view().flex_1().child(field("Name", draft_name)))
-                                        .child(dynamic(move || {
-                                            let can_save = !draft_name.get().trim().is_empty() && !app.busy.get();
-                                            let btn = view()
-                                                .h(px(46.0))
-                                                .px(px(16.0))
-                                                .rounded(px(12.0))
-                                                .items_center()
-                                                .justify_center()
-                                                .bg(hex(palette::GOLD))
-                                                .opacity(if can_save { 1.0 } else { 0.45 })
-                                                .child(bold("Save", 14.0, palette::INK));
-                                            Some(if can_save {
-                                                btn.active(|s| s.opacity(0.82).scale(0.98)).on_press(move || {
-                                                    sound::play(Cue::Tap, 0.3, 1.0);
-                                                    let next = draft_name.get_untracked().trim().to_owned();
-                                                    if !next.is_empty() {
-                                                        app.set_host_name(next);
-                                                        editing_name.set(false);
-                                                    }
-                                                })
-                                            } else {
-                                                btn
-                                            })
-                                        })),
-                                )
-                        } else {
-                            let name_for_edit = current_name.clone();
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .px(px(2.0))
-                                .child(label(format!("Hosting as {current_name}"), 13.0, palette::MUTED))
-                                .child(
-                                    text("Change")
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(hex(palette::INK))
-                                        .px(px(6.0))
-                                        .py(px(4.0))
-                                        .active(|s| s.opacity(0.55))
-                                        .on_press(move || {
-                                            draft_name.set(name_for_edit.clone());
-                                            editing_name.set(true);
-                                        }),
-                                )
-                        }
-                    });
-                    let min_players = if is_tournament { tourney::MIN_PLAYERS } else { balance::MIN_PLAYERS };
-                    let max_players = if is_tournament { tourney::MAX_PLAYERS } else { balance::MAX_PLAYERS };
-                    let count = view_.players.len();
-                    let seat_teams: Vec<Team> = (0..count)
-                        .map(|i| view_.teams.get(i).copied().unwrap_or_else(|| Team::from_index(i)))
-                        .collect();
-                    let distinct_teams = seat_teams
-                        .iter()
-                        .copied()
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .len();
-                    let players: Vec<View> = view_
-                        .players
-                        .iter()
-                        .enumerate()
-                        .map(|(i, n)| {
-                            let seat_id = PlayerId(i as u8);
-                            let bot_style = view_.bots.get(i).copied().flatten();
-                            let is_bot = bot_style.is_some();
-                            let seat_team = seat_teams[i];
-                            let can_pick_team = !is_tournament && (host || i == view_.seat.index());
-                            let team_control: Option<View> = if is_tournament {
-                                None
-                            } else if can_pick_team {
-                                let dots: Vec<View> = Team::ALL
-                                    .into_iter()
-                                    .map(|team| {
-                                        let selected = team == seat_team;
-                                        let col = palette::team(team);
-                                        let dot = view()
-                                            .size(px(24.0))
-                                            .rounded(px(12.0))
-                                            .items_center()
-                                            .justify_center()
-                                            .bg(hex(col))
-                                            .border(px(if selected { 2.5 } else { 1.0 }))
-                                            .border_color(if selected {
-                                                hex(palette::INK)
-                                            } else {
-                                                hexa(palette::INK, 0.35)
-                                            })
-                                            .opacity(if selected { 1.0 } else { 0.55 })
-                                            .label(format!("Set {} to {} team", n, team.name()))
-                                            .test_id(&format!("team-{i}-{}", team.name().to_ascii_lowercase()))
-                                            .child(selected.then(|| bold("✓", 11.0, palette::ink_on(col))));
-                                        if selected || busy {
-                                            dot
-                                        } else {
-                                            dot.active(|s| s.opacity(0.8).scale(0.92)).on_press(move || {
-                                                sound::play(Cue::Tap, 0.3, 1.0);
-                                                app.set_team(Some(seat_id), team);
-                                            })
-                                        }
-                                    })
-                                    .collect();
-                                Some(view().flex_row().items_center().gap(px(5.0)).child(dots))
-                            } else {
-                                let col = palette::team(seat_team);
-                                Some(
-                                    view()
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded(px(10.0))
-                                        .bg(hex(col))
-                                        .border_1()
-                                        .border_color(hexa(palette::INK, 0.35))
-                                        .child(bold(seat_team.name(), 11.0, palette::ink_on(col))),
-                                )
-                            };
-                            let difficulty_row: Option<View> = bot_style.map(|cur_style| {
-                                if host {
-                                    let chips: Vec<View> = Style::ALL
-                                        .into_iter()
-                                        .map(|st| {
-                                            let on = st == cur_style;
-                                            let chip = view()
-                                                .flex_1()
-                                                .items_center()
-                                                .py(px(5.0))
-                                                .rounded(px(9.0))
-                                                .bg(hex(if on { palette::INK } else { palette::PAPER_DIM }))
-                                                .opacity(if on || !busy { 1.0 } else { 0.5 })
-                                                .test_id(&format!("bot-style-{i}-{}", st.label().to_ascii_lowercase()))
-                                                .child(bold(
-                                                    st.label(),
-                                                    11.5,
-                                                    if on { 0xffffff } else { palette::INK },
-                                                ));
-                                            if on || busy {
-                                                chip
-                                            } else {
-                                                chip.active(|s| s.opacity(0.75).scale(0.97)).on_press(move || {
-                                                    sound::play(Cue::Tap, 0.3, 1.0);
-                                                    app.set_bot_style(seat_id, st);
-                                                })
-                                            }
-                                        })
-                                        .collect();
-                                    view().pl(px(26.0)).flex_row().gap(px(5.0)).child(chips)
-                                } else {
-                                    view()
-                                        .pl(px(26.0))
-                                        .flex_row()
-                                        .child(
-                                            view()
-                                                .px(px(8.0))
-                                                .py(px(2.5))
-                                                .rounded(px(8.0))
-                                                .bg(hex(palette::PAPER_DIM))
-                                                .child(bold(cur_style.label(), 11.0, palette::MUTED)),
-                                        )
-                                }
-                            });
-                            view()
-                                .gap(px(5.0))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .child(
-                                            view()
-                                                .flex_1()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(10.0))
-                                                .child(
-                                                    view()
-                                                        .size(px(16.0))
-                                                        .rounded(px(8.0))
-                                                        .bg(hex(palette::seat_in(view_, seat_id)))
-                                                        .border_1()
-                                                        .border_color(hex(palette::INK)),
-                                                )
-                                                .child(bold(
-                                                    format!(
-                                                        "{n}{}{}{}",
-                                                        if i == 0 { " · host" } else { "" },
-                                                        if is_bot { " · bot" } else { "" },
-                                                        if i == view_.seat.index() { " (you)" } else { "" }
-                                                    ),
-                                                    15.0,
-                                                    palette::INK,
-                                                )),
-                                        )
-                                        .child(team_control),
-                                )
-                                .child(difficulty_row)
-                        })
-                        .collect();
-                    let teams_ok = is_tournament || distinct_teams >= 2;
-                    let can_start = host && count >= min_players && teams_ok && !busy;
-                    let s = view_.settings;
-                    let bracket_line = tv.map(|_| {
-                        view()
-                            .px(px(12.0))
-                            .py(px(8.0))
-                            .rounded(px(12.0))
-                            .bg(hex(palette::PAPER_DIM))
-                            .child(bold(tourney::bracket_preview(count), 12.0, palette::INK).text_center())
-                    });
-                    let settings_controls = host.then(|| {
-                        let idle = !busy;
-                        if let Some(t) = tv {
-                            let cfg = t.config;
-                            let mut box_ = view()
-                                .gap(px(10.0))
-                                .child(choice(
-                                    "Map shape & structures",
-                                    &[false, true],
-                                    cfg.random,
-                                    idle,
-                                    |random| (if random { "Random" } else { "Custom" }).to_owned(),
-                                    move |random| app.configure(|c| c.random = Some(random)),
-                                ));
-                            if !cfg.random {
-                                box_ = box_
-                                    .child(choice(
-                                        "Island shape",
-                                        &MapShape::ALL,
-                                        cfg.map_shape,
-                                        idle,
-                                        |shape| shape.label().to_owned(),
-                                        move |shape| app.configure(|c| c.map_shape = Some(shape)),
-                                    ))
-                                    .child(choice(
-                                        "Shrines",
-                                        &Amount::ALL,
-                                        cfg.shrines,
-                                        idle,
-                                        |amount| amount.label().to_owned(),
-                                        move |amount| app.configure(|c| c.shrines = Some(amount)),
-                                    ))
-                                    .child(choice(
-                                        "Mines",
-                                        &Amount::ALL,
-                                        cfg.mines,
-                                        idle,
-                                        |amount| amount.label().to_owned(),
-                                        move |amount| app.configure(|c| c.mines = Some(amount)),
-                                    ))
-                                    .child(choice(
-                                        "Lumber mills",
-                                        &Amount::ALL,
-                                        cfg.mills,
-                                        idle,
-                                        |amount| amount.label().to_owned(),
-                                        move |amount| app.configure(|c| c.mills = Some(amount)),
-                                    ));
-                            }
-                            return box_.child(label(
-                                "Island size scales automatically by player count & round.",
-                                11.5,
-                                palette::MUTED,
-                            ));
-                        }
-                        let settings = view().gap(px(10.0)).child(choice(
-                            "Settings",
-                            &[false, true],
-                            view_.random,
-                            idle,
-                            |random| (if random { "Random" } else { "Custom" }).to_owned(),
-                            move |random| app.configure(|c| c.random = Some(random)),
-                        ));
-                        // Random settings stay hidden from everyone, the host too.
-                        if view_.random {
-                            return settings;
-                        }
-                        settings
-                            .child(choice(
-                                "Island size",
-                                &MapSize::ALL,
-                                s.map_size,
-                                idle,
-                                |size| size.short_label().to_owned(),
-                                move |size| app.configure(|c| c.map_size = Some(size)),
-                            ))
-                            .child(choice(
-                                "Island shape",
-                                &MapShape::ALL,
-                                s.map_shape,
-                                idle,
-                                |shape| shape.label().to_owned(),
-                                move |shape| app.configure(|c| c.map_shape = Some(shape)),
-                            ))
-                            .child(choice(
-                                "Shrines",
-                                &Amount::ALL,
-                                s.shrines,
-                                idle,
-                                |amount| amount.label().to_owned(),
-                                move |amount| app.configure(|c| c.shrines = Some(amount)),
-                            ))
-                            .child(choice(
-                                "Mines",
-                                &Amount::ALL,
-                                s.mines,
-                                idle,
-                                |amount| amount.label().to_owned(),
-                                move |amount| app.configure(|c| c.mines = Some(amount)),
-                            ))
-                            .child(choice(
-                                "Lumber mills",
-                                &Amount::ALL,
-                                s.mills,
-                                idle,
-                                |amount| amount.label().to_owned(),
-                                move |amount| app.configure(|c| c.mills = Some(amount)),
-                            ))
-                    });
-                    Some(
-                        card()
-                            .w_full()
-                            .max_w(px(hud::MENU_WIDTH))
-                            .items_stretch()
-                            .child(
-                                label(if is_tournament { "Tournament room" } else { "Room code" }, 12.0, palette::MUTED)
-                                    .self_center(),
-                            )
-                            .child({
-                                let code = view_.code.clone();
-                                view()
-                                    .self_center()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .active(|s| s.opacity(0.7))
-                                    .on_press(move || app.copy_code(code.clone()))
-                                    .child(bold(view_.code.clone(), 40.0, palette::INK))
-                                    .child(dynamic(move || {
-                                        let copied = app.code_copied.get();
-                                        Some(
-                                            view()
-                                                .px(px(10.0))
-                                                .py(px(5.0))
-                                                .rounded(px(12.0))
-                                                .bg(hex(if copied { palette::GO } else { palette::INK }))
-                                                .child(bold(if copied { "Copied ✓" } else { "Copy" }, 12.0, 0xffffff)),
-                                        )
-                                    }))
-                            })
-                            .child({
-                                let code = view_.code.clone();
-                                dynamic(move || {
-                                    let (copied, code) = (app.link_copied.get(), code.clone());
-                                    let text = if copied { "Link copied ✓" } else { "Share room link" };
-                                    Some(pill(
-                                        text,
-                                        if copied { palette::GO } else { 0x2f6db5 },
-                                        0xffffff,
-                                        true,
-                                        move || app.share_room(code.clone()),
-                                    ))
-                                })
-                            })
-                            .child(label(match_summary(view_), 12.0, palette::MUTED).self_center())
-                            .child(bracket_line)
-                            .child(host_identity)
-                            .child(settings_controls)
-                            .child(view().h(px(1.0)).bg(hexa(palette::INK, 0.12)))
-                            .child(label(format!("Players ({count}/{max_players})"), 12.0, palette::MUTED))
-                            .child((!is_tournament).then(|| {
-                                label(
-                                    "Pick a team color — matching colors play on the same team",
-                                    11.5,
-                                    palette::MUTED,
-                                )
-                            }))
-                            .child(players)
-                            .child((host && count < max_players).then(|| {
-                                secondary_action("Add bot", false, !busy, move || app.add_bot(Style::Balanced))
-                                    .test_id("add-bot-button")
-                            }))
-                            .child(if host {
-                                pill(
-                                    if count < min_players {
-                                        format!("Need {} more player{}…", min_players - count, if min_players - count == 1 { "" } else { "s" })
-                                    } else if !teams_ok {
-                                        "Need at least 2 teams to start".to_owned()
-                                    } else if is_tournament {
-                                        format!("Start tournament ({count} players)")
-                                    } else {
-                                        format!("Start with {count} players")
-                                    },
-                                    palette::GO,
-                                    0xffffff,
-                                    can_start,
-                                    move || app.start_match(),
-                                )
-                            } else {
-                                pill("Waiting for the host to start", 0x8a8070, 0xffffff, false, || {})
-                            })
-                            .child(if host {
-                                // Leaving would strand the guests: the host cancels for everyone.
-                                pill(
-                                    if is_tournament { "Cancel tournament" } else { "Cancel match" },
-                                    palette::DANGER,
-                                    0xffffff,
-                                    !busy,
-                                    move || app.end_match(),
-                                )
-                            } else {
-                                pill("Leave", 0x8a8070, 0xffffff, true, move || app.leave_room())
-                            })
-                            .child(dynamic(move || app.toast.get().map(|t| label(t, 12.0, palette::DANGER)))),
-                    )
-                })
-            },
-        ))))
-        .child(sheets::ended(app))
 }

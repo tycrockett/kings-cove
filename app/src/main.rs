@@ -36,14 +36,15 @@ fn main() -> impl std::process::Termination {
         }
         platform::AssetBase::Directory(dir)
     });
+    let size = parse_window_size().unwrap_or((820, 820));
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<kings_cove_app::App>()),
         platform::AppOptions {
             title: "King's Cove".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "dev.kingscove.app".to_owned(),
-            // Phone-shaped: the layout is mobile-first.
-            size: (400, 820),
+            // Square window by default for local desktop runs; override with `KC_WINDOW_SIZE` (`WxH` or `N`).
+            size,
             // `KC_DATA_DIR` gives a window its own storage, and so its own
             // seat: several local players on one machine.
             data_dir: std::env::var_os("KC_DATA_DIR").map(std::path::PathBuf::from),
@@ -51,6 +52,19 @@ fn main() -> impl std::process::Termination {
             ..Default::default()
         },
     )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn parse_window_size() -> Option<(i32, i32)> {
+    let raw = std::env::var("KC_WINDOW_SIZE").ok()?;
+    let trimmed = raw.trim();
+    if let Some((w, h)) = trimmed.split_once(['x', 'X', ',']) {
+        let w = w.trim().parse::<i32>().ok()?;
+        let h = h.trim().parse::<i32>().ok()?;
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    let side = trimmed.parse::<i32>().ok()?;
+    (side > 0).then_some((side, side))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]

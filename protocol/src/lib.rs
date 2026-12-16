@@ -7,8 +7,9 @@
 //! | `POST /join` | [`JoinRequest`] | [`Session`] |
 //! | `POST /configure` | [`ConfigureRequest`] (the host's, in the lobby) | [`MatchView`] |
 //! | `POST /add-bot` | [`AddBotRequest`] (the host's, in the lobby) | [`MatchView`], a bot the server plays seated |
+//! | `POST /remove-bot` | [`RemoveBotRequest`] (the host's, in the lobby) | [`MatchView`], bot removed |
 //! | `POST /set-bot-style` | [`SetBotStyleRequest`] (the host's, in the lobby) | [`MatchView`], bot difficulty updated |
-//! | `POST /set-team` | [`SetTeamRequest`] (in the lobby) | [`MatchView`], seat team colour updated |
+//! | `POST /set-team` | [`SetTeamRequest`] (in the lobby) | [`MatchView`], seat team number updated |
 //! | `POST /start` | [`SessionRequest`] | [`MatchView`] |
 //! | `POST /action` | [`ActionRequest`] | [`MatchView`] |
 //! | `POST /activity` | [`ActivityRequest`] (active player's live tap/selection) | [`OkResponse`] |
@@ -38,7 +39,7 @@
 //! Failures answer a 4xx status with an [`ErrorBody`].
 
 use kings_cove_engine::{
-    Action, EdgeId, Game, PlayerId, Spell, Target, Team, TileId, UnitId, VertexId,
+    Action, EdgeId, Game, PlayerColor, PlayerId, Spell, Target, TeamId, TileId, UnitId, VertexId,
     balance::{Amount, MapShape, MapSize, Settings},
     bot::Style,
     tournament::TournamentConfig,
@@ -110,9 +111,17 @@ pub struct AddBotRequest {
     pub token: String,
     #[serde(default)]
     pub style: Style,
-    /// Optional team colour for the new bot; defaults to the first unused team colour.
+    /// Optional team number for the new bot; defaults to the first unoccupied team.
     #[serde(default)]
-    pub team: Option<Team>,
+    pub team: Option<TeamId>,
+}
+
+/// The host removes a bot seat from the lobby before starting.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RemoveBotRequest {
+    pub code: String,
+    pub token: String,
+    pub seat: PlayerId,
 }
 
 /// The host changes a bot seat's difficulty (`Style`) in the lobby before starting.
@@ -124,8 +133,9 @@ pub struct SetBotStyleRequest {
     pub style: Style,
 }
 
-/// Assign a team colour to a seat in the lobby before the match starts.
+/// Assign a team number (1–4) to a seat in the lobby before the match starts.
 /// Any player may pick their own team; the host may also assign any seat (including bots).
+/// Changing a player's team never changes their unique player color.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SetTeamRequest {
     pub code: String,
@@ -133,7 +143,7 @@ pub struct SetTeamRequest {
     /// Seat to update; defaults to the caller's own seat when `None`.
     #[serde(default)]
     pub seat: Option<PlayerId>,
-    pub team: Team,
+    pub team: TeamId,
 }
 
 /// The fixed set of reactions a player may send.
@@ -290,9 +300,12 @@ pub struct MatchView {
     pub seat: PlayerId,
     /// Names in seat order; seat 0 hosts and starts the match.
     pub players: Vec<String>,
-    /// Team colour per seat (same order as `players`). Players sharing a team are allies.
+    /// Team number (1–4) per seat (same order as `players`). Players sharing a team are allies.
     #[serde(default)]
-    pub teams: Vec<Team>,
+    pub teams: Vec<TeamId>,
+    /// Unique visual player color per seat (same order as `players`), independent of `teams`.
+    #[serde(default)]
+    pub colors: Vec<PlayerColor>,
     /// `None` while in the lobby.
     pub game: Option<Game>,
     /// The host ended the match; it takes no more actions.

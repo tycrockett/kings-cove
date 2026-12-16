@@ -8,10 +8,11 @@ use nsh_core::prelude::*;
 
 use crate::{
     art::{self, Glyph},
-    hud::{MENU_WIDTH, bold, cost_row, glyph_icon, label, panel, pill, sound_settings},
+    hud::{MENU_WIDTH, bold, cost_row, glyph_icon, label, panel, pill},
     palette::{self, hex, hexa},
     rules,
     sound::{self, Cue},
+    sprites,
     state::{AppState, DockSide, HandoffState, Menu, Mode},
 };
 
@@ -19,6 +20,10 @@ use crate::{
 const RULEBOOK_WIDTH: f32 = 640.0;
 /// Compact centered sheet width shared by the hosting unlock and game mode dialogs.
 pub(crate) const COMPACT_SHEET_WIDTH: f32 = 384.0;
+/// Constrained desktop width for the compact in-match pause menu.
+const IN_MATCH_MENU_WIDTH: f32 = 368.0;
+/// Restrained crimson-umber accent for destructive in-match menu actions.
+const EXIT_RED: u32 = 0xa83232;
 
 /// Subtle upper-right close icon button for compact borderless dialogs.
 pub(crate) fn close_icon_btn(test_id: &'static str, on_press: impl Fn() + 'static) -> View {
@@ -450,7 +455,7 @@ pub fn winner(app: AppState) -> impl IntoElement {
                 let my_team_won = g.is_winner(view_.seat);
                 let is_champion = tournament.and_then(|t| t.champion).is_some();
                 let reason_text = if team_game {
-                    format!("{} team victory — all rival teams defeated!", win_team.name())
+                    format!("{} victory — all rival teams defeated!", win_team.label())
                 } else {
                     match reason {
                         VictoryReason::LastSurvivor => "Victory by Conquest — Last Survivor!".to_owned(),
@@ -462,7 +467,7 @@ pub fn winner(app: AppState) -> impl IntoElement {
                     (true, false, _, _, true) => "You advance!".to_owned(),
                     (true, false, _, _, false) => format!("{} advances!", rules::player_name(&view_.players, w)),
                     (false, _, true, true, _) => "Your team wins!".to_owned(),
-                    (false, _, true, false, _) => format!("{} team wins!", win_team.name()),
+                    (false, _, true, false, _) => format!("{} wins!", win_team.label()),
                     (false, _, false, _, true) => "You win!".to_owned(),
                     (false, _, false, _, false) => format!("{} wins!", rules::player_name(&view_.players, w)),
                 };
@@ -510,7 +515,7 @@ pub fn winner(app: AppState) -> impl IntoElement {
                             is_bot: view_.bots.get(p.id.index()).is_some_and(Option::is_some),
                             eliminated: p.eliminated,
                             forfeited: p.forfeited,
-                            team_name: p.team.name(),
+                            team_name: p.team_id.label(),
                             settlements: g.player_corner_buildings(p.id),
                             standing_units,
                             standing_structures,
@@ -693,6 +698,26 @@ pub fn winner(app: AppState) -> impl IntoElement {
                             .child(label(meta, 11.5, palette::MUTED)),
                     );
 
+                let is_scenario = app.is_local_scenario();
+                let owns_game = app.account.with(|a| a.as_ref().is_some_and(|a| a.owns_game));
+                let scenario_banner = is_scenario.then(|| {
+                    view()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(12.0))
+                        .rounded(px(12.0))
+                        .bg(hexa(palette::GOLD, 0.14))
+                        .border_1()
+                        .border_color(hexa(palette::GOLD, 0.55))
+                        .gap(px(4.0))
+                        .child(bold("Old Torsten · Harbor Quartermaster", 12.0, palette::INK))
+                        .child(
+                            text("“King's Cove is yours—you're ready for the islands! Jump into a match with friends or replay anytime.”")
+                                .text_size(px(13.0))
+                                .text_color(hex(palette::INK)),
+                        )
+                });
+
                 let body = scroll().flex_1().min_h(px(0.0)).w_full().child(
                     view()
                         .w_full()
@@ -704,6 +729,7 @@ pub fn winner(app: AppState) -> impl IntoElement {
                                 .w_full()
                                 .max_w(px(740.0))
                                 .gap(px(12.0))
+                                .child(scenario_banner)
                                 .child(bold("Match Statistics", 14.0, palette::MUTED))
                                 .child(cards),
                         ),
@@ -722,7 +748,22 @@ pub fn winner(app: AppState) -> impl IntoElement {
                         })
                         .flex_1(),
                     );
-                if tournament.is_some() {
+                if is_scenario {
+                    footer_btns = footer_btns
+                        .child(
+                            pill("Replay tutorial", palette::GO, 0xffffff, true, move || app.restart_scenario())
+                                .flex_1(),
+                        )
+                        .child(
+                            pill("Back to home", palette::INK, 0xffffff, true, move || {
+                                app.leave();
+                                if !owns_game {
+                                    app.open_start_match();
+                                }
+                            })
+                            .flex_1(),
+                        );
+                } else if tournament.is_some() {
                     footer_btns = footer_btns.child(
                         pill("View bracket", palette::GO, 0xffffff, true, move || app.open_bracket()).flex_1(),
                     );
@@ -925,15 +966,216 @@ pub fn confirm_end_turn(app: AppState) -> impl IntoElement {
     )
 }
 
+/// Subtle horizontal parchment divider between in-match menu sections.
+fn menu_divider() -> View {
+    view().w_full().h(px(1.0)).bg(hexa(palette::WOOD, 0.22))
+}
+
+/// Compact Tiny Swords neutral parchment utility button with icon above label.
+fn menu_utility_btn(
+    title: &'static str,
+    test_id: &'static str,
+    icon: impl IntoElement,
+    on: impl Fn() + 'static,
+) -> View {
+    view()
+        .flex_1()
+        .min_h(px(54.0))
+        .px(px(4.0))
+        .py(px(7.0))
+        .gap(px(4.0))
+        .items_center()
+        .justify_center()
+        .test_id(test_id)
+        .hover(|s| s.opacity(0.92))
+        .active(|s| s.opacity(0.75).scale(0.97))
+        .on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on();
+        })
+        .child(crate::ts_nine_slice_bg(sprites::UI_PAPER, 0.14))
+        .child(icon)
+        .child(bold(title, 11.5, palette::INK).text_center())
+}
+
+/// Compact medieval toggle switch (forest green when on, parchment when off).
+fn menu_toggle_switch(on: bool) -> View {
+    let track = view()
+        .w(px(38.0))
+        .h(px(22.0))
+        .p(px(2.0))
+        .rounded(px(11.0))
+        .flex_row()
+        .items_center()
+        .bg(hex(if on { palette::GO } else { palette::PAPER_DIM }))
+        .border_1()
+        .border_color(hexa(palette::INK, if on { 0.32 } else { 0.24 }))
+        .child(
+            view()
+                .size(px(16.0))
+                .rounded(px(8.0))
+                .bg(hex(0xfffdf6))
+                .border_1()
+                .border_color(hexa(palette::INK, 0.25)),
+        );
+    if on { track.justify_end() } else { track.justify_start() }
+}
+
+/// Single-row preference item: icon, label (+ optional muted description), and toggle switch.
+fn menu_pref_toggle_row(
+    title: &'static str,
+    subtitle: Option<&'static str>,
+    test_id: &'static str,
+    icon_draw: fn(Painter, f32) -> Painter,
+    on: bool,
+    on_toggle: impl Fn(bool) + 'static,
+) -> View {
+    let mut label_col = view().flex_1().gap(px(1.0)).child(
+        text(title.to_owned())
+            .text_size(px(13.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(hex(palette::INK)),
+    );
+    if let Some(sub) = subtitle {
+        label_col = label_col.child(label(sub, 10.5, palette::MUTED));
+    }
+    view()
+        .w_full()
+        .min_h(px(34.0))
+        .px(px(4.0))
+        .py(px(3.0))
+        .rounded(px(6.0))
+        .flex_row()
+        .items_center()
+        .gap(px(9.0))
+        .test_id(test_id)
+        .hover(|s| s.bg(hexa(palette::WOOD, 0.07)))
+        .active(|s| s.opacity(0.75))
+        .on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on_toggle(!on);
+        })
+        .child(canvas(move || icon_draw(Painter::new(), 17.0)).size(px(17.0)))
+        .child(label_col)
+        .child(menu_toggle_switch(on))
+}
+
+/// Compact 3-option icon selector for Dock position (Bottom, Left, Right).
+fn menu_dock_row(app: AppState) -> View {
+    let current = app.dock_side.get();
+    let options: Vec<View> = [DockSide::Bottom, DockSide::Left, DockSide::Right]
+        .into_iter()
+        .map(|side| {
+            let active = side == current;
+            let opt_id = match side {
+                DockSide::Bottom => "dock-opt-bottom",
+                DockSide::Left => "dock-opt-left",
+                DockSide::Right => "dock-opt-right",
+            };
+            let btn = view()
+                .w(px(32.0))
+                .h(px(26.0))
+                .rounded(px(5.0))
+                .items_center()
+                .justify_center()
+                .label(side.label())
+                .test_id(opt_id)
+                .bg(if active { hex(palette::INK) } else { hexa(palette::INK, 0.0) })
+                .child(canvas(move || art::dock_option_icon(Painter::new(), 20.0, 14.0, side, active)).w(px(20.0)).h(px(14.0)));
+            if active {
+                btn
+            } else {
+                btn.hover(|s| s.bg(hexa(palette::WOOD, 0.14)))
+                    .active(|s| s.opacity(0.7).scale(0.95))
+                    .on_press(move || {
+                        sound::play(Cue::Tap, 0.3, 1.0);
+                        app.set_dock_side(side);
+                    })
+            }
+        })
+        .collect();
+
+    view()
+        .w_full()
+        .min_h(px(34.0))
+        .px(px(4.0))
+        .py(px(3.0))
+        .flex_row()
+        .items_center()
+        .gap(px(9.0))
+        .test_id("pref-dock-position")
+        .child(canvas(move || art::dock_icon(Painter::new(), 17.0)).size(px(17.0)))
+        .child(
+            text("Dock position".to_owned())
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(hex(palette::INK))
+                .flex_1(),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .p(px(2.0))
+                .rounded(px(7.0))
+                .bg(hex(palette::PAPER_DIM))
+                .border_1()
+                .border_color(hexa(palette::WOOD, 0.28))
+                .child(options),
+        )
+}
+
+/// Restrained red-accented destructive action row inside the expandable exit section.
+fn menu_exit_row(
+    title: impl Into<String>,
+    test_id: &'static str,
+    strong: bool,
+    icon_draw: fn(Painter, f32, u32) -> Painter,
+    on: impl Fn() + 'static,
+) -> View {
+    let fg = if strong { palette::DANGER } else { EXIT_RED };
+    let border_alpha = if strong { 0.34 } else { 0.20 };
+    view()
+        .w_full()
+        .min_h(px(34.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(6.0))
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .bg(hexa(palette::PAPER, 0.85))
+        .border_1()
+        .border_color(hexa(fg, border_alpha))
+        .test_id(test_id)
+        .hover(|s| s.bg(hexa(fg, 0.08)))
+        .active(|s| s.opacity(0.72).scale(0.99))
+        .on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on();
+        })
+        .child(canvas(move || icon_draw(Painter::new(), 14.0, fg)).size(px(14.0)))
+        .child(
+            text(title.into())
+                .text_size(px(13.0))
+                .font_weight(if strong { FontWeight::BOLD } else { FontWeight::MEDIUM })
+                .text_color(hex(fg))
+                .flex_1(),
+        )
+        .child(canvas(move || art::chevron_right_icon(Painter::new(), 12.0, fg)).size(px(12.0)))
+}
+
 /// Leaving the match, or (for the host) ending it for everyone, each asked
 /// twice. Going from the menu to a question keeps the card.
 pub fn menu(app: AppState) -> impl IntoElement {
     let open =
         computed(move || app.menu.get() != Menu::Closed && app.view.with(|v| v.as_ref().is_some_and(|v| !v.ended)));
-    sheet(
-        open,
-        move || app.menu.set(Menu::Closed),
-        move || {
+    let dismiss = move || app.menu.set(Menu::Closed);
+
+    when(open, move || {
+        let exit_expanded = signal(false);
+        let content = move || {
             let choice = app.menu.get();
             let (code, host, is_tournament, has_game, can_forfeit) = app.view.with(|v| {
                 let v = v.as_ref()?;
@@ -949,69 +1191,323 @@ pub fn menu(app: AppState) -> impl IntoElement {
                         .is_some_and(|g| g.winner().is_none() && !g.is_inactive_player(v.seat));
                 Some((v.code.clone(), host, is_t, v.game.is_some(), can_forfeit))
             })?;
+            let scenario_id = app.active_scenario.get();
+            let is_scenario = scenario_id.is_some();
             let busy = app.busy.get();
             let back = move || app.menu.set(Menu::Open);
-            let card = view().gap(px(12.0));
             let kind_word = if is_tournament { "tournament" } else { "match" };
+
             Some(match choice {
-                Menu::Open => card
-                    .child(
-                        bold(
-                            format!("{} {code}", if is_tournament { "Tournament" } else { "Match" }),
-                            20.0,
-                            palette::INK,
+                Menu::Open => {
+                    let expanded = exit_expanded.get();
+                    let menu_subtitle = if let Some(sid) = scenario_id {
+                        sid.map_name()
+                    } else if is_tournament {
+                        "Tournament menu"
+                    } else {
+                        "Match menu"
+                    };
+                    let header = view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .test_id("match-menu-header")
+                        .child(
+                            view()
+                                .flex_1()
+                                .gap(px(1.0))
+                                .child(
+                                    text(code.clone())
+                                        .text_size(px(18.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .letter_spacing(px(1.2))
+                                        .text_color(hex(palette::INK))
+                                        .test_id("match-menu-code"),
+                                )
+                                .child(label(menu_subtitle, 11.0, palette::MUTED)),
                         )
-                        .self_center(),
+                        .child(
+                            view()
+                                .size(px(32.0))
+                                .rounded(px(7.0))
+                                .items_center()
+                                .justify_center()
+                                .bg(hexa(palette::PAPER_DIM, 0.65))
+                                .border_1()
+                                .border_color(hexa(palette::WOOD, 0.30))
+                                .label("Close")
+                                .test_id("close-menu-button")
+                                .hover(|s| s.bg(hexa(palette::WOOD, 0.14)))
+                                .active(|s| s.opacity(0.6).scale(0.94))
+                                .on_press(move || {
+                                    sound::play(Cue::Tap, 0.3, 1.0);
+                                    app.menu.set(Menu::Closed);
+                                })
+                                .child(canvas(move || art::close_icon(Painter::new(), 14.0, palette::INK)).size(px(14.0))),
+                        );
+
+                    let resume_btn = view()
+                        .w_full()
+                        .min_h(px(40.0))
+                        .px(px(14.0))
+                        .py(px(9.0))
+                        .rounded(px(8.0))
+                        .items_center()
+                        .justify_center()
+                        .bg(hex(palette::GO))
+                        .border_1()
+                        .border_color(hexa(palette::INK, 0.35))
+                        .test_id("resume-match-button")
+                        .active(|s| s.opacity(0.8).scale(0.98))
+                        .on_press(move || {
+                            sound::play(Cue::Tap, 0.3, 1.0);
+                            app.menu.set(Menu::Closed);
+                        })
+                        .child(bold(if is_scenario { "Resume tutorial" } else { "Resume match" }, 14.5, 0xffffff));
+
+                    let bracket_btn = (is_tournament && has_game).then(|| {
+                        view()
+                            .w_full()
+                            .min_h(px(34.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(7.0))
+                            .active(|s| s.opacity(0.75).scale(0.98))
+                            .on_press(move || {
+                                sound::play(Cue::Tap, 0.3, 1.0);
+                                app.open_bracket();
+                            })
+                            .child(crate::ts_nine_slice_bg(sprites::UI_PAPER, 0.14))
+                            .child(canvas(move || art::trophy_icon(Painter::new(), 16.0)).size(px(16.0)))
+                            .child(bold("Tournament bracket", 12.5, palette::INK))
+                    });
+
+                    let utility_row = if is_scenario {
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .gap(px(7.0))
+                            .test_id("match-menu-utilities")
+                            .child(menu_utility_btn(
+                                "How to play",
+                                "menu-how-to-play",
+                                canvas(move || art::spellbook(Painter::new(), 18.0, 20.0)).w(px(18.0)).h(px(20.0)),
+                                move || {
+                                    app.menu.set(Menu::Closed);
+                                    app.rules_open.set(true);
+                                },
+                            ))
+                            .child(menu_utility_btn(
+                                "Restart",
+                                "menu-restart-tutorial",
+                                canvas(move || art::refresh_icon(Painter::new(), 20.0)).size(px(20.0)),
+                                move || app.restart_scenario(),
+                            ))
+                    } else {
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .gap(px(7.0))
+                            .test_id("match-menu-utilities")
+                            .child(menu_utility_btn(
+                                "How to play",
+                                "menu-how-to-play",
+                                canvas(move || art::spellbook(Painter::new(), 18.0, 20.0)).w(px(18.0)).h(px(20.0)),
+                                move || {
+                                    app.menu.set(Menu::Closed);
+                                    app.rules_open.set(true);
+                                },
+                            ))
+                            .child(menu_utility_btn(
+                                "Switch device",
+                                "menu-switch-device",
+                                canvas(move || art::switch_device_icon(Painter::new(), 20.0)).size(px(20.0)),
+                                move || app.open_switch_device(),
+                            ))
+                            .child(menu_utility_btn(
+                                "Refresh",
+                                "menu-refresh",
+                                canvas(move || art::refresh_icon(Painter::new(), 20.0)).size(px(20.0)),
+                                move || app.refresh(),
+                            ))
+                    };
+
+                    let prefs = view()
+                        .w_full()
+                        .gap(px(2.0))
+                        .test_id("match-menu-preferences")
+                        .child(
+                            text("Preferences")
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .letter_spacing(px(0.5))
+                                .text_color(hex(palette::MUTED))
+                                .px(px(4.0))
+                                .pb(px(2.0)),
+                        )
+                        .child(menu_pref_toggle_row(
+                            "Sound effects",
+                            None,
+                            "pref-sound-effects",
+                            art::sound_icon,
+                            app.effects_on.get(),
+                            move |on| app.set_effects(on),
+                        ))
+                        .child(menu_pref_toggle_row(
+                            "Music",
+                            None,
+                            "pref-music",
+                            art::music_icon,
+                            app.music_on.get(),
+                            move |on| app.set_music(on),
+                        ))
+                        .child(menu_pref_toggle_row(
+                            "Tips",
+                            None,
+                            "pref-tips",
+                            art::tips_icon,
+                            app.tips_on.get(),
+                            move |on| app.set_tips(on),
+                        ))
+                        .child(menu_pref_toggle_row(
+                            "Spectator mode",
+                            Some("Follow other players' turns & slow bot moves"),
+                            "pref-spectator",
+                            art::spectator_icon,
+                            app.spectator_on.get(),
+                            move |on| app.set_spectator(on),
+                        ))
+                        .child(has_game.then(|| menu_dock_row(app)));
+
+                    let exit_heading = if is_tournament {
+                        "Leave or end tournament"
+                    } else {
+                        "Leave or end match"
+                    };
+                    let exit_toggle = view()
+                        .w_full()
+                        .min_h(px(34.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .bg(hexa(EXIT_RED, if expanded { 0.08 } else { 0.04 }))
+                        .border_1()
+                        .border_color(hexa(EXIT_RED, if expanded { 0.28 } else { 0.18 }))
+                        .test_id("exit-actions-toggle")
+                        .hover(|s| s.bg(hexa(EXIT_RED, 0.09)))
+                        .active(|s| s.opacity(0.75))
+                        .on_press(move || {
+                            sound::play(Cue::Tap, 0.3, 1.0);
+                            exit_expanded.set(!expanded);
+                        })
+                        .child(canvas(move || art::exit_door_icon(Painter::new(), 15.0, EXIT_RED)).size(px(15.0)))
+                        .child(
+                            text(exit_heading.to_owned())
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(hex(EXIT_RED))
+                                .flex_1(),
+                        )
+                        .child(
+                            canvas(move || {
+                                if expanded {
+                                    art::chevron_down_icon(Painter::new(), 13.0, EXIT_RED)
+                                } else {
+                                    art::chevron_right_icon(Painter::new(), 13.0, EXIT_RED)
+                                }
+                            })
+                            .size(px(13.0)),
+                        );
+
+                    let exit_drawer = expanded.then(|| {
+                        view()
+                            .w_full()
+                            .p(px(6.0))
+                            .gap(px(5.0))
+                            .rounded(px(7.0))
+                            .bg(hexa(EXIT_RED, 0.05))
+                            .border_1()
+                            .border_color(hexa(EXIT_RED, 0.16))
+                            .test_id("exit-actions-drawer")
+                            .child(can_forfeit.then(|| {
+                                menu_exit_row(
+                                    "Forfeit map",
+                                    "menu-forfeit-map",
+                                    false,
+                                    art::forfeit_flag_icon,
+                                    move || app.menu.set(Menu::ConfirmForfeit),
+                                )
+                            }))
+                            .child(menu_exit_row(
+                                format!("Leave {kind_word}"),
+                                "menu-leave-match",
+                                false,
+                                art::exit_door_icon,
+                                move || app.menu.set(Menu::ConfirmLeave),
+                            ))
+                            .child(host.then(|| {
+                                menu_exit_row(
+                                    format!("End {kind_word} for everyone"),
+                                    "menu-end-match",
+                                    true,
+                                    art::close_icon,
+                                    move || app.menu.set(Menu::ConfirmEnd),
+                                )
+                            }))
+                    });
+
+                    let exit_section = if is_scenario {
+                        view().w_full().child(menu_exit_row(
+                            "Exit tutorial",
+                            "menu-exit-tutorial",
+                            false,
+                            art::exit_door_icon,
+                            move || app.leave(),
+                        ))
+                    } else {
+                        view().w_full().gap(px(5.0)).child(exit_toggle).child(exit_drawer)
+                    };
+
+                    let footer = label(
+                        format!("v{} · {}", env!("CARGO_PKG_VERSION"), env!("KC_BUILD")),
+                        10.5,
+                        palette::MUTED,
                     )
-                    .child(pill("Resume", palette::GO, 0xffffff, true, move || app.menu.set(Menu::Closed)))
-                    .child((is_tournament && has_game).then(|| {
-                        pill("Tournament bracket", 0x2f6db5, 0xffffff, true, move || app.open_bracket())
-                    }))
-                    .child(pill("How to play", palette::INK, 0xffffff, true, move || {
-                        app.menu.set(Menu::Closed);
-                        app.rules_open.set(true);
-                    }))
-                    .child(pill("Switch device", 0x2f6db5, 0xffffff, true, move || app.open_switch_device()))
-                    .child(pill("Refresh", palette::INK, 0xffffff, true, move || app.refresh()))
-                    .child(sound_settings(app))
-                    .child(has_game.then(|| {
-                        crate::choice(
-                            "Dock",
-                            &[DockSide::Bottom, DockSide::Left, DockSide::Right],
-                            app.dock_side.get(),
-                            true,
-                            |s| s.label().to_owned(),
-                            move |s| app.set_dock_side(s),
-                        )
-                    }))
-                    .child(can_forfeit.then(|| {
-                        pill("Forfeit map", palette::WARM, 0xffffff, true, move || {
-                            app.menu.set(Menu::ConfirmForfeit)
-                        })
-                    }))
-                    .child(pill(format!("Leave {kind_word}"), 0x8a8070, 0xffffff, true, move || {
-                        app.menu.set(Menu::ConfirmLeave)
-                    }))
-                    .child(host.then(|| {
-                        pill(format!("End {kind_word} for everyone"), palette::DANGER, 0xffffff, true, move || {
-                            app.menu.set(Menu::ConfirmEnd)
-                        })
-                    }))
-                    .child(
-                        label(format!("v{} · {}", env!("CARGO_PKG_VERSION"), env!("KC_BUILD")), 11.0, palette::MUTED)
-                            .self_center(),
-                    ),
+                    .opacity(0.75)
+                    .self_center();
+
+                    view()
+                        .w_full()
+                        .gap(px(9.0))
+                        .child(header)
+                        .child(resume_btn)
+                        .child(bracket_btn)
+                        .child(utility_row)
+                        .child(menu_divider())
+                        .child(prefs)
+                        .child(menu_divider())
+                        .child(exit_section)
+                        .child(footer)
+                }
                 Menu::SwitchDevice => {
                     let body = match app.handoff.get() {
                         HandoffState::Idle | HandoffState::Loading => {
-                            view().py(px(12.0)).items_center().child(label("Getting a switch code…", 14.0, palette::MUTED))
+                            view().py(px(10.0)).items_center().child(label("Getting a switch code…", 13.5, palette::MUTED))
                         }
                         HandoffState::Ready(h) => {
                             let copy_code = h.code.clone();
                             let share_code = h.code.clone();
                             let mins = (h.expires_in / 60).max(1);
                             view()
-                                .gap(px(12.0))
+                                .gap(px(10.0))
                                 .items_stretch()
                                 .child(
                                     view()
@@ -1021,14 +1517,14 @@ pub fn menu(app: AppState) -> impl IntoElement {
                                         .gap(px(10.0))
                                         .active(|s| s.opacity(0.7))
                                         .on_press(move || app.copy_code(copy_code.clone()))
-                                        .child(bold(h.code.clone(), 34.0, palette::INK))
+                                        .child(bold(h.code.clone(), 32.0, palette::INK))
                                         .child(dynamic(move || {
                                             let copied = app.code_copied.get();
                                             Some(
                                                 view()
                                                     .px(px(10.0))
                                                     .py(px(5.0))
-                                                    .rounded(px(12.0))
+                                                    .rounded(px(8.0))
                                                     .bg(hex(if copied { palette::GO } else { palette::INK }))
                                                     .child(bold(
                                                         if copied { "Copied ✓" } else { "Copy" },
@@ -1050,7 +1546,7 @@ pub fn menu(app: AppState) -> impl IntoElement {
                                     ))
                                 }))
                                 .child(
-                                    label(format!("Works once · expires in {mins} minutes"), 12.0, palette::MUTED)
+                                    label(format!("Works once · expires in {mins} minutes"), 11.5, palette::MUTED)
                                         .self_center(),
                                 )
                         }
@@ -1060,26 +1556,30 @@ pub fn menu(app: AppState) -> impl IntoElement {
                             .child(bold(err, 13.0, palette::DANGER).self_center())
                             .child(pill("Try again", palette::GO, 0xffffff, true, move || app.request_handoff())),
                     };
-                    card.child(bold("Switch device", 20.0, palette::INK).self_center())
+                    view()
+                        .gap(px(10.0))
+                        .child(bold("Switch device", 18.0, palette::INK).self_center())
                         .child(label(
                             "Open the link or enter this code on your new device. This device signs out once you switch.",
-                            13.5,
+                            13.0,
                             palette::MUTED,
                         ))
                         .child(body)
                         .child(pill("Back", 0x8a8070, 0xffffff, true, back))
                 }
-                Menu::ConfirmForfeit => card
-                    .child(bold("Forfeit this map?", 20.0, palette::INK))
+                Menu::ConfirmForfeit => view()
+                    .gap(px(10.0))
+                    .child(bold("Forfeit this map?", 18.0, palette::INK))
                     .child(label(
                         "Your turns will be skipped and the last player standing wins this map. This can't be undone.",
-                        14.0,
+                        13.5,
                         palette::MUTED,
                     ))
                     .child(pill("Forfeit", palette::DANGER, 0xffffff, !busy, move || app.forfeit()))
                     .child(pill("Back", 0x8a8070, 0xffffff, true, back)),
-                Menu::ConfirmLeave => card
-                    .child(bold(format!("Leave this {kind_word}?"), 20.0, palette::INK))
+                Menu::ConfirmLeave => view()
+                    .gap(px(10.0))
+                    .child(bold(format!("Leave this {kind_word}?"), 18.0, palette::INK))
                     .child(label(
                         if is_tournament {
                             "A bot will take over your seat so the tournament can keep going."
@@ -1088,16 +1588,17 @@ pub fn menu(app: AppState) -> impl IntoElement {
                         } else {
                             "Your seat stays and the others wait on your turns until the host ends the match."
                         },
-                        14.0,
+                        13.5,
                         palette::MUTED,
                     ))
                     .child(pill("Leave", palette::DANGER, 0xffffff, true, move || app.leave_room()))
                     .child(pill("Back", 0x8a8070, 0xffffff, true, back)),
-                Menu::ConfirmEnd => card
-                    .child(bold(format!("End the {kind_word} for everyone?"), 20.0, palette::INK))
+                Menu::ConfirmEnd => view()
+                    .gap(px(10.0))
+                    .child(bold(format!("End the {kind_word} for everyone?"), 18.0, palette::INK))
                     .child(label(
                         "Every player goes back to the home screen. This can't be undone.",
-                        14.0,
+                        13.5,
                         palette::MUTED,
                     ))
                     .child(pill(
@@ -1110,8 +1611,41 @@ pub fn menu(app: AppState) -> impl IntoElement {
                     .child(pill("Back", 0x8a8070, 0xffffff, true, back)),
                 Menu::Closed => return None,
             })
-        },
-    )
+        };
+
+        view()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .pt_safe_area_plus(px(14.0))
+            .pb_safe_area_plus(px(14.0))
+            .px(px(16.0))
+            .bg(hexa(0x000000, 0.5))
+            .on_press(dismiss)
+            .child(
+                view()
+                    .w_full()
+                    .max_w(px(IN_MATCH_MENU_WIDTH))
+                    .max_h(relative(1.0))
+                    .min_h(px(0.0))
+                    .bg(hexa(palette::PAPER, 0.98))
+                    .rounded(px(10.0))
+                    .border_2()
+                    .border_color(hex(palette::GOLD))
+                    .shadow_lg()
+                    .test_id("match-menu-card")
+                    .on_press(|| {})
+                    .bind_motion(&motion().entering(MotionPreset::ZoomIn))
+                    .child(
+                        scroll()
+                            .flex_shrink(1.0)
+                            .min_h(px(0.0))
+                            .rounded(px(8.0))
+                            .child(view().px(px(14.0)).py(px(12.0)).child(dynamic(content))),
+                    ),
+            )
+    })
 }
 
 /// The host ended the match: everyone heads home.

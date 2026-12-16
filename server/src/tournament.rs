@@ -639,8 +639,12 @@ impl Tournament {
         };
 
         let teams = match game.as_ref() {
-            Some(g) => g.players.iter().map(|p| p.team).collect(),
-            None => (0..players.len()).map(kings_cove_engine::Team::from_index).collect(),
+            Some(g) => g.players.iter().map(|p| p.team_id).collect(),
+            None => (0..players.len()).map(kings_cove_engine::TeamId::from_index).collect(),
+        };
+        let colors = match game.as_ref() {
+            Some(g) => g.players.iter().map(|p| p.color).collect(),
+            None => (0..players.len()).map(kings_cove_engine::PlayerColor::from_index).collect(),
         };
         MatchView {
             code: self.code.clone(),
@@ -648,6 +652,7 @@ impl Tournament {
             seat,
             players,
             teams,
+            colors,
             game,
             ended: self.ended,
             settings,

@@ -12,7 +12,7 @@ pub mod tournament;
 use std::collections::BTreeMap;
 
 use kings_cove_engine::{
-    Action, Event, Game, Phase, PlayerId, Rng, Team, TileId, balance,
+    Action, Event, Game, Phase, PlayerColor, PlayerId, Rng, TeamId, TileId, balance,
     balance::Settings,
     bot::{self, Style},
     tournament as tourney,
@@ -58,14 +58,26 @@ pub struct Seat {
     /// How a bot plays.
     #[serde(default)]
     pub style: Style,
-    /// Assigned team colour in a standard match lobby (`None` defaults by seat index).
+    /// Assigned team number (1–4) in a standard match lobby (`None` defaults by seat index).
+    #[serde(default, alias = "team")]
+    pub team_id: Option<TeamId>,
+    /// Assigned unique visual player colour (`None` resolved to first available palette colour).
     #[serde(default)]
-    pub team: Option<Team>,
+    pub color: Option<PlayerColor>,
 }
 
 impl Seat {
     fn person(name: String, token: String) -> Seat {
-        Seat { name, token, previous_token: None, bot: false, passive: false, style: Style::default(), team: None }
+        Seat {
+            name,
+            token,
+            previous_token: None,
+            bot: false,
+            passive: false,
+            style: Style::default(),
+            team_id: None,
+            color: None,
+        }
     }
 }
 
@@ -142,21 +154,73 @@ impl Match {
         self.ended || self.game.as_ref().is_some_and(|g| g.winner().is_some())
     }
 
-    fn seat_team(&self, index: usize) -> Team {
-        self.seats.get(index).and_then(|s| s.team).unwrap_or_else(|| Team::from_index(index))
+    fn seat_team(&self, index: usize) -> TeamId {
+        self.seats
+            .get(index)
+            .and_then(|s| s.team_id)
+            .filter(|t| t.is_valid())
+            .unwrap_or_else(|| TeamId::from_index(index))
     }
 
-    fn teams(&self) -> Vec<Team> {
+    fn teams(&self) -> Vec<TeamId> {
         if let Some(g) = self.game.as_ref() {
-            g.players.iter().map(|p| p.team).collect()
+            g.players.iter().map(|p| p.team_id).collect()
         } else {
             (0..self.seats.len()).map(|i| self.seat_team(i)).collect()
         }
     }
 
-    fn next_unused_team(&self) -> Team {
+    fn colors(&self) -> Vec<PlayerColor> {
+        if let Some(g) = self.game.as_ref() {
+            return g.players.iter().map(|p| p.color).collect();
+        }
+        let mut used = Vec::with_capacity(self.seats.len());
+        let mut out = Vec::with_capacity(self.seats.len());
+        for (i, seat) in self.seats.iter().enumerate() {
+            let preferred = seat.color.unwrap_or_else(|| {
+                seat.team_id
+                    .filter(|t| t.is_valid())
+                    .map(|t| PlayerColor::from_index(t.index()))
+                    .unwrap_or_else(|| PlayerColor::from_index(i))
+            });
+            let c = if !used.contains(&preferred) {
+                preferred
+            } else if !used.contains(&PlayerColor::from_index(i)) {
+                PlayerColor::from_index(i)
+            } else {
+                PlayerColor::ALL
+                    .into_iter()
+                    .find(|c| !used.contains(c))
+                    .unwrap_or_else(|| PlayerColor::from_index(i))
+            };
+            used.push(c);
+            out.push(c);
+        }
+        out
+    }
+
+    /// Materializes every seat's `color` and `team_id` so subsequent removals
+    /// or legacy loads never shift existing players' colors or teams.
+    fn materialize_identities(&mut self) {
+        let teams = self.teams();
+        let colors = self.colors();
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            seat.team_id = Some(teams[i]);
+            seat.color = Some(colors[i]);
+        }
+    }
+
+    fn next_unused_team(&self) -> TeamId {
         let used = self.teams();
-        Team::ALL.into_iter().find(|t| !used.contains(t)).unwrap_or_else(|| Team::from_index(self.seats.len()))
+        TeamId::ALL.into_iter().find(|t| !used.contains(t)).unwrap_or_else(|| TeamId::from_index(self.seats.len()))
+    }
+
+    fn next_unused_color(&self) -> PlayerColor {
+        let used = self.colors();
+        PlayerColor::ALL
+            .into_iter()
+            .find(|c| !used.contains(c))
+            .unwrap_or_else(|| PlayerColor::from_index(self.seats.len()))
     }
 
     pub fn view(&self, seat: PlayerId) -> MatchView {
@@ -171,6 +235,7 @@ impl Match {
             seat,
             players: self.seats.iter().map(|s| s.name.clone()).collect(),
             teams: self.teams(),
+            colors: self.colors(),
             // Unrevealed items and exact season duration stay secret on the server.
             game: self.game.clone().map(|mut g| {
                 g.redact_for_client();
@@ -307,7 +372,8 @@ impl Store {
         let name = clean_name(name)?;
         let token = self.token();
         let mut host = Seat::person(name, token.clone());
-        host.team = Some(Team::Red);
+        host.team_id = Some(TeamId(1));
+        host.color = Some(PlayerColor::Red);
         let code = self.open(vec![host], None);
         Ok(Session { code, token, seat: PlayerId(0) })
     }
@@ -337,10 +403,12 @@ impl Store {
             bot: true,
             passive: true,
             style: Style::default(),
-            team: Some(Team::Blue),
+            team_id: Some(TeamId(2)),
+            color: Some(PlayerColor::Blue),
         };
         let mut me = Seat::person(name, token.clone());
-        me.team = Some(Team::Red);
+        me.team_id = Some(TeamId(1));
+        me.color = Some(PlayerColor::Red);
         let code = self.open(vec![me, rival], Some((game, rng)));
         if let Some(m) = self.matches.get_mut(&code) {
             m.settings = practice::settings();
@@ -352,11 +420,13 @@ impl Store {
     /// drops incompatible pre-refactor matches cleanly rather than panicking.
     pub fn sanitize_loaded(&mut self) {
         self.matches.retain(|_, m| {
-            let Some(g) = m.game.as_mut() else { return true };
-            if g.schema_version < kings_cove_engine::GAME_SCHEMA_VERSION {
-                return false;
+            if let Some(g) = m.game.as_mut() {
+                if g.schema_version < kings_cove_engine::GAME_SCHEMA_VERSION {
+                    return false;
+                }
+                g.ensure_invariants();
             }
-            g.ensure_invariants();
+            m.materialize_identities();
             true
         });
         for t in self.tournaments.values_mut() {
@@ -429,9 +499,12 @@ impl Store {
         if m.seats.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
             return Err("That name is taken in this match".to_owned());
         }
-        let team = m.next_unused_team();
+        m.materialize_identities();
+        let team_id = m.next_unused_team();
+        let color = m.next_unused_color();
         let mut person = Seat::person(name, token.clone());
-        person.team = Some(team);
+        person.team_id = Some(team_id);
+        person.color = Some(color);
         m.seats.push(person);
         m.bump();
         Ok(Session { code, token, seat: PlayerId(m.seats.len() as u8 - 1) })
@@ -450,8 +523,13 @@ impl Store {
         code: &str,
         token: &str,
         style: Style,
-        team: Option<Team>,
+        team: Option<TeamId>,
     ) -> Result<MatchView, String> {
+        if let Some(t) = team
+            && !t.is_valid()
+        {
+            return Err("Invalid team number (must be 1–4)".to_owned());
+        }
         let bot_token = self.token();
         let kind = match style {
             Style::Friendly => "Friendly Bot",
@@ -483,7 +561,8 @@ impl Store {
                 bot: true,
                 passive: false,
                 style,
-                team: None,
+                team_id: None,
+                color: None,
             });
             t.bump();
             return Ok(t.view(seat, None));
@@ -506,7 +585,9 @@ impl Store {
             .map(|i| format!("{kind} {i}"))
             .find(|n| !m.seats.iter().any(|s| s.name.eq_ignore_ascii_case(n)))
             .expect("a free name among more names than seats");
+        m.materialize_identities();
         let assigned_team = team.unwrap_or_else(|| m.next_unused_team());
+        let assigned_color = m.next_unused_color();
         m.seats.push(Seat {
             name,
             token: bot_token,
@@ -514,10 +595,68 @@ impl Store {
             bot: true,
             passive: false,
             style,
-            team: Some(assigned_team),
+            team_id: Some(assigned_team),
+            color: Some(assigned_color),
         });
         m.bump();
         Ok(m.view(seat))
+    }
+
+    /// The host removes a bot seat from the lobby before the match or tournament starts.
+    /// Remaining players preserve their assigned colors and teams.
+    pub fn remove_bot(&mut self, code: &str, token: &str, target: PlayerId) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let caller = t.seat_of(token)?;
+            if caller != t.host_seat() {
+                return Err("Only the host can remove a bot".to_owned());
+            }
+            if t.ended {
+                return Err(ENDED.to_owned());
+            }
+            if t.started {
+                return Err("The tournament has already started".to_owned());
+            }
+            let seat = t.seats.get(target.index()).ok_or("No such seat")?;
+            if !seat.bot || seat.passive {
+                return Err("Only bots can be removed".to_owned());
+            }
+            t.seats.remove(target.index());
+            t.bump();
+            let new_caller = t.seat_of(token)?;
+            let view = t.view(new_caller, None);
+            for h in self.handoffs.values_mut() {
+                if h.match_code == code && h.seat.index() > target.index() {
+                    h.seat = PlayerId(h.seat.0 - 1);
+                }
+            }
+            return Ok(view);
+        }
+        let m = self.matches.get_mut(code).ok_or("No match with that code")?;
+        let caller = m.seat_of(token)?;
+        if caller != PlayerId(0) {
+            return Err("Only the host can remove a bot".to_owned());
+        }
+        if m.ended {
+            return Err(ENDED.to_owned());
+        }
+        if m.game.is_some() {
+            return Err("The match has already started".to_owned());
+        }
+        let seat = m.seats.get(target.index()).ok_or("No such seat")?;
+        if !seat.bot || seat.passive {
+            return Err("Only bots can be removed".to_owned());
+        }
+        m.materialize_identities();
+        m.seats.remove(target.index());
+        m.bump();
+        let new_caller = m.seat_of(token)?;
+        let view = m.view(new_caller);
+        for h in self.handoffs.values_mut() {
+            if h.match_code == code && h.seat.index() > target.index() {
+                h.seat = PlayerId(h.seat.0 - 1);
+            }
+        }
+        Ok(view)
     }
 
     /// The host updates a seated bot's difficulty (`Style`) before the match or tournament starts.
@@ -567,15 +706,19 @@ impl Store {
         Ok(m.view(caller))
     }
 
-    /// Assigns `team` to `target_seat` (defaulting to the caller's own seat) before a match starts.
-    /// Players may pick their own team colour; the host may assign any seat, including bots.
+    /// Assigns `team` (1–4) to `target_seat` (defaulting to the caller's own seat) before a match starts.
+    /// Players may pick their own team; the host may assign any seat, including bots.
+    /// Never changes any player's assigned color.
     pub fn set_team(
         &mut self,
         code: &str,
         token: &str,
         target_seat: Option<PlayerId>,
-        team: Team,
+        team: TeamId,
     ) -> Result<MatchView, String> {
+        if !team.is_valid() {
+            return Err("Invalid team number (must be 1–4)".to_owned());
+        }
         if self.tournaments.contains_key(code) {
             return Err("Teams are not used in tournaments".to_owned());
         }
@@ -594,7 +737,8 @@ impl Store {
         if target != caller && caller != PlayerId(0) {
             return Err("Only the host can assign another player's team".to_owned());
         }
-        m.seats[target.index()].team = Some(team);
+        m.materialize_identities();
+        m.seats[target.index()].team_id = Some(team);
         m.bump();
         Ok(m.view(caller))
     }
@@ -622,16 +766,18 @@ impl Store {
         if m.seats.len() < balance::MIN_PLAYERS {
             return Err(format!("At least {} players are needed", balance::MIN_PLAYERS));
         }
+        m.materialize_identities();
         let teams = m.teams();
-        let distinct_teams: std::collections::BTreeSet<Team> = teams.iter().copied().collect();
+        let colors = m.colors();
+        let distinct_teams: std::collections::BTreeSet<TeamId> = teams.iter().copied().collect();
         if distinct_teams.len() < 2 {
-            return Err("At least 2 teams are needed to start".to_owned());
+            return Err("At least 2 opposing teams are needed to start".to_owned());
         }
         let names: Vec<String> = m.seats.iter().map(|s| s.name.clone()).collect();
         if m.random {
             m.settings = Settings::random(names.len(), &mut m.rng);
         }
-        m.game = Some(Game::new_with_teams(&names, &teams, &m.settings, &mut m.rng));
+        m.game = Some(Game::new_with_teams_and_colors(&names, &teams, &colors, &m.settings, &mut m.rng));
         m.undo = None;
         m.bump();
         Ok(m.view(seat))
@@ -1746,32 +1892,36 @@ mod tests {
         let host = store.create("Alice").unwrap();
         let guest = store.join(&host.code, "Bob").unwrap();
 
-        // Default teams are distinct (Red, Blue) and bots get the next unused colors (White, Purple).
+        // Default teams are distinct (1, 2) and bots get the next unoccupied teams (3, 4) and unique colors.
         let v = store.add_bot(&host.code, &host.token, Style::Balanced).unwrap();
-        assert_eq!(v.teams, vec![Team::Red, Team::Blue, Team::White]);
+        assert_eq!(v.teams, vec![TeamId(1), TeamId(2), TeamId(3)]);
+        assert_eq!(v.colors, vec![PlayerColor::Red, PlayerColor::Blue, PlayerColor::White]);
         let v = store.add_bot(&host.code, &host.token, Style::Ruthless).unwrap();
-        assert_eq!(v.teams, vec![Team::Red, Team::Blue, Team::White, Team::Purple]);
+        assert_eq!(v.teams, vec![TeamId(1), TeamId(2), TeamId(3), TeamId(4)]);
+        assert_eq!(v.colors, vec![PlayerColor::Red, PlayerColor::Blue, PlayerColor::White, PlayerColor::Purple]);
 
-        // Guest can pick their own team color (e.g. join Host on Red), but cannot reassign another seat.
-        let v = store.set_team(&host.code, &guest.token, None, Team::Red).unwrap();
-        assert_eq!(v.teams[1], Team::Red);
+        // Guest can pick their own team (e.g. join Host on Team 1), without changing their color!
+        let v = store.set_team(&host.code, &guest.token, None, TeamId(1)).unwrap();
+        assert_eq!(v.teams[1], TeamId(1));
+        assert_eq!(v.colors[1], PlayerColor::Blue, "changing team must never change player color");
         assert!(
-            store.set_team(&host.code, &guest.token, Some(PlayerId(2)), Team::Blue).is_err(),
+            store.set_team(&host.code, &guest.token, Some(PlayerId(2)), TeamId(2)).is_err(),
             "non-host cannot change a bot's team"
         );
 
-        // Host can assign bots (and any seat) to teams! Put everyone on Red -> start must be rejected.
-        store.set_team(&host.code, &host.token, Some(PlayerId(2)), Team::Red).unwrap();
-        store.set_team(&host.code, &host.token, Some(PlayerId(3)), Team::Red).unwrap();
+        // Host can assign bots (and any seat) to teams! Put everyone on Team 1 -> start must be rejected.
+        store.set_team(&host.code, &host.token, Some(PlayerId(2)), TeamId(1)).unwrap();
+        store.set_team(&host.code, &host.token, Some(PlayerId(3)), TeamId(1)).unwrap();
         assert!(
             store.start(&host.code, &host.token).is_err(),
             "cannot start when every player is on the same team"
         );
 
-        // Assign bots to Blue for a 2v2 (Humans Red vs Bots Blue) and start!
-        store.set_team(&host.code, &host.token, Some(PlayerId(2)), Team::Blue).unwrap();
-        let v = store.set_team(&host.code, &host.token, Some(PlayerId(3)), Team::Blue).unwrap();
-        assert_eq!(v.teams, vec![Team::Red, Team::Red, Team::Blue, Team::Blue]);
+        // Assign bots to Team 2 for a 2v2 (Humans Team 1 vs Bots Team 2) and start!
+        store.set_team(&host.code, &host.token, Some(PlayerId(2)), TeamId(2)).unwrap();
+        let v = store.set_team(&host.code, &host.token, Some(PlayerId(3)), TeamId(2)).unwrap();
+        assert_eq!(v.teams, vec![TeamId(1), TeamId(1), TeamId(2), TeamId(2)]);
+        assert_eq!(v.colors, vec![PlayerColor::Red, PlayerColor::Blue, PlayerColor::White, PlayerColor::Purple]);
 
         let started = store.start(&host.code, &host.token).unwrap();
         let g = started.game.as_ref().expect("game started");
@@ -1779,9 +1929,13 @@ mod tests {
         assert!(g.are_allies(PlayerId(0), PlayerId(1)));
         assert!(g.are_allies(PlayerId(2), PlayerId(3)));
         assert!(g.are_enemies(PlayerId(0), PlayerId(2)));
+        assert_eq!(g.color_of(PlayerId(0)), PlayerColor::Red);
+        assert_eq!(g.color_of(PlayerId(1)), PlayerColor::Blue);
+        assert_eq!(g.color_of(PlayerId(2)), PlayerColor::White);
+        assert_eq!(g.color_of(PlayerId(3)), PlayerColor::Purple);
 
         // Cannot change teams once the match has started.
-        assert!(store.set_team(&host.code, &host.token, Some(PlayerId(0)), Team::Purple).is_err());
+        assert!(store.set_team(&host.code, &host.token, Some(PlayerId(0)), TeamId(4)).is_err());
     }
 
     #[test]
@@ -1850,5 +2004,136 @@ mod tests {
         let setup_v = store.view(&host.code, &host.token).unwrap().game.unwrap().setup_vertices(PlayerId(0))[0];
         let v_after = store.act(&host.code, &host.token, Action::SetupBuilding(setup_v)).unwrap();
         assert_eq!(v_after.activity, None);
+    }
+
+    #[test]
+    fn remove_bot_enforces_host_permissions_preserves_colors_and_reuses_freed_slots() {
+        let mut store = Store::new(99);
+        let host = store.create("Alice").unwrap();
+        let v = store.add_bot(&host.code, &host.token, Style::Balanced).unwrap();
+        assert_eq!(v.colors, vec![PlayerColor::Red, PlayerColor::Blue]);
+        assert_eq!(v.teams, vec![TeamId(1), TeamId(2)]);
+
+        // Guest joins after Bot 1 -> gets White and Team 3.
+        let guest = store.join(&host.code, "Bob").unwrap();
+        let v = store.view(&host.code, &host.token).unwrap();
+        assert_eq!(v.colors, vec![PlayerColor::Red, PlayerColor::Blue, PlayerColor::White]);
+        assert_eq!(v.teams, vec![TeamId(1), TeamId(2), TeamId(3)]);
+
+        // Non-host cannot remove a bot; host cannot remove a human.
+        assert!(store.remove_bot(&host.code, &guest.token, PlayerId(1)).is_err());
+        assert!(store.remove_bot(&host.code, &host.token, PlayerId(0)).is_err());
+        assert!(store.remove_bot(&host.code, &host.token, PlayerId(2)).is_err());
+
+        // Pending handoff for Bob (seat 2) shifts cleanly when Bot 1 (seat 1) is removed!
+        let handoff = store.handoff(&host.code, &guest.token, 1_000).unwrap();
+
+        // Host removes Bot 1 (Blue, Team 2). Bob keeps White and Team 3!
+        let v = store.remove_bot(&host.code, &host.token, PlayerId(1)).unwrap();
+        assert_eq!(v.players, vec!["Alice".to_owned(), "Bob".to_owned()]);
+        assert_eq!(v.colors, vec![PlayerColor::Red, PlayerColor::White]);
+        assert_eq!(v.teams, vec![TeamId(1), TeamId(3)]);
+
+        // Claiming Bob's handoff after the bot removal still lands on Bob's seat (now seat 1) with White!
+        let claimed = store.claim(&handoff.code, 2_000).unwrap();
+        assert_eq!(claimed.seat, PlayerId(1));
+        let bv = store.view(&host.code, &claimed.token).unwrap();
+        assert_eq!(bv.seat, PlayerId(1));
+        assert_eq!(bv.colors[1], PlayerColor::White);
+        assert_eq!(bv.teams[1], TeamId(3));
+
+        // Next newly joined player gets the freed color (Blue) and unoccupied team (Team 2)!
+        let carol = store.join(&host.code, "Carol").unwrap();
+        let v = store.view(&host.code, &carol.token).unwrap();
+        assert_eq!(v.colors, vec![PlayerColor::Red, PlayerColor::White, PlayerColor::Blue]);
+        assert_eq!(v.teams, vec![TeamId(1), TeamId(3), TeamId(2)]);
+
+        // Invalid team numbers are rejected.
+        assert!(store.set_team(&host.code, &host.token, Some(PlayerId(0)), TeamId(0)).is_err());
+        assert!(store.set_team(&host.code, &host.token, Some(PlayerId(0)), TeamId(5)).is_err());
+
+        // Starting the match preserves every seat's distinct color and team, and blocks further bot removal.
+        let v = store.add_bot(&host.code, &host.token, Style::Ruthless).unwrap();
+        assert_eq!(v.colors[3], PlayerColor::Purple);
+        assert_eq!(v.teams[3], TeamId(4));
+        let started = store.start(&host.code, &host.token).unwrap();
+        let g = started.game.as_ref().unwrap();
+        assert_eq!(g.color_of(PlayerId(0)), PlayerColor::Red);
+        assert_eq!(g.color_of(PlayerId(1)), PlayerColor::White);
+        assert_eq!(g.color_of(PlayerId(2)), PlayerColor::Blue);
+        assert_eq!(g.color_of(PlayerId(3)), PlayerColor::Purple);
+        assert!(store.remove_bot(&host.code, &host.token, PlayerId(3)).is_err());
+    }
+
+    #[test]
+    fn reconnecting_and_switching_devices_preserve_player_colors_and_teams() {
+        let mut store = Store::new(105);
+        let host = store.create("Alice").unwrap();
+        let guest = store.join(&host.code, "Bob").unwrap();
+        store.add_bot(&host.code, &host.token, Style::Balanced).unwrap();
+
+        // Bob joins Alice on Team 1 while keeping his unique Blue color.
+        store.set_team(&host.code, &guest.token, None, TeamId(1)).unwrap();
+        let started = store.start(&host.code, &host.token).unwrap();
+        assert_eq!(started.colors, vec![PlayerColor::Red, PlayerColor::Blue, PlayerColor::White]);
+        assert_eq!(started.teams, vec![TeamId(1), TeamId(1), TeamId(3)]);
+
+        // Reconnect Bob with existing token -> identical color & team.
+        let reconnected = store.view(&host.code, &guest.token).unwrap();
+        assert_eq!(reconnected.colors[1], PlayerColor::Blue);
+        assert_eq!(reconnected.teams[1], TeamId(1));
+
+        // Switch Bob to another device via handoff + claim -> identical color & team, old token rejected.
+        let h = store.handoff(&host.code, &guest.token, 5_000).unwrap();
+        let moved = store.claim(&h.code, 6_000).unwrap();
+        assert_eq!(moved.seat, PlayerId(1));
+        let moved_view = store.view(&host.code, &moved.token).unwrap();
+        assert_eq!(moved_view.colors, vec![PlayerColor::Red, PlayerColor::Blue, PlayerColor::White]);
+        assert_eq!(moved_view.teams, vec![TeamId(1), TeamId(1), TeamId(3)]);
+        let g = moved_view.game.as_ref().unwrap();
+        assert_eq!(g.color_of(PlayerId(1)), PlayerColor::Blue);
+        assert_eq!(g.team_of(PlayerId(1)), TeamId(1));
+    }
+
+    #[test]
+    fn legacy_saved_store_with_color_based_teams_loads_safely_and_deduplicates_colors() {
+        let mut store = Store::new(111);
+        let host = store.create("Alice").unwrap();
+        store.join(&host.code, "Bob").unwrap();
+        store.add_bot(&host.code, &host.token, Style::Balanced).unwrap();
+        store.add_bot(&host.code, &host.token, Style::Ruthless).unwrap();
+        store.set_team(&host.code, &host.token, Some(PlayerId(1)), TeamId(1)).unwrap();
+        store.set_team(&host.code, &host.token, Some(PlayerId(2)), TeamId(2)).unwrap();
+        store.set_team(&host.code, &host.token, Some(PlayerId(3)), TeamId(2)).unwrap();
+        store.start(&host.code, &host.token).unwrap();
+
+        // Rewrite serialized Store into legacy format (color strings in `"team"`, no `"color"` or `"team_id"`).
+        let mut val = serde_json::to_value(&store).unwrap();
+        let m = val["matches"][&host.code].as_object_mut().unwrap();
+        let legacy = ["red", "red", "blue", "blue"];
+        for (seat, &lt) in m["seats"].as_array_mut().unwrap().iter_mut().zip(&legacy) {
+            let obj = seat.as_object_mut().unwrap();
+            obj.remove("team_id");
+            obj.remove("color");
+            obj.insert("team".into(), serde_json::Value::String(lt.into()));
+        }
+        for (player, &lt) in m["game"]["players"].as_array_mut().unwrap().iter_mut().zip(&legacy) {
+            let obj = player.as_object_mut().unwrap();
+            obj.remove("team_id");
+            obj.remove("color");
+            obj.insert("team".into(), serde_json::Value::String(lt.into()));
+        }
+        let legacy_json = serde_json::to_string(&val).unwrap();
+
+        let mut loaded: Store = serde_json::from_str(&legacy_json).expect("legacy store JSON should deserialize");
+        loaded.sanitize_loaded();
+        let v = loaded.view(&host.code, &host.token).unwrap();
+        assert_eq!(v.teams, vec![TeamId(1), TeamId(1), TeamId(2), TeamId(2)]);
+        let distinct_colors: std::collections::BTreeSet<PlayerColor> = v.colors.iter().copied().collect();
+        assert_eq!(distinct_colors.len(), 4, "legacy saved match must give every player a unique color");
+        let g = v.game.as_ref().unwrap();
+        assert!(g.are_allies(PlayerId(0), PlayerId(1)));
+        assert!(g.are_allies(PlayerId(2), PlayerId(3)));
+        assert!(g.are_enemies(PlayerId(0), PlayerId(2)));
     }
 }

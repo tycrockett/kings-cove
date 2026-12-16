@@ -78,6 +78,7 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -181,6 +182,7 @@ fn side_dock_anchors_to_right_and_left_on_landscape() {
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -244,10 +246,10 @@ fn side_dock_anchors_to_right_and_left_on_landscape() {
 
     // Switch to Left dock via the in-game menu.
     app.press("Menu").unwrap();
-    app.wait_for("Dock").unwrap();
+    app.wait_for("Dock position").unwrap();
     app.press("Left").unwrap();
-    app.press("Resume").unwrap();
-    app.wait_for_gone("Resume", std::time::Duration::from_secs(2)).unwrap();
+    app.press("Resume match").unwrap();
+    app.wait_for_gone("Resume match", std::time::Duration::from_secs(2)).unwrap();
 
     let nodes = app.screen().layout_nodes();
     let menu_btn = parent_of(&nodes, by_text(&nodes, "Menu"));
@@ -286,6 +288,7 @@ fn turn_queue_sits_in_a_row_to_the_right_of_active_player_and_undo_sits_right_of
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into(), "Cara".into(), "Dan".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -348,10 +351,10 @@ fn turn_queue_sits_in_a_row_to_the_right_of_active_player_and_undo_sits_right_of
 
     // On a phone viewport (bottom-docked), all 3 waiting chips still sit in a row to the right of active.
     app.press("Menu").unwrap();
-    app.wait_for("Dock").unwrap();
+    app.wait_for("Dock position").unwrap();
     app.press("Bottom").unwrap();
-    app.press("Resume").unwrap();
-    app.wait_for_gone("Resume", std::time::Duration::from_secs(2)).unwrap();
+    app.press("Resume match").unwrap();
+    app.wait_for_gone("Resume match", std::time::Duration::from_secs(2)).unwrap();
     app.set_viewport(PHONE).unwrap();
     app.settle();
 
@@ -399,6 +402,7 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -476,6 +480,7 @@ fn trade_proposal_is_prominent_with_large_resource_icons() {
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -580,6 +585,7 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -708,6 +714,7 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -945,6 +952,7 @@ fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(g),
         ended: false,
         settings: Settings::default(),

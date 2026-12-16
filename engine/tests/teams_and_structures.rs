@@ -3,9 +3,9 @@
 //! (shrines, mines, lumber mills kept after leaving until stolen by an enemy or bandit).
 
 use kings_cove_engine::{
-    Action, Building, BuildingKind, Enchantment, Event, Game, MageBranch, MageSpellTarget, Phase, PlayerId,
-    RepairTarget, Resources, Rng, Road, Robber, RobberId, RuleError, Spell, Structure, StructureKind, Target,
-    Team, TileBuilding, TileBuildingKind, TileId, Unit, UnitId, UnitKind,
+    Action, Building, BuildingKind, Enchantment, Event, Game, MageBranch, MageSpellTarget, Phase, PlayerColor,
+    PlayerId, RepairTarget, Resources, Rng, Road, Robber, RobberId, RuleError, Spell, Structure, StructureKind, Target,
+    TeamId, TileBuilding, TileBuildingKind, TileId, Unit, UnitId, UnitKind,
     balance::{self, Amount, MapSize, Settings},
     bot::{self, Style},
 };
@@ -15,7 +15,7 @@ const P1: PlayerId = PlayerId(1);
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 
-fn two_player_game(teams: [Team; 2]) -> (Game, Rng) {
+fn two_player_game(teams: [TeamId; 2]) -> (Game, Rng) {
     let mut rng = Rng::new(77);
     let names = vec!["Alice".into(), "Bob".into()];
     let mut g = Game::new_with_teams(&names, &teams, &Settings::default(), &mut rng);
@@ -39,7 +39,7 @@ fn two_player_game(teams: [Team; 2]) -> (Game, Rng) {
     (g, rng)
 }
 
-fn four_player_team_game(teams: [Team; 4]) -> (Game, Rng) {
+fn four_player_team_game(teams: [TeamId; 4]) -> (Game, Rng) {
     let mut rng = Rng::new(88);
     let names = vec!["Alice".into(), "Bob".into(), "Carol".into(), "Dave".into()];
     let mut g = Game::new_with_teams(&names, &teams, &Settings::default(), &mut rng);
@@ -54,7 +54,7 @@ fn four_player_team_game(teams: [Team; 4]) -> (Game, Rng) {
 
 #[test]
 fn passing_through_structure_without_holding_one_turn_does_not_capture() {
-    let (mut g, mut rng) = two_player_game([Team::Red, Team::Blue]);
+    let (mut g, mut rng) = two_player_game([TeamId(1), TeamId(2)]);
     let t0 = TileId(0);
     let t1 = g.board.tile(t0).neighbors[0];
     let t2 = g.board.tile(t1).neighbors.iter().copied().find(|&t| t != t0).unwrap();
@@ -82,7 +82,7 @@ fn passing_through_structure_without_holding_one_turn_does_not_capture() {
 
 #[test]
 fn structure_captures_after_one_turn_and_keeps_producing_after_unit_leaves() {
-    let (mut g, mut rng) = two_player_game([Team::Red, Team::Blue]);
+    let (mut g, mut rng) = two_player_game([TeamId(1), TeamId(2)]);
     let t0 = TileId(0);
     let t1 = g.board.tile(t0).neighbors[0];
     let t2 = g.board.tile(t1).neighbors.iter().copied().find(|&t| t != t0).unwrap();
@@ -125,7 +125,7 @@ fn structure_captures_after_one_turn_and_keeps_producing_after_unit_leaves() {
 
 #[test]
 fn enemy_or_bandit_can_steal_unguarded_structure() {
-    let (mut g, mut rng) = two_player_game([Team::Red, Team::Blue]);
+    let (mut g, mut rng) = two_player_game([TeamId(1), TeamId(2)]);
     let t0 = TileId(0);
     let t1 = g.board.tile(t0).neighbors[0];
     let t2 = g.board.tile(t1).neighbors.iter().copied().find(|&t| t != t0).unwrap();
@@ -187,7 +187,7 @@ fn enemy_or_bandit_can_steal_unguarded_structure() {
 
 #[test]
 fn teammate_can_guard_owned_structure_without_stealing_or_contesting() {
-    let (mut g, mut rng) = four_player_team_game([Team::Red, Team::Red, Team::Blue, Team::Blue]);
+    let (mut g, mut rng) = four_player_team_game([TeamId(1), TeamId(1), TeamId(2), TeamId(2)]);
     for t in &mut g.board.tiles {
         t.barren = true;
     }
@@ -219,7 +219,7 @@ fn teammate_can_guard_owned_structure_without_stealing_or_contesting() {
 
 #[test]
 fn allies_block_friendly_fire_allow_stacking_wards_repair_and_mend() {
-    let (mut g, mut rng) = four_player_team_game([Team::Red, Team::Red, Team::Blue, Team::Blue]);
+    let (mut g, mut rng) = four_player_team_game([TeamId(1), TeamId(1), TeamId(2), TeamId(2)]);
     let t0 = TileId(0);
     let t1 = g.board.tile(t0).neighbors[0];
     let t2 = g.board.tile(t1).neighbors.iter().copied().find(|&t| t != t0).unwrap();
@@ -291,7 +291,7 @@ fn allies_block_friendly_fire_allow_stacking_wards_repair_and_mend() {
 
 #[test]
 fn team_victory_requires_eliminating_all_opposing_teams() {
-    let (mut g, mut rng) = four_player_team_game([Team::Red, Team::Red, Team::Blue, Team::Blue]);
+    let (mut g, mut rng) = four_player_team_game([TeamId(1), TeamId(1), TeamId(2), TeamId(2)]);
     let t0 = TileId(0);
     let t1 = g.board.tile(t0).neighbors[0];
     let t2 = g.board.tile(t1).neighbors.iter().copied().find(|&t| t != t0).unwrap();
@@ -323,9 +323,9 @@ fn team_victory_requires_eliminating_all_opposing_teams() {
     // Destroying P3's final building eliminates the last Blue player -> Red team wins!
     g.apply(P0, Action::Attack { unit: UnitId(2), target: Target::Building(v_p3) }, &mut rng).unwrap();
     assert!(g.is_eliminated(P3));
-    assert_eq!(g.winning_team(), Some(Team::Red));
+    assert_eq!(g.winning_team(), Some(TeamId(1)));
     assert!(g.is_winner(P0));
-    assert!(g.is_winner(P1), "eliminated Red teammate shares team victory");
+    assert!(g.is_winner(P1), "eliminated Team 1 teammate shares team victory");
     assert!(!g.is_winner(P2));
     assert!(!g.is_winner(P3));
 }
@@ -333,8 +333,9 @@ fn team_victory_requires_eliminating_all_opposing_teams() {
 #[test]
 fn bot_2v2_team_match_runs_cleanly_without_friendly_fire() {
     let mut rng = Rng::new(1234);
-    let names = vec!["Red 1".into(), "Red 2".into(), "Blue 1".into(), "Blue 2".into()];
-    let teams = [Team::Red, Team::Red, Team::Blue, Team::Blue];
+    let names = vec!["Alpha".into(), "Beta".into(), "Gamma".into(), "Delta".into()];
+    let teams = [TeamId(1), TeamId(1), TeamId(2), TeamId(2)];
+    let colors = [PlayerColor::Red, PlayerColor::Purple, PlayerColor::Blue, PlayerColor::White];
     let settings = Settings {
         map_size: MapSize::ExtraSmall,
         shrines: Amount::Few,
@@ -342,7 +343,11 @@ fn bot_2v2_team_match_runs_cleanly_without_friendly_fire() {
         mills: Amount::Few,
         ..Settings::default()
     };
-    let mut g = Game::new_with_teams(&names, &teams, &settings, &mut rng);
+    let mut g = Game::new_with_teams_and_colors(&names, &teams, &colors, &settings, &mut rng);
+    assert_eq!(g.color_of(P0), PlayerColor::Red);
+    assert_eq!(g.color_of(P1), PlayerColor::Purple);
+    assert_eq!(g.color_of(P2), PlayerColor::Blue);
+    assert_eq!(g.color_of(P3), PlayerColor::White);
 
     let mut took_structure = false;
     for _ in 0..400 {
@@ -371,4 +376,93 @@ fn bot_2v2_team_match_runs_cleanly_without_friendly_fire() {
         }
     }
     assert!(took_structure || g.winner().is_some(), "bots should capture structures or finish the game");
+}
+
+#[test]
+fn allies_keep_unique_colors_and_independent_ownership_economies_and_inventories() {
+    let mut rng = Rng::new(91);
+    let names = vec!["Alice".into(), "Bob".into(), "Carol".into(), "Dave".into()];
+    let teams = [TeamId(1), TeamId(1), TeamId(2), TeamId(2)];
+    let colors = [PlayerColor::Purple, PlayerColor::Red, PlayerColor::White, PlayerColor::Blue];
+    let mut g = Game::new_with_teams_and_colors(&names, &teams, &colors, &Settings::default(), &mut rng);
+    g.phase = Phase::Playing;
+    g.round = 1;
+    g.current = P0;
+    g.robbers.clear();
+    g.items.clear();
+    g.structures.clear();
+
+    // Unique visual identities completely decoupled from TeamId.
+    let all_colors: std::collections::BTreeSet<PlayerColor> =
+        [P0, P1, P2, P3].into_iter().map(|p| g.color_of(p)).collect();
+    assert_eq!(all_colors.len(), 4);
+    assert_eq!(g.color_of(P0), PlayerColor::Purple);
+    assert_eq!(g.color_of(P1), PlayerColor::Red);
+    assert!(g.are_allies(P0, P1));
+    assert!(!g.are_hostile(P0, P1));
+    assert!(g.are_hostile(P0, P2));
+    assert!(g.are_enemies(P1, P3));
+
+    // Allied players cannot upgrade, command, or spend each other's buildings, units, or resources.
+    let t0 = TileId(0);
+    let v0 = g.board.tile(t0).vertices[0];
+    let v1 = g.board.tile(t0).vertices[2];
+    g.buildings[v0.index()] = Some(Building::new(P0, BuildingKind::Outpost));
+    g.buildings[v1.index()] = Some(Building::new(P1, BuildingKind::Outpost));
+    let mut u1 = Unit::new(UnitId(20), P1, UnitKind::Knight, t0);
+    u1.ap = 2;
+    u1.action_ready = true;
+    g.units.push(u1);
+
+    g.players[0].resources = Resources { wood: 10, stone: 10, food: 10, iron: 10, mana: 5 };
+    g.players[1].resources = Resources { wood: 1, stone: 0, food: 0, iron: 0, mana: 0 };
+
+    // P0 cannot command P1's unit or upgrade P1's outpost even though they are allies on Team 1.
+    let neighbor = g.board.tile(t0).neighbors[0];
+    assert_eq!(
+        g.apply(P0, Action::MoveUnit { unit: UnitId(20), to: neighbor }, &mut rng),
+        Err(RuleError::NotYourUnit)
+    );
+    assert!(
+        g.apply(P0, Action::UpgradeTown(v1), &mut rng).is_err(),
+        "player cannot upgrade an ally's outpost"
+    );
+    // P0's upgrade deducts strictly from P0's inventory and leaves P1's inventory untouched.
+    g.apply(P0, Action::UpgradeTown(v0), &mut rng).unwrap();
+    assert_eq!(g.building(v0).unwrap().owner, P0);
+    assert_eq!(g.building(v0).unwrap().kind, BuildingKind::Town);
+    assert_eq!(g.players[1].resources, Resources { wood: 1, stone: 0, food: 0, iron: 0, mana: 0 });
+}
+
+#[test]
+fn legacy_color_based_team_json_deserializes_safely_with_unique_player_colors() {
+    let mut rng = Rng::new(42);
+    let names = vec!["Alice".into(), "Bob".into(), "Carol".into(), "Dave".into()];
+    let g = Game::new(&names, &Settings::default(), &mut rng);
+
+    // Mutate serialized JSON into the legacy format: `"team": "red" | "blue"`, no `"team_id"`, no `"color"`.
+    let mut val = serde_json::to_value(&g).unwrap();
+    let players = val.get_mut("players").unwrap().as_array_mut().unwrap();
+    let legacy_teams = ["red", "red", "blue", "blue"];
+    for (p, &lt) in players.iter_mut().zip(&legacy_teams) {
+        let obj = p.as_object_mut().unwrap();
+        obj.remove("team_id");
+        obj.remove("color");
+        obj.insert("team".into(), serde_json::Value::String(lt.into()));
+    }
+    let legacy_json = serde_json::to_string(&val).unwrap();
+
+    let loaded: Game = serde_json::from_str(&legacy_json).expect("legacy game JSON should deserialize");
+    assert_eq!(loaded.team_of(P0), TeamId(1));
+    assert_eq!(loaded.team_of(P1), TeamId(1));
+    assert_eq!(loaded.team_of(P2), TeamId(2));
+    assert_eq!(loaded.team_of(P3), TeamId(2));
+    assert!(loaded.are_allies(P0, P1));
+    assert!(loaded.are_allies(P2, P3));
+    assert!(loaded.are_hostile(P0, P2));
+
+    // Every player must receive a distinct color even though legacy teams shared colors.
+    let distinct_colors: std::collections::BTreeSet<PlayerColor> =
+        [P0, P1, P2, P3].into_iter().map(|p| loaded.color_of(p)).collect();
+    assert_eq!(distinct_colors.len(), 4, "migrated legacy players must never share a color");
 }

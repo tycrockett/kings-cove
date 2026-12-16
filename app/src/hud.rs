@@ -1121,7 +1121,7 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
             let ctx = g.vertex_context(seat, v);
             match ctx.building {
                 Some(b) => {
-                    let stand = if ctx.is_final_settlement { " · Final Stand" } else { "" };
+                    let stand = if b.final_stand_granted && ctx.is_final_settlement { " · Final Stand" } else { "" };
                     let mana = if b.kind == BuildingKind::City {
                         format!(" · +{} Mana cap", balance::CASTLE_MANA_CAPACITY)
                     } else {
@@ -2589,7 +2589,12 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
         Some(if trade_enabled || trading {
             trade.active(|s| s.opacity(0.7).scale(0.96)).on_press(move || {
                 app.economy_resource.set(None);
-                app.trade_open.update(|o| *o = !*o);
+                app.collapse_scenario_card();
+                let opening = !app.trade_open.get_untracked();
+                if opening && app.is_local_scenario_untracked() {
+                    app.trade_tab.set(crate::state::TradeTab::Bank);
+                }
+                app.trade_open.set(opening);
             })
         } else {
             trade
@@ -3834,10 +3839,15 @@ fn idle_quick_bar(app: AppState, vertical: bool) -> View {
                         app.mode.set(Mode::Idle);
                         app.trade_open.set(false);
                         app.units_open.set(false);
+                        app.collapse_scenario_card();
+                        app.pan_to_current_scenario_focus();
                         app.build_open.set(true);
                     },
                 )
-                .test_id("tray-build"),
+                .test_id("tray-build")
+                .on_layout(move |_: &Bounds<Points>| nudge::measure(app, Anchor::Build))
+                .element_ref(&app.anchors.get(Anchor::Build))
+                .child(nudge::ring(app, Anchor::Build)),
             );
 
             let spells_sub = if scrolls > 0 {
@@ -3862,6 +3872,7 @@ fn idle_quick_bar(app: AppState, vertical: bool) -> View {
                         app.build_open.set(false);
                         app.units_open.set(false);
                         app.economy_resource.set(None);
+                        app.collapse_scenario_card();
                         if casting {
                             app.mode.set(Mode::Idle);
                         } else {
@@ -3897,6 +3908,7 @@ fn idle_quick_bar(app: AppState, vertical: bool) -> View {
                         app.mode.set(Mode::Idle);
                         app.trade_open.set(false);
                         app.build_open.set(false);
+                        app.collapse_scenario_card();
                         app.units_open.set(true);
                     },
                 )
@@ -3935,37 +3947,50 @@ fn build_tray_bar(app: AppState, vertical: bool) -> View {
                 if vertical { c } else { c.flex_1().min_w(px(0.0)).px(px(4.0)) }
             };
 
-            let road_card = wrap_card(action_card(
-                Glyph::Road,
-                color,
-                "Road".to_owned(),
-                cost_row(&road_cost, Some(&have), 12.0, 10.5),
-                mode == Mode::Road,
-                road_ok,
-                false,
-                vertical,
-                move || {
-                    app.inspect.set(None);
-                    app.units_open.set(false);
-                    app.mode.set(if app.mode.get_untracked() == Mode::Road { Mode::Idle } else { Mode::Road });
-                },
-            ));
+            let road_card = wrap_card(
+                action_card(
+                    Glyph::Road,
+                    color,
+                    "Road".to_owned(),
+                    cost_row(&road_cost, Some(&have), 12.0, 10.5),
+                    mode == Mode::Road,
+                    road_ok,
+                    false,
+                    vertical,
+                    move || {
+                        app.inspect.set(None);
+                        app.units_open.set(false);
+                        app.mode.set(if app.mode.get_untracked() == Mode::Road { Mode::Idle } else { Mode::Road });
+                    },
+                )
+                .test_id("tray-road")
+                .on_layout(move |_: &Bounds<Points>| nudge::measure(app, Anchor::Road))
+                .element_ref(&app.anchors.get(Anchor::Road))
+                .child(nudge::ring(app, Anchor::Road)),
+            );
 
-            let outpost_card = wrap_card(action_card(
-                Glyph::Building(BuildingKind::Outpost),
-                color,
-                "Outpost".to_owned(),
-                cost_row(&outpost_cost, Some(&have), 12.0, 10.5),
-                mode == Mode::Outpost,
-                outpost_ok,
-                false,
-                vertical,
-                move || {
-                    app.inspect.set(None);
-                    app.units_open.set(false);
-                    app.mode.set(if app.mode.get_untracked() == Mode::Outpost { Mode::Idle } else { Mode::Outpost });
-                },
-            ));
+            let outpost_card = wrap_card(
+                action_card(
+                    Glyph::Building(BuildingKind::Outpost),
+                    color,
+                    "Outpost".to_owned(),
+                    cost_row(&outpost_cost, Some(&have), 12.0, 10.5),
+                    mode == Mode::Outpost,
+                    outpost_ok,
+                    false,
+                    vertical,
+                    move || {
+                        app.inspect.set(None);
+                        app.units_open.set(false);
+                        app.mode
+                            .set(if app.mode.get_untracked() == Mode::Outpost { Mode::Idle } else { Mode::Outpost });
+                    },
+                )
+                .test_id("tray-outpost")
+                .on_layout(move |_: &Bounds<Points>| nudge::measure(app, Anchor::Outpost))
+                .element_ref(&app.anchors.get(Anchor::Outpost))
+                .child(nudge::ring(app, Anchor::Outpost)),
+            );
 
             let cards = vec![road_card, outpost_card];
             Some(if vertical {
@@ -5144,10 +5169,12 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
         .child(board::board_view(app))
         .child(turn_glow(app))
         .child(top(app))
+        .child(crate::tutorial::objective_overlay(app))
         .child(turn_briefing_overlay(app))
         .child(season_popover(app))
         .child(recenter_button(app))
         .child(undo_button(app))
+        .child(crate::tutorial::bark_overlay(app))
         .child(trade::trade_composer(app))
         .child(trade::trade_offer(app))
         .child(bottom(app))

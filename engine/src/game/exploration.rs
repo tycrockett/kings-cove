@@ -12,6 +12,15 @@ use crate::{
 const STRUCTURE_LAYOUTS: usize = 8;
 
 impl Game {
+    /// Spawns a hand-placed scenario item with an explicit expiry round and emits `ItemAppeared`.
+    pub(crate) fn spawn_scripted_item(&mut self, tile: TileId, kind: ItemKind, last_round: u32) {
+        if self.item_at(tile).is_some() {
+            return;
+        }
+        self.items.push(Item { tile, kind: Some(kind), revealed: false, count: 1, last_round });
+        self.log(Event::ItemAppeared { tile });
+    }
+
     /// A non-summoned unit walked onto `tile`: takes any item there.
     pub(super) fn pick_up(&mut self, player: PlayerId, unit: UnitId, tile: TileId, rng: &mut Rng) {
         let Some(can_collect) = self.unit(unit).map(|u| u.kind.can_collect_items()) else { return };
@@ -196,6 +205,16 @@ impl Game {
         let ids: Vec<RobberId> = self.robbers.iter().map(|r| r.id).collect();
         for robber in ids {
             let Some(&Robber { tile: from, frozen_through_round, .. }) = self.robber(robber) else { continue };
+            if !self.scripted_robber_path.is_empty() {
+                let next = self.scripted_robber_path[0];
+                if self.robber_may_enter(next) {
+                    self.scripted_robber_path.remove(0);
+                    self.robbers.iter_mut().find(|r| r.id == robber).expect("standing").tile = next;
+                    self.log(Event::RobberWandered { robber, from, to: next });
+                    self.robber_landed(next);
+                }
+                continue;
+            }
             if frozen_through_round >= round || self.structure_at(from).is_some() {
                 continue;
             }
@@ -291,7 +310,9 @@ impl Game {
         for item in gone {
             self.log(Event::ItemVanished { tile: item.tile });
         }
-        self.top_up_items(1, rng);
+        if !self.fixed_items {
+            self.top_up_items(1, rng);
+        }
     }
 
     fn hidden_items(&self) -> u32 {

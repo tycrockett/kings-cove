@@ -41,6 +41,7 @@ fn lobby_view(code: &str, players: &[&str]) -> MatchView {
         seat: PlayerId(0),
         players: players.iter().map(|s| (*s).to_owned()).collect(),
         teams: Vec::new(),
+        colors: Vec::new(),
         game: None,
         ended: false,
         settings: Settings::default(),
@@ -186,12 +187,15 @@ fn host_start_match_goes_straight_to_match_or_tournament_and_reuses_saved_name()
     app.press("id:close-host-button").unwrap();
     app.wait_for_gone("Choose Game Mode", Duration::from_secs(2)).unwrap();
 
-    // Selecting Match creates the room and defers host identity display/editing to the lobby.
+    // Selecting Match creates the room and integrates host identity editing into the local player row.
     app.press("Start Match").unwrap();
     app.wait_for("Choose Game Mode").unwrap();
     app.press("Match").unwrap();
     app.wait_for("ROOM1").unwrap();
-    app.wait_for("Hosting as Ada").unwrap();
+    app.wait_for("Match lobby").unwrap();
+    app.wait_for("Ada").unwrap();
+    app.wait_for("(You)").unwrap();
+    assert!(!screen_texts(&app).iter().any(|t| t.contains("Hosting as")));
 }
 
 #[test]
@@ -701,4 +705,99 @@ fn profile_supports_in_app_account_deletion_with_email_confirmation() {
     app.type_text("Type your email to confirm", "ada@example.com").unwrap();
     app.press("Confirm delete").unwrap();
     app.wait_for("Account deleted.").unwrap();
+}
+
+#[test]
+fn splash_emblem_is_unified_proportional_and_centered_across_mobile_and_desktop() {
+    const NARROW_PHONE: Size<Points> = Size { width: Points(320.0), height: Points(568.0) };
+    const WIDE: Size<Points> = Size { width: Points(1280.0), height: Points(800.0) };
+
+    let mut base_sword_ratio: Option<f32> = None;
+    for (name, vp) in [
+        ("narrow_phone", NARROW_PHONE),
+        ("compact_phone", COMPACT_PHONE),
+        ("phone", PHONE),
+        ("desktop", WIDE),
+    ] {
+        let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+        cfg.viewport = vp;
+        let mut app = Headless::start(cfg).unwrap();
+        app.first_render().unwrap();
+        app.wait_for("King's Cove").unwrap();
+        app.settle();
+
+        let nodes = app.screen().layout_nodes();
+        let crown = by_test_id(&nodes, "splash-crown");
+        let banner = by_test_id(&nodes, "splash-banner");
+        let sword = by_test_id(&nodes, "splash-sword");
+        let tagline = by_test_id(&nodes, "splash-tagline");
+        let group = by_test_id(&nodes, "splash-group");
+        let profile = by_test_id(&nodes, "profile-button");
+
+        // Crown sits snugly against the banner (no large floating gap).
+        let crown_bottom = crown.bounds.origin.y.0 + crown.bounds.size.height.0;
+        let crown_to_banner = banner.bounds.origin.y.0 - crown_bottom;
+        assert!(
+            crown_to_banner <= 0.5,
+            "[{name}] crown should sit tight against banner, got gap {crown_to_banner}"
+        );
+
+        // Sword width is ~60% of banner width and preserves its aspect ratio across viewports.
+        let ratio = sword.bounds.size.width.0 / banner.bounds.size.width.0;
+        assert!(
+            (ratio - 0.59).abs() <= 0.04,
+            "[{name}] sword width should be ~60% of banner width, got {ratio:.3} (sword={}, banner={})",
+            sword.bounds.size.width.0,
+            banner.bounds.size.width.0
+        );
+        let sword_aspect = sword.bounds.size.width.0 / sword.bounds.size.height.0;
+        if let Some(expected_aspect) = base_sword_ratio {
+            assert!(
+                (sword_aspect - expected_aspect).abs() <= 0.5,
+                "[{name}] sword aspect ratio drifted: expected {expected_aspect:.3}, got {sword_aspect:.3}"
+            );
+        } else {
+            base_sword_ratio = Some(sword_aspect);
+        }
+
+        // Tight vertical progression: crown -> banner -> sword -> tagline.
+        let banner_bottom = banner.bounds.origin.y.0 + banner.bounds.size.height.0;
+        let sword_bottom = sword.bounds.origin.y.0 + sword.bounds.size.height.0;
+        assert!(
+            sword.bounds.origin.y.0 >= banner_bottom - 1.0 && sword.bounds.origin.y.0 - banner_bottom <= 6.0,
+            "[{name}] tight spacing between banner and sword: gap={}",
+            sword.bounds.origin.y.0 - banner_bottom
+        );
+        assert!(
+            tagline.bounds.origin.y.0 >= sword_bottom - 1.0 && tagline.bounds.origin.y.0 - sword_bottom <= 8.0,
+            "[{name}] tight spacing between sword and tagline: gap={}",
+            tagline.bounds.origin.y.0 - sword_bottom
+        );
+
+        // Cohesive splash group is centered horizontally and vertically without clipping or overlapping top controls.
+        let group_cx = group.bounds.origin.x.0 + group.bounds.size.width.0 * 0.5;
+        let group_cy = group.bounds.origin.y.0 + group.bounds.size.height.0 * 0.5;
+        assert!(
+            (group_cx - vp.width.0 * 0.5).abs() <= 2.0,
+            "[{name}] splash group not horizontally centered: cx={group_cx}, vp_mid={}",
+            vp.width.0 * 0.5
+        );
+        assert!(
+            (group_cy - vp.height.0 * 0.5).abs() <= 4.0,
+            "[{name}] splash group not vertically centered: cy={group_cy}, vp_mid={}",
+            vp.height.0 * 0.5
+        );
+        assert!(
+            banner.bounds.origin.x.0 >= 0.0
+                && banner.bounds.origin.x.0 + banner.bounds.size.width.0 <= vp.width.0,
+            "[{name}] splash banner clips horizontally: {:?}",
+            banner.bounds
+        );
+        let profile_bottom = profile.bounds.origin.y.0 + profile.bounds.size.height.0;
+        assert!(
+            group.bounds.origin.y.0 >= profile_bottom + 4.0,
+            "[{name}] splash group overlaps top-right controls: group_y={}, profile_bottom={profile_bottom}",
+            group.bounds.origin.y.0
+        );
+    }
 }

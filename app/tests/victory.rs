@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use kings_cove_engine::{
-    Action, Building, BuildingKind, Game, Phase, PlayerId, PlayerStats, Rng, Target, Team, TileId, Unit, UnitId,
+    Action, Building, BuildingKind, Game, Phase, PlayerId, PlayerStats, Rng, Target, TeamId, TileId, Unit, UnitId,
     UnitKind, VictoryReason,
     balance::Settings,
 };
@@ -96,7 +96,8 @@ fn victory_screen_shows_full_stats_allows_viewing_map_and_reopening_stats() {
         version: 10,
         seat: PlayerId(0),
         players: vec!["Alice".into(), "Bob".into()],
-        teams: vec![Team::Red, Team::Blue],
+        teams: vec![TeamId(1), TeamId(2)],
+        colors: Vec::new(),
         game: Some(g),
         ended: false,
         settings: Settings::default(),

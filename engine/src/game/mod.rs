@@ -25,7 +25,10 @@ use crate::{
         VictoryReason,
     },
     rng::Rng,
-    types::{EdgeId, PlayerId, RecurringTradeId, Resource, Resources, RobberId, Team, TileId, UnitId, VertexId},
+    types::{
+        EdgeId, PlayerColor, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TeamId, TileId, UnitId,
+        VertexId,
+    },
 };
 
 /// Current serialization schema version for persisted matches.
@@ -765,8 +768,10 @@ pub struct PlayerStats {
 pub struct Player {
     pub id: PlayerId,
     pub name: String,
+    #[serde(default, alias = "team")]
+    pub team_id: TeamId,
     #[serde(default)]
-    pub team: Team,
+    pub color: PlayerColor,
     pub resources: Resources,
     #[serde(default)]
     pub scrolls: Vec<Spell>,
@@ -776,6 +781,67 @@ pub struct Player {
     pub eliminated: bool,
     #[serde(default)]
     pub stats: PlayerStats,
+}
+
+/// Deserializes `Game::players` while safely migrating legacy saves that stored
+/// color-based `team` strings without an independent `color` field, and guarantees
+/// every player receives a unique [`PlayerColor`] and valid [`TeamId`].
+fn deserialize_players<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Player>, D::Error> {
+    #[derive(Deserialize)]
+    struct RawPlayer {
+        id: PlayerId,
+        name: String,
+        #[serde(default, alias = "team")]
+        team_id: Option<TeamId>,
+        #[serde(default)]
+        color: Option<PlayerColor>,
+        resources: Resources,
+        #[serde(default)]
+        scrolls: Vec<Spell>,
+        #[serde(default)]
+        forfeited: bool,
+        #[serde(default)]
+        eliminated: bool,
+        #[serde(default)]
+        stats: PlayerStats,
+    }
+
+    let raw_players = Vec::<RawPlayer>::deserialize(deserializer)?;
+    let mut used_colors = Vec::with_capacity(raw_players.len());
+    let mut out = Vec::with_capacity(raw_players.len());
+    for (i, raw) in raw_players.into_iter().enumerate() {
+        let team_id = raw.team_id.filter(|t| t.is_valid()).unwrap_or_else(|| TeamId::from_index(i));
+        let preferred = raw.color.unwrap_or_else(|| {
+            if raw.team_id.is_some() {
+                PlayerColor::from_index(team_id.index())
+            } else {
+                PlayerColor::from_index(i)
+            }
+        });
+        let color = if !used_colors.contains(&preferred) {
+            preferred
+        } else if !used_colors.contains(&PlayerColor::from_index(i)) {
+            PlayerColor::from_index(i)
+        } else {
+            PlayerColor::ALL
+                .into_iter()
+                .find(|c| !used_colors.contains(c))
+                .unwrap_or_else(|| PlayerColor::from_index(i))
+        };
+        used_colors.push(color);
+        out.push(Player {
+            id: raw.id,
+            name: raw.name,
+            team_id,
+            color,
+            resources: raw.resources,
+            scrolls: raw.scrolls,
+            forfeited: raw.forfeited,
+            eliminated: raw.eliminated,
+            stats: raw.stats,
+        });
+    }
+    Ok(out)
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1224,6 +1290,7 @@ pub struct Game {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     pub board: Board,
+    #[serde(deserialize_with = "deserialize_players")]
     pub players: Vec<Player>,
     pub buildings: Vec<Option<Building>>,
     pub roads: Vec<Option<Road>>,
@@ -1242,6 +1309,14 @@ pub struct Game {
     pub enchantments: Vec<Enchantment>,
     #[serde(default)]
     pub items: Vec<Item>,
+    /// When `true` (used by hand-crafted scenarios/tutorials), disables random round-end item spawning.
+    #[serde(default)]
+    pub fixed_items: bool,
+    /// Optional scripted tile waypoints consumed 1 step per round by the first
+    /// robber during `advance_bandits` (used by hand-crafted tutorials to teach
+    /// robber movement deterministically).
+    #[serde(default)]
+    pub scripted_robber_path: Vec<TileId>,
     #[serde(default)]
     pub structures: Vec<Structure>,
     pub trade: Option<TradeOffer>,
@@ -1260,13 +1335,25 @@ pub struct Game {
 
 impl Game {
     pub fn new(names: &[String], settings: &Settings, rng: &mut Rng) -> Game {
-        let teams: Vec<Team> = (0..names.len()).map(Team::from_index).collect();
-        Game::new_with_teams(names, &teams, settings, rng)
+        let teams: Vec<TeamId> = (0..names.len()).map(TeamId::from_index).collect();
+        let colors: Vec<PlayerColor> = (0..names.len()).map(PlayerColor::from_index).collect();
+        Game::new_with_teams_and_colors(names, &teams, &colors, settings, rng)
     }
 
-    pub fn new_with_teams(names: &[String], teams: &[Team], settings: &Settings, rng: &mut Rng) -> Game {
+    pub fn new_with_teams(names: &[String], teams: &[TeamId], settings: &Settings, rng: &mut Rng) -> Game {
+        let colors: Vec<PlayerColor> = (0..names.len()).map(PlayerColor::from_index).collect();
+        Game::new_with_teams_and_colors(names, teams, &colors, settings, rng)
+    }
+
+    pub fn new_with_teams_and_colors(
+        names: &[String],
+        teams: &[TeamId],
+        colors: &[PlayerColor],
+        settings: &Settings,
+        rng: &mut Rng,
+    ) -> Game {
         let board = Board::layout(settings.map_size, settings.map_shape, rng);
-        let mut game = Game::with_board_and_teams(names, teams, board);
+        let mut game = Game::with_board_teams_and_colors(names, teams, colors, board);
         let tiles = game.board.tiles.len();
         let mut kinds = Vec::new();
         kinds.extend(std::iter::repeat_n(StructureKind::Shrine, settings.shrines.count(tiles)));
@@ -1285,25 +1372,51 @@ impl Game {
     }
 
     pub fn with_board(names: &[String], board: Board) -> Game {
-        let teams: Vec<Team> = (0..names.len()).map(Team::from_index).collect();
-        Game::with_board_and_teams(names, &teams, board)
+        let teams: Vec<TeamId> = (0..names.len()).map(TeamId::from_index).collect();
+        let colors: Vec<PlayerColor> = (0..names.len()).map(PlayerColor::from_index).collect();
+        Game::with_board_teams_and_colors(names, &teams, &colors, board)
     }
 
-    pub fn with_board_and_teams(names: &[String], teams: &[Team], board: Board) -> Game {
+    pub fn with_board_and_teams(names: &[String], teams: &[TeamId], board: Board) -> Game {
+        let colors: Vec<PlayerColor> = (0..names.len()).map(PlayerColor::from_index).collect();
+        Game::with_board_teams_and_colors(names, teams, &colors, board)
+    }
+
+    pub fn with_board_teams_and_colors(
+        names: &[String],
+        teams: &[TeamId],
+        colors: &[PlayerColor],
+        board: Board,
+    ) -> Game {
         assert!((balance::MIN_PLAYERS..=balance::MAX_PLAYERS).contains(&names.len()));
         assert_eq!(names.len(), teams.len());
+        assert_eq!(names.len(), colors.len());
+        let mut used_colors = Vec::with_capacity(colors.len());
         let players = names
             .iter()
             .enumerate()
-            .map(|(i, name)| Player {
-                id: PlayerId(i as u8),
-                name: name.clone(),
-                team: teams[i],
-                resources: balance::STARTING_RESOURCES,
-                scrolls: Vec::new(),
-                forfeited: false,
-                eliminated: false,
-                stats: PlayerStats::default(),
+            .map(|(i, name)| {
+                let color = if !used_colors.contains(&colors[i]) {
+                    colors[i]
+                } else {
+                    PlayerColor::ALL
+                        .into_iter()
+                        .find(|c| !used_colors.contains(c))
+                        .unwrap_or_else(|| PlayerColor::from_index(i))
+                };
+                used_colors.push(color);
+                let team_id = if teams[i].is_valid() { teams[i] } else { TeamId::from_index(i) };
+                Player {
+                    id: PlayerId(i as u8),
+                    name: name.clone(),
+                    team_id,
+                    color,
+                    resources: balance::STARTING_RESOURCES,
+                    scrolls: Vec::new(),
+                    forfeited: false,
+                    eliminated: false,
+                    stats: PlayerStats::default(),
+                }
             })
             .collect();
         let vertices = board.vertices.len();
@@ -1325,6 +1438,8 @@ impl Game {
             robbers_quiet_until: 0,
             enchantments: Vec::new(),
             items: Vec::new(),
+            fixed_items: false,
+            scripted_robber_path: Vec::new(),
             structures: Vec::new(),
             trade: None,
             recurring_trades: Vec::new(),
@@ -1337,10 +1452,24 @@ impl Game {
         }
     }
 
-    /// Ensures deserialized `tile_buildings` length matches `board.tiles.len()`.
+    /// Ensures deserialized `tile_buildings` length matches `board.tiles.len()`
+    /// and every player holds a unique [`PlayerColor`] and valid [`TeamId`].
     pub fn ensure_invariants(&mut self) {
         if self.tile_buildings.len() < self.board.tiles.len() {
             self.tile_buildings.resize(self.board.tiles.len(), None);
+        }
+        let mut used_colors = Vec::with_capacity(self.players.len());
+        for (i, p) in self.players.iter_mut().enumerate() {
+            if !p.team_id.is_valid() {
+                p.team_id = TeamId::from_index(i);
+            }
+            if used_colors.contains(&p.color) {
+                p.color = PlayerColor::ALL
+                    .into_iter()
+                    .find(|c| !used_colors.contains(c))
+                    .unwrap_or_else(|| PlayerColor::from_index(i));
+            }
+            used_colors.push(p.color);
         }
     }
 
@@ -1357,11 +1486,17 @@ impl Game {
         self.players.get(id.index())
     }
 
-    pub fn team_of(&self, player: PlayerId) -> Team {
-        self.players.get(player.index()).map_or_else(|| Team::from_index(player.index()), |p| p.team)
+    /// Unique visual color assigned to `player` (independent of [`Self::team_of`]).
+    pub fn color_of(&self, player: PlayerId) -> PlayerColor {
+        self.players.get(player.index()).map_or_else(|| PlayerColor::from_index(player.index()), |p| p.color)
     }
 
-    /// True if `a` and `b` are the same player or share the same [`Team`].
+    /// Team identifier assigned to `player` (independent of [`Self::color_of`]).
+    pub fn team_of(&self, player: PlayerId) -> TeamId {
+        self.players.get(player.index()).map_or_else(|| TeamId::from_index(player.index()), |p| p.team_id)
+    }
+
+    /// True if `a` and `b` are the same player or share the same [`TeamId`].
     pub fn are_allies(&self, a: PlayerId, b: PlayerId) -> bool {
         a == b || self.team_of(a) == self.team_of(b)
     }
@@ -1371,17 +1506,22 @@ impl Game {
         !self.are_allies(a, b)
     }
 
-    pub fn team_members(&self, team: Team) -> Vec<PlayerId> {
-        self.players.iter().filter(|p| p.team == team).map(|p| p.id).collect()
+    /// True if `a` and `b` are hostile to one another (opposing teams).
+    pub fn are_hostile(&self, a: PlayerId, b: PlayerId) -> bool {
+        self.are_enemies(a, b)
+    }
+
+    pub fn team_members(&self, team_id: TeamId) -> Vec<PlayerId> {
+        self.players.iter().filter(|p| p.team_id == team_id).map(|p| p.id).collect()
     }
 
     /// True when at least two players share the same team.
     pub fn is_team_game(&self) -> bool {
-        Team::ALL.into_iter().any(|t| self.players.iter().filter(|p| p.team == t).count() > 1)
+        TeamId::ALL.into_iter().any(|t| self.players.iter().filter(|p| p.team_id == t).count() > 1)
     }
 
     /// Distinct teams with at least one active (non-forfeited, non-eliminated) player.
-    pub fn active_teams(&self) -> Vec<Team> {
+    pub fn active_teams(&self) -> Vec<TeamId> {
         let mut teams = Vec::new();
         for p in self.active_players() {
             let t = self.team_of(p);
@@ -1392,7 +1532,7 @@ impl Game {
         teams
     }
 
-    pub fn winning_team(&self) -> Option<Team> {
+    pub fn winning_team(&self) -> Option<TeamId> {
         self.winner().map(|w| self.team_of(w))
     }
 

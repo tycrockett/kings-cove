@@ -48,10 +48,11 @@ id!(
     RecurringTradeId(u32)
 );
 
-/// Team colour: players sharing a [`Team`] are allies and win together.
+/// Distinct visual identity color assigned to a player within a match.
+/// Never shared by two players in the same match, and independent of [`TeamId`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Team {
+pub enum PlayerColor {
     #[default]
     Red,
     Blue,
@@ -59,29 +60,140 @@ pub enum Team {
     Purple,
 }
 
-impl Team {
-    pub const ALL: [Team; 4] = [Team::Red, Team::Blue, Team::White, Team::Purple];
+impl PlayerColor {
+    pub const ALL: [PlayerColor; 4] = [PlayerColor::Red, PlayerColor::Blue, PlayerColor::White, PlayerColor::Purple];
 
-    pub const fn from_index(index: usize) -> Team {
+    pub const fn from_index(index: usize) -> PlayerColor {
         Self::ALL[index % Self::ALL.len()]
     }
 
     pub const fn index(self) -> usize {
         match self {
-            Team::Red => 0,
-            Team::Blue => 1,
-            Team::White => 2,
-            Team::Purple => 3,
+            PlayerColor::Red => 0,
+            PlayerColor::Blue => 1,
+            PlayerColor::White => 2,
+            PlayerColor::Purple => 3,
         }
     }
 
     pub const fn name(self) -> &'static str {
         match self {
-            Team::Red => "Red",
-            Team::Blue => "Blue",
-            Team::White => "White",
-            Team::Purple => "Purple",
+            PlayerColor::Red => "Red",
+            PlayerColor::Blue => "Blue",
+            PlayerColor::White => "White",
+            PlayerColor::Purple => "Purple",
         }
+    }
+}
+
+/// Numerical team identifier (`1..=4`), independent of [`PlayerId`] and [`PlayerColor`].
+/// Players sharing a [`TeamId`] are allies and win together.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TeamId(pub u8);
+
+impl Default for TeamId {
+    fn default() -> Self {
+        TeamId(1)
+    }
+}
+
+impl TeamId {
+    pub const ALL: [TeamId; 4] = [TeamId(1), TeamId(2), TeamId(3), TeamId(4)];
+
+    pub const fn from_index(index: usize) -> TeamId {
+        Self::ALL[index % Self::ALL.len()]
+    }
+
+    pub const fn from_number(number: u8) -> Option<TeamId> {
+        match number {
+            1..=4 => Some(TeamId(number)),
+            _ => None,
+        }
+    }
+
+    pub const fn number(self) -> u8 {
+        self.0
+    }
+
+    pub const fn index(self) -> usize {
+        self.0.saturating_sub(1) as usize
+    }
+
+    pub const fn is_valid(self) -> bool {
+        self.0 >= 1 && self.0 <= 4
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self.0 {
+            1 => "Team 1",
+            2 => "Team 2",
+            3 => "Team 3",
+            4 => "Team 4",
+            _ => "Team",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self.0 {
+            1 => "1",
+            2 => "2",
+            3 => "3",
+            4 => "4",
+            _ => "?",
+        }
+    }
+}
+
+impl fmt::Display for TeamId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl Serialize for TeamId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for TeamId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TeamIdVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for TeamIdVisitor {
+            type Value = TeamId;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a team number (1..=4) or legacy team color name")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                u8::try_from(v)
+                    .ok()
+                    .and_then(TeamId::from_number)
+                    .ok_or_else(|| E::custom(format!("team number {v} out of range 1..=4")))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                u8::try_from(v)
+                    .ok()
+                    .and_then(TeamId::from_number)
+                    .ok_or_else(|| E::custom(format!("team number {v} out of range 1..=4")))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                let s = v.trim().to_ascii_lowercase();
+                match s.as_str() {
+                    "1" | "team_1" | "team 1" | "red" => Ok(TeamId(1)),
+                    "2" | "team_2" | "team 2" | "blue" => Ok(TeamId(2)),
+                    "3" | "team_3" | "team 3" | "white" => Ok(TeamId(3)),
+                    "4" | "team_4" | "team 4" | "purple" => Ok(TeamId(4)),
+                    _ => Err(E::custom(format!("invalid team id {v:?}"))),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(TeamIdVisitor)
     }
 }
 

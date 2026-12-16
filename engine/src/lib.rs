@@ -7,6 +7,7 @@ pub mod contracts;
 pub mod game;
 pub mod queries;
 pub mod rng;
+pub mod scenario;
 pub mod tournament;
 pub mod types;
 
@@ -31,4 +32,10 @@ pub use queries::{
     UnitContext, UpgradeContext, VertexContext,
 };
 pub use rng::Rng;
-pub use types::{EdgeId, PlayerId, RecurringTradeId, Resource, Resources, RobberId, Team, TileId, UnitId, VertexId};
+pub use scenario::{
+    CoveLandmarks, ScenarioBark, ScenarioGuidance, ScenarioHint, ScenarioHintTarget, ScenarioId, ScenarioObjective,
+    ScenarioSpeaker, ScenarioState,
+};
+pub use types::{
+    EdgeId, PlayerColor, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TeamId, TileId, UnitId, VertexId,
+};

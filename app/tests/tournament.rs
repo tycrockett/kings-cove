@@ -34,6 +34,7 @@ fn six_player_lobby_view() -> MatchView {
         seat: PlayerId(0),
         players: entrants.clone(),
         teams: Vec::new(),
+        colors: Vec::new(),
         game: None,
         ended: false,
         settings: Settings::default(),
@@ -151,15 +152,15 @@ fn home_creates_tournament_and_lobby_previews_six_player_bracket() {
     app.wait_for("Choose Game Mode").unwrap();
     app.wait_for("Tournament").unwrap();
     app.press("Tournament").unwrap();
-    app.wait_for("Tournament room").unwrap();
-    // Name configuration is deferred to the lobby setup screen when no name is saved yet.
-    app.wait_for("Your name").unwrap();
-    app.type_text("Name", "Ada").unwrap();
-    app.press("Save").unwrap();
-    app.wait_for("Hosting as Ada").unwrap();
+    app.wait_for("Tournament lobby").unwrap();
+    // Inline host name editor opens in the local player row when no name is saved yet.
+    app.type_text("id:inline-name-input", "Ada").unwrap();
+    app.press("id:save-name-button").unwrap();
+    app.wait_for("Ada").unwrap();
+    app.wait_for("(You)").unwrap();
     app.wait_for("Round 1: 3 maps (2p) → Final: 1 map (3p)").unwrap();
-    app.wait_for("Map shape & structures").unwrap();
-    app.wait_for("Start tournament (6 players)").unwrap();
+    app.wait_for("Island settings").unwrap();
+    app.wait_for("Start tournament").unwrap();
 }
 
 #[test]
@@ -179,6 +180,7 @@ fn tournament_bracket_opens_spectate_mode_and_shows_start_next_round() {
         seat: PlayerId(0),
         players: vec!["Ada".into(), "Bo".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(pod1_game),
         ended: false,
         settings: q_settings,
@@ -210,6 +212,7 @@ fn tournament_bracket_opens_spectate_mode_and_shows_start_next_round() {
         seat: PlayerId(0),
         players: entrants.clone(),
         teams: Vec::new(),
+        colors: Vec::new(),
         game: None,
         ended: false,
         settings: Settings::default(),
@@ -241,6 +244,7 @@ fn tournament_bracket_opens_spectate_mode_and_shows_start_next_round() {
         seat: PlayerId(0),
         players: vec!["Cy".into(), "Di".into()],
         teams: Vec::new(),
+        colors: Vec::new(),
         game: Some(pod2_game),
         ended: false,
         settings: q_settings,

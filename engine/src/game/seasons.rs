@@ -426,6 +426,9 @@ pub struct SeasonState {
     /// Number of season transitions that have occurred since the match began.
     #[serde(default)]
     pub cycle_index: u32,
+    /// When `true` (used by tutorials/scenarios), season progression and random seasonal events are paused.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl Default for SeasonState {
@@ -437,6 +440,7 @@ impl Default for SeasonState {
             approaching: false,
             active_event: None,
             cycle_index: 0,
+            locked: false,
         }
     }
 }
@@ -452,6 +456,7 @@ impl SeasonState {
             approaching: duration <= balance::SEASON_APPROACHING_ROUNDS,
             active_event: None,
             cycle_index: 0,
+            locked: false,
         }
     }
 
@@ -531,8 +536,22 @@ impl Game {
         self.log(Event::SeasonalEventStarted { event, season: self.season.current, duration: dur });
     }
 
+    /// Locks the match to a calm, fixed season with no seasonal transitions or random weather events
+    /// (useful for tutorials and story scenarios with fixed weather).
+    pub fn lock_season(&mut self, season: Season) {
+        self.season.current = season;
+        self.season.rounds_elapsed = 0;
+        self.season.duration = Some(u32::MAX / 2);
+        self.season.approaching = false;
+        self.season.active_event = None;
+        self.season.locked = true;
+    }
+
     /// Advances the global season clock and seasonal events at the end of a full round.
     pub(super) fn advance_season(&mut self, rng: &mut Rng) {
+        if self.season.locked {
+            return;
+        }
         let next_round = self.round + 1;
         let dur = self.season.duration.unwrap_or(balance::SEASON_DEFAULT_DURATION).max(1);
         self.season.rounds_elapsed += 1;
