@@ -42,6 +42,7 @@ const HOME_MENU_WIDTH: f32 = 340.0;
 #[native_module("kings-cove/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
+    registry.assets(assets!());
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]

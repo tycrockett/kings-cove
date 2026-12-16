@@ -12,14 +12,30 @@ use nsh_platform_windows as platform;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> impl std::process::Termination {
     env_logger::init();
-    let asset_base = [
+    let raw_assets = [
         std::path::PathBuf::from("app/assets"),
         std::path::PathBuf::from("assets"),
         std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets")),
     ]
     .into_iter()
     .find(|p| p.is_dir())
-    .map(platform::AssetBase::Directory);
+    .and_then(|p| p.canonicalize().ok());
+    let asset_base = raw_assets.map(|dir| {
+        // `assets!()` publishes crate files at `asset:/@kings-cove-app/<path>`.
+        // Mirror that prefix for direct desktop runs (`cargo run --features desktop`)
+        // via a lightweight symlink in the temp dir alongside the raw dir.
+        #[cfg(unix)]
+        {
+            let root = std::env::temp_dir().join("kings-cove-desktop-assets");
+            let link = root.join("@kings-cove-app");
+            let _ = std::fs::create_dir_all(&root);
+            let _ = std::fs::remove_file(&link);
+            if std::os::unix::fs::symlink(&dir, &link).is_ok() {
+                return platform::AssetBase::Directories(vec![root, dir]);
+            }
+        }
+        platform::AssetBase::Directory(dir)
+    });
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<kings_cove_app::App>()),
         platform::AppOptions {

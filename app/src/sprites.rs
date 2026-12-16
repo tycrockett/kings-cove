@@ -1,7 +1,8 @@
 //! Pixel Frog "Tiny Swords" PNG sprite catalogue, pre-sliced Retina animation
 //! frames, and 3-slice / 9-slice UI frame rendering helpers.
 //!
-//! All sprites live under `app/assets/ts/` (loaded via `asset:/ts/...`),
+//! All sprites live under `app/assets/ts/` (published via `registry.assets(assets!())`
+//! at `asset:/@kings-cove-app/ts/...`),
 //! pre-sliced into standalone union-cropped frame PNGs so every `draw_image`
 //! call hits the platform's decoded `CGImage` cache cleanly with zero runtime
 //! sub-image allocation.
@@ -333,83 +334,83 @@ pub fn draw_nine_slice(
 // ----- Animated Terrain, Sea & Clouds -----
 
 pub const BUSHES: [Sprite; 2] = [
-    anim4!("asset:/ts/t/bush1", 80.0, 56.0),
-    anim4!("asset:/ts/t/bush2", 75.0, 56.0),
+    anim4!("asset:/@kings-cove-app/ts/t/bush1", 80.0, 56.0),
+    anim4!("asset:/@kings-cove-app/ts/t/bush2", 75.0, 56.0),
 ];
-pub const SHEEP: Sprite = anim6!("asset:/ts/t/sheep", 57.0, 56.0);
+pub const SHEEP: Sprite = anim6!("asset:/@kings-cove-app/ts/t/sheep", 57.0, 56.0);
 pub const WATER_ROCKS: [Sprite; 2] = [
-    anim8!("asset:/ts/t/water_rock1", 75.0, 52.0),
-    anim8!("asset:/ts/t/water_rock2", 79.0, 52.0),
+    anim8!("asset:/@kings-cove-app/ts/t/water_rock1", 75.0, 52.0),
+    anim8!("asset:/@kings-cove-app/ts/t/water_rock2", 79.0, 52.0),
 ];
 pub const CLOUDS: [Sprite; 6] = [
-    single!("asset:/ts/t/cloud1.png", 273.0, 88.0),
-    single!("asset:/ts/t/cloud2.png", 240.0, 88.0),
-    single!("asset:/ts/t/cloud3.png", 169.0, 79.0),
-    single!("asset:/ts/t/cloud4.png", 110.0, 61.0),
-    single!("asset:/ts/t/cloud5.png", 237.0, 88.0),
-    single!("asset:/ts/t/cloud6.png", 265.0, 88.0),
+    single!("asset:/@kings-cove-app/ts/t/cloud1.png", 273.0, 88.0),
+    single!("asset:/@kings-cove-app/ts/t/cloud2.png", 240.0, 88.0),
+    single!("asset:/@kings-cove-app/ts/t/cloud3.png", 169.0, 79.0),
+    single!("asset:/@kings-cove-app/ts/t/cloud4.png", 110.0, 61.0),
+    single!("asset:/@kings-cove-app/ts/t/cloud5.png", 237.0, 88.0),
+    single!("asset:/@kings-cove-app/ts/t/cloud6.png", 265.0, 88.0),
 ];
 
 // ----- Seamless Tiny Swords Painterly Ground Textures -----
 
-pub const GROUND_PLAINS: Sprite = single!("asset:/ts/t/g_plains.png", 128.0, 128.0);
-pub const GROUND_FOOD: Sprite = single!("asset:/ts/t/g_food.png", 128.0, 128.0);
-pub const GROUND_AUTUMN: Sprite = single!("asset:/ts/t/g_autumn.png", 128.0, 128.0);
-pub const GROUND_WINTER: Sprite = single!("asset:/ts/t/g_winter.png", 128.0, 128.0);
+pub const GROUND_PLAINS: Sprite = single!("asset:/@kings-cove-app/ts/t/g_plains.png", 128.0, 128.0);
+pub const GROUND_FOOD: Sprite = single!("asset:/@kings-cove-app/ts/t/g_food.png", 128.0, 128.0);
+pub const GROUND_AUTUMN: Sprite = single!("asset:/@kings-cove-app/ts/t/g_autumn.png", 128.0, 128.0);
+pub const GROUND_WINTER: Sprite = single!("asset:/@kings-cove-app/ts/t/g_winter.png", 128.0, 128.0);
 
 // ----- Tiny Swords UI Elements (3-Slice & 9-Slice) -----
 
 pub const UI_PAPER: NineSlice = NineSlice {
-    uri: "asset:/ts/ui/paper.png",
+    uri: "asset:/@kings-cove-app/ts/ui/paper.png",
     ws: [52.0, 64.0, 52.0],
     hs: [44.0, 64.0, 45.0],
 };
 pub const UI_WOOD_TABLE: NineSlice = NineSlice {
-    uri: "asset:/ts/ui/wood_table.png",
+    uri: "asset:/@kings-cove-app/ts/ui/wood_table.png",
     ws: [84.0, 64.0, 84.0],
     hs: [85.0, 64.0, 103.0],
 };
 pub const UI_BTN_BLUE: NineSlice = NineSlice {
-    uri: "asset:/ts/ui/btn_blue.png",
+    uri: "asset:/@kings-cove-app/ts/ui/btn_blue.png",
     ws: [45.0, 64.0, 45.0],
     hs: [47.0, 64.0, 47.0],
 };
 pub const UI_BTN_RED: NineSlice = NineSlice {
-    uri: "asset:/ts/ui/btn_red.png",
+    uri: "asset:/@kings-cove-app/ts/ui/btn_red.png",
     ws: [45.0, 64.0, 45.0],
     hs: [47.0, 64.0, 47.0],
 };
 
-const RIBBON_BIG_BLUE: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/ribbon_blue.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
-const RIBBON_BIG_RED: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/ribbon_red.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
-const RIBBON_BIG_YELLOW: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/ribbon_yellow.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
-const RIBBON_BIG_PURPLE: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/ribbon_purple.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
-const RIBBON_BIG_WHITE: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/ribbon_white.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
-const RIBBON_BIG_BLACK: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/ribbon_black.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
+const RIBBON_BIG_BLUE: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/ribbon_blue.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
+const RIBBON_BIG_RED: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/ribbon_red.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
+const RIBBON_BIG_YELLOW: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/ribbon_yellow.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
+const RIBBON_BIG_PURPLE: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/ribbon_purple.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
+const RIBBON_BIG_WHITE: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/ribbon_white.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
+const RIBBON_BIG_BLACK: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/ribbon_black.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
 
-const RIBBON_SMALL_BLUE: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/sribbon_blue.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
-const RIBBON_SMALL_RED: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/sribbon_red.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
-const RIBBON_SMALL_YELLOW: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/sribbon_yellow.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
-const RIBBON_SMALL_PURPLE: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/sribbon_purple.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
-const RIBBON_SMALL_WHITE: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/sribbon_white.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
-const RIBBON_SMALL_BLACK: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/sribbon_black.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
+const RIBBON_SMALL_BLUE: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/sribbon_blue.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
+const RIBBON_SMALL_RED: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/sribbon_red.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
+const RIBBON_SMALL_YELLOW: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/sribbon_yellow.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
+const RIBBON_SMALL_PURPLE: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/sribbon_purple.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
+const RIBBON_SMALL_WHITE: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/sribbon_white.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
+const RIBBON_SMALL_BLACK: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/sribbon_black.png", lw: 62.0, cw: 64.0, rw: 62.0, h: 60.0 };
 
-pub const SWORD_YELLOW: ThreeSlice = ThreeSlice { uri: "asset:/ts/ui/sword_yellow.png", lw: 105.0, cw: 64.0, rw: 92.0, h: 128.0 };
-pub const CORNER_TL: Sprite = single!("asset:/ts/ui/corner_tl.png", 21.0, 25.0);
-pub const CORNER_TR: Sprite = single!("asset:/ts/ui/corner_tr.png", 21.0, 25.0);
-pub const CORNER_BL: Sprite = single!("asset:/ts/ui/corner_bl.png", 21.0, 25.0);
-pub const CORNER_BR: Sprite = single!("asset:/ts/ui/corner_br.png", 21.0, 25.0);
+pub const SWORD_YELLOW: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/sword_yellow.png", lw: 105.0, cw: 64.0, rw: 92.0, h: 128.0 };
+pub const CORNER_TL: Sprite = single!("asset:/@kings-cove-app/ts/ui/corner_tl.png", 21.0, 25.0);
+pub const CORNER_TR: Sprite = single!("asset:/@kings-cove-app/ts/ui/corner_tr.png", 21.0, 25.0);
+pub const CORNER_BL: Sprite = single!("asset:/@kings-cove-app/ts/ui/corner_bl.png", 21.0, 25.0);
+pub const CORNER_BR: Sprite = single!("asset:/@kings-cove-app/ts/ui/corner_br.png", 21.0, 25.0);
 
 // ----- Tiny Swords Particle FX (Pre-Sliced Cached Frames) -----
 
-pub const FX_DUST1: Sprite = anim8!("asset:/ts/fx/dust1", 35.0, 33.0);
-pub const FX_DUST2: Sprite = anim10!("asset:/ts/fx/dust2", 64.0, 57.0);
-pub const FX_BOOM1: Sprite = anim8!("asset:/ts/fx/boom1", 64.0, 64.0);
-pub const FX_BOOM2: Sprite = anim10!("asset:/ts/fx/boom2", 88.0, 112.0);
-pub const FX_FIRE1: Sprite = anim8!("asset:/ts/fx/fire1", 22.0, 24.0);
-pub const FX_SPLASH: Sprite = anim9!("asset:/ts/fx/splash", 93.0, 82.0);
-pub const FX_HEAL: Sprite = anim11!("asset:/ts/fx/heal", 86.0, 112.0);
-pub const FX_ARCANE: Sprite = anim9!("asset:/ts/fx/arcane", 100.0, 78.0);
+pub const FX_DUST1: Sprite = anim8!("asset:/@kings-cove-app/ts/fx/dust1", 35.0, 33.0);
+pub const FX_DUST2: Sprite = anim10!("asset:/@kings-cove-app/ts/fx/dust2", 64.0, 57.0);
+pub const FX_BOOM1: Sprite = anim8!("asset:/@kings-cove-app/ts/fx/boom1", 64.0, 64.0);
+pub const FX_BOOM2: Sprite = anim10!("asset:/@kings-cove-app/ts/fx/boom2", 88.0, 112.0);
+pub const FX_FIRE1: Sprite = anim8!("asset:/@kings-cove-app/ts/fx/fire1", 22.0, 24.0);
+pub const FX_SPLASH: Sprite = anim9!("asset:/@kings-cove-app/ts/fx/splash", 93.0, 82.0);
+pub const FX_HEAL: Sprite = anim11!("asset:/@kings-cove-app/ts/fx/heal", 86.0, 112.0);
+pub const FX_ARCANE: Sprite = anim9!("asset:/@kings-cove-app/ts/fx/arcane", 100.0, 78.0);
 
 /// Picks the closest Tiny Swords ribbon colour (`Red`, `Blue`, `Yellow`, `Purple`, `White`, `Black`).
 fn ribbon_color_index(color: u32) -> usize {
