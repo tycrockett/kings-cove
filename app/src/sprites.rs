@@ -383,6 +383,11 @@ pub const UI_BTN_RED: NineSlice = NineSlice {
     ws: [45.0, 64.0, 45.0],
     hs: [47.0, 64.0, 47.0],
 };
+pub const UI_BTN_YELLOW: NineSlice = NineSlice {
+    uri: "asset:/@kings-cove-app/ts/ui/btn_yellow.png",
+    ws: [45.0, 64.0, 45.0],
+    hs: [47.0, 64.0, 47.0],
+};
 
 const RIBBON_BIG_BLUE: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/ribbon_blue.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };
 const RIBBON_BIG_RED: ThreeSlice = ThreeSlice { uri: "asset:/@kings-cove-app/ts/ui/ribbon_red.png", lw: 98.0, cw: 64.0, rw: 97.0, h: 103.0 };

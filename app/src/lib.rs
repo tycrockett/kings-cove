@@ -194,6 +194,28 @@ pub(crate) fn primary_action(title: impl Into<String>, enabled: bool, on: impl F
     }
 }
 
+/// Yellow Tiny Swords 9-slice button for highlighted actions like Play Tutorial.
+pub(crate) fn yellow_action(title: impl Into<String>, enabled: bool, on: impl Fn() + 'static) -> View {
+    let v = view()
+        .w_full()
+        .min_h(px(48.0))
+        .px(px(22.0))
+        .py(px(10.0))
+        .items_center()
+        .justify_center()
+        .opacity(if enabled { 1.0 } else { 0.45 })
+        .child(ts_nine_slice_bg(sprites::UI_BTN_YELLOW, 0.34))
+        .child(bold(title, 15.0, palette::INK));
+    if enabled {
+        v.active(|s| s.opacity(0.84).scale(0.98)).on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on()
+        })
+    } else {
+        v
+    }
+}
+
 /// Secondary action: Tiny Swords blue button on dark ocean hero, or crisp
 /// outlined button inside modals and cards.
 pub(crate) fn secondary_action(title: impl Into<String>, on_dark: bool, enabled: bool, on: impl Fn() + 'static) -> View {
@@ -469,17 +491,17 @@ fn home(app: AppState) -> impl IntoElement {
                                     .child(primary_action("Start Match", true, move || {
                                         app.open_start_match();
                                     }))
-                                    .child(secondary_action("Join Game", true, true, move || {
-                                        app.open_home_modal(HomeModal::Join);
-                                    }))
                                     .child(
-                                        secondary_action("Play Tutorial", true, true, move || {
+                                        yellow_action("Play Tutorial", true, move || {
                                             app.close_home_modal();
                                             app.close_account_modal();
                                             app.start_scenario(ScenarioId::Episode1);
                                         })
                                         .test_id("play-tutorial-button"),
-                                    ),
+                                    )
+                                    .child(secondary_action("Join Game", true, true, move || {
+                                        app.open_home_modal(HomeModal::Join);
+                                    })),
                             )
                             .child(
                                 view()

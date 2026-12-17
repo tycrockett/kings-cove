@@ -117,7 +117,7 @@ fn opening_screen_is_identical_for_all_players_and_fits_mobile_without_scrolling
         "version/commit should be inside settings, not on opening screen: {texts:?}"
     );
 
-    // Layout check: icons upper-right, title -> subtitle -> Start Match -> Join Game -> Resume Game -> How to Play,
+    // Layout check: icons upper-right, title -> subtitle -> Start Match -> Play Tutorial -> Join Game -> Resume Game -> How to Play,
     // matching button widths, and all fitting within compact mobile height without scrolling.
     let nodes = app.screen().layout_nodes();
     let profile = by_test_id(&nodes, "profile-button");
@@ -125,6 +125,7 @@ fn opening_screen_is_identical_for_all_players_and_fits_mobile_without_scrolling
     let title = by_text(&nodes, "King's Cove");
     let subtitle = by_text(&nodes, "Build, trade and defend an island");
     let start_btn = parent_of(&nodes, by_text(&nodes, "Start Match"));
+    let tutorial_btn = by_test_id(&nodes, "play-tutorial-button");
     let join_btn = parent_of(&nodes, by_text(&nodes, "Join Game"));
     let resume = by_text(&nodes, "Resume Game");
     let how_to_play = by_text(&nodes, "How to Play");
@@ -134,7 +135,9 @@ fn opening_screen_is_identical_for_all_players_and_fits_mobile_without_scrolling
     assert!(profile.bounds.origin.y.0 < 80.0 && settings.bounds.origin.y.0 < 80.0);
     assert!(title.bounds.origin.y.0 < subtitle.bounds.origin.y.0);
     assert!(subtitle.bounds.origin.y.0 < start_btn.bounds.origin.y.0);
-    assert!(start_btn.bounds.origin.y.0 < join_btn.bounds.origin.y.0);
+    assert!(start_btn.bounds.origin.y.0 < tutorial_btn.bounds.origin.y.0);
+    assert!(tutorial_btn.bounds.origin.y.0 < join_btn.bounds.origin.y.0);
+    assert!((start_btn.bounds.size.width.0 - tutorial_btn.bounds.size.width.0).abs() <= 1.0);
     assert!((start_btn.bounds.size.width.0 - join_btn.bounds.size.width.0).abs() <= 1.0);
     assert!(join_btn.bounds.origin.y.0 < resume.bounds.origin.y.0);
     assert!(resume.bounds.origin.y.0 < how_to_play.bounds.origin.y.0);
