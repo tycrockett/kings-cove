@@ -1101,3 +1101,202 @@ fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
     assert!(texts.contains(&"0 MP · 2 HP"), "Villager must have spent its MP and returned to Units drawer: {texts:?}");
     assert!(!texts.contains(&"Spells"), "moving unit must not revert Units menu to root: {texts:?}");
 }
+
+#[test]
+fn tapping_when_already_zoomed_in_does_not_center_or_zoom() {
+    use kings_cove_engine::balance::{MapShape, MapSize};
+
+    const S: f32 = 50.0;
+    const HALF_SQRT3: f32 = 0.866_025_4;
+    let lattice = |x: i32, y: i32| -> (f32, f32) { (x as f32 * HALF_SQRT3 * S, y as f32 * 0.5 * S) };
+    let clear_rect = |app: &Headless| -> (f32, f32, f32, f32) {
+        let nodes = app.screen().layout_nodes();
+        let (mut top_h, mut bottom_top) = (0.0_f32, WIDE.height.0);
+        for n in &nodes {
+            if n.text.as_ref().is_some_and(|t| t.text.text == "Alice (you)") {
+                top_h = top_h.max(n.bounds.origin.y.0 + n.bounds.size.height.0 + 18.0);
+            }
+            if n.text.as_ref().is_some_and(|t| t.text.text == "End turn") {
+                bottom_top = bottom_top.min(n.bounds.origin.y.0);
+            }
+            if n.test_id.as_deref() == Some("res-wood") {
+                bottom_top = bottom_top.min(n.bounds.origin.y.0 - 44.0);
+            }
+        }
+        let top = top_h + 8.0;
+        let usable_h = (bottom_top - top - 8.0).max(80.0);
+        (0.0, top, WIDE.width.0, usable_h)
+    };
+    let cam_fit = |g: &Game, (left, top, usable_w, usable_h): (f32, f32, f32, f32)| -> (f32, f32, f32, f32) {
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for v in &g.board.vertices {
+            let (x, y) = lattice(v.x, v.y);
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        min_x -= S * 0.4;
+        max_x += S * 0.4;
+        min_y -= S * 0.4;
+        max_y += S * 0.4;
+        let fit = ((usable_w - 16.0).max(40.0) / (max_x - min_x)).min(usable_h / (max_y - min_y)).max(18.0 / S);
+        let cx = left + usable_w / 2.0 - (min_x + max_x) / 2.0 * fit;
+        let cy = top + usable_h / 2.0 - (min_y + max_y) / 2.0 * fit;
+        (cx, cy, fit, fit)
+    };
+    let cam_home = |g: &Game, rect: (f32, f32, f32, f32)| -> (f32, f32, f32, f32) {
+        let (_, _, _, fit) = cam_fit(g, rect);
+        let (left, top, usable_w, usable_h) = rect;
+        let max_scale = (fit * 4.5).max(3.2);
+        let scale = fit.max(58.0 / S).min(max_scale);
+        let (mut sx, mut sy, mut count) = (0.0_f32, 0.0_f32, 0u32);
+        for (i, b) in g.buildings.iter().enumerate() {
+            if let Some(b) = b.as_ref().filter(|b| b.owner == PlayerId(0)) {
+                let v = &g.board.vertices[i];
+                let (vx, vy) = lattice(v.x, v.y);
+                let w = match b.kind {
+                    BuildingKind::City => 3,
+                    BuildingKind::Town => 2,
+                    BuildingKind::Outpost => 1,
+                };
+                sx += vx * w as f32;
+                sy += vy * w as f32;
+                count += w;
+            }
+        }
+        let (wx, wy) = (sx / count as f32, sy / count as f32);
+        (left + usable_w / 2.0 - wx * scale, top + usable_h / 2.0 - wy * scale, scale, fit)
+    };
+    let cam_focus = |g: &Game, tile: kings_cove_engine::TileId, rect: (f32, f32, f32, f32)| -> (f32, f32, f32, f32) {
+        let (_, _, _, fit) = cam_fit(g, rect);
+        let (left, top, usable_w, usable_h) = rect;
+        let max_scale = (fit * 4.5).max(3.2);
+        let (half_w, half_h) = (3.8 * HALF_SQRT3 * S, 3.2 * S);
+        let scale = ((usable_w - 16.0).max(40.0) / (2.0 * half_w)).min(usable_h / (2.0 * half_h)).clamp(fit, max_scale);
+        let (tx, ty) = g.board.tile_center(tile);
+        let (wx, wy) = lattice(tx, ty);
+        (left + usable_w / 2.0 - wx * scale, top + usable_h / 2.0 - wy * scale, scale, fit)
+    };
+    let to_screen = |cam: (f32, f32, f32, f32), world: (f32, f32)| -> Point<Points> {
+        Point { x: Points(world.0 * cam.2 + cam.0), y: Points(world.1 * cam.2 + cam.1) }
+    };
+
+    let settings = Settings { map_size: MapSize::Medium, map_shape: MapShape::Classic, ..Settings::default() };
+    let mut g = Game::new(&["Alice".into(), "Bob".into()], &settings, &mut Rng::new(77));
+    g.phase = Phase::Playing;
+    g.current = PlayerId(0);
+    g.round = 2;
+    g.set_season(kings_cove_engine::Season::Summer, 100);
+    g.start_seasonal_event(kings_cove_engine::SeasonalEvent::Heatwave, 100);
+    g.buildings.fill(None);
+    g.roads.fill(None);
+    g.units.clear();
+    g.robbers.clear();
+    g.items.clear();
+    g.structures.clear();
+    g.tile_buildings.fill(None);
+
+    let center = g.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;
+    let nbs = g.board.tile(center).neighbors.clone();
+    // Opposite neighbors of `center` (distance 2) with 1 MP each so selecting one never
+    // treats the other unit's tile as a move target.
+    let tile_a = nbs[0];
+    let tile_b = nbs[3];
+    let v0 = g.board.tile(center).vertices[0];
+    g.buildings[v0.index()] = Some(Building::new(PlayerId(0), BuildingKind::Town));
+    let mut vil = Unit::new(UnitId(10), PlayerId(0), UnitKind::Villager, tile_a);
+    vil.ap = 1;
+    let mut knt = Unit::new(UnitId(11), PlayerId(0), UnitKind::Knight, tile_b);
+    knt.ap = 1;
+    let vil_label = format!("Villager · {}/{} HP", vil.hp, vil.max_hp());
+    let knt_label = format!("Knight · {}/{} HP", knt.hp, knt.max_hp());
+    g.units.push(vil);
+    g.units.push(knt);
+
+    let view = MatchView {
+        code: "ZOOM".into(),
+        seat: PlayerId(0),
+        version: 1,
+        players: vec!["Alice".into(), "Bob".into()],
+        teams: Vec::new(),
+        colors: Vec::new(),
+        bots: vec![None, None],
+        settings,
+        ended: false,
+        random: false,
+        can_undo: false,
+        game: Some(g.clone()),
+        reactions: Vec::new(),
+        activity: None,
+        tournament: None,
+    };
+
+    let session_json =
+        serde_json::to_string(&Session { code: "ZOOM".into(), token: "tok".into(), seat: PlayerId(0) }).unwrap();
+
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = WIDE;
+    cfg.storage = Some(MemoryStorage::new([
+        ("session".to_owned(), session_json),
+        ("dock-side".to_owned(), "bottom".to_owned()),
+    ]));
+    cfg.network = Some(std::sync::Arc::new(StubNetwork::new([(
+        "http://127.0.0.1:8787/poll?code=ZOOM&token=tok&since=0".to_owned(),
+        json_ok(&view),
+    )])));
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Units").unwrap();
+    app.settle();
+
+    // 1. Initial load uses `Camera::home`, which on a Medium map is already zoomed in past `fit`.
+    let rect = clear_rect(&app);
+    let home = cam_home(&g, rect);
+    assert!(home.2 > home.3 * 1.0001, "Medium map home camera must start zoomed in");
+
+    // Click the Villager on `tile_a` using `home` coordinates: selects it without centering or zooming in.
+    let (ax, ay) = g.board.tile_center(tile_a);
+    let (awx, awy) = lattice(ax, ay);
+    app.press_at("board", to_screen(home, (awx, awy + 0.24 * S))).unwrap();
+    app.wait_for(&vil_label).unwrap();
+    app.settle();
+    assert!(
+        !app.screen().texts().contains(&"Recenter"),
+        "clicking a unit while already zoomed in must not trigger focus zoom"
+    );
+
+    // Click the Knight on `tile_b` using the SAME unchanged `home` coordinates!
+    // If clicking `tile_a` had centered or zoomed the camera, this coordinate would miss the Knight.
+    let (bx, by) = g.board.tile_center(tile_b);
+    let (bwx, bwy) = lattice(bx, by);
+    app.press_at("board", to_screen(home, (bwx, bwy + 0.24 * S))).unwrap();
+    app.wait_for(&knt_label).unwrap();
+    app.settle();
+    assert!(
+        !app.screen().texts().contains(&"Recenter"),
+        "clicking another unit while already zoomed in must keep camera unmoved"
+    );
+
+    // 2. Tap water to zoom out to full-island `Camera::fit` (not zoomed in).
+    app.press_at("board", Point { x: Points(20.0), y: Points(200.0) }).unwrap();
+    app.settle();
+    let fit = cam_fit(&g, rect);
+
+    // Now that we are zoomed out at `fit`, clicking `tile_a` DOES zoom in and center on `tile_a`.
+    app.press_at("board", to_screen(fit, (awx, awy + 0.24 * S))).unwrap();
+    app.wait_for("Recenter").unwrap();
+    app.wait_for(&vil_label).unwrap();
+    app.settle();
+
+    // 3. Now we are zoomed in at `Camera::focus(tile_a)`. Clicking the Knight on `tile_b`
+    // must select it WITHOUT recentering onto `tile_b`!
+    let focus_a = cam_focus(&g, tile_a, rect);
+    app.press_at("board", to_screen(focus_a, (bwx, bwy + 0.24 * S))).unwrap();
+    app.wait_for(&knt_label).unwrap();
+    app.settle();
+
+    // Verify camera did NOT recenter onto `tile_b` by clicking `tile_a`'s Villager back using `focus_a` coords.
+    app.press_at("board", to_screen(focus_a, (awx, awy + 0.24 * S))).unwrap();
+    app.wait_for(&vil_label).unwrap();
+}

@@ -374,6 +374,11 @@ impl Camera {
         self.scale = next;
     }
 
+    /// Whether the camera is zoomed in at all past the full-island fit scale.
+    pub fn is_zoomed_in(self) -> bool {
+        self.scale > self.fit * 1.0001
+    }
+
     /// Whether layers drawn with this camera, reaching `pad` past each side
     /// of a `size` viewport, still cover what `live` shows there without
     /// stretching past [`MAX_STRETCH`].
@@ -590,12 +595,7 @@ pub fn activity_focus_tile(g: &Game, act: &TurnActivity) -> Option<TileId> {
     if matches!(act.kind, ActivityKind::Idle) {
         return None;
     }
-    if let Some(t) = act.focus
-        && t.index() < g.board.tiles.len()
-    {
-        return Some(t);
-    }
-    match act.kind {
+    let from_kind = match act.kind {
         ActivityKind::Unit(u)
         | ActivityKind::MageSpell { unit: u, .. }
         | ActivityKind::ConfirmAttack { unit: u, .. } => g.unit(u).map(|u| u.tile),
@@ -606,7 +606,8 @@ pub fn activity_focus_tile(g: &Game, act: &TurnActivity) -> Option<TileId> {
         ActivityKind::InspectVertex(v) => g.board.vertices.get(v.index()).and_then(|v| v.tiles.first().copied()),
         ActivityKind::InspectEdge(e) => g.board.edges.get(e.index()).and_then(|e| e.tiles.first().copied()),
         _ => None,
-    }
+    };
+    from_kind.or_else(|| act.focus.filter(|t| t.index() < g.board.tiles.len()))
 }
 
 /// World-space tap point and ripple radius for a remote player's live `TurnActivity`.
@@ -2973,6 +2974,13 @@ fn draw_selection_corners(p: Painter, center: (f32, f32), w: f32, h: f32, corner
     sprites::draw_selection_box(p, center, w * pulse, h * pulse, corner_h)
 }
 
+/// Bottom-right anchor for an unselected movable unit's boot-only indicator.
+/// Matches the exact boot center inside [`movement_badge_pos`] so selecting the
+/// unit expands the badge rightward to reveal the MP number without moving the boot.
+fn movement_boot_pos(at: (f32, f32), ur: f32) -> (f32, f32) {
+    (at.0 + 1.06 * ur, at.1 + 1.22 * ur)
+}
+
 /// Bottom-right anchor for the selected unit's compact movement badge,
 /// slightly overlapping the bottom-right selection bracket while clearing the HP bar.
 fn movement_badge_pos(at: (f32, f32), ur: f32) -> (f32, f32) {
@@ -3405,6 +3413,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         })
         .collect();
     sorted_units.sort_by(|(_, a, _), (_, b, _)| a.1.total_cmp(&b.1));
+    let mut ready_boot_badges: Vec<((f32, f32), f32)> = Vec::new();
     let mut selected_move_badges: Vec<((f32, f32), u32, f32)> = Vec::new();
     for (u, at, scale) in sorted_units {
         if !on_screen(s, at, S) {
@@ -3446,6 +3455,8 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             }
             p = draw_selection_corners(p, (at.0, at.1 - 0.05 * ur), 2.65 * ur, 2.75 * ur, 0.96 * ur, s.now);
             selected_move_badges.push((movement_badge_pos(at, ur), u.ap, ur));
+        } else if my_turn && u.owner == s.seat && u.ap > 0 && u.blockade.is_none() {
+            ready_boot_badges.push((movement_boot_pos(at, ur), ur));
         }
         // Kick up Tiny Swords footstep dust behind sliding units.
         for a in s.anims.iter().filter(|a| a.running(s.now)) {
@@ -3523,8 +3534,15 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         }
     }
 
-    // Compact movement badge at the bottom-right corner of the selected unit(s),
-    // drawn above units & selection brackets so it overlaps the corner bracket cleanly.
+    // Compact boot-only indicator at the bottom-right corner of unselected
+    // friendly units that still have movement points available.
+    for (pos, ur) in ready_boot_badges {
+        p = art::movement_boot_badge(p, pos, ur);
+    }
+
+    // Compact movement badge (boot + MP number) at the bottom-right corner of
+    // the selected unit(s), drawn above units & selection brackets so it
+    // overlaps the corner bracket cleanly.
     for (pos, mp, ur) in selected_move_badges {
         p = art::movement_badge(p, pos, mp, ur, px1);
     }
@@ -6837,8 +6855,16 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                         | Mode::ConfirmGroupAttack(..)
                         | Mode::ConfirmGroupWardMove(..)
                 ) {
-                    // Tapping the selected unit again lets it go: back out.
-                    app.look_at(if mode == Mode::Idle { None } else { tile_under(&g, p) });
+                    if mode == Mode::Idle {
+                        // Tapping the selected unit again lets it go: back out if focused.
+                        if app.focus.get_untracked().is_some() {
+                            app.look_at(None);
+                        }
+                    } else if !c.is_zoomed_in()
+                        && let Some(tile) = tile_under(&g, p)
+                    {
+                        app.look_at(Some(tile));
+                    }
                 }
             }
             Tap::Inspect(i) => {
@@ -6849,11 +6875,13 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                     app.mode.set(Mode::Idle);
                 }
                 // Tapping the currently inspected tile again lets it go and
-                // shows the whole island.
+                // shows the whole island (if zoomed in via focus).
                 let again = matches!(i, Some(Inspect::Tile(_))) && app.inspect.get_untracked() == i;
                 if again {
                     app.inspect.set(None);
-                    app.look_at(None);
+                    if app.focus.get_untracked().is_some() {
+                        app.look_at(None);
+                    }
                 } else {
                     let prev = app.inspect.get_untracked();
                     let next = if prev == i { None } else { i };
@@ -6863,8 +6891,12 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                     }
                     app.inspect.set(next);
                     if let Some(tile) = tile_under(&g, p) {
-                        app.look_at(Some(tile));
-                    } else if prev.is_some() || my_turn {
+                        if !c.is_zoomed_in() {
+                            app.look_at(Some(tile));
+                        }
+                    } else if i.is_none() && (prev.is_some() || my_turn) {
+                        app.look_at(None);
+                    } else if next.is_none() && app.focus.get_untracked().is_some() {
                         app.look_at(None);
                     }
                 }
@@ -8137,6 +8169,51 @@ mod tests {
     }
 
     #[test]
+    fn camera_is_zoomed_in_detects_any_zoom_past_fit() {
+        let g = playing_game();
+        let rect = (0.0, 0.0, 400.0, 600.0);
+        let fit = Camera::fit(&g, rect);
+        assert!(!fit.is_zoomed_in(), "full-island fit must not count as zoomed in");
+
+        let mut zoomed_out = fit;
+        zoomed_out.zoom(0.85, 200.0, 300.0);
+        assert!(!zoomed_out.is_zoomed_in(), "zooming out past fit must not count as zoomed in");
+
+        let mut tiny_in = fit;
+        tiny_in.zoom(1.005, 200.0, 300.0);
+        assert!(tiny_in.is_zoomed_in(), "even a 0.5% zoom-in past fit must count as zoomed in");
+
+        let mut round_trip = fit;
+        round_trip.zoom(1.1, 200.0, 300.0);
+        assert!(round_trip.is_zoomed_in());
+        round_trip.zoom(1.0 / 1.1, 200.0, 300.0);
+        assert!(!round_trip.is_zoomed_in(), "returning to fit must clear zoomed-in state");
+
+        let home = Camera::home(&g, Some(PlayerId(0)), rect);
+        assert!(home.scale > fit.scale);
+        assert!(home.is_zoomed_in(), "default home view zoomed past fit must count as zoomed in");
+
+        let focus = Camera::focus(&g, TileId(0), rect);
+        assert!(focus.is_zoomed_in(), "focused view must count as zoomed in");
+    }
+
+    #[test]
+    fn activity_focus_prefers_kind_target_over_stale_focus() {
+        let mut g = playing_game();
+        let t0 = TileId(0);
+        let t1 = g.board.tile(t0).neighbors[0];
+        let uid = UnitId(305);
+        g.units.push(kings_cove_engine::Unit::new(uid, PlayerId(1), UnitKind::Knight, t1));
+        let act = TurnActivity {
+            seat: PlayerId(1),
+            seq: 5,
+            focus: Some(t0),
+            kind: ActivityKind::Unit(uid),
+        };
+        assert_eq!(activity_focus_tile(&g, &act), Some(t1));
+    }
+
+    #[test]
     fn resolve_tap_hits_castle_sprite_hex_corners_and_stacked_unit_heads() {
         let mut g = playing_game();
         let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
@@ -8626,7 +8703,7 @@ mod tests {
     }
 
     #[test]
-    fn movement_badge_replaces_yellow_dots_and_shows_only_on_selected_unit() {
+    fn movement_badge_shows_boot_when_idle_and_boot_with_number_when_selected() {
         use nsh_core::{
             Color,
             canvas::{CanvasOp, Num, Paint, PathOp},
@@ -8634,17 +8711,28 @@ mod tests {
 
         let mut g = playing_game();
         let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
-        let other_tile = g.board.tile(center).neighbors[0];
+        let nbs = g.board.tile(center).neighbors.clone();
         let u1 = UnitId(1);
         let u2 = UnitId(2);
+        let u3_zero = UnitId(3);
+        let u4_block = UnitId(4);
+        let u5_enemy = UnitId(5);
         let mut k1 = Unit::new(u1, PlayerId(0), UnitKind::Knight, center);
         k1.ap = 2;
         k1.action_ready = true;
-        let mut k2 = Unit::new(u2, PlayerId(0), UnitKind::Knight, other_tile);
+        let mut k2 = Unit::new(u2, PlayerId(0), UnitKind::Knight, nbs[0]);
         k2.ap = 2;
         k2.action_ready = true;
-        g.units.push(k1);
-        g.units.push(k2);
+        let mut k3 = Unit::new(u3_zero, PlayerId(0), UnitKind::Knight, nbs[1]);
+        k3.ap = 0;
+        k3.action_ready = false;
+        let mut k4 = Unit::new(u4_block, PlayerId(0), UnitKind::Knight, nbs[2]);
+        k4.ap = 2;
+        k4.action_ready = false;
+        k4.blockade = Some(Blockade::Holding);
+        let mut k5 = Unit::new(u5_enemy, PlayerId(1), UnitKind::Knight, nbs[3]);
+        k5.ap = 2;
+        g.units.extend([k1, k2, k3, k4, k5]);
 
         let cam = Camera::fit(&g, (0.0, 0.0, 900.0, 900.0));
         let bg_color: Color = hex(art::MOVEMENT_BADGE_BG).into();
@@ -8719,43 +8807,77 @@ mod tests {
             (badge_rects, badge_strokes, texts, gold_dot_above_unit, action_diamonds)
         };
 
-        // 1. Idle (no unit selected): NO movement badge and NO yellow movement dots; action diamonds preserved.
+        let (u1_pos, scale) = unit_slot(&g, u1).unwrap();
+        let ur = 0.285 * scale * S;
+
+        // 1. Idle (no unit selected): only friendly movable units (`u1`, `u2`) get the compact
+        // square boot-only badge (no MP number text). 0-MP, blockading, and enemy units get none.
         let idle_ops = draw_pieces(&Scene::bare(&g, PlayerId(0), cam, (900.0, 900.0))).finish().ops;
-        let (idle_badges, _, _, idle_dots, idle_actions) = inspect_ops(&idle_ops);
-        assert!(idle_badges.is_empty(), "unselected units must not render movement badges");
+        let (idle_badges, idle_strokes, idle_texts, idle_dots, idle_actions) = inspect_ops(&idle_ops);
+        assert_eq!(idle_badges.len(), 2, "only the 2 friendly units with available MP should show boot badges");
+        assert_eq!(idle_strokes, vec![gold_color, gold_color]);
+        for &(bx, by, bw, bh) in &idle_badges {
+            assert!((bw - bh).abs() < 1e-3, "unselected boot badge should be compact/square (w={bw}, h={bh})");
+            let _ = (bx, by);
+        }
+        assert!(
+            !idle_texts.iter().any(|(_, c, _)| *c == Some(gold_color)),
+            "unselected boot badges must not show MP numbers, got {idle_texts:?}"
+        );
         assert_eq!(idle_dots, 0, "legacy yellow movement-point dots must be removed");
         assert_eq!(idle_actions, 2, "existing action-ready diamonds must be preserved");
 
-        // 2. Unit `u1` selected: exactly ONE movement badge on `u1` at bottom-right overlapping selection bracket.
+        // Verify `u1`'s unselected boot badge sits at `movement_boot_pos` and clears the HP bar.
+        let expected_boot = movement_boot_pos(u1_pos, ur);
+        let u1_idle = idle_badges
+            .iter()
+            .copied()
+            .find(|(bx, by, bw, bh)| {
+                ((bx + bw * 0.5) - expected_boot.0).abs() < 1e-3 && ((by + bh * 0.5) - expected_boot.1).abs() < 1e-3
+            })
+            .expect("expected u1 boot badge at movement_boot_pos");
+        let hp_bar_right = u1_pos.0 + 0.17 * scale * S;
+        assert!(u1_idle.0 > hp_bar_right, "unselected boot badge must not overlap unit HP bar");
+
+        // Off-turn (Player 1's turn): no friendly boot badges shown for Player 0.
+        let mut g_off = g.clone();
+        g_off.current = PlayerId(1);
+        let off_ops = draw_pieces(&Scene::bare(&g_off, PlayerId(0), cam, (900.0, 900.0))).finish().ops;
+        let (off_badges, _, _, _, _) = inspect_ops(&off_ops);
+        assert!(off_badges.is_empty(), "off-turn units must not show boot badges");
+
+        // 2. Unit `u1` selected: `u1` expands to the full boot+number badge (`w > h`) while
+        // unselected `u2` keeps its compact square boot-only badge.
         let sel_scene = Scene { mode: Mode::Unit(u1), ..Scene::bare(&g, PlayerId(0), cam, (900.0, 900.0)) };
         let sel_ops = draw_pieces(&sel_scene).finish().ops;
         let (badges, strokes, texts, dots, _) = inspect_ops(&sel_ops);
         assert_eq!(dots, 0, "legacy yellow movement-point dots must be removed even when selected");
-        assert_eq!(badges.len(), 1, "only the currently selected unit should display the movement badge");
-        assert_eq!(strokes, vec![gold_color], "active movement badge should have a gold border");
-        assert!(
-            texts.iter().any(|(t, c, w)| t == "2" && *c == Some(gold_color) && *w >= 700),
-            "expected bold gold '2' movement text, got {texts:?}"
+        assert_eq!(badges.len(), 2, "expected 1 unselected boot badge + 1 selected boot+number badge");
+        assert_eq!(strokes, vec![gold_color, gold_color]);
+        let wide_badges: Vec<_> = badges.iter().copied().filter(|(_, _, bw, bh)| *bw > *bh + 1e-3).collect();
+        let square_badges: Vec<_> = badges.iter().copied().filter(|(_, _, bw, bh)| (*bw - *bh).abs() < 1e-3).collect();
+        assert_eq!(wide_badges.len(), 1, "only selected u1 should show the expanded boot+number badge");
+        assert_eq!(square_badges.len(), 1, "unselected u2 should remain a compact boot-only badge");
+        assert_eq!(
+            texts.iter().filter(|(t, c, w)| t == "2" && *c == Some(gold_color) && *w >= 700).count(),
+            1,
+            "expected exactly one bold gold '2' movement text for selected u1, got {texts:?}"
         );
 
-        // Verify badge position slightly overlaps the bottom-right selection bracket and clears the HP bar.
-        let (u1_pos, scale) = unit_slot(&g, u1).unwrap();
-        let ur = 0.285 * scale * S;
-        let (bx, by, bw, bh) = badges[0];
+        // Verify selected badge position slightly overlaps the bottom-right selection bracket and clears HP bar,
+        // and its boot center matches the unselected boot center.
+        let (bx, by, bw, bh) = wide_badges[0];
         let bcx = bx + bw * 0.5;
         let bcy = by + bh * 0.5;
         let expected_center = movement_badge_pos(u1_pos, ur);
         assert!((bcx - expected_center.0).abs() < 1e-3);
         assert!((bcy - expected_center.1).abs() < 1e-3);
+        assert!(((bcx - 0.28 * ur) - expected_boot.0).abs() < 1e-3, "boot icon should stay anchored on select");
 
-        // Selection box bottom-right corner sits at (u1_pos.0 + 1.325 * ur, u1_pos.1 + 1.325 * ur).
         let bracket_br_x = u1_pos.0 + 1.325 * ur;
         let bracket_br_y = u1_pos.1 + 1.325 * ur;
         assert!(bx < bracket_br_x && bx + bw > bracket_br_x, "badge should horizontally overlap bottom-right bracket");
         assert!(by < bracket_br_y && by + bh > bracket_br_y, "badge should vertically overlap bottom-right bracket");
-
-        // HP bar right edge sits at u1_pos.0 + 0.17 * scale * S (~0.596 * ur); badge left edge must clear it.
-        let hp_bar_right = u1_pos.0 + 0.17 * scale * S;
         assert!(bx > hp_bar_right, "movement badge must not overlap unit HP bar");
     }
 

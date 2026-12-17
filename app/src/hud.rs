@@ -3438,7 +3438,9 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                             app.hold_unit(unit_id);
                             app.mode.set(Mode::Idle);
                             app.units_open.set(false);
-                            app.look_at(None);
+                            if app.focus.get_untracked().is_some() {
+                                app.look_at(None);
+                            }
                         },
                     ));
                 }
@@ -4213,7 +4215,9 @@ fn contextual_tile_units_actions(app: AppState, tile: TileId, vertical: bool) ->
                     }
                     app.mode.set(Mode::Idle);
                     app.units_open.set(false);
-                    app.look_at(None);
+                    if app.focus.get_untracked().is_some() {
+                        app.look_at(None);
+                    }
                 },
             ));
 
@@ -4266,7 +4270,9 @@ fn tray(app: AppState, side: DockSide) -> impl IntoElement {
             let title = format!("{count} units");
             let back = back_button(title, vertical, move || {
                 app.mode.set(Mode::Idle);
-                app.look_at(None);
+                if app.focus.get_untracked().is_some() {
+                    app.look_at(None);
+                }
             });
             let actions = contextual_tile_units_actions(app, tile, vertical);
             return Some(if vertical {
@@ -4284,7 +4290,9 @@ fn tray(app: AppState, side: DockSide) -> impl IntoElement {
             let title = selected_unit_header(app, uid);
             let back = back_button(title, vertical, move || {
                 app.mode.set(Mode::Idle);
-                app.look_at(None);
+                if app.focus.get_untracked().is_some() {
+                    app.look_at(None);
+                }
             });
             let actions = contextual_unit_actions(app, uid, vertical);
             return Some(if vertical {

@@ -3165,6 +3165,23 @@ pub fn boot_icon(p: Painter, (x, y): (f32, f32), s: f32, color: u32) -> Painter 
         .fill()
 }
 
+/// Compact boot-only indicator centered at `(cx, cy)` in world units proportional
+/// to unit radius `ur`, shown on unselected friendly units with movement points left.
+pub fn movement_boot_badge(p: Painter, (cx, cy): (f32, f32), ur: f32) -> Painter {
+    let size = 0.76 * ur;
+    let r = 0.22 * ur;
+    let border_w = 0.085 * ur;
+
+    let p = rrect(p, (cx, cy), size, size, r)
+        .fill_color(hex(MOVEMENT_BADGE_BG))
+        .fill()
+        .stroke_color(hex(MOVEMENT_BADGE_GOLD))
+        .line_width(border_w)
+        .stroke();
+
+    boot_icon(p, (cx, cy), 0.48 * ur, MOVEMENT_BADGE_GOLD)
+}
+
 /// Compact movement-point badge centered at `(cx, cy)` in world units proportional
 /// to unit radius `ur`, displaying a small boot icon and remaining movement points.
 /// Uses gold accents when `mp > 0` and muted gray when `mp == 0`.
