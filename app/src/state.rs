@@ -1986,7 +1986,7 @@ impl AppState {
 
     /// Advances the strict 1-at-a-time tutorial beat sequence:
     /// 1. Pop achievement toast alone (wait ~900ms or until tapped).
-    /// 2. Pop character bark alone and pause until the player clicks `✕`.
+    /// 2. Pop character bark alone and pause until the player taps it.
     /// 3. Commit the next objective, pan the camera, and open Old Torsten's card.
     fn advance_scenario_beat(&self, seq: u64) {
         if self.scenario_beat_seq.get() != seq {
@@ -2028,7 +2028,7 @@ impl AppState {
                 });
             }
             NextStage::Bark(speaker, line) => {
-                // Show ONLY the bark and wait until the player closes it via `✕`.
+                // Show ONLY the bark and wait until the player taps it.
                 self.show_scenario_bark(speaker, line);
             }
             NextStage::Commit => {
@@ -2153,15 +2153,6 @@ impl AppState {
                 });
             });
         }
-    }
-
-    /// Immediately finishes the active bark's typewriter reveal (tap-to-complete).
-    pub fn reveal_scenario_bark_now(&self) {
-        self.scenario_bark.update(|b| {
-            if let Some(bark) = b.as_mut() {
-                bark.started_ms = 0.0;
-            }
-        });
     }
 
     /// Toggles the objective checklist drawer inside the tutorial panel.
@@ -2361,11 +2352,10 @@ impl AppState {
                         self.pan_to_scenario_focus(tile);
                     }
                     self.run_clock();
-                } else if !guidance.completed
-                    && (!newly_completed.is_empty() || bark.is_some() || step_changed || line_changed || title_changed)
-                {
-                    // Strictly 1 thing at a time:
-                    //   action settles (~450ms) -> achievement toast -> Halvar/Torsten bark (pauses until `✕`) -> next objective.
+                } else if !newly_completed.is_empty() || bark.is_some() || step_changed || line_changed || title_changed {
+                    // Strictly 1 thing at a time (including the victory finale so the player
+                    // sees Halvar's defeat bark and Old Torsten's closing message on the board):
+                    //   action settles (~450ms) -> achievement toast -> bark (pauses until tapped) -> next/closing card.
                     let achievements: Vec<(String, usize, usize)> =
                         newly_completed.into_iter().map(|t| (t, done_count, total_count)).collect();
                     let bark_owned = bark.map(|b| (b.speaker, b.line.to_owned()));
@@ -3614,7 +3604,14 @@ impl AppState {
             if spectating || !game.is_active(view.seat) {
                 self.mode.set(Mode::Idle);
                 self.confirm_end_turn.set(false);
-        self.victory_dismissed.set(false);
+                // In the local tutorial, stay on the board when the final outpost falls
+                // so Halvar's defeat bark and Old Torsten's victory note play out cleanly
+                // instead of jumping straight into the Victory Stats screen.
+                if self.is_local_scenario_untracked() && matches!(game.phase, Phase::Finished { .. }) {
+                    self.victory_dismissed.set(true);
+                } else {
+                    self.victory_dismissed.set(false);
+                }
                 self.clear_held_units();
                 self.last_sent_activity.replace(None);
             } else if game_changed {
@@ -6825,5 +6822,99 @@ mod tests {
         assert_eq!(tl.end_of_round_at(1_540.0), Some(3));
         assert_eq!(tl.end_of_round_at(2_599.0), Some(3));
         assert_eq!(tl.end_of_round_at(2_600.0), None);
+    }
+
+    #[test]
+    fn tutorial_bark_tap_to_close_with_arrow_and_finale_skips_victory_screen() {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn TutorialTestRoot() -> impl IntoElement {
+            let app = AppState::new();
+            view()
+                .size_full()
+                .child(
+                    view()
+                        .size(px(40.0))
+                        .test_id("trigger-finale")
+                        .on_press(move || {
+                            app.start_scenario(ScenarioId::Episode1);
+                            let (knight_id, final_outpost) = app.local_scenario.with(|slot| {
+                                let rt = slot.as_mut().unwrap();
+                                let lm = rt.state.landmarks;
+                                // Remove Halvar's other building so `halvar_camp` is his last standing outpost.
+                                rt.game.buildings[lm.halvar_watch.index()] = None;
+                                if let Some(b) = rt.game.buildings[lm.halvar_camp.index()].as_mut() {
+                                    b.hp = 1;
+                                }
+                                let adj_tile = rt.game.board.vertex(lm.halvar_camp).tiles[0];
+                                let kid = UnitId(99);
+                                let mut k = kings_cove_engine::Unit::new(
+                                    kid,
+                                    HUMAN_SEAT,
+                                    kings_cove_engine::UnitKind::Knight,
+                                    adj_tile,
+                                );
+                                k.ap = 2;
+                                k.action_ready = true;
+                                rt.game.units.push(k);
+                                (kid, lm.halvar_camp)
+                            });
+                            app.send(Action::Attack {
+                                unit: knight_id,
+                                target: kings_cove_engine::Target::Building(final_outpost),
+                            });
+                        }),
+                )
+                .child(crate::tutorial::objective_overlay(app))
+                .child(crate::tutorial::bark_overlay(app))
+                .child(crate::sheets::winner(app))
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<TutorialTestRoot>());
+        cfg.viewport = Size { width: Points(400.0), height: Points(820.0) };
+        let mut h = Headless::start(cfg).unwrap();
+        h.first_render().unwrap();
+
+        h.press("id:trigger-finale").unwrap();
+
+        // Must NOT auto-open the Victory Stats screen when destroying the last outpost.
+        h.wait_for("Keep your soggy rocks! See you at the next fjord!").unwrap();
+        h.settle();
+        let texts_during_bark: Vec<String> = h.screen().texts().into_iter().map(str::to_owned).collect();
+        assert!(
+            !texts_during_bark.iter().any(|t| t == "You win!" || t == "Match Statistics"),
+            "tutorial finale must not jump into Victory Stats screen: {texts_during_bark:?}"
+        );
+
+        // Bark bubble uses right-pointing arrow (`→`) instead of `✕` and whole bubble is tappable to close.
+        let nodes = h.screen().layout_nodes();
+        assert!(
+            nodes.iter().any(|n| n.test_id.as_deref() == Some("tutorial-bark-arrow")),
+            "expected right-pointing arrow indicator on bark bubble"
+        );
+        assert!(
+            !nodes.iter().any(|n| n.test_id.as_deref() == Some("tutorial-bark-close")),
+            "legacy X close button should be removed from bark bubble"
+        );
+        assert!(
+            texts_during_bark.iter().any(|t| t == "→"),
+            "expected right-pointing arrow text on bark bubble: {texts_during_bark:?}"
+        );
+
+        // Tapping anywhere on the bark banner closes Halvar's bark and reveals Old Torsten's victory message.
+        h.press("id:tutorial-bark-banner").unwrap();
+        h.wait_for_gone("Keep your soggy rocks! See you at the next fjord!", Duration::from_secs(3)).unwrap();
+        h.wait_for("King's Cove Secured!").unwrap();
+        h.wait_for("Clean work, commander. Ledger's balanced, piers are ours, and Halvar's rowing for his life.")
+            .unwrap();
+        h.settle();
+
+        let texts_after_bark: Vec<String> = h.screen().texts().into_iter().map(str::to_owned).collect();
+        assert!(
+            !texts_after_bark.iter().any(|t| t == "You win!" || t == "Match Statistics"),
+            "Victory Stats screen must stay closed while reading Old Torsten's finale message: {texts_after_bark:?}"
+        );
     }
 }

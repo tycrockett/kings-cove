@@ -194,6 +194,28 @@ pub(crate) fn primary_action(title: impl Into<String>, enabled: bool, on: impl F
     }
 }
 
+/// Green Tiny Swords 9-slice primary button for Start Match on the home screen.
+pub(crate) fn green_action(title: impl Into<String>, enabled: bool, on: impl Fn() + 'static) -> View {
+    let v = view()
+        .w_full()
+        .min_h(px(48.0))
+        .px(px(22.0))
+        .py(px(10.0))
+        .items_center()
+        .justify_center()
+        .opacity(if enabled { 1.0 } else { 0.45 })
+        .child(ts_nine_slice_bg(sprites::UI_BTN_GREEN, 0.34))
+        .child(bold(title, 15.5, 0xfffdf6));
+    if enabled {
+        v.active(|s| s.opacity(0.84).scale(0.98)).on_press(move || {
+            sound::play(Cue::Tap, 0.3, 1.0);
+            on()
+        })
+    } else {
+        v
+    }
+}
+
 /// Yellow Tiny Swords 9-slice button for highlighted actions like Play Tutorial.
 pub(crate) fn yellow_action(title: impl Into<String>, enabled: bool, on: impl Fn() + 'static) -> View {
     let v = view()
@@ -488,7 +510,7 @@ fn home(app: AppState) -> impl IntoElement {
                                 view()
                                     .w_full()
                                     .gap(px(8.0))
-                                    .child(primary_action("Start Match", true, move || {
+                                    .child(green_action("Start Match", true, move || {
                                         app.open_start_match();
                                     }))
                                     .child(

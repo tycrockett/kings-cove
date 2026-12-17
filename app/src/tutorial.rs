@@ -819,10 +819,18 @@ fn achievement_toast(app: AppState, ach: crate::state::ScenarioAchievement) -> V
 }
 
 /// Reactive speech banner for Halvar's low-stakes taunts and Old Torsten's
-/// milestone celebrations. Stays visible until the player clicks the close (`✕`) button.
+/// milestone celebrations. Stays visible until the player taps anywhere on the bubble.
 pub fn bark_overlay(app: AppState) -> impl IntoElement {
     dynamic(move || {
         if !app.is_local_scenario() || app.scenario_turn_waiting.get() {
+            return None;
+        }
+        let finished = app.view.with(|v| {
+            v.as_ref()
+                .and_then(|mv| mv.game.as_ref())
+                .is_some_and(|g| matches!(g.phase, Phase::Finished { .. }))
+        });
+        if finished && !app.victory_dismissed.get() {
             return None;
         }
         let bark = app.scenario_bark.get()?;
@@ -842,20 +850,16 @@ pub fn bark_overlay(app: AppState) -> impl IntoElement {
             ScenarioSpeaker::Torsten => (palette::GOLD, 0x1f1912),
         };
 
-        let close_btn = view()
+        let continue_arrow = view()
             .size(px(24.0))
             .rounded(px(999.0))
             .bg(hexa(0xffffff, 0.12))
             .items_center()
             .justify_center()
             .self_start()
-            .test_id("tutorial-bark-close")
-            .active(|s| s.opacity(0.65).scale(0.94))
-            .on_press(move || {
-                sound::play(Cue::Tap, 0.2, 1.0);
-                app.dismiss_scenario_bark();
-            })
-            .child(bold("✕", 11.5, 0xf5f1e7));
+            .pointer_events(PointerEvents::None)
+            .test_id("tutorial-bark-arrow")
+            .child(bold("→", 13.0, 0xf5f1e7));
 
         let portrait_uri = profile.portrait_uri;
         let portrait = view()
@@ -892,8 +896,10 @@ pub fn bark_overlay(app: AppState) -> impl IntoElement {
                         .gap(px(8.0))
                         .test_id("tutorial-bark-banner")
                         .bind_motion(&motion().entering(MotionPreset::PopIn))
+                        .active(|s| s.opacity(0.88).scale(0.985))
                         .on_press(move || {
-                            app.reveal_scenario_bark_now();
+                            sound::play(Cue::Tap, 0.2, 1.0);
+                            app.dismiss_scenario_bark();
                         })
                         .child(
                             view()
@@ -909,7 +915,7 @@ pub fn bark_overlay(app: AppState) -> impl IntoElement {
                                         .child(bold(profile.name, 13.0, accent))
                                         .child(label(profile.occupation, 10.5, 0xd8cab2)),
                                 )
-                                .child(close_btn),
+                                .child(continue_arrow),
                         )
                         .child(dialogue_reveal_box(
                             app,
