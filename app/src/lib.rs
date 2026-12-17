@@ -109,6 +109,32 @@ pub fn App() -> impl IntoElement {
         .child(sheets::rulebook(app))
         .child(account::account_sheet(app))
         .child(home_toast(app, screen))
+        .child(sprite_prewarmer(app))
+}
+
+/// Tiny hidden 1×1 canvas that warms `nsh`'s decoded canvas image cache as
+/// background sprite `prefetch()` batches finish on web, so entering a match
+/// on a cold browser cache never triggers stuttering mid-animation fetches.
+fn sprite_prewarmer(app: AppState) -> impl IntoElement {
+    let active = computed(move || !app.sprite_warm_batch.with(Vec::is_empty));
+    when(active, move || {
+        canvas(move || {
+            app.sprite_warm_batch.with(|uris| {
+                let mut p = Painter::new();
+                let dest = bounds(point(px(0.0), px(0.0)), size(px(1.0), px(1.0)));
+                for &uri in uris {
+                    p = p.draw_image(uri, dest);
+                }
+                p
+            })
+        })
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .size(px(1.0))
+        .opacity(0.0)
+        .pointer_events(PointerEvents::None)
+    })
 }
 
 /// The home screen's sea of water tiles, behind everything; drawn again

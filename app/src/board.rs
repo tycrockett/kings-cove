@@ -3751,37 +3751,37 @@ fn tile_ground(mut p: Painter, g: &Game, t: TileId, px1: f32, theme: palette::Se
     let outline = hex_points(c, S * 0.96);
     let use_sprite_ground = barren || plains || matches!(tile.resource, Resource::Food | Resource::Mana);
     p = poly(p.save(), &outline).clip();
+    // Always paint the cel-shaded biome base underneath so terrain hexes never
+    // appear as blank dark seams on cold web loads before ground PNGs decode.
+    p = poly(p, &outline)
+        .fill_style(art::vgrad(
+            c.1 - S * PERSP_Y,
+            c.1 + S * PERSP_Y,
+            palette::lighten(base, 0.18),
+            palette::shade(base, 0.84),
+        ))
+        .fill();
     if use_sprite_ground {
         let ground_sp = if barren || plains || tile.resource == Resource::Mana {
             sprites::GROUND_PLAINS
         } else {
             sprites::GROUND_FOOD
         };
-        p = sprites::draw_centered(p, ground_sp, c, 2.08 * S);
+        p = sprites::draw_board_centered(p, ground_sp, c, 2.08 * S);
         if theme.autumn_leaves > 0.04 {
             p = p.save().global_alpha(0.55 * theme.autumn_leaves);
-            p = sprites::draw_centered(p, sprites::GROUND_AUTUMN, c, 2.08 * S).restore();
+            p = sprites::draw_board_centered(p, sprites::GROUND_AUTUMN, c, 2.08 * S).restore();
         }
         if theme.snow > 0.04 {
             p = p.save().global_alpha(0.82 * theme.snow);
-            p = sprites::draw_centered(p, sprites::GROUND_WINTER, c, 2.08 * S).restore();
+            p = sprites::draw_board_centered(p, sprites::GROUND_WINTER, c, 2.08 * S).restore();
         }
-    } else {
-        p = poly(p, &outline)
-            .fill_style(art::vgrad(
-                c.1 - S * PERSP_Y,
-                c.1 + S * PERSP_Y,
-                palette::lighten(base, 0.18),
-                palette::shade(base, 0.84),
-            ))
-            .fill();
-        if theme.snow > 0.04 {
-            let snow_alpha = match tile.resource {
-                Resource::Stone | Resource::Iron => 0.32 * theme.snow,
-                _ => 0.52 * theme.snow,
-            };
-            p = poly(p, &outline).fill_color(hexa(0xf4fbff, snow_alpha)).fill();
-        }
+    } else if theme.snow > 0.04 {
+        let snow_alpha = match tile.resource {
+            Resource::Stone | Resource::Iron => 0.32 * theme.snow,
+            _ => 0.52 * theme.snow,
+        };
+        p = poly(p, &outline).fill_color(hexa(0xf4fbff, snow_alpha)).fill();
     }
     if theme.warm_glow > 0.02 {
         p = poly(p, &outline).fill_color(hexa(0xffe896, 0.07 * theme.warm_glow)).fill();
@@ -4429,7 +4429,7 @@ fn ocean_ambience(mut p: Painter, s: &Scene, px1: f32) -> Painter {
             let h = (0.95 + hash01(i * 59 + 3) * 0.65) * S;
             let alpha = clear * (0.76 + hash01(i * 67 + 7) * 0.18);
             p = p.save().global_alpha(alpha);
-            p = sprites::draw_centered(p, sp, (x, y), h).restore();
+            p = sprites::draw_board_centered(p, sp, (x, y), h).restore();
         }
     }
     p
@@ -7115,6 +7115,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     // 3. `pieces`: buildings, units/bandits/structures & combat/particle overlays.
     let ground = canvas(move || {
         let (w, h) = size.get();
+        let _ = app.ground_sprites_ready.get();
         ground_key.with(|_| ());
         let step = season_ground_tick.get();
         let now = if step.is_some() { app.clock.get_untracked() } else { app.clock.get_untracked() };

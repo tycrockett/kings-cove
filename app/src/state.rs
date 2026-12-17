@@ -730,6 +730,11 @@ pub struct AppState {
     /// Active reactive character bark (Halvar / Torsten), auto-dismissed after a short beat.
     pub scenario_bark: Signal<Option<ActiveScenarioBark>>,
     scenario_bark_seq: Stored<u64>,
+    /// Batch of prefetched sprite URIs drawn into a hidden 1×1 canvas on web to
+    /// warm `nsh.js`'s decoded `canvasImage` cache before gameplay draws them.
+    pub sprite_warm_batch: Signal<Vec<&'static str>>,
+    /// True once the 4 painterly ground texture PNGs are warmed and ready for `draw_ground`.
+    pub ground_sprites_ready: Signal<bool>,
     /// The app's own scope: requests, polls and timers live as long as the
     /// app, not as long as the button that started them.
     pub(crate) root: Owner,
@@ -871,8 +876,11 @@ impl AppState {
             scenario_achievement_queue: stored(Vec::new()),
             scenario_bark: signal(None),
             scenario_bark_seq: stored(0),
+            sprite_warm_batch: signal(Vec::new()),
+            ground_sprites_ready: signal(!cfg!(target_arch = "wasm32")),
             root: Owner::current(),
         };
+        crate::sprites::start_preload(state.root, state.sprite_warm_batch, state.ground_sprites_ready);
         if session.is_some() {
             state.poll();
         }
@@ -5407,9 +5415,11 @@ impl AppState {
                 loop {
                     // Active animations (`ms <= FRAME_MS`) pace directly to display
                     // vsync (`next_frame`) on every frame (native 60Hz / 120Hz ProMotion)
-                    // with zero frame-skipping gate. Idle shimmer (`ms > FRAME_MS`) uses
-                    // a lightweight timer so the runloop sleeps between beats.
-                    if ms <= FRAME_MS {
+                    // with zero frame-skipping gate. On web (`wasm32`), idle shimmer also
+                    // paces to `requestAnimationFrame` (`next_frame`) with the frame-skip
+                    // gate so 30 FPS ambient motion stays locked to display vsync without
+                    // `setTimeout` drift; native idle shimmer sleeps via timer.
+                    if ms <= FRAME_MS || cfg!(target_arch = "wasm32") {
                         next_frame().await;
                     } else {
                         timer(Duration::from_millis(ms)).await;
