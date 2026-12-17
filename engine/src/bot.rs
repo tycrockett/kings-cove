@@ -12,8 +12,8 @@ use crate::{
     Target, TileBuildingKind, TileId, Unit, UnitId, UnitKind, VertexId, balance,
 };
 
-const UPGRADE_BONUS: u32 = 3;
-const NEW_RESOURCE_BONUS: u32 = 2;
+const UPGRADE_BONUS: u32 = 14;
+const NEW_RESOURCE_BONUS: u32 = 5;
 const ITEM_BONUS: i64 = 14;
 const WARD_UNIT: i64 = 6;
 const STEP_COST: i64 = 2;
@@ -506,19 +506,26 @@ fn build_one(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Ste
         })
     };
 
-    // Save-up discipline: if our #1 priority (Town/Castle upgrade or first military spawner)
-    // is within 1 turn of affordability, avoid spending overlapping resources on a low-priority road.
-    let saving_for_top = plans.first().is_some_and(|(act, cost)| {
-        !have.covers(cost)
-            && matches!(
-                act,
-                Action::UpgradeCity(_) | Action::UpgradeTown(_) | Action::BuildTileBuilding { .. }
-            )
-            && Resource::TRADEABLE.iter().all(|&r| {
-                let short = cost.get(r).saturating_sub(have.get(r));
-                short == 0 || (eco.net_income.get(r).max(0) as u32) >= short
-            })
-    });
+    // Save-up discipline: if our #1 priority (Outpost, Town/Castle upgrade, or
+    // key tile building) is within 1 turn of affordability and we aren't about to
+    // overflow storage, avoid spending overlapping resources on a lower-priority road.
+    let cap = g.storage_capacity(player);
+    let near_cap = Resource::TRADEABLE.iter().any(|&r| have.get(r) + 1 >= cap);
+    let saving_for_top = !near_cap
+        && plans.first().is_some_and(|(act, cost)| {
+            !have.covers(cost)
+                && matches!(
+                    act,
+                    Action::BuildOutpost(_)
+                        | Action::UpgradeCity(_)
+                        | Action::UpgradeTown(_)
+                        | Action::BuildTileBuilding { .. }
+                )
+                && Resource::TRADEABLE.iter().all(|&r| {
+                    let short = cost.get(r).saturating_sub(have.get(r));
+                    short == 0 || (eco.net_income.get(r).max(0) as u32) >= short
+                })
+        });
 
     if let Some((action, _)) = plans.iter().enumerate().find_map(|(i, (act, cost))| {
         if !have.covers(cost) {
@@ -687,7 +694,8 @@ fn near_ring_plan(g: &Game, player: PlayerId, open: impl Fn(Result<(), RuleError
         let owned_v = info.vertices.iter().filter(|&&v| g.building(v).is_some_and(|b| b.owner == player)).count();
         let owned_e = info.edges.iter().filter(|&&e| g.road_owner(e) == Some(player)).count();
         let total = owned_v + owned_e;
-        if total < 8 {
+        let min_pieces = if info.rich { 6 } else { 7 };
+        if total < min_pieces {
             continue;
         }
         let score = (total as i64) * 10 + if info.rich { 15 } else { 0 };
@@ -742,70 +750,224 @@ fn offer_for(g: &Game, player: PlayerId, style: Style, cost: &Resources) -> Opti
 
 fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
     let touched = touched(g, player);
+    let eco = g.economy_projection(player);
     let open = |r: Result<(), RuleError>| matches!(r, Ok(()) | Err(RuleError::CannotAfford));
     let corners: Vec<VertexId> = g.board.vertices.iter().map(|v| v.id).collect();
     let upgrade = |to: BuildingKind| {
         let spots: Vec<VertexId> = corners.iter().copied().filter(|&v| open(g.can_upgrade(player, v, to))).collect();
-        best(&spots, |&v| corner_value(g, &touched, v))
+        best(&spots, |&v| corner_value_for(g, &touched, &eco, v))
     };
     let mut plans = Vec::new();
-    let has_armory =
-        g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == TileBuildingKind::Armory);
-    let has_siegeworks =
-        g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == TileBuildingKind::Siegeworks);
+    let mut push_unique = |action: Action, cost: Resources| {
+        if !plans.iter().any(|(a, _)| a == &action) {
+            plans.push((action, cost));
+        }
+    };
 
+    let settlements = g
+        .buildings
+        .iter()
+        .flatten()
+        .filter(|b| b.owner == player && b.kind.is_settlement())
+        .count();
+    let cities = g
+        .buildings
+        .iter()
+        .flatten()
+        .filter(|b| b.owner == player && b.kind == BuildingKind::City)
+        .count();
+    let upgradeable_outposts = g
+        .buildings
+        .iter()
+        .enumerate()
+        .filter(|(vi, slot)| {
+            slot.is_some_and(|b| b.owner == player && b.kind == BuildingKind::Outpost)
+                && !g.settlement_nearby(VertexId(*vi as u16))
+        })
+        .count();
+    let corner_count = g.player_corner_buildings(player) as usize;
+    let expansion_potential = settlements + upgradeable_outposts;
+
+    let tiles_per_player = g.board.tiles.len() / g.players.len().max(1);
+    let target_settlements = (tiles_per_player / 5).clamp(3, 6) + usize::from(style == Style::Friendly);
+    let max_corner_buildings = (tiles_per_player / 2 + 2).clamp(6, 14);
+    let early_expansion_target = match style {
+        Style::Friendly => target_settlements.min(4),
+        Style::Balanced | Style::Ruthless => 3,
+    };
+
+    let military_spawners = g
+        .tile_buildings
+        .iter()
+        .flatten()
+        .filter(|tb| tb.owner == player && tb.kind.recruits().is_some())
+        .count();
+    let has_market =
+        g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == TileBuildingKind::Market);
+    let under_home_threat = g
+        .units
+        .iter()
+        .any(|u| !g.are_allies(u.owner, player) && threat_to_allies(g, player, u) > 0);
+
+    // Only build a military spawner when real per-turn net income can sustain its upkeep
+    // (avoiding early upkeep traps that choke economic growth). For our very first spawner
+    // only, allow a deep stockpile buffer (>= 3× upkeep) under home threat or Ruthless style.
     let can_sustain_spawner = |kind: TileBuildingKind| {
-        let proj = g.economy_projection(player);
         let up = g.tile_building_upkeep_effective(kind);
         Resource::TRADEABLE.iter().all(|&r| {
             let need = up.get(r) as i32;
-            need == 0 || proj.net_income.get(r) >= need || proj.projected_stockpile.get(r) >= up.get(r) * 2
+            if need == 0 || eco.net_income.get(r) >= need {
+                return true;
+            }
+            military_spawners == 0
+                && (under_home_threat || style == Style::Ruthless)
+                && eco.projected_stockpile.get(r) >= up.get(r) * 3
         })
     };
 
-    // Prioritize first Armory or Siegeworks early so every bot develops real siege capability.
-    if !has_armory && can_sustain_spawner(TileBuildingKind::Armory) {
+    let tile_building_plan = |kind: TileBuildingKind| -> Option<(Action, Resources)> {
         let spots: Vec<TileId> = g
-            .tile_building_zone_for(player, TileBuildingKind::Armory)
+            .tile_building_zone_for(player, kind)
             .into_iter()
-            .filter(|&t| open(g.can_build_tile_building(player, TileBuildingKind::Armory, t)))
+            .filter(|&t| open(g.can_build_tile_building(player, kind, t)))
             .collect();
-        if let Some(tile) = best_tile_building_spot(g, player, TileBuildingKind::Armory, &spots) {
-            plans.push((
-                Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile },
-                g.tile_building_cost(TileBuildingKind::Armory),
-            ));
+        best_tile_building_spot(g, player, kind, &spots)
+            .map(|tile| (Action::BuildTileBuilding { kind, tile }, g.tile_building_cost(kind)))
+    };
+
+    // Smart expansion step: strongly prefer claiming upgradeable Town sites
+    // (`!settlement_nearby`) and extending roads past distance-1 corners to reach them
+    // instead of trapping outposts adjacent to existing Towns/Castles.
+    let expansion_plan = |allow_filler: bool| -> Option<(Action, Resources)> {
+        if corner_count >= max_corner_buildings {
+            return None;
         }
-    }
-    if !has_siegeworks && can_sustain_spawner(TileBuildingKind::Siegeworks) {
-        let spots: Vec<TileId> = g
-            .tile_building_zone_for(player, TileBuildingKind::Siegeworks)
-            .into_iter()
-            .filter(|&t| open(g.can_build_tile_building(player, TileBuildingKind::Siegeworks, t)))
-            .collect();
-        if let Some(tile) = best_tile_building_spot(g, player, TileBuildingKind::Siegeworks, &spots) {
-            plans.push((
-                Action::BuildTileBuilding { kind: TileBuildingKind::Siegeworks, tile },
-                g.tile_building_cost(TileBuildingKind::Siegeworks),
-            ));
+        let outposts: Vec<VertexId> = corners.iter().copied().filter(|&v| open(g.can_build_outpost(player, v))).collect();
+        let upgradeable_spots: Vec<VertexId> =
+            outposts.iter().copied().filter(|&v| can_become_settlement(g, player, v)).collect();
+        if let Some(v) = best(&upgradeable_spots, |&v| spot_value_for(g, player, &touched, &eco, v)) {
+            return Some((Action::BuildOutpost(v), g.outpost_cost()));
         }
+
+        let best_road_matching = |must_lead_to_settlement: bool| -> Option<EdgeId> {
+            g.board
+                .edges
+                .iter()
+                .map(|e| e.id)
+                .filter(|&e| open(g.can_build_road(player, e)))
+                .filter(|&e| !must_lead_to_settlement || road_leads_to_settlement(g, player, e))
+                .filter_map(|e| {
+                    let score = road_value_for(g, player, &touched, &eco, e);
+                    (score > 0).then_some((e, score))
+                })
+                .reduce(|a, b| if b.1 > a.1 { b } else { a })
+                .map(|(e, _)| e)
+        };
+
+        // When still growing our settlement count, extend a road toward an upgradeable
+        // distance-2 Town spot rather than dumping a non-upgradeable Outpost next to home.
+        if expansion_potential < target_settlements
+            && let Some(e) = best_road_matching(true)
+        {
+            return Some((Action::BuildRoad(e), g.road_cost()));
+        }
+
+        if allow_filler {
+            let filler_spots: Vec<VertexId> = outposts
+                .iter()
+                .copied()
+                .filter(|&v| {
+                    !can_become_settlement(g, player, v) && corner_value_for(g, &touched, &eco, v) >= 6
+                })
+                .collect();
+            if let Some(v) = best(&filler_spots, |&v| spot_value_for(g, player, &touched, &eco, v)) {
+                return Some((Action::BuildOutpost(v), g.outpost_cost()));
+            }
+            if let Some(e) = best_road_matching(false) {
+                return Some((Action::BuildRoad(e), g.road_cost()));
+            }
+        }
+        None
+    };
+
+    let first_defender = || -> Option<(Action, Resources)> {
+        let order: &[TileBuildingKind] = match style {
+            Style::Friendly => &[TileBuildingKind::ArcheryRange, TileBuildingKind::Armory],
+            Style::Balanced | Style::Ruthless => &[TileBuildingKind::Armory, TileBuildingKind::ArcheryRange],
+        };
+        order.iter().copied().find_map(|k| can_sustain_spawner(k).then(|| tile_building_plan(k)).flatten())
+    };
+
+    // 1. Immediate home defense: if an enemy is threatening our settlements and we have no spawner yet.
+    if under_home_threat && military_spawners == 0 && let Some((act, cost)) = first_defender() {
+        push_unique(act, cost);
     }
 
-    // In Spring (discounted construction), prioritize upgrading to Town/Castle early!
-    if let Some(v) = upgrade(BuildingKind::City) {
+    // 2. High-ROI early economy: upgrade our existing Outposts into Towns first (10 res ->
+    //    double tile yield + Villager + storage + territory). In Spring, Castles also get discounted.
+    if g.season.current == Season::Spring
+        && settlements >= 2
+        && let Some(v) = upgrade(BuildingKind::City)
+    {
         let cost = g.upgrade_cost(BuildingKind::Town).map(|(_, c)| c).unwrap_or(balance::CITY_UPGRADE_COST);
-        if g.season.current == Season::Spring {
-            plans.insert(0, (Action::UpgradeCity(v), cost));
-        } else {
-            plans.push((Action::UpgradeCity(v), cost));
-        }
+        push_unique(Action::UpgradeCity(v), cost);
     }
     if let Some(v) = upgrade(BuildingKind::Town) {
         let cost = g.upgrade_cost(BuildingKind::Outpost).map(|(_, c)| c).unwrap_or(balance::TOWN_UPGRADE_COST);
-        plans.push((Action::UpgradeTown(v), cost));
+        push_unique(Action::UpgradeTown(v), cost);
     }
 
-    // Build remaining specialist tile buildings where locally unlocked.
+    // 3. Ruthless gets its first sustainable military spawner alongside early expansion;
+    //    Friendly/Balanced prioritize expanding to 3+ upgradeable settlements first.
+    if style == Style::Ruthless && military_spawners == 0 && let Some((act, cost)) = first_defender() {
+        push_unique(act, cost);
+    }
+    if expansion_potential < early_expansion_target
+        && let Some((act, cost)) = expansion_plan(false)
+    {
+        push_unique(act, cost);
+    }
+
+    // 4. First sustainable military spawner once our opening economy is rolling (2+ settlements).
+    if military_spawners == 0 && settlements >= 2 && let Some((act, cost)) = first_defender() {
+        push_unique(act, cost);
+    }
+
+    // 5. Build a Market once we have 2+ settlements and a clear surplus (0 upkeep, 2:1 trades!).
+    let has_surplus = Resource::TRADEABLE
+        .iter()
+        .any(|&r| eco.production.total.get(r) >= 4 || eco.net_income.get(r) >= 3);
+    if !has_market && settlements >= 2 && has_surplus && let Some((act, cost)) = tile_building_plan(TileBuildingKind::Market) {
+        push_unique(act, cost);
+    }
+
+    // 6. First Castle upgrade (unlocks Siegeworks, Arcanum, 6-tile influence, and +3 storage).
+    if cities == 0
+        && settlements >= 2
+        && let Some(v) = upgrade(BuildingKind::City)
+    {
+        let cost = g.upgrade_cost(BuildingKind::Town).map(|(_, c)| c).unwrap_or(balance::CITY_UPGRADE_COST);
+        push_unique(Action::UpgradeCity(v), cost);
+    }
+
+    // 7. Mid-game economic boom: keep expanding toward `target_settlements` and completing
+    //    near-finished Production Rings before piling on 2nd/3rd/4th military spawners.
+    if expansion_potential < target_settlements
+        && let Some((act, cost)) = expansion_plan(false)
+    {
+        push_unique(act, cost);
+    }
+    if let Some((act, cost)) = near_ring_plan(g, player, &open) {
+        push_unique(act, cost);
+    }
+
+    // 8. Additional Castle upgrades as settlements mature.
+    if let Some(v) = upgrade(BuildingKind::City) {
+        let cost = g.upgrade_cost(BuildingKind::Town).map(|(_, c)| c).unwrap_or(balance::CITY_UPGRADE_COST);
+        push_unique(Action::UpgradeCity(v), cost);
+    }
+
+    // 9. Scale up sustainable military & specialist buildings as the economy grows.
     let want_kinds: &[TileBuildingKind] = match style {
         Style::Friendly => &[
             TileBuildingKind::Market,
@@ -816,8 +978,8 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
         ],
         Style::Balanced => &[
             TileBuildingKind::Armory,
-            TileBuildingKind::ArcheryRange,
             TileBuildingKind::Siegeworks,
+            TileBuildingKind::ArcheryRange,
             TileBuildingKind::Market,
             TileBuildingKind::Arcanum,
         ],
@@ -829,59 +991,27 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
             TileBuildingKind::Market,
         ],
     };
+    let spawner_cap = (settlements / 2).clamp(1, 2);
     for &kind in want_kinds {
         let count = g.tile_buildings.iter().flatten().filter(|tb| tb.owner == player && tb.kind == kind).count();
         let target = match kind {
-            TileBuildingKind::Armory | TileBuildingKind::Siegeworks => 2,
+            TileBuildingKind::Armory | TileBuildingKind::Siegeworks => spawner_cap,
+            TileBuildingKind::ArcheryRange if settlements >= 4 => 2,
             _ => 1,
         };
-        if count < target && (kind == TileBuildingKind::Market || can_sustain_spawner(kind)) {
-            let spots: Vec<TileId> = g
-                .tile_building_zone_for(player, kind)
-                .into_iter()
-                .filter(|&t| open(g.can_build_tile_building(player, kind, t)))
-                .collect();
-            if let Some(tile) = best_tile_building_spot(g, player, kind, &spots) {
-                let action = Action::BuildTileBuilding { kind, tile };
-                if !plans.iter().any(|(a, _)| a == &action) {
-                    plans.push((action, g.tile_building_cost(kind)));
-                    break;
-                }
-            }
+        if count < target && (kind == TileBuildingKind::Market || can_sustain_spawner(kind))
+            && let Some((act, cost)) = tile_building_plan(kind)
+        {
+            push_unique(act, cost);
+            break;
         }
     }
 
-    // Complete near-finished Production Rings (8+ of 12 ring pieces already owned on a productive tile).
-    if let Some((action, cost)) = near_ring_plan(g, player, &open)
-        && !plans.iter().any(|(a, _)| a == &action)
-    {
-        plans.push((action, cost));
+    // 10. Ongoing late-game expansion (strong filler outposts & roads up to `max_corner_buildings`).
+    if let Some((act, cost)) = expansion_plan(true) {
+        push_unique(act, cost);
     }
-    // Cap endless expansion so surplus economy funds armies & siege engines instead of infinite outposts.
-    let max_buildings = if g.has_city(player) { 5 } else { 4 };
-    if g.player_corner_buildings(player) < max_buildings {
-        let outposts: Vec<VertexId> = corners.iter().copied().filter(|&v| open(g.can_build_outpost(player, v))).collect();
-        match best(&outposts, |&v| spot_value(g, &touched, v)) {
-            Some(v) => plans.push((Action::BuildOutpost(v), g.outpost_cost())),
-            None => {
-                let best_road = g
-                    .board
-                    .edges
-                    .iter()
-                    .map(|e| e.id)
-                    .filter(|&e| open(g.can_build_road(player, e)))
-                    .filter_map(|e| {
-                        let score = road_value(g, player, &touched, e);
-                        (score > 0).then_some((e, score))
-                    })
-                    .reduce(|a, b| if b.1 > a.1 { b } else { a })
-                    .map(|(e, _)| e);
-                if let Some(e) = best_road {
-                    plans.push((Action::BuildRoad(e), g.road_cost()));
-                }
-            }
-        }
-    }
+
     plans
 }
 
@@ -1741,6 +1871,126 @@ fn corner_value(g: &Game, touched: &[Resource], v: VertexId) -> u32 {
                 + if touched.contains(&tile.resource) { 0 } else { NEW_RESOURCE_BONUS }
         })
         .sum()
+}
+
+/// Economy-aware corner valuation that weights missing or low-income resources
+/// heavily so bots fix Wood/Stone/Food/Iron bottlenecks as they expand.
+fn corner_value_for(g: &Game, touched: &[Resource], eco: &crate::EconomyProjection, v: VertexId) -> u32 {
+    g.board
+        .vertex(v)
+        .tiles
+        .iter()
+        .filter(|&&t| g.board.tile(t).is_productive())
+        .map(|&t| {
+            let tile = g.board.tile(t);
+            let base = tile_richness(!tile.is_productive(), tile.rich);
+            let need_bonus = if !touched.contains(&tile.resource) {
+                NEW_RESOURCE_BONUS
+            } else if eco.net_income.get(tile.resource) <= 0 {
+                4
+            } else if eco.net_income.get(tile.resource) <= 2 {
+                2
+            } else {
+                0
+            };
+            base + need_bonus
+        })
+        .sum()
+}
+
+/// True if vertex `v` is adjacent to an owned Outpost that can already upgrade to a Town
+/// (placing another Outpost right beside it would block one of them from upgrading).
+fn own_upgradeable_outpost_nearby(g: &Game, player: PlayerId, v: VertexId) -> bool {
+    g.board.vertex_neighbors(v).any(|n| {
+        g.building(n).is_some_and(|b| b.owner == player && b.kind == BuildingKind::Outpost)
+            && !g.settlement_nearby(n)
+    })
+}
+
+/// True if an Outpost built at `v` can legally upgrade into a Town/Castle without
+/// colliding with an existing settlement or another upgradeable Outpost of ours.
+fn can_become_settlement(g: &Game, player: PlayerId, v: VertexId) -> bool {
+    g.building(v).is_none() && !g.settlement_nearby(v) && !own_upgradeable_outpost_nearby(g, player, v)
+}
+
+fn spot_value_for(g: &Game, player: PlayerId, touched: &[Resource], eco: &crate::EconomyProjection, v: VertexId) -> u32 {
+    if g.building(v).is_some() {
+        return 0;
+    }
+    let val = corner_value_for(g, touched, eco, v);
+    if val == 0 {
+        return 0;
+    }
+    val + if can_become_settlement(g, player, v) { UPGRADE_BONUS } else { 0 }
+}
+
+/// True if building road `e` reaches (or is 1 road away from reaching) an unoccupied
+/// upgradeable settlement site (`can_become_settlement`).
+fn road_leads_to_settlement(g: &Game, player: PlayerId, e: EdgeId) -> bool {
+    let reached = |v: VertexId| {
+        g.building(v).is_some_and(|b| b.owner == player)
+            || g.board.vertex(v).edges.iter().any(|&ed| g.road_owner(ed) == Some(player))
+    };
+    g.board.edge(e).vertices.iter().copied().any(|v| {
+        if reached(v) || g.building(v).is_some() {
+            return false;
+        }
+        if can_become_settlement(g, player, v) {
+            return true;
+        }
+        g.board
+            .vertex_neighbors(v)
+            .any(|w| !reached(w) && can_become_settlement(g, player, w))
+    })
+}
+
+fn road_value_for(g: &Game, player: PlayerId, touched: &[Resource], eco: &crate::EconomyProjection, e: EdgeId) -> u32 {
+    let reached = |v: VertexId| {
+        g.building(v).is_some_and(|b| b.owner == player)
+            || g.board.vertex(v).edges.iter().any(|&ed| g.road_owner(ed) == Some(player))
+    };
+    let ring_bonus: u32 = g
+        .board
+        .edge(e)
+        .tiles
+        .iter()
+        .filter_map(|&t| {
+            let info = g.board.tile(t);
+            if !info.is_productive() || g.ring_owner(t).is_some() {
+                return None;
+            }
+            if info.vertices.iter().any(|&v| g.building(v).is_some_and(|b| b.owner != player))
+                || info.edges.iter().any(|&ed| g.road_owner(ed).is_some_and(|o| o != player))
+            {
+                return None;
+            }
+            let owned = info.vertices.iter().filter(|&&v| g.building(v).is_some_and(|b| b.owner == player)).count()
+                + info.edges.iter().filter(|&&ed| g.road_owner(ed) == Some(player)).count();
+            (owned >= 4).then_some(if info.rich { 6 } else { 3 })
+        })
+        .sum();
+
+    let expand = g
+        .board
+        .edge(e)
+        .vertices
+        .iter()
+        .copied()
+        .filter(|&v| !reached(v) && g.building(v).is_none())
+        .map(|v| {
+            let here = spot_value_for(g, player, touched, eco, v);
+            let beyond = g
+                .board
+                .vertex_neighbors(v)
+                .filter(|&w| !reached(w))
+                .map(|w| (spot_value_for(g, player, touched, eco, w) * 3) / 4)
+                .max()
+                .unwrap_or(0);
+            here.max(beyond)
+        })
+        .max()
+        .unwrap_or(0);
+    expand + ring_bonus
 }
 
 fn vertex_distances(g: &Game, sources: &[VertexId]) -> Vec<usize> {

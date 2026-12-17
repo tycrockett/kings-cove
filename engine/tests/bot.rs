@@ -388,3 +388,121 @@ fn bot_places_spawner_on_plains_and_lures_bandit_onto_enemy_structure() {
         "bot should Lure bandit onto opponent's unguarded Shrine to strip ownership"
     );
 }
+
+#[test]
+fn bot_extends_road_to_upgradeable_site_instead_of_trapping_outpost_next_to_town() {
+    use kings_cove_engine::{Building, BuildingKind, Resource, Road};
+
+    let mut g = Game::with_board(&names(2), Board::hexagon(3));
+    g.phase = Phase::Playing;
+    g.round = 2;
+    g.current = P0;
+    for (i, t) in g.board.tiles.iter_mut().enumerate() {
+        t.resource = Resource::TRADEABLE[i % 4];
+        t.barren = false;
+        t.plains = false;
+    }
+    let center = g.board.tiles.iter().find(|t| t.q == 0 && t.r == 0).unwrap().id;
+    let v_home = g.board.tile(center).vertices[0];
+    let e_setup = g.board.vertex(v_home).edges[0];
+    let v_dist1 = g.board.edge(e_setup).vertices.into_iter().find(|&v| v != v_home).unwrap();
+    let far_v = g.board.vertices.last().unwrap().id;
+    g.buildings[v_home.index()] = Some(Building::new(P0, BuildingKind::Town));
+    g.buildings[far_v.index()] = Some(Building::new(P1, BuildingKind::Town));
+    g.roads[e_setup.index()] = Some(Road { owner: P0, hp: balance::ROAD_HP });
+    // Enough for 1 road (2W, 2S) + 1 outpost (3W, 2S, 2F) — must NOT waste the outpost on `v_dist1`!
+    g.players[0].resources = balance::res(5, 4, 2, 0);
+
+    let mut rng = Rng::new(42);
+    bot::play_turn(&mut g, P0, Style::Balanced, &mut rng).unwrap();
+
+    assert!(
+        g.building(v_dist1).is_none(),
+        "bot must not dump a non-upgradeable Outpost at distance 1 from its Town when it can extend to a Town site"
+    );
+    let new_outpost = g
+        .buildings
+        .iter()
+        .enumerate()
+        .find_map(|(vi, b)| {
+            b.filter(|b| b.owner == P0 && b.kind == BuildingKind::Outpost)
+                .map(|_| kings_cove_engine::VertexId(vi as u16))
+        })
+        .expect("bot should extend road and claim an upgradeable Outpost");
+    assert!(
+        !g.settlement_nearby(new_outpost),
+        "new expansion Outpost must be upgradeable into a Town/Castle"
+    );
+}
+
+#[test]
+fn bots_expand_economy_beyond_two_castles_by_midgame() {
+    use kings_cove_engine::TileBuildingKind;
+
+    for style in Style::ALL {
+        let mut rng = Rng::new(777);
+        let settings = Settings { map_size: MapSize::Medium, ..Settings::default() };
+        let mut g = Game::new(&names(2), &settings, &mut rng);
+        while matches!(g.phase, Phase::Setup { .. }) {
+            let cur = g.current;
+            bot::play_turn(&mut g, cur, style, &mut rng).unwrap();
+        }
+        // Let P0 play 12 full rounds against a passive P1 so we directly measure P0's macro economy boom.
+        let mut max_settlements = 0usize;
+        let mut max_corners = 0u32;
+        let mut max_prod = 0u32;
+        let mut built_market = false;
+        let mut built_spawner = false;
+        while g.round <= 12 && g.winner().is_none() {
+            if g.current == P0 {
+                match bot::play_turn(&mut g, P0, style, &mut rng).unwrap() {
+                    Turn::Over => {}
+                    Turn::Waiting => {
+                        let _ = g.apply(P1, Action::DeclineTrade, &mut rng);
+                    }
+                }
+            } else {
+                g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+            }
+            let settlements = g
+                .buildings
+                .iter()
+                .flatten()
+                .filter(|b| b.owner == P0 && b.kind.is_settlement())
+                .count();
+            let corners = g.player_corner_buildings(P0);
+            let eco = g.economy_projection(P0);
+            let prod = eco.production.total.wood
+                + eco.production.total.stone
+                + eco.production.total.food
+                + eco.production.total.iron;
+            max_settlements = max_settlements.max(settlements);
+            max_corners = max_corners.max(corners);
+            max_prod = max_prod.max(prod);
+            built_market |= g
+                .tile_buildings
+                .iter()
+                .flatten()
+                .any(|tb| tb.owner == P0 && tb.kind == TileBuildingKind::Market);
+            built_spawner |= g
+                .tile_buildings
+                .iter()
+                .flatten()
+                .any(|tb| tb.owner == P0 && tb.kind.recruits().is_some());
+        }
+        assert!(
+            max_settlements >= 4,
+            "{style:?}: bot should expand to at least 4 Towns/Castles on Medium map (got {max_settlements})"
+        );
+        assert!(
+            max_corners >= 5,
+            "{style:?}: bot should expand to at least 5 corner buildings (got {max_corners})"
+        );
+        assert!(
+            max_prod >= 24,
+            "{style:?}: bot should reach strong mid-game production >= 24/turn (got {max_prod})"
+        );
+        assert!(built_market, "{style:?}: bot should build a Market to multiply its mid-game economy");
+        assert!(built_spawner, "{style:?}: bot should also develop sustainable military spawners");
+    }
+}
