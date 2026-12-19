@@ -1,8 +1,9 @@
-//! Integration tests for the free-tier Tutorial flow (internally Episode 1: Saltwind Cove):
-//! - Accessible from Home with zero sign-in or server connectivity.
-//! - Surfaces only as "Tutorial" (no "Story Mode" / "Episode" framing yet).
-//! - Renders the semi-guided Objective pill, Old Torsten's collapsible note,
-//!   non-intrusive board tooltip, and clean tutorial-only in-game menu.
+//! Integration tests for Story Mode (*The Tide That Returns* — 15 chapters)
+//! and Chapter 1 (*Saltwind Cove*, Tutorial I):
+//! - Accessible from Home via "Story Mode" with zero sign-in or server connectivity.
+//! - Displays all 5 Acts (Acts I–III Human, Acts IV–V Undead), chapter briefings, and Unlock All.
+//! - Launches Chapter 1 locally with the semi-guided Objective pill, Old Torsten's collapsible
+//!   note, non-intrusive board tooltip, and clean story-mode in-game menu.
 
 use nsh_core::prelude::*;
 use nsh_engine::{EngineConfig, Root};
@@ -33,19 +34,78 @@ fn free_tier_tutorial_launches_locally_with_semi_guided_hud_and_clean_exit() {
     app.first_render().unwrap();
     app.wait_for("King's Cove").unwrap();
 
-    // Free-tier home screen exposes "Play Tutorial" without surfacing story/campaign framing.
+    // Free-tier home screen exposes both "Story Mode" and "Play Tutorial" (which launches Ch. 1 directly for free).
     let home_texts = screen_texts(&app);
+    assert!(home_texts.iter().any(|t| t == "Story Mode"), "expected Story Mode button: {home_texts:?}");
     assert!(home_texts.iter().any(|t| t == "Play Tutorial"), "expected Play Tutorial button: {home_texts:?}");
+
+    // Tapping Play Tutorial launches Chapter 1 (Saltwind Cove) directly for free with zero sign-in.
+    app.press("Play Tutorial").unwrap();
+    app.wait_for("Chapter 1 · Saltwind Cove").unwrap();
+    app.press("id:story-cutscene-skip").unwrap();
+    app.wait_for("Repair the Outpost").unwrap();
+    app.press("Menu").unwrap();
+    app.wait_for("Exit tutorial").unwrap();
+    app.press("Exit tutorial").unwrap();
+    app.wait_for("Story Mode").unwrap();
+
+    // Tapping Story Mode opens The Tide That Returns campaign chart locally with zero network calls.
+    app.press("Story Mode").unwrap();
+    app.wait_for("The Tide That Returns").unwrap();
+    app.settle();
+    let camp_texts = screen_texts(&app);
+    assert!(camp_texts.iter().any(|t| t == "Act I · The Free Coves"), "expected Act I header: {camp_texts:?}");
+    assert!(camp_texts.iter().any(|t| t == "Ch. 1 · Saltwind Cove"), "expected Ch 1 card: {camp_texts:?}");
+
+    // Tapping Act IV previews the Undead (Salt-Bound) arc, then switch back to Act I and launch Ch 1!
+    app.press("id:campaign-act-4").unwrap();
+    app.wait_for("Act IV · The Drowned Reach").unwrap();
+    app.press("id:campaign-act-1").unwrap();
+    app.wait_for("Act I · The Free Coves").unwrap();
+    let act1_texts = screen_texts(&app);
     assert!(
-        !home_texts.iter().any(|t| {
-            let low = t.to_ascii_lowercase();
-            low.contains("story") || low.contains("campaign") || low.contains("episode")
-        }),
-        "should not surface story/campaign framing yet: {home_texts:?}"
+        act1_texts.iter().any(|t| t == "Introduces: Old Torsten & Halvar"),
+        "expected Ch 1 briefing to badge introduced characters: {act1_texts:?}"
+    );
+    app.press("id:campaign-play-button").unwrap();
+
+    // Launching Chapter 1 opens its pre-battle Story Cutscene introducing Old Torsten & Halvar!
+    app.wait_for("Chapter 1 · Saltwind Cove").unwrap();
+    app.settle();
+    let scene_texts_1 = screen_texts(&app);
+    assert!(
+        scene_texts_1.iter().any(|t| t == "ALLY INTRODUCED"),
+        "expected Old Torsten intro badge on beat 1: {scene_texts_1:?}"
+    );
+    assert!(
+        scene_texts_1.iter().any(|t| t == "1 / 4"),
+        "expected 1 / 4 beat counter: {scene_texts_1:?}"
     );
 
-    // Tapping Play Tutorial enters King's Cove locally with zero network calls.
-    app.press("Play Tutorial").unwrap();
+    // Step through to beat 3 where Halvar is formally introduced, test Back, then finish the cutscene.
+    app.press("id:story-cutscene-next").unwrap();
+    app.wait_for("2 / 4").unwrap();
+    app.press("id:story-cutscene-next").unwrap();
+    app.wait_for("3 / 4").unwrap();
+    app.settle();
+    let scene_texts_3 = screen_texts(&app);
+    assert!(
+        scene_texts_3.iter().any(|t| t == "RIVAL INTRODUCED"),
+        "expected Halvar intro badge on beat 3: {scene_texts_3:?}"
+    );
+    assert!(
+        scene_texts_3.iter().any(|t| t == "Halvar"),
+        "expected Halvar nameplate on beat 3: {scene_texts_3:?}"
+    );
+
+    // Back returns cleanly to beat 2, then Next -> Next -> Begin Tutorial closes the cutscene into Turn 1.
+    app.press("id:story-cutscene-back").unwrap();
+    app.wait_for("2 / 4").unwrap();
+    app.press("id:story-cutscene-next").unwrap();
+    app.wait_for("3 / 4").unwrap();
+    app.press("id:story-cutscene-next").unwrap();
+    app.wait_for("Begin Tutorial →").unwrap();
+    app.press("id:story-cutscene-next").unwrap();
     app.wait_for("Repair the Outpost").unwrap();
     app.settle();
 
@@ -130,10 +190,11 @@ fn free_tier_tutorial_launches_locally_with_semi_guided_hud_and_clean_exit() {
         "tapping objective title should collapse Torsten's guide card"
     );
 
-    // Opening Menu shows tutorial-tailored options (Restart + Exit tutorial, no Switch device).
+    // Opening Menu shows tutorial-tailored options (Story scene + Restart + Exit tutorial, no Switch device).
     app.press("Menu").unwrap();
     app.wait_for("Exit tutorial").unwrap();
     let menu_texts = screen_texts(&app);
+    assert!(menu_texts.iter().any(|t| t == "Story scene"), "expected Story scene replay button: {menu_texts:?}");
     assert!(menu_texts.iter().any(|t| t == "Tutorial"), "expected Tutorial header: {menu_texts:?}");
     assert!(menu_texts.iter().any(|t| t == "King's Cove"), "expected King's Cove subtitle: {menu_texts:?}");
     assert!(menu_texts.iter().any(|t| t == "Restart"), "expected Restart utility button: {menu_texts:?}");
@@ -144,5 +205,93 @@ fn free_tier_tutorial_launches_locally_with_semi_guided_hud_and_clean_exit() {
 
     // Exiting tutorial returns cleanly to the Home screen.
     app.press("Exit tutorial").unwrap();
-    app.wait_for("Play Tutorial").unwrap();
+    app.wait_for("Story Mode").unwrap();
+}
+
+#[test]
+fn chapter_3_introduces_bailiff_orm_supports_skip_and_replays_from_menu() {
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = PHONE;
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Story Mode").unwrap();
+
+    app.press("Story Mode").unwrap();
+    app.wait_for("The Tide That Returns").unwrap();
+
+    // Unlock all chapters and jump into Chapter 3 (Frostfall Keep).
+    app.press("id:campaign-unlock-all").unwrap();
+    app.wait_for("All Unlocked").unwrap();
+    app.press("id:campaign-chapter-3").unwrap();
+    app.wait_for("Introduces: Bailiff Orm").unwrap();
+    app.press("id:campaign-play-button").unwrap();
+
+    // Beat 1 bridges from Halvar's Smuggler's Strait warning; beat 3 introduces Bailiff Orm!
+    app.wait_for("Chapter 3 · Frostfall Keep").unwrap();
+    app.press("id:story-cutscene-next").unwrap();
+    app.wait_for("2 / 4").unwrap();
+    app.press("id:story-cutscene-next").unwrap();
+    app.wait_for("3 / 4").unwrap();
+    app.settle();
+    let orm_texts = screen_texts(&app);
+    assert!(
+        orm_texts.iter().any(|t| t == "ENEMY INTRODUCED"),
+        "expected Bailiff Orm intro badge: {orm_texts:?}"
+    );
+    assert!(
+        orm_texts.iter().any(|t| t == "Bailiff Orm"),
+        "expected Bailiff Orm speaker title: {orm_texts:?}"
+    );
+    assert!(
+        orm_texts.iter().any(|t| t == "The Gilded Charter · Enemy"),
+        "expected Gilded Charter affiliation: {orm_texts:?}"
+    );
+
+    // Skip immediately dismisses the cutscene into gameplay.
+    app.press("id:story-cutscene-skip").unwrap();
+    app.wait_for("Upgrade to a Castle").unwrap();
+
+    // Replaying the scene from the in-game Menu re-opens Chapter 3's intro from beat 1.
+    app.press("Menu").unwrap();
+    app.wait_for("Story scene").unwrap();
+    app.press("id:menu-replay-story-scene").unwrap();
+    app.wait_for("Chapter 3 · Frostfall Keep").unwrap();
+    app.wait_for("1 / 4").unwrap();
+}
+
+#[test]
+fn desktop_square_cutscene_layout_fits_within_viewport_for_undead_act() {
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = Size { width: Points(820.0), height: Points(820.0) };
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Story Mode").unwrap();
+
+    app.press("Story Mode").unwrap();
+    app.wait_for("The Tide That Returns").unwrap();
+    app.press("id:campaign-unlock-all").unwrap();
+    app.wait_for("All Unlocked").unwrap();
+    app.press("id:campaign-act-4").unwrap();
+    app.wait_for("Act IV · The Drowned Reach").unwrap();
+    app.press("id:campaign-chapter-11").unwrap();
+    app.wait_for("Introduces: Maren").unwrap();
+    app.press("id:campaign-play-button").unwrap();
+
+    // Advance to beat 2 where Undead Maren (Bone-Seer) is introduced with her portrait & dossier banner.
+    app.wait_for("Chapter 11 · The Bone-Caller's Shoal").unwrap();
+    app.press("id:story-cutscene-next").unwrap();
+    app.wait_for("REBORN IN THE DEEP").unwrap();
+    app.settle();
+
+    let nodes = app.screen().layout_nodes();
+    let card = by_test_id(&nodes, "story-cutscene-card");
+    let portrait = by_test_id(&nodes, "story-cutscene-portrait");
+    let intro = by_test_id(&nodes, "story-cutscene-intro-banner");
+    let dialogue = by_test_id(&nodes, "story-cutscene-dialogue");
+
+    assert!(card.bounds.origin.x.0 >= 16.0 && card.bounds.origin.x.0 + card.bounds.size.width.0 <= 804.0);
+    assert!(card.bounds.origin.y.0 >= 40.0 && card.bounds.origin.y.0 + card.bounds.size.height.0 <= 780.0);
+    assert!((portrait.bounds.size.width.0 - 92.0).abs() <= 0.5);
+    assert!(intro.bounds.size.height.0 >= 32.0);
+    assert!(dialogue.bounds.size.height.0 >= 90.0);
 }

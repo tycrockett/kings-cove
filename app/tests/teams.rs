@@ -58,6 +58,7 @@ fn lobby_view(
         players,
         teams,
         colors,
+        factions: Vec::new(),
         game: None,
         ended: false,
         settings: Settings::default(),
@@ -368,6 +369,10 @@ fn lobby_island_settings_collapsed_by_default_updates_summary_and_hides_controls
                 if let Some(a) = body.mills {
                     mv.settings.mills = a;
                 }
+                if let Some(wc) = body.win_condition {
+                    mv.settings.win_condition = wc;
+                }
+                mv.settings = mv.settings.sanitized();
                 if let Some(r) = body.random {
                     mv.random = r;
                 }
@@ -382,44 +387,73 @@ fn lobby_island_settings_collapsed_by_default_updates_summary_and_hides_controls
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
     app.wait_for("Island settings").unwrap();
-    app.wait_for("Medium · Classic · No special sites").unwrap();
+    app.wait_for("Medium · Wild · No special sites").unwrap();
 
-    // Collapsed by default: individual setting rows are NOT visible.
+    // Win condition section is visible outside collapsible Island settings and sits ABOVE Players!
     let nodes = app.screen().layout_nodes();
-    assert!(!nodes.iter().any(|n| n.test_id.as_deref() == Some("setting-size")));
-    assert!(!nodes.iter().any(|n| n.test_id.as_deref() == Some("setting-mode")));
-
-    // Players section must sit ABOVE Island settings.
+    let win_box = by_test_id(&nodes, "win-condition-section").bounds;
     let players_box = by_test_id(&nodes, "players-section").bounds;
     let settings_box = by_test_id(&nodes, "island-settings-section").bounds;
+    assert!(
+        win_box.origin.y.0 + win_box.size.height.0 <= players_box.origin.y.0 + 2.0,
+        "Win condition section must sit above Players section"
+    );
     assert!(
         players_box.origin.y.0 + players_box.size.height.0 <= settings_box.origin.y.0 + 2.0,
         "Players section must be above Island settings"
     );
 
-    // Expand Island settings -> horizontal rows appear!
+    // Collapsed by default: individual island setting rows are NOT visible.
+    assert!(!nodes.iter().any(|n| n.test_id.as_deref() == Some("setting-size")));
+    assert!(!nodes.iter().any(|n| n.test_id.as_deref() == Some("setting-mode")));
+
+    // Select Dominion & pick from +10 / +15 / +20 / +25 / +30 directly without expanding Island settings!
+    app.press("id:setting-win-condition-dominion").unwrap();
+    app.wait_for("+10").unwrap();
+    app.wait_for("+30").unwrap();
+    app.press("id:setting-dominion-lead-+25").unwrap();
+    app.wait_for("Outpost 1 · Town 2 · Castle 3 pts — win by leading every rival by +25 (Conquest also wins).").unwrap();
+    app.press("id:setting-dominion-lead-+30").unwrap();
+    app.wait_for("Outpost 1 · Town 2 · Castle 3 pts — win by leading every rival by +30 (Conquest also wins).").unwrap();
+
+    // Switching to King of the Hill auto-enables Shrines even when Island settings are collapsed!
+    app.press("id:setting-win-condition-king-of-hill").unwrap();
+    app.wait_for("Medium · Wild · Few shrines").unwrap();
+    assert_eq!(state.lock().unwrap().settings.shrines, Amount::Few);
+
+    // Switch back to Conquest before testing Island settings expand/collapse.
+    app.press("id:setting-win-condition-conquest").unwrap();
     app.press("id:island-settings-toggle").unwrap();
     app.wait_for("Lumber mills").unwrap();
+    app.press("id:setting-shrines-off").unwrap();
+    app.wait_for("Medium · Wild · No special sites").unwrap();
+
     let nodes = app.screen().layout_nodes();
     for row_id in ["setting-mode", "setting-size", "setting-shape", "setting-shrines", "setting-mines", "setting-mills"] {
         let _ = by_test_id(&nodes, row_id);
     }
 
-    // Update Size -> L, Shape -> Wild, Shrines -> Few -> summary updates dynamically!
+    // Update Size -> L, Shape -> Hex, Shrines -> Few -> summary updates dynamically!
     app.press("id:setting-size-l").unwrap();
-    app.wait_for("Large · Classic · No special sites").unwrap();
-    app.press("id:setting-shape-wild").unwrap();
     app.wait_for("Large · Wild · No special sites").unwrap();
+    app.press("id:setting-shape-hex").unwrap();
+    app.wait_for("Large · Hex · No special sites").unwrap();
     app.press("id:setting-shrines-few").unwrap();
-    app.wait_for("Large · Wild · Few shrines").unwrap();
+    app.wait_for("Large · Hex · Few shrines").unwrap();
     assert_eq!(state.lock().unwrap().settings.map_size, MapSize::Large);
-    assert_eq!(state.lock().unwrap().settings.map_shape, MapShape::Wild);
+    assert_eq!(state.lock().unwrap().settings.map_shape, MapShape::Hex);
     assert_eq!(state.lock().unwrap().settings.shrines, Amount::Few);
 
-    // Toggle Random -> hides individual configuration rows while keeping Custom/Random visible!
+    // Under King of the Hill, Shrines cannot be set to Off.
+    app.press("id:setting-win-condition-king-of-hill").unwrap();
+    let koth_nodes = app.screen().layout_nodes();
+    assert!(!koth_nodes.iter().any(|n| n.test_id.as_deref() == Some("setting-shrines-off")));
+
+    // Toggle Random -> hides individual island configuration rows while keeping Victory & Custom/Random visible!
     app.press("id:setting-mode-random").unwrap();
     app.wait_for("Random · Revealed at match start").unwrap();
     let nodes = app.screen().layout_nodes();
+    assert!(nodes.iter().any(|n| n.test_id.as_deref() == Some("setting-win-condition")));
     assert!(nodes.iter().any(|n| n.test_id.as_deref() == Some("setting-mode")));
     assert!(!nodes.iter().any(|n| n.test_id.as_deref() == Some("setting-size")));
     assert!(!nodes.iter().any(|n| n.test_id.as_deref() == Some("setting-shape")));

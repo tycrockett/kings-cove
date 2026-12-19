@@ -34,6 +34,7 @@ fn match_view(game: Game) -> MatchView {
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(redacted),
         ended: false,
         settings: Settings::default(),

@@ -49,6 +49,7 @@ fn setup_match(with_unit_ap: bool, resources: Resources) -> MatchView {
         players: vec!["Alice".into(), "Bob".into()],
         teams: vec![TeamId(1), TeamId(2)],
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(g),
         ended: false,
         settings: Settings::default(),
@@ -107,10 +108,11 @@ fn end_turn_prompts_confirmation_when_actions_remain_and_submits_on_confirm() {
     app.first_render().unwrap();
     app.wait_for("End turn").unwrap();
 
-    // 1. Pressing End turn while a unit has AP & Road is buildable opens the confirmation modal.
+    // 1. Pressing End turn while a Knight can act & move and Road is buildable opens the confirmation modal.
     app.press("End turn").unwrap();
     app.wait_for("End your turn?").unwrap();
-    app.wait_for("1 unit can still move or act").unwrap();
+    app.wait_for("1 Knight can act").unwrap();
+    app.wait_for("1 Knight has movement points").unwrap();
     app.wait_for("Can build: Road").unwrap();
     app.wait_for("Keep playing").unwrap();
     app.wait_for("End turn anyway").unwrap();
@@ -180,4 +182,52 @@ fn end_turn_skips_confirmation_when_no_actions_remain() {
     app.press("End turn").unwrap();
     app.wait_for("Bob is playing…").unwrap();
     assert_eq!(sent_actions.lock().unwrap().as_slice(), &[Action::EndTurn]);
+}
+
+#[test]
+fn end_turn_modal_separates_unit_actions_and_movement_points_without_acronyms() {
+    let mut mv = setup_match(false, Resources::ZERO);
+    let g = mv.game.as_mut().unwrap();
+    let t0 = TileId(0);
+    for i in 0..3u32 {
+        let mut knight = Unit::new(UnitId(10 + i), PlayerId(0), UnitKind::Knight, t0);
+        knight.ap = 0;
+        knight.action_ready = true;
+        g.units.push(knight);
+    }
+    for i in 0..2u32 {
+        let mut villager = Unit::new(UnitId(20 + i), PlayerId(0), UnitKind::Villager, t0);
+        villager.ap = 2;
+        villager.action_ready = true;
+        g.units.push(villager);
+    }
+
+    let state = Arc::new(Mutex::new(mv));
+    let mut hold_poll = json_ok(&*state.lock().unwrap());
+    hold_poll.delay = Duration::from_secs(30);
+    let sess = Session { code: "ENDT1".into(), token: "tok0".into(), seat: PlayerId(0) };
+
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = PHONE;
+    cfg.clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    cfg.storage = Some(MemoryStorage::new([
+        ("session".to_owned(), serde_json::to_string(&sess).unwrap()),
+        ("name".to_owned(), "Alice".to_owned()),
+    ]));
+    let net = StubNetwork::new([
+        ("http://127.0.0.1:8787/poll?code=ENDT1&token=tok0&since=0".to_owned(), StubRoute::from(json_ok(&*state.lock().unwrap()))),
+        ("http://127.0.0.1:8787/poll?code=ENDT1&token=tok0&since=*".to_owned(), StubRoute::from(hold_poll)),
+    ])
+    .with_clock(cfg.clock.clone());
+    cfg.network = Some(Arc::new(net));
+
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("End turn").unwrap();
+    app.press("End turn").unwrap();
+    app.wait_for("End your turn?").unwrap();
+    app.wait_for("3 Knights can act").unwrap();
+    app.wait_for("2 Villagers have movement points").unwrap();
+    let texts = app.screen().texts();
+    assert!(!texts.iter().any(|t| t.contains("AP")), "modal must not contain AP acronym: {texts:?}");
 }

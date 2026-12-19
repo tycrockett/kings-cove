@@ -42,6 +42,7 @@ fn lobby_view(code: &str, players: &[&str]) -> MatchView {
         players: players.iter().map(|s| (*s).to_owned()).collect(),
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: None,
         ended: false,
         settings: Settings::default(),
@@ -92,6 +93,8 @@ fn opening_screen_is_identical_for_all_players_and_fits_mobile_without_scrolling
     assert!(texts.contains(&"King's Cove".to_owned()));
     assert!(texts.contains(&"Build, trade and defend an island".to_owned()));
     assert!(texts.contains(&"Start Match".to_owned()));
+    assert!(texts.contains(&"Story Mode".to_owned()));
+    assert!(texts.contains(&"Play Tutorial".to_owned()));
     assert!(texts.contains(&"Join Game".to_owned()));
     assert!(texts.contains(&"Resume Game".to_owned()));
     assert!(texts.contains(&"How to Play".to_owned()));

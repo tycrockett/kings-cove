@@ -79,6 +79,7 @@ fn game_dock_sheets_and_spellbook_clamp_on_wide_and_short_screens() {
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -183,6 +184,7 @@ fn side_dock_anchors_to_right_and_left_on_landscape() {
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -289,6 +291,7 @@ fn turn_queue_sits_in_a_row_to_the_right_of_active_player_and_undo_sits_right_of
         players: vec!["Alice".into(), "Bob".into(), "Cara".into(), "Dan".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -403,6 +406,7 @@ fn side_dock_tray_scrolls_only_when_items_overflow() {
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -481,6 +485,7 @@ fn trade_proposal_is_prominent_with_large_resource_icons() {
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -586,6 +591,7 @@ fn board_first_quick_bar_and_unit_selection_replace_legacy_menus() {
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -715,6 +721,7 @@ fn units_drawer_orders_ready_before_dimmed_zero_ap_units_and_fits_narrow_phone()
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -953,6 +960,7 @@ fn building_outpost_and_map_interactions_preserve_open_tray_menu() {
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(g),
         ended: false,
         settings: Settings::default(),
@@ -1182,7 +1190,7 @@ fn tapping_when_already_zoomed_in_does_not_center_or_zoom() {
         Point { x: Points(world.0 * cam.2 + cam.0), y: Points(world.1 * cam.2 + cam.1) }
     };
 
-    let settings = Settings { map_size: MapSize::Medium, map_shape: MapShape::Classic, ..Settings::default() };
+    let settings = Settings { map_size: MapSize::Medium, map_shape: MapShape::Hex, ..Settings::default() };
     let mut g = Game::new(&["Alice".into(), "Bob".into()], &settings, &mut Rng::new(77));
     g.phase = Phase::Playing;
     g.current = PlayerId(0);
@@ -1221,6 +1229,7 @@ fn tapping_when_already_zoomed_in_does_not_center_or_zoom() {
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         bots: vec![None, None],
         settings,
         ended: false,
@@ -1250,53 +1259,53 @@ fn tapping_when_already_zoomed_in_does_not_center_or_zoom() {
     app.wait_for("Units").unwrap();
     app.settle();
 
-    // 1. Initial load uses `Camera::home`, which on a Medium map is already zoomed in past `fit`.
+    // 1. Initial load starts at `Camera::home`. The VERY FIRST tap at the start of
+    // a turn zooms in and centers on the tapped unit/tile (`Recenter` appears).
     let rect = clear_rect(&app);
     let home = cam_home(&g, rect);
     assert!(home.2 > home.3 * 1.0001, "Medium map home camera must start zoomed in");
 
-    // Click the Villager on `tile_a` using `home` coordinates: selects it without centering or zooming in.
     let (ax, ay) = g.board.tile_center(tile_a);
     let (awx, awy) = lattice(ax, ay);
     app.press_at("board", to_screen(home, (awx, awy + 0.24 * S))).unwrap();
-    app.wait_for(&vil_label).unwrap();
-    app.settle();
-    assert!(
-        !app.screen().texts().contains(&"Recenter"),
-        "clicking a unit while already zoomed in must not trigger focus zoom"
-    );
-
-    // Click the Knight on `tile_b` using the SAME unchanged `home` coordinates!
-    // If clicking `tile_a` had centered or zoomed the camera, this coordinate would miss the Knight.
-    let (bx, by) = g.board.tile_center(tile_b);
-    let (bwx, bwy) = lattice(bx, by);
-    app.press_at("board", to_screen(home, (bwx, bwy + 0.24 * S))).unwrap();
-    app.wait_for(&knt_label).unwrap();
-    app.settle();
-    assert!(
-        !app.screen().texts().contains(&"Recenter"),
-        "clicking another unit while already zoomed in must keep camera unmoved"
-    );
-
-    // 2. Tap water to zoom out to full-island `Camera::fit` (not zoomed in).
-    app.press_at("board", Point { x: Points(20.0), y: Points(200.0) }).unwrap();
-    app.settle();
-    let fit = cam_fit(&g, rect);
-
-    // Now that we are zoomed out at `fit`, clicking `tile_a` DOES zoom in and center on `tile_a`.
-    app.press_at("board", to_screen(fit, (awx, awy + 0.24 * S))).unwrap();
     app.wait_for("Recenter").unwrap();
     app.wait_for(&vil_label).unwrap();
     app.settle();
 
-    // 3. Now we are zoomed in at `Camera::focus(tile_a)`. Clicking the Knight on `tile_b`
-    // must select it WITHOUT recentering onto `tile_b`!
+    // 2. Subsequent taps after that initial focus select the Knight on `tile_b`
+    // WITHOUT recentering or zooming again (verified by tapping `tile_a` back at `focus_a` coords!).
     let focus_a = cam_focus(&g, tile_a, rect);
+    let (bx, by) = g.board.tile_center(tile_b);
+    let (bwx, bwy) = lattice(bx, by);
     app.press_at("board", to_screen(focus_a, (bwx, bwy + 0.24 * S))).unwrap();
     app.wait_for(&knt_label).unwrap();
     app.settle();
 
-    // Verify camera did NOT recenter onto `tile_b` by clicking `tile_a`'s Villager back using `focus_a` coords.
     app.press_at("board", to_screen(focus_a, (awx, awy + 0.24 * S))).unwrap();
     app.wait_for(&vil_label).unwrap();
+    app.settle();
+
+    // 3. Clicking Recenter returns to `Camera::fit` and re-arms tap-to-focus once.
+    app.press("Recenter").unwrap();
+    app.settle();
+    assert!(
+        !app.screen().texts().contains(&"Recenter"),
+        "Recenter button should hide once back in recentered overview"
+    );
+    let fit = cam_fit(&g, rect);
+
+    // 4. Now in the recentered position, tapping `tile_b`'s Knight zooms in and centers on `tile_b`,
+    // and tapping `tile_a`'s Villager afterwards stays put at `focus_b`!
+    app.press_at("board", to_screen(fit, (bwx, bwy + 0.24 * S))).unwrap();
+    app.wait_for("Recenter").unwrap();
+    app.wait_for(&knt_label).unwrap();
+    app.settle();
+
+    let focus_b = cam_focus(&g, tile_b, rect);
+    app.press_at("board", to_screen(focus_b, (awx, awy + 0.24 * S))).unwrap();
+    app.wait_for(&vil_label).unwrap();
+    app.settle();
+
+    app.press_at("board", to_screen(focus_b, (bwx, bwy + 0.24 * S))).unwrap();
+    app.wait_for(&knt_label).unwrap();
 }

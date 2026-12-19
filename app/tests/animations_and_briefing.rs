@@ -32,6 +32,7 @@ fn match_view(version: u64, seat: PlayerId, game: Game) -> MatchView {
         players: vec!["Alice".into(), "Bob".into()],
         teams: Vec::new(),
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(game),
         ended: false,
         settings: Settings::default(),
@@ -247,7 +248,7 @@ fn spell_flair_combat_blockade_construction_and_market_trade_render_cleanly() {
     after
         .apply(
             PlayerId(0),
-            Action::CastMageSpell { unit: m1, spell: Spell::Frost, target: MageSpellTarget::Tile(tile_b) },
+            Action::CastMageSpell { unit: m1, spell: Spell::HexWard, target: MageSpellTarget::Tile(tile_b) },
             &mut rng,
         )
         .unwrap();

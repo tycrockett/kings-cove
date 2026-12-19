@@ -98,6 +98,7 @@ fn victory_screen_shows_full_stats_allows_viewing_map_and_reopening_stats() {
         players: vec!["Alice".into(), "Bob".into()],
         teams: vec![TeamId(1), TeamId(2)],
         colors: Vec::new(),
+        factions: Vec::new(),
         game: Some(g),
         ended: false,
         settings: Settings::default(),
