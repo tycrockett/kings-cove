@@ -12,7 +12,7 @@ pub mod tournament;
 use std::collections::BTreeMap;
 
 use kings_cove_engine::{
-    Action, Event, Game, Phase, PlayerColor, PlayerId, Rng, TeamId, TileId, balance,
+    Action, Event, Faction, Game, Phase, PlayerColor, PlayerId, Rng, TeamId, TileId, balance,
     balance::Settings,
     bot::{self, Style},
     tournament as tourney,
@@ -64,6 +64,9 @@ pub struct Seat {
     /// Assigned unique visual player colour (`None` resolved to first available palette colour).
     #[serde(default)]
     pub color: Option<PlayerColor>,
+    /// Assigned playable faction (`Human` by default).
+    #[serde(default)]
+    pub faction: Faction,
 }
 
 impl Seat {
@@ -77,6 +80,7 @@ impl Seat {
             style: Style::default(),
             team_id: None,
             color: None,
+            faction: Faction::Human,
         }
     }
 }
@@ -223,6 +227,14 @@ impl Match {
             .unwrap_or_else(|| PlayerColor::from_index(self.seats.len()))
     }
 
+    fn factions(&self) -> Vec<Faction> {
+        if let Some(g) = self.game.as_ref() {
+            g.players.iter().map(|p| p.faction).collect()
+        } else {
+            self.seats.iter().map(|s| s.faction).collect()
+        }
+    }
+
     pub fn view(&self, seat: PlayerId) -> MatchView {
         let activity = self
             .activity
@@ -236,6 +248,7 @@ impl Match {
             players: self.seats.iter().map(|s| s.name.clone()).collect(),
             teams: self.teams(),
             colors: self.colors(),
+            factions: self.factions(),
             // Unrevealed items and exact season duration stay secret on the server.
             game: self.game.clone().map(|mut g| {
                 g.redact_for_client();
@@ -405,6 +418,7 @@ impl Store {
             style: Style::default(),
             team_id: Some(TeamId(2)),
             color: Some(PlayerColor::Blue),
+            faction: Faction::Human,
         };
         let mut me = Seat::person(name, token.clone());
         me.team_id = Some(TeamId(1));
@@ -514,7 +528,7 @@ impl Store {
     /// starts. Bots are named by their style and numbered (`Bot 1`,
     /// `Friendly Bot 2`, …), by the first free name.
     pub fn add_bot(&mut self, code: &str, token: &str, style: Style) -> Result<MatchView, String> {
-        self.add_bot_on_team(code, token, style, None)
+        self.add_bot_with_options(code, token, style, None, None)
     }
 
     /// The host seats a bot of `style` (optionally on `team`) before starting.
@@ -524,6 +538,18 @@ impl Store {
         token: &str,
         style: Style,
         team: Option<TeamId>,
+    ) -> Result<MatchView, String> {
+        self.add_bot_with_options(code, token, style, team, None)
+    }
+
+    /// The host seats a bot of `style` (optionally on `team` and `faction`) before starting.
+    pub fn add_bot_with_options(
+        &mut self,
+        code: &str,
+        token: &str,
+        style: Style,
+        team: Option<TeamId>,
+        faction: Option<Faction>,
     ) -> Result<MatchView, String> {
         if let Some(t) = team
             && !t.is_valid()
@@ -563,6 +589,7 @@ impl Store {
                 style,
                 team_id: None,
                 color: None,
+                faction: faction.unwrap_or(Faction::Human),
             });
             t.bump();
             return Ok(t.view(seat, None));
@@ -597,6 +624,7 @@ impl Store {
             style,
             team_id: Some(assigned_team),
             color: Some(assigned_color),
+            faction: faction.unwrap_or(Faction::Human),
         });
         m.bump();
         Ok(m.view(seat))
@@ -743,6 +771,55 @@ impl Store {
         Ok(m.view(caller))
     }
 
+    /// Assigns `faction` (`Human` or `Undead`) to `target_seat` (defaulting to caller) before a match starts.
+    /// Players may pick their own faction; the host may assign any seat, including bots.
+    pub fn set_faction(
+        &mut self,
+        code: &str,
+        token: &str,
+        target_seat: Option<PlayerId>,
+        faction: Faction,
+    ) -> Result<MatchView, String> {
+        if let Some(t) = self.tournaments.get_mut(code) {
+            let caller = t.seat_of(token)?;
+            if t.ended {
+                return Err(ENDED.to_owned());
+            }
+            if t.started {
+                return Err("The tournament has already started".to_owned());
+            }
+            let target = target_seat.unwrap_or(caller);
+            if target.index() >= t.seats.len() {
+                return Err("No such seat".to_owned());
+            }
+            if target != caller && caller != t.host_seat() {
+                return Err("Only the host can assign another player's faction".to_owned());
+            }
+            t.seats[target.index()].faction = faction;
+            t.bump();
+            return Ok(t.view(caller, None));
+        }
+        let m = self.matches.get_mut(code).ok_or("No match with that code")?;
+        let caller = m.seat_of(token)?;
+        if m.ended {
+            return Err(ENDED.to_owned());
+        }
+        if m.game.is_some() {
+            return Err("The match has already started".to_owned());
+        }
+        let target = target_seat.unwrap_or(caller);
+        if target.index() >= m.seats.len() {
+            return Err("No such seat".to_owned());
+        }
+        if target != caller && caller != PlayerId(0) {
+            return Err("Only the host can assign another player's faction".to_owned());
+        }
+        m.materialize_identities();
+        m.seats[target.index()].faction = faction;
+        m.bump();
+        Ok(m.view(caller))
+    }
+
     pub fn start(&mut self, code: &str, token: &str) -> Result<MatchView, String> {
         if let Some(t) = self.tournaments.get_mut(code) {
             let seat = t.seat_of(token)?;
@@ -769,15 +846,26 @@ impl Store {
         m.materialize_identities();
         let teams = m.teams();
         let colors = m.colors();
+        let factions = m.factions();
         let distinct_teams: std::collections::BTreeSet<TeamId> = teams.iter().copied().collect();
         if distinct_teams.len() < 2 {
             return Err("At least 2 opposing teams are needed to start".to_owned());
         }
         let names: Vec<String> = m.seats.iter().map(|s| s.name.clone()).collect();
         if m.random {
+            let win_condition = m.settings.win_condition;
             m.settings = Settings::random(names.len(), &mut m.rng);
+            m.settings.win_condition = win_condition;
         }
-        m.game = Some(Game::new_with_teams_and_colors(&names, &teams, &colors, &m.settings, &mut m.rng));
+        m.settings = m.settings.sanitized();
+        m.game = Some(Game::new_with_teams_colors_and_factions(
+            &names,
+            &teams,
+            &colors,
+            &factions,
+            &m.settings,
+            &mut m.rng,
+        ));
         m.undo = None;
         m.bump();
         Ok(m.view(seat))
@@ -959,6 +1047,10 @@ impl Store {
         if let Some(mills) = change.mills {
             m.settings.mills = mills;
         }
+        if let Some(win_condition) = change.win_condition {
+            m.settings.win_condition = win_condition;
+        }
+        m.settings = m.settings.sanitized();
         if let Some(random) = change.random {
             m.random = random;
         }
@@ -1267,7 +1359,7 @@ mod tests {
         let view = store
             .configure(&change(&host.code, &host.token, |c| {
                 c.map_size = Some(MapSize::Large);
-                c.map_shape = Some(MapShape::Wild);
+                c.map_shape = Some(MapShape::Hex);
                 c.shrines = Some(Amount::Many);
                 c.mines = Some(Amount::Few);
             }))
@@ -1283,7 +1375,7 @@ mod tests {
                 seen.settings.mills,
                 seen.random
             ),
-            (MapSize::Large, MapShape::Wild, Amount::Many, Amount::Few, Amount::Off, false)
+            (MapSize::Large, MapShape::Hex, Amount::Many, Amount::Few, Amount::Off, false)
         );
         let started = store.start(&host.code, &host.token).unwrap().game.unwrap();
         assert_eq!(started.board.tiles.len(), MapSize::Large.tiles());
@@ -1356,7 +1448,7 @@ mod tests {
         store
             .configure(&change(&host.code, &host.token, |c| {
                 c.map_size = Some(MapSize::Small);
-                c.map_shape = Some(MapShape::Wild);
+                c.map_shape = Some(MapShape::Hex);
                 c.shrines = Some(Amount::Few);
                 c.mines = Some(Amount::Many);
                 c.mills = Some(Amount::Few);
@@ -1696,10 +1788,10 @@ mod tests {
         }
         // Host configures map shape.
         let mut cfg = ConfigureRequest::new(host.code.clone(), host.token.clone());
-        cfg.map_shape = Some(MapShape::Wild);
+        cfg.map_shape = Some(MapShape::Hex);
         let lobby = store.configure(&cfg).unwrap();
         let tv = lobby.tournament.as_ref().unwrap();
-        assert_eq!(tv.config.map_shape, MapShape::Wild);
+        assert_eq!(tv.config.map_shape, MapShape::Hex);
 
         let started = store.start(&host.code, &host.token).unwrap();
         let tv = started.tournament.as_ref().unwrap();
@@ -2135,5 +2227,34 @@ mod tests {
         assert!(g.are_allies(PlayerId(0), PlayerId(1)));
         assert!(g.are_allies(PlayerId(2), PlayerId(3)));
         assert!(g.are_enemies(PlayerId(0), PlayerId(2)));
+    }
+
+    #[test]
+    fn lobby_faction_selection_enforces_permissions_and_propagates_to_game() {
+        use kings_cove_engine::Faction;
+
+        let mut store = Store::new(131);
+        let host = store.create("Alice").unwrap();
+        let guest = store.join(&host.code, "Bob").unwrap();
+        store.add_bot_with_options(&host.code, &host.token, Style::Balanced, None, Some(Faction::Undead)).unwrap();
+
+        // Default factions: Human for players, explicit Undead for the bot.
+        let v = store.view(&host.code, &host.token).unwrap();
+        assert_eq!(v.factions, vec![Faction::Human, Faction::Human, Faction::Undead]);
+
+        // Guest can change their own faction, but cannot change the host's faction.
+        store.set_faction(&host.code, &guest.token, None, Faction::Undead).unwrap();
+        assert!(store.set_faction(&host.code, &guest.token, Some(PlayerId(0)), Faction::Undead).is_err());
+
+        // Host can change any seat's faction (including their own and bots).
+        store.set_faction(&host.code, &host.token, Some(PlayerId(0)), Faction::Undead).unwrap();
+        store.set_faction(&host.code, &host.token, Some(PlayerId(2)), Faction::Human).unwrap();
+
+        let started = store.start(&host.code, &host.token).unwrap();
+        assert_eq!(started.factions, vec![Faction::Undead, Faction::Undead, Faction::Human]);
+        let g = started.game.expect("started match should have a game");
+        assert_eq!(g.faction_of(PlayerId(0)), Faction::Undead);
+        assert_eq!(g.faction_of(PlayerId(1)), Faction::Undead);
+        assert_eq!(g.faction_of(PlayerId(2)), Faction::Human);
     }
 }

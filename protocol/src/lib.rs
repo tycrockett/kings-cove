@@ -10,6 +10,7 @@
 //! | `POST /remove-bot` | [`RemoveBotRequest`] (the host's, in the lobby) | [`MatchView`], bot removed |
 //! | `POST /set-bot-style` | [`SetBotStyleRequest`] (the host's, in the lobby) | [`MatchView`], bot difficulty updated |
 //! | `POST /set-team` | [`SetTeamRequest`] (in the lobby) | [`MatchView`], seat team number updated |
+//! | `POST /set-faction` | [`SetFactionRequest`] (in the lobby) | [`MatchView`], seat faction updated |
 //! | `POST /start` | [`SessionRequest`] | [`MatchView`] |
 //! | `POST /action` | [`ActionRequest`] | [`MatchView`] |
 //! | `POST /activity` | [`ActivityRequest`] (active player's live tap/selection) | [`OkResponse`] |
@@ -39,7 +40,8 @@
 //! Failures answer a 4xx status with an [`ErrorBody`].
 
 use kings_cove_engine::{
-    Action, EdgeId, Game, PlayerColor, PlayerId, Spell, Target, TeamId, TileId, UnitId, VertexId,
+    Action, EdgeId, Faction, Game, PlayerColor, PlayerId, Spell, Target, TeamId, TileId, UnitId, VertexId,
+    WinCondition,
     balance::{Amount, MapShape, MapSize, Settings},
     bot::Style,
     tournament::TournamentConfig,
@@ -78,6 +80,9 @@ pub struct ConfigureRequest {
     pub mines: Option<Amount>,
     #[serde(default)]
     pub mills: Option<Amount>,
+    /// Match victory condition (`Conquest` default, `Dominion { lead }`, or `KingOfTheHill`).
+    #[serde(default)]
+    pub win_condition: Option<WinCondition>,
     /// The server draws every setting when the match starts, to suit its
     /// players, and nobody knows them before.
     #[serde(default)]
@@ -98,6 +103,7 @@ impl ConfigureRequest {
             shrines: None,
             mines: None,
             mills: None,
+            win_condition: None,
             random: None,
             host_name: None,
         }
@@ -114,6 +120,9 @@ pub struct AddBotRequest {
     /// Optional team number for the new bot; defaults to the first unoccupied team.
     #[serde(default)]
     pub team: Option<TeamId>,
+    /// Optional faction for the new bot; defaults to `Faction::Human`.
+    #[serde(default)]
+    pub faction: Option<Faction>,
 }
 
 /// The host removes a bot seat from the lobby before starting.
@@ -144,6 +153,18 @@ pub struct SetTeamRequest {
     #[serde(default)]
     pub seat: Option<PlayerId>,
     pub team: TeamId,
+}
+
+/// Assign a playable faction (`Human` or `Undead`) to a seat in the lobby before the match starts.
+/// Any player may pick their own faction; the host may also assign any seat (including bots).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetFactionRequest {
+    pub code: String,
+    pub token: String,
+    /// Seat to update; defaults to the caller's own seat when `None`.
+    #[serde(default)]
+    pub seat: Option<PlayerId>,
+    pub faction: Faction,
 }
 
 /// The fixed set of reactions a player may send.
@@ -306,6 +327,9 @@ pub struct MatchView {
     /// Unique visual player color per seat (same order as `players`), independent of `teams`.
     #[serde(default)]
     pub colors: Vec<PlayerColor>,
+    /// Playable faction (`Human` or `Undead`) per seat (same order as `players`).
+    #[serde(default)]
+    pub factions: Vec<Faction>,
     /// `None` while in the lobby.
     pub game: Option<Game>,
     /// The host ended the match; it takes no more actions.

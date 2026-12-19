@@ -22,7 +22,8 @@ use kings_cove_protocol::{
     CheckoutGiftRequest, CheckoutResponse, CheckoutSelfRequest, ClaimRequest, ConfigureRequest, CreateRequest,
     DeleteAccountRequest, ErrorBody, HOST_UNLOCK_PRODUCT_ID, IapRestoreAppleRequest, IapRestoreGoogleRequest,
     IapVerifyAppleRequest, IapVerifyGoogleRequest, IapVerifyResponse, JoinRequest, OkResponse, POLL_SECONDS,
-    ReactRequest, RemoveBotRequest, ResendGiftRequest, SessionRequest, SetBotStyleRequest, SetTeamRequest,
+    ReactRequest, RemoveBotRequest, ResendGiftRequest, SessionRequest, SetBotStyleRequest, SetFactionRequest,
+    SetTeamRequest,
     UpdateGiftRequest,
 };
 use kings_cove_server::{
@@ -651,7 +652,10 @@ fn dispatch(
             mutate(shared, |s| s.leave(&r.code, &r.token).map(|v| (v.code.clone(), v.version, v)))
         }),
         (Method::Post, "/add-bot") => with_body(body, |r: AddBotRequest| {
-            mutate(shared, |s| s.add_bot_on_team(&r.code, &r.token, r.style, r.team).map(|v| (v.code.clone(), v.version, v)))
+            mutate(shared, |s| {
+                s.add_bot_with_options(&r.code, &r.token, r.style, r.team, r.faction)
+                    .map(|v| (v.code.clone(), v.version, v))
+            })
         }),
         (Method::Post, "/remove-bot") => with_body(body, |r: RemoveBotRequest| {
             mutate(shared, |s| s.remove_bot(&r.code, &r.token, r.seat).map(|v| (v.code.clone(), v.version, v)))
@@ -661,6 +665,11 @@ fn dispatch(
         }),
         (Method::Post, "/set-team") => with_body(body, |r: SetTeamRequest| {
             mutate(shared, |s| s.set_team(&r.code, &r.token, r.seat, r.team).map(|v| (v.code.clone(), v.version, v)))
+        }),
+        (Method::Post, "/set-faction") => with_body(body, |r: SetFactionRequest| {
+            mutate(shared, |s| {
+                s.set_faction(&r.code, &r.token, r.seat, r.faction).map(|v| (v.code.clone(), v.version, v))
+            })
         }),
         (Method::Post, "/action") => with_body(body, |r: ActionRequest| {
             mutate(shared, |s| s.act(&r.code, &r.token, r.action).map(|v| (v.code.clone(), v.version, v)))

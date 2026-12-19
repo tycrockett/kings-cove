@@ -191,9 +191,20 @@ impl Pod {
 
     pub fn start_game(&mut self, seats: &[Seat], entrants: Vec<PlayerId>, settings: Settings) {
         let names: Vec<String> = entrants.iter().map(|e| seats[e.index()].name.clone()).collect();
+        let teams: Vec<kings_cove_engine::TeamId> = (0..names.len()).map(kings_cove_engine::TeamId::from_index).collect();
+        let colors: Vec<kings_cove_engine::PlayerColor> =
+            (0..names.len()).map(kings_cove_engine::PlayerColor::from_index).collect();
+        let factions: Vec<kings_cove_engine::Faction> = entrants.iter().map(|e| seats[e.index()].faction).collect();
         self.entrants = entrants;
         self.settings = Some(settings);
-        self.game = Some(Game::new(&names, &settings, &mut self.rng));
+        self.game = Some(Game::new_with_teams_colors_and_factions(
+            &names,
+            &teams,
+            &colors,
+            &factions,
+            &settings,
+            &mut self.rng,
+        ));
         self.undo = None;
         self.reactions.clear();
         self.bot_offer = None;
@@ -646,6 +657,10 @@ impl Tournament {
             Some(g) => g.players.iter().map(|p| p.color).collect(),
             None => (0..players.len()).map(kings_cove_engine::PlayerColor::from_index).collect(),
         };
+        let factions = match game.as_ref() {
+            Some(g) => g.players.iter().map(|p| p.faction).collect(),
+            None => self.seats.iter().map(|s| s.faction).collect(),
+        };
         MatchView {
             code: self.code.clone(),
             version: self.version,
@@ -653,6 +668,7 @@ impl Tournament {
             players,
             teams,
             colors,
+            factions,
             game,
             ended: self.ended,
             settings,
