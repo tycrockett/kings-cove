@@ -233,6 +233,7 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                     .max_w(px(RULEBOOK_WIDTH))
                     .border_2()
                     .border_color(hex(palette::GOLD))
+                    .test_id("spellbook-modal")
                     .on_press(|| {})
                     .bind_motion(&motion().entering(MotionPreset::FadeInUp))
                     .child(
@@ -240,14 +241,27 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap(px(10.0))
-                            .px(px(16.0))
+                            .pl(px(16.0))
+                            .pr(px(10.0))
                             .pt(px(14.0))
                             .pb(px(10.0))
                             .child(glyph_icon(Glyph::Spellbook, 0, 36.0, 40.0))
                             .child(view().flex_1().child(bold("Spells", 22.0, palette::INK)).child(status))
-                            .child(pill("Close", palette::INK, 0xffffff, true, close)),
+                            .child(close_icon_btn("spellbook-close", close)),
                     )
-                    .child(scroll().flex_1().min_h(px(0.0)).child(rows)),
+                    .child(scroll().flex_1().min_h(px(0.0)).child(rows))
+                    .child(
+                        view()
+                            .px(px(14.0))
+                            .py(px(10.0))
+                            .border_t(px(1.0))
+                            .border_color(hexa(palette::INK, 0.08))
+                            .child(
+                                pill("Close", palette::INK, 0xffffff, true, close)
+                                    .w_full()
+                                    .test_id("spellbook-close-bottom"),
+                            ),
+                    ),
             )
     })
 }

@@ -1322,14 +1322,18 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                 let summary = g.hud_summary(v.seat);
                 Some((my_turn, my_turn && summary.has_active_market && g.pending_recurring_trade.is_none()))
             })?;
-            if !my_turn {
-                return None;
-            }
-            let action = match effective_tab.get() {
-                TradeTab::Players => Some(view().child(players_footer())),
-                TradeTab::Bank => None,
-                TradeTab::Recurring => show_rec_footer.then(|| view().child(recurring_footer())),
+            let action = if my_turn {
+                match effective_tab.get() {
+                    TradeTab::Players => Some(view().child(players_footer())),
+                    TradeTab::Bank => None,
+                    TradeTab::Recurring => show_rec_footer.then(|| view().child(recurring_footer())),
+                }
+            } else {
+                None
             };
+            let close_bottom = pill("Close", palette::INK, 0xffffff, true, move || app.trade_open.set(false))
+                .w_full()
+                .test_id("trade-close-bottom");
             Some(
                 view()
                     .border_t(px(1.0))
@@ -1343,7 +1347,8 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                             .py(px(10.0))
                             .gap(px(8.0))
                             .child(action)
-                            .child(tab_bar()),
+                            .child(my_turn.then(tab_bar))
+                            .child(close_bottom),
                     ),
             )
         });

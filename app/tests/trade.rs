@@ -108,9 +108,11 @@ fn trade_composer_tabs_keep_each_mode_focused_and_clean() {
     app.wait_for("Players").unwrap();
     app.settle();
 
-    // Header has subtle close icon button and NO redundant bottom "Close" pill.
-    assert!(by_test_id(&app.screen().layout_nodes(), "trade-close").is_some());
-    assert!(!has_text(&app, "Close"), "redundant bottom Close pill should be removed");
+    // Header has subtle close icon button AND footer has a bottom "Close" button.
+    let nodes = app.screen().layout_nodes();
+    assert!(by_test_id(&nodes, "trade-close").is_some());
+    assert!(by_test_id(&nodes, "trade-close-bottom").is_some());
+    assert!(has_text(&app, "Close"), "bottom Close button should be visible");
 
     // Default tab is Players: shows You give / You get / To / Offer without Bank clutter.
     assert!(has_text(&app, "You give"));
@@ -174,8 +176,8 @@ fn trade_composer_tabs_keep_each_mode_focused_and_clean() {
     assert!(has_text(&app, "Propose recurring"));
     assert!(!has_text(&app, "No active recurring trade agreements."));
 
-    // Close via the upper-right icon button.
-    press_test_id(&mut app, "trade-close");
+    // Close via the bottom Close button.
+    press_test_id(&mut app, "trade-close-bottom");
     app.wait_for_gone("Propose recurring", Duration::from_secs(2)).unwrap();
 }
 
@@ -220,11 +222,18 @@ fn trade_composer_fits_cleanly_on_narrow_short_and_wide_viewports() {
         app.settle();
         let nodes = app.screen().layout_nodes();
         let close = by_test_id(&nodes, "trade-close").expect("trade-close button");
+        let close_bottom = by_test_id(&nodes, "trade-close-bottom").expect("trade-close-bottom button");
         let p_tab = by_test_id(&nodes, "trade-tab-players").expect("players tab");
         let b_tab = by_test_id(&nodes, "trade-tab-bank").expect("bank tab");
         let r_tab = by_test_id(&nodes, "trade-tab-recurring").expect("recurring tab");
 
-        for (n, name) in [(close, "close"), (p_tab, "players"), (b_tab, "bank"), (r_tab, "recurring")] {
+        for (n, name) in [
+            (close, "close"),
+            (close_bottom, "close-bottom"),
+            (p_tab, "players"),
+            (b_tab, "bank"),
+            (r_tab, "recurring"),
+        ] {
             assert!(
                 n.bounds.origin.x.0 >= 0.0
                     && n.bounds.origin.x.0 + n.bounds.size.width.0 <= vp.width.0 + 1.0
@@ -234,17 +243,22 @@ fn trade_composer_fits_cleanly_on_narrow_short_and_wide_viewports() {
                 n.bounds
             );
         }
-        // All three tabs stay on one clean horizontal row at the bottom of the modal.
+        // All three tabs stay on one clean horizontal row right above the bottom Close button.
         assert!(
             (p_tab.bounds.origin.y.0 - r_tab.bounds.origin.y.0).abs() <= 2.0,
             "{label}: tabs should sit on a single row"
         );
         let modal = by_test_id(&nodes, "trade-modal").expect("trade-modal");
         let modal_bottom = modal.bounds.origin.y.0 + modal.bounds.size.height.0;
+        let close_btn_bottom = close_bottom.bounds.origin.y.0 + close_bottom.bounds.size.height.0;
         let tab_bottom = p_tab.bounds.origin.y.0 + p_tab.bounds.size.height.0;
         assert!(
-            (modal_bottom - tab_bottom).abs() <= 24.0,
-            "{label}: tabs should be anchored at the bottom of the modal (modal_bottom={modal_bottom}, tab_bottom={tab_bottom})"
+            (modal_bottom - close_btn_bottom).abs() <= 24.0,
+            "{label}: bottom Close button should be anchored at the bottom of the modal (modal_bottom={modal_bottom}, close_btn_bottom={close_btn_bottom})"
+        );
+        assert!(
+            tab_bottom <= close_bottom.bounds.origin.y.0 + 1.0,
+            "{label}: tabs should sit cleanly above the bottom Close button"
         );
     }
 }
