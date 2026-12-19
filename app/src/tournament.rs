@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 use crate::{
     art::Glyph,
     card,
-    hud::{self, bold, buildings_icon, glyph_icon, label, pill},
+    hud::{self, bold, buildings_icon_for, glyph_icon, label, pill},
     palette::{self, hex, hexa},
     sheets,
     state::{AppState, Menu},
@@ -271,7 +271,7 @@ fn pod_card(
                         .flex_row()
                         .items_center()
                         .gap(px(3.0))
-                        .child(buildings_icon(13.0, color))
+                        .child(buildings_icon_for(13.0, color, kings_cove_engine::Faction::Human))
                         .child(bold(p.buildings.to_string(), 13.0, palette::INK))
                 };
                 view()

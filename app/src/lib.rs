@@ -4,6 +4,8 @@
 mod account;
 mod art;
 mod board;
+mod campaign;
+mod cutscene;
 mod fx;
 mod hud;
 mod iap;
@@ -20,7 +22,6 @@ mod tournament;
 mod trade;
 mod tutorial;
 
-use kings_cove_engine::ScenarioId;
 use nsh_core::prelude::*;
 
 use crate::{
@@ -44,6 +45,7 @@ fn native(registry: &mut Registry) {
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Screen {
     Home,
+    Campaign,
     Connecting,
     Lobby,
     Bracket,
@@ -73,6 +75,9 @@ pub fn App() -> impl IntoElement {
         if app.is_local_scenario() {
             return Screen::Game(None);
         }
+        if app.campaign_open.get() {
+            return Screen::Campaign;
+        }
         if app.session.with(Option::is_none) {
             return Screen::Home;
         }
@@ -98,6 +103,7 @@ pub fn App() -> impl IntoElement {
         .child(dynamic(move || {
             Some(match screen.get() {
                 Screen::Home => view().flex_1().child(water_backdrop()).child(home(app)).into_element(),
+                Screen::Campaign => campaign::screen(app).into_element(),
                 Screen::Connecting => connecting(app).into_element(),
                 Screen::Lobby => lobby::screen(app).into_element(),
                 Screen::Bracket => tournament::bracket_screen(app).into_element(),
@@ -540,10 +546,14 @@ fn home(app: AppState) -> impl IntoElement {
                                         app.open_start_match();
                                     }))
                                     .child(
-                                        yellow_action("Play Tutorial", true, move || {
-                                            app.close_home_modal();
-                                            app.close_account_modal();
-                                            app.start_scenario(ScenarioId::Episode1);
+                                        yellow_action("Story Mode", true, move || {
+                                            app.open_campaign();
+                                        })
+                                        .test_id("story-mode-button"),
+                                    )
+                                    .child(
+                                        secondary_action("Play Tutorial", true, true, move || {
+                                            app.start_tutorial();
                                         })
                                         .test_id("play-tutorial-button"),
                                     )

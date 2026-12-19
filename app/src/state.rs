@@ -10,11 +10,11 @@ use std::{
 };
 
 use kings_cove_engine::{
-    Action, ActionEconomyImpact, Blockade, Building, BuildingKind, Enchantment, Event, Game, InactiveReason, Item,
-    ItemKind, LoggedEvent, MageSpellTarget, Phase, PlayerId, RepairTarget, Resource, Resources, Rng, Road, Robber,
-    ScenarioGuidance, ScenarioId, ScenarioSpeaker, ScenarioState, Season, Spell, StructureKind, Target, TeamId,
-    TileBuilding, TileId, Unit, UnitId, balance, bot::Style,
-    scenario::{HUMAN_SEAT, RIVAL_SEAT},
+    Action, ActionEconomyImpact, Blockade, Building, BuildingKind, CutsceneKind, Enchantment, Event, Faction, Game,
+    InactiveReason, Item, ItemKind, LoggedEvent, MageSpellTarget, Phase, PlayerId, RepairTarget, Resource, Resources,
+    Rng, Road, Robber, ScenarioGuidance, ScenarioId, ScenarioSpeaker, ScenarioState, Season, Spell, StoryCutscene,
+    StructureKind, Target, TeamId, TileBuilding, TileId, Unit, UnitId, UnitKind, balance, bot::Style,
+    scenario::HUMAN_SEAT,
 };
 use kings_cove_protocol::{
     AccountView, ActionRequest, ActivityKind, ActivityRequest, AddBotRequest, AdminGrantRequest, AuthSessionView,
@@ -22,7 +22,7 @@ use kings_cove_protocol::{
     ConfigureRequest, CreateRequest, DeleteAccountRequest, ErrorBody, HOST_UNLOCK_PRODUCT_ID, Handoff,
     IapRestoreAppleRequest, IapRestoreGoogleRequest, IapVerifyAppleRequest, IapVerifyGoogleRequest, IapVerifyResponse,
     JoinRequest, MatchView, OkResponse, ReactRequest, Reaction, RemoveBotRequest, ResendGiftRequest, SentReaction,
-    Session, SessionRequest, SetBotStyleRequest, SetTeamRequest, UpdateGiftRequest,
+    Session, SessionRequest, SetBotStyleRequest, SetFactionRequest, SetTeamRequest, UpdateGiftRequest,
 };
 use nsh_core::{prelude::*, share::ShareRequest, storage::Storage};
 use serde::{Serialize, de::DeserializeOwned};
@@ -100,6 +100,8 @@ const MUSIC_KEY: &str = "music";
 const TIPS_KEY: &str = "tips";
 const SPECTATOR_KEY: &str = "spectator";
 const DOCK_SIDE_KEY: &str = "dock-side";
+const CAMPAIGN_COMPLETED_KEY: &str = "campaign-completed";
+const CAMPAIGN_UNLOCK_ALL_KEY: &str = "campaign-unlock-all";
 /// The server a fresh install talks to: `KC_SERVER_URL` when the app was
 /// built (the published web build sets it), else this machine.
 pub const DEFAULT_SERVER: &str = match option_env!("KC_SERVER_URL") {
@@ -263,12 +265,12 @@ pub enum Mode {
     ConfirmAttack(UnitId, Target),
     /// Inline 2-tap confirmation for stepping into an enemy ward.
     ConfirmWardMove(UnitId, TileId),
-    /// Multi-selected all interactive friendly units stacked on a tile.
-    TileUnits(TileId),
+    /// Multi-selected interactive friendly units stacked on a tile (`None` = all, `Some(kind)` = all of that type).
+    TileUnits(TileId, Option<UnitKind>),
     /// Inline 2-tap attack confirmation for a stacked group of units on a tile.
-    ConfirmGroupAttack(TileId, Target),
+    ConfirmGroupAttack(TileId, Option<UnitKind>, Target),
     /// Inline 2-tap ward-entry confirmation for a stacked group of units on a tile.
-    ConfirmGroupWardMove(TileId, TileId),
+    ConfirmGroupWardMove(TileId, Option<UnitKind>, TileId),
 }
 
 /// Active tab inside the trade composer drawer.
@@ -465,6 +467,15 @@ pub struct ActiveScenarioBark {
     pub started_ms: f64,
 }
 
+/// Active Story Mode dialogue cinematic (pre-chapter intro or climax outro).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveStoryCutscene {
+    pub scene: StoryCutscene,
+    pub index: usize,
+    /// Timestamp (ms) when the current beat's typewriter reveal began (`0.0` = fully revealed).
+    pub started_ms: f64,
+}
+
 #[derive(Clone, Debug)]
 struct DeferredScenarioTurnUi {
     guidance: ScenarioGuidance,
@@ -652,6 +663,10 @@ pub struct AppState {
     /// Scheduled camera steps (Spectator follow pans and post-turn recenters)
     /// executed in lockstep with `tick(now)`.
     camera_steps: Stored<Vec<ScheduledCameraStep>>,
+    /// One-shot allowance for tap-to-focus camera zoom/pan: armed only when a player's
+    /// turn starts or when they explicitly click **Recenter** (`recenter()`), and
+    /// consumed on the first focus so small maps never re-pan on every tile tap.
+    tap_focus_armed: Stored<bool>,
     /// Timestamp until which live remote `TurnActivity` pans/highlights are
     /// deferred so end-of-turn actions, recentering, end-of-round resolution,
     /// and turn banners play uninterrupted.
@@ -680,6 +695,9 @@ pub struct AppState {
     pending_actions: Stored<Vec<Queued>>,
     /// Whether an action/undo HTTP request from `pending_actions` is in flight.
     action_in_flight: Stored<bool>,
+    /// Number of silent lobby mutation requests (`configure`, `set_faction`, etc.)
+    /// currently in flight so background polls do not overwrite optimistic lobby edits.
+    lobby_pending: Stored<u32>,
     /// Tournament view selection: `None` follows our active pod, `Some(0)`
     /// shows the bracket screen, `Some(id)` spectates pod `id`.
     pub watch_pod: Signal<Option<u32>>,
@@ -697,6 +715,17 @@ pub struct AppState {
     local_scenario: Stored<Option<LocalScenarioRuntime>>,
     /// Reactive mirror of whether a local solo scenario is active (`Screen` routing & UI).
     pub active_scenario: Signal<Option<ScenarioId>>,
+    /// True when the active Chapter 1 run was launched from the Home screen's standalone
+    /// **Play Tutorial** button (instead of from the Story Mode Campaign Sea-Chart).
+    pub scenario_from_tutorial: Signal<bool>,
+    /// True when the Story Mode 15-chapter Campaign Sea-Chart screen is open.
+    pub campaign_open: Signal<bool>,
+    /// Chapters completed locally in Story Mode (persisted in client storage).
+    pub campaign_completed: Signal<Vec<ScenarioId>>,
+    /// When true, all 15 Story Mode chapters can be launched in any order.
+    pub campaign_unlock_all: Signal<bool>,
+    /// Currently highlighted chapter on the Campaign Sea-Chart.
+    pub campaign_selected: Signal<ScenarioId>,
     /// Live objective & non-intrusive hint state for the active scenario.
     pub scenario_guidance: Signal<Option<ScenarioGuidance>>,
     /// Whether Old Torsten's guide card below the objective chip is expanded.
@@ -730,6 +759,10 @@ pub struct AppState {
     /// Active reactive character bark (Halvar / Torsten), auto-dismissed after a short beat.
     pub scenario_bark: Signal<Option<ActiveScenarioBark>>,
     scenario_bark_seq: Stored<u64>,
+    /// Active Story Mode intermediary dialogue cinematic (pre-battle intro or climax outro).
+    pub scenario_cutscene: Signal<Option<ActiveStoryCutscene>>,
+    /// Guard so a chapter's post-victory outro cinematic triggers at most once per match.
+    scenario_outro_shown: Stored<bool>,
     /// Batch of prefetched sprite URIs drawn into a hidden 1×1 canvas on web to
     /// warm `nsh.js`'s decoded `canvasImage` cache before gameplay draws them.
     pub sprite_warm_batch: Signal<Vec<&'static str>>,
@@ -748,6 +781,14 @@ impl AppState {
     pub fn new() -> Self {
         let session = Storage::get_item(SESSION_KEY).and_then(|s| serde_json::from_str::<Session>(&s).ok());
         let auth_token = Storage::get_item(AUTH_TOKEN_KEY).filter(|t| !t.trim().is_empty());
+        let campaign_completed: Vec<ScenarioId> = Storage::get_item(CAMPAIGN_COMPLETED_KEY)
+            .map(|raw| raw.split(',').filter_map(ScenarioId::from_slug).collect())
+            .unwrap_or_default();
+        let campaign_unlock_all = Storage::get_item(CAMPAIGN_UNLOCK_ALL_KEY).as_deref() == Some("on");
+        let default_chapter = ScenarioId::ALL
+            .into_iter()
+            .find(|id| !campaign_completed.contains(id))
+            .unwrap_or(ScenarioId::Episode1);
         let state = AppState {
             server: signal(if cfg!(debug_assertions) {
                 Storage::get_item(SERVER_KEY).unwrap_or_else(|| DEFAULT_SERVER.to_owned())
@@ -838,6 +879,7 @@ impl AppState {
             last_activity_seq: stored(0),
             last_sent_activity: stored(None),
             camera_steps: stored(Vec::new()),
+            tap_focus_armed: stored(true),
             camera_hold_until: stored(0.0),
             deferred_remote_activity: stored(false),
             spectator_paused_until_recenter: stored(false),
@@ -849,6 +891,7 @@ impl AppState {
             server_view: stored(None),
             pending_actions: stored(Vec::new()),
             action_in_flight: stored(false),
+            lobby_pending: stored(0),
             watch_pod: signal(None),
             last_watching_pod: stored(None),
             last_tournament_round: stored(None),
@@ -859,6 +902,11 @@ impl AppState {
             ticker: stored(None),
             local_scenario: stored(None),
             active_scenario: signal(None),
+            scenario_from_tutorial: signal(false),
+            campaign_open: signal(false),
+            campaign_completed: signal(campaign_completed),
+            campaign_unlock_all: signal(campaign_unlock_all),
+            campaign_selected: signal(default_chapter),
             scenario_guidance: signal(None),
             scenario_guide_expanded: signal(true),
             scenario_guide_started_ms: signal(0.0),
@@ -876,6 +924,8 @@ impl AppState {
             scenario_achievement_queue: stored(Vec::new()),
             scenario_bark: signal(None),
             scenario_bark_seq: stored(0),
+            scenario_cutscene: signal(None),
+            scenario_outro_shown: stored(false),
             sprite_warm_batch: signal(Vec::new()),
             ground_sprites_ready: signal(!cfg!(target_arch = "wasm32")),
             root: Owner::current(),
@@ -1896,9 +1946,221 @@ impl AppState {
         self.active_scenario.with_untracked(Option::is_some)
     }
 
-    /// Starts a local client-side solo scenario (free-tier accessible, zero sign-in
-    /// or server connection required).
+    /// Opens the 15-chapter Story Mode Campaign Sea-Chart screen.
+    pub fn open_campaign(&self) {
+        self.close_home_modal();
+        self.close_account_modal();
+        self.campaign_open.set(true);
+    }
+
+    /// Closes the Story Mode Campaign screen and returns to Home.
+    pub fn close_campaign(&self) {
+        self.campaign_open.set(false);
+    }
+
+    /// Selects a chapter on the Campaign Sea-Chart to preview its briefing.
+    pub fn select_campaign_chapter(&self, id: ScenarioId) {
+        self.campaign_selected.set(id);
+    }
+
+    pub fn is_chapter_completed(&self, id: ScenarioId) -> bool {
+        self.campaign_completed.with(|list| list.contains(&id))
+    }
+
+    pub fn is_chapter_unlocked(&self, id: ScenarioId) -> bool {
+        if id == ScenarioId::Episode1 || self.campaign_unlock_all.get() {
+            return true;
+        }
+        self.campaign_completed.with(|done| {
+            if done.contains(&id) {
+                return true;
+            }
+            let prev = ScenarioId::ALL.into_iter().find(|c| c.next() == Some(id));
+            prev.is_some_and(|p| done.contains(&p))
+        })
+    }
+
+    pub fn toggle_campaign_unlock_all(&self) {
+        let next = !self.campaign_unlock_all.get_untracked();
+        self.campaign_unlock_all.set(next);
+        let _ = Storage::set_item(CAMPAIGN_UNLOCK_ALL_KEY, if next { "on" } else { "off" });
+    }
+
+    pub fn mark_chapter_completed(&self, id: ScenarioId) {
+        self.campaign_completed.update(|done| {
+            if !done.contains(&id) {
+                done.push(id);
+            }
+            let serialized: Vec<&'static str> = done.iter().map(|c| c.slug()).collect();
+            let _ = Storage::set_item(CAMPAIGN_COMPLETED_KEY, &serialized.join(","));
+        });
+        if let Some(next_id) = id.next() {
+            self.campaign_selected.set(next_id);
+        }
+    }
+
+    /// Exits the current Story Mode chapter and returns directly to the Campaign Sea-Chart.
+    pub fn exit_to_campaign(&self) {
+        let current = self.active_scenario.get_untracked();
+        self.leave();
+        self.close_home_modal();
+        self.close_account_modal();
+        if let Some(id) = current {
+            if self.is_chapter_completed(id) && let Some(nxt) = id.next() {
+                self.campaign_selected.set(nxt);
+            } else {
+                self.campaign_selected.set(id);
+            }
+        }
+        self.campaign_open.set(true);
+    }
+
+    /// True while a Story Mode intermediary cutscene is covering the board.
+    pub fn has_scenario_cutscene(&self) -> bool {
+        self.scenario_cutscene.with(Option::is_some)
+    }
+
+    /// Opens a Story Mode dialogue cinematic from beat 0.
+    pub fn open_scenario_cutscene(&self, scene: StoryCutscene) {
+        self.scenario_cutscene.set(Some(ActiveStoryCutscene { scene, index: 0, started_ms: now_ms() }));
+        self.shimmer();
+    }
+
+    /// Replays the currently active chapter's intro cinematic on demand.
+    pub fn replay_scenario_intro(&self) {
+        if let Some(id) = self.active_scenario.get_untracked() {
+            self.menu.set(Menu::Closed);
+            self.open_scenario_cutscene(id.intro_cutscene());
+        }
+    }
+
+    /// Tapping the dialogue card snaps an in-progress typewriter reveal to completion,
+    /// or advances to the next beat once the current line is fully visible.
+    pub fn advance_scenario_cutscene(&self) {
+        let now = now_ms();
+        let next = self.scenario_cutscene.with_untracked(|slot| {
+            let active = slot.as_ref()?;
+            let line = active.scene.lines.get(active.index)?;
+            let (_, done) = crate::tutorial::revealed_dialogue(line.line, active.started_ms, now);
+            if !done {
+                return Some(Some(ActiveStoryCutscene { started_ms: 0.0, ..active.clone() }));
+            }
+            if active.index + 1 < active.scene.lines.len() {
+                Some(Some(ActiveStoryCutscene {
+                    scene: active.scene,
+                    index: active.index + 1,
+                    started_ms: now,
+                }))
+            } else {
+                Some(None)
+            }
+        });
+        match next {
+            Some(Some(updated)) => {
+                self.scenario_cutscene.set(Some(updated));
+                self.shimmer();
+            }
+            Some(None) => self.finish_scenario_cutscene(),
+            None => {}
+        }
+    }
+
+    /// Explicitly advances to the next beat (or finishes on the last beat) without
+    /// waiting for the current typewriter reveal to complete.
+    pub fn step_next_scenario_cutscene(&self) {
+        let now = now_ms();
+        let next = self.scenario_cutscene.with_untracked(|slot| {
+            let active = slot.as_ref()?;
+            if active.index + 1 < active.scene.lines.len() {
+                Some(Some(ActiveStoryCutscene {
+                    scene: active.scene,
+                    index: active.index + 1,
+                    started_ms: now,
+                }))
+            } else {
+                Some(None)
+            }
+        });
+        match next {
+            Some(Some(updated)) => {
+                self.scenario_cutscene.set(Some(updated));
+                self.shimmer();
+            }
+            Some(None) => self.finish_scenario_cutscene(),
+            None => {}
+        }
+    }
+
+    /// Steps back to the previous dialogue beat (shown immediately without re-typing).
+    pub fn prev_scenario_cutscene(&self) {
+        let prev = self.scenario_cutscene.with_untracked(|slot| {
+            let active = slot.as_ref()?;
+            (active.index > 0).then(|| ActiveStoryCutscene {
+                scene: active.scene,
+                index: active.index - 1,
+                started_ms: 0.0,
+            })
+        });
+        if let Some(updated) = prev {
+            self.scenario_cutscene.set(Some(updated));
+        }
+    }
+
+    /// Immediately dismisses the active Story Mode cutscene.
+    pub fn skip_scenario_cutscene(&self) {
+        self.finish_scenario_cutscene();
+    }
+
+    fn finish_scenario_cutscene(&self) {
+        self.scenario_cutscene.set(None);
+        self.scenario_guide_started_ms.set(now_ms());
+        self.shimmer();
+    }
+
+    fn maybe_trigger_outro_cutscene(&self, completed: bool) {
+        if !completed || self.scenario_outro_shown.get() {
+            return;
+        }
+        if let Some(outro) = self.active_scenario.get_untracked().and_then(ScenarioId::outro_cutscene) {
+            self.scenario_outro_shown.replace(true);
+            self.open_scenario_cutscene(outro);
+        }
+    }
+
+    /// True when the signed-in account owns King's Cove (paid / host unlocked).
+    pub fn has_paid(&self) -> bool {
+        self.auth_token.with_untracked(Option::is_some)
+            && self.account.with_untracked(|a| a.as_ref().is_some_and(|a| a.owns_game))
+    }
+
+    /// Finishes a standalone **Play Tutorial** run:
+    /// - Paid players move to the Story Mode Campaign Sea-Chart.
+    /// - Unpaid players return to the Home screen with the Become a Host unlock modal open.
+    pub fn finish_tutorial(&self) {
+        if self.has_paid() {
+            self.exit_to_campaign();
+        } else {
+            self.leave();
+            self.open_start_match();
+        }
+    }
+
+    /// Launches Chapter 1 (*Saltwind Cove*) from the standalone Home **Play Tutorial** button
+    /// (free, zero sign-in required; completing it routes to Story Map if paid or Home + unlock modal if unpaid).
+    pub fn start_tutorial(&self) {
+        self.start_scenario_with_options(ScenarioId::Episode1, true, true);
+    }
+
+    /// Starts a local client-side solo scenario from Story Mode, opening its pre-battle dialogue cinematic.
     pub fn start_scenario(&self, id: ScenarioId) {
+        self.start_scenario_with_options(id, true, false);
+    }
+
+    fn start_scenario_with_options(&self, id: ScenarioId, show_intro: bool, from_tutorial: bool) {
+        self.close_home_modal();
+        self.close_account_modal();
+        self.campaign_open.set(false);
+        self.campaign_selected.set(id);
         self.stop_poll();
         self.session_generation.with(|g| *g += 1);
         self.poll_generation.with(|g| *g += 1);
@@ -1920,6 +2182,7 @@ impl AppState {
         let mv = build_local_scenario_view(&rt);
         self.local_scenario.replace(Some(rt));
         self.active_scenario.set(Some(id));
+        self.scenario_from_tutorial.set(from_tutorial);
         let initial_focus = scenario_board_focus(&guidance);
         self.scenario_guidance.set(Some(guidance));
         self.scenario_guide_expanded.set(true);
@@ -1933,18 +2196,31 @@ impl AppState {
         self.scenario_achievement.set(None);
         self.scenario_achievement_queue.replace(Vec::new());
         self.scenario_bark.set(None);
+        self.scenario_outro_shown.replace(false);
+        if show_intro {
+            self.scenario_cutscene.set(Some(ActiveStoryCutscene {
+                scene: id.intro_cutscene(),
+                index: 0,
+                started_ms: now_ms(),
+            }));
+        } else {
+            self.scenario_cutscene.set(None);
+        }
         self.connected.set(true);
         self.apply_server_view(mv);
         if let Some(tile) = initial_focus {
             self.focus.set(Some(tile));
         }
+        // Start of Turn 1 always allows 1 initial tap-to-focus.
+        self.tap_focus_armed.replace(true);
         self.shimmer();
     }
 
-    /// Restarts the currently active solo scenario from Turn 1.
+    /// Restarts the currently active solo scenario directly from Turn 1 (without replaying the intro).
     pub fn restart_scenario(&self) {
         if let Some(id) = self.active_scenario.get_untracked() {
-            self.start_scenario(id);
+            let from_tutorial = self.scenario_from_tutorial.get_untracked();
+            self.start_scenario_with_options(id, false, from_tutorial);
         }
     }
 
@@ -2055,6 +2331,7 @@ impl AppState {
             return;
         };
         let now = now_ms();
+        let completed = beat.guidance.completed;
         self.scenario_guidance.set(Some(beat.guidance));
         for (title, done_count, total_count) in beat.achievements {
             self.enqueue_scenario_achievement(title, done_count, total_count);
@@ -2071,6 +2348,7 @@ impl AppState {
         if let Some(tile) = beat.focus_tile {
             self.pan_to_scenario_focus(tile);
         }
+        self.maybe_trigger_outro_cutscene(completed);
         self.shimmer();
     }
 
@@ -2087,17 +2365,6 @@ impl AppState {
         } else {
             self.pending_scenario_focus.replace(None);
             self.look_at(Some(tile));
-        }
-    }
-
-    /// Pans to the current scenario objective's board focus tile (if any).
-    pub fn pan_to_current_scenario_focus(&self) {
-        if !self.is_local_scenario_untracked() {
-            return;
-        }
-        let focus = self.scenario_guidance.with_untracked(|g| g.as_ref().and_then(scenario_board_focus));
-        if let Some(tile) = focus {
-            self.pan_to_scenario_focus(tile);
         }
     }
 
@@ -2243,6 +2510,9 @@ impl AppState {
     }
 
     fn apply_local_scenario_action(&self, action: Action) {
+        if self.scenario_cutscene.with_untracked(|c| c.as_ref().is_some_and(|c| c.scene.kind == CutsceneKind::Intro)) {
+            self.scenario_cutscene.set(None);
+        }
         let result = self.local_scenario.with(|slot| {
             let rt = slot.as_mut()?;
             let before_game = rt.game.clone();
@@ -2257,7 +2527,7 @@ impl AppState {
                 && action.undoable(&player_events)
                 && matches!(rt.game.phase, Phase::Playing)
                 && rt.game.current == HUMAN_SEAT;
-            if matches!(rt.game.phase, Phase::Playing) && rt.game.current == RIVAL_SEAT {
+            if matches!(rt.game.phase, Phase::Playing) && rt.game.current != HUMAN_SEAT {
                 rt.state.take_rival_turn(&mut rt.game, &mut rt.rng);
                 rt.undo_snapshot = None;
             } else if undoable {
@@ -2269,14 +2539,21 @@ impl AppState {
                 rt.game.events.iter().filter(|e| e.seq > before_seq).map(|e| e.event.clone()).collect();
             let bark = rt.state.observe_events(&fresh);
             rt.state.sync_scripted_items(&mut rt.game);
+            let completed_id = match rt.game.phase {
+                Phase::Finished { winner, .. } if rt.game.are_allies(winner, HUMAN_SEAT) => Some(rt.state.id),
+                _ => None,
+            };
             let guidance = rt.state.guidance(&rt.game);
             rt.version += 1;
             let mv = build_local_scenario_view(rt);
-            Some(Ok((mv, guidance, bark)))
+            Some(Ok((mv, guidance, bark, completed_id)))
         });
 
         match result {
-            Some(Ok((mv, guidance, bark))) => {
+            Some(Ok((mv, guidance, bark, completed_id))) => {
+                if let Some(id) = completed_id {
+                    self.mark_chapter_completed(id);
+                }
                 if matches!(action, Action::TradeWithBank { .. } | Action::TradeAtMarket { .. }) {
                     self.trade_open.set(false);
                 }
@@ -2297,7 +2574,7 @@ impl AppState {
                     g.as_ref().map(|g| {
                         let done_ids: Vec<String> =
                             g.objectives.iter().filter(|o| o.done).map(|o| o.id.clone()).collect();
-                        (g.step, g.title.clone(), g.guide_line.clone(), done_ids, scenario_board_focus(g))
+                        (g.step, g.title.clone(), g.guide_line.clone(), done_ids)
                     })
                 });
                 let newly_completed: Vec<String> = guidance
@@ -2307,20 +2584,17 @@ impl AppState {
                         o.done
                             && !prev_info
                                 .as_ref()
-                                .is_some_and(|(_, _, _, prev_done, _)| prev_done.iter().any(|id| id == &o.id))
+                                .is_some_and(|(_, _, _, prev_done)| prev_done.iter().any(|id| id == &o.id))
                     })
                     .map(|o| o.title.clone())
                     .collect();
                 let done_count = guidance.objectives.iter().filter(|o| o.done).count();
                 let total_count = guidance.objectives.len().max(1);
                 let title_changed =
-                    prev_info.as_ref().is_none_or(|(_, prev_title, _, _, _)| prev_title != &guidance.title);
+                    prev_info.as_ref().is_none_or(|(_, prev_title, _, _)| prev_title != &guidance.title);
                 let line_changed =
-                    prev_info.as_ref().is_none_or(|(_, _, prev_line, _, _)| prev_line != &guidance.guide_line);
-                let step_changed = prev_info.as_ref().map(|(s, _, _, _, _)| *s) != Some(guidance.step);
-                let next_focus = scenario_board_focus(&guidance);
-                let focus_changed = prev_info.as_ref().and_then(|(_, _, _, _, f)| *f) != next_focus;
-                let should_pan = next_focus.filter(|_| step_changed || focus_changed);
+                    prev_info.as_ref().is_none_or(|(_, _, prev_line, _)| prev_line != &guidance.guide_line);
+                let step_changed = prev_info.as_ref().map(|(s, _, _, _)| *s) != Some(guidance.step);
 
                 // Apply server view first so rival-turn replays, end-of-round animations,
                 // and the "Your turn!" banner schedule `camera_hold_until`.
@@ -2356,9 +2630,6 @@ impl AppState {
                             bark: bark_owned.or(prev_bark),
                         });
                     });
-                    if let Some(tile) = should_pan {
-                        self.pan_to_scenario_focus(tile);
-                    }
                     self.run_clock();
                 } else if !newly_completed.is_empty() || bark.is_some() || step_changed || line_changed || title_changed {
                     // Strictly 1 thing at a time (including the victory finale so the player
@@ -2375,7 +2646,7 @@ impl AppState {
                             restart_typewriter: line_changed || step_changed,
                             achievements,
                             bark: bark_owned,
-                            focus_tile: should_pan,
+                            focus_tile: None,
                             waiting_for_achievement: false,
                             waiting_for_bark: false,
                         },
@@ -2385,6 +2656,7 @@ impl AppState {
                     if step_changed || line_changed {
                         self.scenario_guide_expanded.set(true);
                     }
+                    let completed = guidance.completed;
                     self.scenario_guidance.set(Some(guidance));
                     if line_changed {
                         self.scenario_guide_started_ms.set(now);
@@ -2395,9 +2667,7 @@ impl AppState {
                     if let Some(bark) = bark {
                         self.show_scenario_bark(bark.speaker, bark.line.to_owned());
                     }
-                    if let Some(tile) = should_pan {
-                        self.pan_to_scenario_focus(tile);
-                    }
+                    self.maybe_trigger_outro_cutscene(completed);
                 }
                 self.shimmer();
             }
@@ -2439,14 +2709,112 @@ impl AppState {
     }
 
     /// The host changes the match's settings in the lobby: those `edit` sets.
+    /// Applies optimistically without toggling `busy` so toggling lobby options
+    /// never flashes or dims the whole lobby card.
     pub fn configure(&self, edit: impl FnOnce(&mut ConfigureRequest)) {
         let Some(s) = self.session.get_untracked() else {
             return;
         };
-        let (this, base) = (*self, self.base());
+        let base = self.base();
         let mut body = ConfigureRequest::new(s.code, s.token);
         edit(&mut body);
-        self.request(async move { post::<_, MatchView>(&base, "/configure", &body).await }, move |v| this.receive(v));
+        // Optimistically reflect the host's lobby setting immediately (zero flicker).
+        self.view.update(|slot| {
+            let Some(mv) = slot.as_mut() else { return };
+            if mv.game.is_some() || mv.ended {
+                return;
+            }
+            if let Some(tv) = mv.tournament.as_mut() {
+                if tv.started {
+                    return;
+                }
+                if let Some(sh) = body.map_shape {
+                    tv.config.map_shape = sh;
+                }
+                if let Some(a) = body.shrines {
+                    tv.config.shrines = a;
+                }
+                if let Some(a) = body.mines {
+                    tv.config.mines = a;
+                }
+                if let Some(a) = body.mills {
+                    tv.config.mills = a;
+                }
+                if let Some(r) = body.random {
+                    tv.config.random = r;
+                }
+                if let Some(ref name) = body.host_name
+                    && let Some(slot_name) = mv.players.get_mut(mv.seat.index())
+                {
+                    *slot_name = name.clone();
+                }
+            } else {
+                if let Some(sz) = body.map_size {
+                    mv.settings.map_size = sz;
+                }
+                if let Some(sh) = body.map_shape {
+                    mv.settings.map_shape = sh;
+                }
+                if let Some(a) = body.shrines {
+                    mv.settings.shrines = a;
+                }
+                if let Some(a) = body.mines {
+                    mv.settings.mines = a;
+                }
+                if let Some(a) = body.mills {
+                    mv.settings.mills = a;
+                }
+                if let Some(wc) = body.win_condition {
+                    mv.settings.win_condition = wc;
+                }
+                mv.settings = mv.settings.sanitized();
+                if let Some(r) = body.random {
+                    mv.random = r;
+                }
+                if let Some(ref name) = body.host_name
+                    && let Some(slot_name) = mv.players.get_mut(mv.seat.index())
+                {
+                    *slot_name = name.clone();
+                }
+            }
+        });
+        self.lobby_request(async move { post::<_, MatchView>(&base, "/configure", &body).await });
+    }
+
+    /// Sends a lobby mutation without toggling `busy` so the lobby card never
+    /// dims or flickers while a setting, faction, team, or bot change saves.
+    fn lobby_request(&self, work: impl Future<Output = Result<MatchView, String>> + 'static) {
+        let this = *self;
+        let sess_gen = self.session_generation.get();
+        self.lobby_pending.replace(self.lobby_pending.get().saturating_add(1));
+        self.root.run(|| {
+            spawn(async move {
+                let res = work.await;
+                if this.session_generation.get() != sess_gen {
+                    return;
+                }
+                let remaining = this.lobby_pending.get().saturating_sub(1);
+                this.lobby_pending.replace(remaining);
+                match res {
+                    Ok(v) => {
+                        this.receive(v);
+                        if remaining == 0
+                            && let Some(latest) = this.server_view.with(|sv| sv.clone())
+                        {
+                            this.apply_server_view(latest);
+                        }
+                    }
+                    Err(e) => {
+                        if remaining == 0
+                            && let Some(auth) = this.server_view.with(|sv| sv.clone())
+                        {
+                            this.view.set(Some(auth));
+                        }
+                        this.show_error(e);
+                    }
+                }
+            })
+        });
     }
 
     pub fn join(&self, code: String, name: String) {
@@ -2542,6 +2910,7 @@ impl AppState {
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.focus.set(None);
+        self.tap_focus_armed.replace(true);
         self.dock_drag.set(None);
         self.economy_resource.set(None);
         self.economy_preview.set(None);
@@ -2575,9 +2944,9 @@ impl AppState {
         let Some(s) = self.session.get_untracked() else {
             return;
         };
-        let (this, base) = (*self, self.base());
-        let body = AddBotRequest { code: s.code, token: s.token, style, team: None };
-        self.request(async move { post::<_, MatchView>(&base, "/add-bot", &body).await }, move |v| this.receive(v));
+        let base = self.base();
+        let body = AddBotRequest { code: s.code, token: s.token, style, team: None, faction: None };
+        self.lobby_request(async move { post::<_, MatchView>(&base, "/add-bot", &body).await });
     }
 
     /// The host removes a bot seat from the lobby before the match starts.
@@ -2585,9 +2954,9 @@ impl AppState {
         let Some(s) = self.session.get_untracked() else {
             return;
         };
-        let (this, base) = (*self, self.base());
+        let base = self.base();
         let body = RemoveBotRequest { code: s.code, token: s.token, seat };
-        self.request(async move { post::<_, MatchView>(&base, "/remove-bot", &body).await }, move |v| this.receive(v));
+        self.lobby_request(async move { post::<_, MatchView>(&base, "/remove-bot", &body).await });
     }
 
     /// The host changes a bot's difficulty (`Style`) in the lobby.
@@ -2595,12 +2964,20 @@ impl AppState {
         let Some(s) = self.session.get_untracked() else {
             return;
         };
-        let (this, base) = (*self, self.base());
+        self.view.update(|slot| {
+            let Some(mv) = slot.as_mut() else { return };
+            if mv.game.is_some() || mv.ended {
+                return;
+            }
+            if let Some(entry) = mv.bots.get_mut(seat.index())
+                && entry.is_some()
+            {
+                *entry = Some(style);
+            }
+        });
+        let base = self.base();
         let body = SetBotStyleRequest { code: s.code, token: s.token, seat, style };
-        self.request(
-            async move { post::<_, MatchView>(&base, "/set-bot-style", &body).await },
-            move |v| this.receive(v),
-        );
+        self.lobby_request(async move { post::<_, MatchView>(&base, "/set-bot-style", &body).await });
     }
 
     /// Assigns `team` (1–4) to `seat` (or our own seat when `None`) in the lobby.
@@ -2608,9 +2985,45 @@ impl AppState {
         let Some(s) = self.session.get_untracked() else {
             return;
         };
-        let (this, base) = (*self, self.base());
+        self.view.update(|slot| {
+            let Some(mv) = slot.as_mut() else { return };
+            if mv.game.is_some() || mv.ended || mv.tournament.is_some() {
+                return;
+            }
+            let target = seat.unwrap_or(mv.seat).index();
+            if mv.teams.len() < mv.players.len() {
+                mv.teams = (0..mv.players.len()).map(TeamId::from_index).collect();
+            }
+            if let Some(entry) = mv.teams.get_mut(target) {
+                *entry = team;
+            }
+        });
+        let base = self.base();
         let body = SetTeamRequest { code: s.code, token: s.token, seat, team };
-        self.request(async move { post::<_, MatchView>(&base, "/set-team", &body).await }, move |v| this.receive(v));
+        self.lobby_request(async move { post::<_, MatchView>(&base, "/set-team", &body).await });
+    }
+
+    /// Assigns `faction` to `seat` (or our own seat when `None`) in the lobby.
+    pub fn set_faction(&self, seat: Option<PlayerId>, faction: Faction) {
+        let Some(s) = self.session.get_untracked() else {
+            return;
+        };
+        self.view.update(|slot| {
+            let Some(mv) = slot.as_mut() else { return };
+            if mv.game.is_some() || mv.ended {
+                return;
+            }
+            let target = seat.unwrap_or(mv.seat).index();
+            if mv.factions.len() < mv.players.len() {
+                mv.factions.resize(mv.players.len(), Faction::default());
+            }
+            if let Some(entry) = mv.factions.get_mut(target) {
+                *entry = faction;
+            }
+        });
+        let base = self.base();
+        let body = SetFactionRequest { code: s.code, token: s.token, seat, faction };
+        self.lobby_request(async move { post::<_, MatchView>(&base, "/set-faction", &body).await });
     }
 
     /// The host ends the match for every player.
@@ -2644,6 +3057,7 @@ impl AppState {
         {
             self.pending_actions.replace(Vec::new());
             self.action_in_flight.replace(false);
+            self.lobby_pending.replace(0);
             self.busy.set(false);
             self.server_view.replace(None);
             self.last_seq.replace(None);
@@ -2723,6 +3137,14 @@ impl AppState {
             self.close_home_modal();
             return true;
         }
+        if self.campaign_open.get_untracked() {
+            self.close_campaign();
+            return true;
+        }
+        if self.scenario_cutscene.with_untracked(Option::is_some) {
+            self.skip_scenario_cutscene();
+            return true;
+        }
         if self.confirm_end_turn.get_untracked() {
             self.confirm_end_turn.set(false);
             return true;
@@ -2783,6 +3205,7 @@ impl AppState {
         self.server_view.replace(None);
         self.pending_actions.replace(Vec::new());
         self.action_in_flight.replace(false);
+        self.lobby_pending.replace(0);
         self.watch_pod.set(None);
         self.last_watching_pod.replace(None);
         self.last_tournament_round.replace(None);
@@ -2790,6 +3213,7 @@ impl AppState {
         self.mode.set(Mode::Idle);
         self.inspect.set(None);
         self.focus.set(None);
+        self.tap_focus_armed.replace(true);
         self.dock_drag.set(None);
         self.economy_resource.set(None);
         self.economy_preview.set(None);
@@ -2845,6 +3269,7 @@ impl AppState {
         self.clear_camera_steps();
         self.local_scenario.replace(None);
         self.active_scenario.set(None);
+        self.scenario_from_tutorial.set(false);
         self.scenario_guidance.set(None);
         self.scenario_guide_expanded.set(true);
         self.scenario_guide_started_ms.set(0.0);
@@ -2857,6 +3282,8 @@ impl AppState {
         self.scenario_achievement.set(None);
         self.scenario_achievement_queue.replace(Vec::new());
         self.scenario_bark.set(None);
+        self.scenario_cutscene.set(None);
+        self.scenario_outro_shown.replace(false);
         sound::hush();
     }
 
@@ -3284,11 +3711,44 @@ impl AppState {
         }
     }
 
-    /// Points the board at `tile`, or at the whole island. The camera flies
-    /// there even when it is already the focus, as the player may have
-    /// panned away.
+    /// Points the board at `tile`, or returns to the recentered overview (`None`).
+    /// The camera flies there even when it is already the focus, as the player may
+    /// have panned away. Focusing a specific tile consumes the 1-shot tap-to-focus
+    /// allowance so subsequent tile taps stay put; returning to the recentered
+    /// overview (`None`) re-arms 1 tap-to-focus.
     pub fn look_at(&self, tile: Option<TileId>) {
+        self.tap_focus_armed.replace(tile.is_none());
         self.focus.update(|f| *f = tile);
+    }
+
+    /// Explicitly recenters the camera to full-island fit (the **Recenter** button)
+    /// and re-arms the 1-shot tap-to-focus zoom/pan.
+    pub fn recenter(&self) {
+        self.look_at(None);
+    }
+
+    /// Focuses `tile` in response to the player's 1-shot tap-to-focus click,
+    /// cancelling any queued turn-transition camera steps (`Recenter` / `Follow`)
+    /// so a delayed recenter beat cannot yank the camera back out after the tap.
+    pub fn focus_from_tap(&self, tile: TileId) {
+        self.camera_steps.with(Vec::clear);
+        self.look_at(Some(tile));
+    }
+
+    /// Consumes the 1-shot tap-to-focus allowance if currently armed (returns `true`
+    /// at most once after a turn starts or while in the recentered position).
+    pub fn take_tap_focus(&self) -> bool {
+        self.tap_focus_armed.replace(false)
+    }
+
+    /// Re-arms the 1-shot tap-to-focus allowance when the player's turn starts.
+    pub fn arm_tap_focus(&self) {
+        self.tap_focus_armed.replace(true);
+    }
+
+    /// Clears the 1-shot tap-to-focus allowance when the player manually pans or zooms.
+    pub fn disarm_tap_focus(&self) {
+        self.tap_focus_armed.replace(false);
     }
 
     /// Sends a reaction everyone sees. Neither held back by an action in
@@ -3498,7 +3958,10 @@ impl AppState {
             return;
         }
         self.server_view.replace(Some(view.clone()));
-        if self.action_in_flight.get() || self.pending_actions.with(|q| !q.is_empty()) {
+        if self.action_in_flight.get()
+            || self.pending_actions.with(|q| !q.is_empty())
+            || (view.game.is_none() && self.lobby_pending.get() > 0)
+        {
             return;
         }
         self.apply_server_view(view);
@@ -3623,8 +4086,15 @@ impl AppState {
                 self.clear_held_units();
                 self.last_sent_activity.replace(None);
             } else if game_changed {
-                if previous.as_ref().is_some_and(|p| p.round != game.round || p.current != game.current) {
+                if previous.is_none()
+                    || previous.as_ref().is_some_and(|p| {
+                        p.round != game.round
+                            || p.current != game.current
+                            || (matches!(p.phase, Phase::Setup { .. }) && matches!(game.phase, Phase::Playing))
+                    })
+                {
                     self.clear_held_units();
+                    self.arm_tap_focus();
                 } else if self.held_units.with_untracked(|h| !h.is_empty()) {
                     self.held_units.update(|held| {
                         held.retain(|&id| game.unit(id).is_some_and(|u| u.owner == view.seat));
@@ -3635,7 +4105,28 @@ impl AppState {
         }
         let has_board = view.game.is_some();
         let reactions = view.reactions.clone();
-        self.view.set(Some(view));
+        // If we are still in the lobby and an optimistic configure already rendered
+        // the exact same visible lobby state, avoid a redundant second card rebuild.
+        let same_lobby = !has_board
+            && self.view.with_untracked(|cur| {
+                cur.as_ref().is_some_and(|c| {
+                    c.game.is_none()
+                        && c.code == view.code
+                        && c.seat == view.seat
+                        && c.players == view.players
+                        && c.teams == view.teams
+                        && c.colors == view.colors
+                        && c.factions == view.factions
+                        && c.ended == view.ended
+                        && c.settings == view.settings
+                        && c.random == view.random
+                        && c.bots == view.bots
+                        && c.tournament == view.tournament
+                })
+            });
+        if !same_lobby {
+            self.view.set(Some(view));
+        }
         self.show_reactions(&reactions);
         let now = now_ms();
         self.advance_camera(now);
@@ -3666,8 +4157,10 @@ impl AppState {
                     self.mode.set(Mode::Idle);
                 }
             }
-            Mode::TileUnits(tile) | Mode::ConfirmGroupAttack(tile, _) | Mode::ConfirmGroupWardMove(tile, _) => {
-                let ready: Vec<UnitId> = crate::board::tile_group_units(g, seat, tile)
+            Mode::TileUnits(tile, filter)
+            | Mode::ConfirmGroupAttack(tile, filter, _)
+            | Mode::ConfirmGroupWardMove(tile, filter, _) => {
+                let ready: Vec<UnitId> = crate::board::tile_group_units_filtered(g, seat, tile, filter)
                     .into_iter()
                     .filter(|&id| g.unit_context(seat, id).is_some_and(|ctx| ctx.has_remaining_actions))
                     .collect();
@@ -3675,8 +4168,8 @@ impl AppState {
                     [] => self.mode.set(Mode::Idle),
                     [only] => self.mode.set(Mode::Unit(*only)),
                     _ => {
-                        if !matches!(cur, Mode::TileUnits(_)) {
-                            self.mode.set(Mode::TileUnits(tile));
+                        if !matches!(cur, Mode::TileUnits(_, _)) {
+                            self.mode.set(Mode::TileUnits(tile, filter));
                         }
                     }
                 }
@@ -3764,7 +4257,8 @@ impl AppState {
                     keep
                 });
             });
-            self.look_at(Some(tile));
+            // Spectator follow pans must not consume the player's turn-start tap-to-focus.
+            self.focus.update(|f| *f = Some(tile));
         }
         if let Some((at, radius)) = board::activity_world_pos(game, act) {
             let color = palette::player_in(game, act.seat);
@@ -3819,10 +4313,12 @@ impl AppState {
             }
         });
         let mut target: Option<Option<TileId>> = None;
+        let mut saw_recenter = false;
         for step in due {
             match step {
                 CameraStep::Recenter => {
                     self.spectator_paused_until_recenter.replace(false);
+                    saw_recenter = true;
                     if self.inspect.get_untracked().is_none() {
                         target = Some(None);
                     }
@@ -3838,11 +4334,23 @@ impl AppState {
             }
         }
         if let Some(t) = target {
-            self.look_at(t);
+            // Automated spectator Follow steps must not disarm the player's
+            // turn-start tap-to-focus allowance; Recenter always re-arms it.
+            self.focus.update(|f| *f = t);
+        }
+        if saw_recenter {
+            self.arm_tap_focus();
         }
         let hold = self.camera_hold_until.get();
         if hold > 0.0 && now >= hold {
             self.camera_hold_until.replace(0.0);
+            if self.focus.get_untracked().is_none()
+                && self.view.with_untracked(|v| {
+                    v.as_ref().is_some_and(|mv| mv.game.as_ref().is_some_and(|g| g.is_active(mv.seat)))
+                })
+            {
+                self.arm_tap_focus();
+            }
             // Refresh board highlights now that the turn-banner hold cleared.
             self.replay_step.update(|s| *s = s.wrapping_add(1));
         }
@@ -3879,6 +4387,7 @@ impl AppState {
                             180,
                         );
                     } else {
+                        let completed = deferred.guidance.completed;
                         self.scenario_guidance.set(Some(deferred.guidance));
                         if deferred.expand_card {
                             self.scenario_guide_expanded.set(true);
@@ -3889,6 +4398,7 @@ impl AppState {
                         if let Some(tile) = focus_tile {
                             self.look_at(Some(tile));
                         }
+                        self.maybe_trigger_outro_cutscene(completed);
                         self.shimmer();
                     }
                 } else if let Some(tile) = focus_tile {
@@ -4792,6 +5302,7 @@ impl AppState {
                         Event::SpellFaded { spell, .. } => (
                             match spell {
                                 Spell::Frost => "The frost melts",
+                                Spell::HexWard => "The hex ward fades",
                                 Spell::Bounty => "Bounty ended",
                                 Spell::Ward => "The ward fades",
                                 _ => "Spell faded",
@@ -6286,14 +6797,14 @@ fn apply_visual_event(g: &mut Game, event: &Event, after: &Game) {
             }
         }
         Event::SpellCast { player, spell, ref tiles } => {
-            if matches!(spell, Spell::Frost | Spell::Bounty | Spell::Ward) {
+            if matches!(spell, Spell::Frost | Spell::HexWard | Spell::Bounty | Spell::Ward | Spell::MireCurse | Spell::FogShroud) {
                 for &tile in tiles {
                     apply_visual_enchantment(g, after, player, spell, tile);
                 }
             }
         }
         Event::MageSpellCast { player, spell, target: MageSpellTarget::Tile(tile), .. } => {
-            if matches!(spell, Spell::Frost | Spell::Bounty | Spell::Ward) {
+            if matches!(spell, Spell::Frost | Spell::HexWard | Spell::Bounty | Spell::Ward | Spell::MireCurse | Spell::FogShroud) {
                 apply_visual_enchantment(g, after, player, spell, tile);
             }
         }
@@ -6373,6 +6884,16 @@ fn build_local_scenario_view(rt: &LocalScenarioRuntime) -> MatchView {
     let players: Vec<String> = visible.players.iter().map(|p| p.name.clone()).collect();
     let teams: Vec<TeamId> = visible.players.iter().map(|p| p.team_id).collect();
     let colors = visible.players.iter().map(|p| p.color).collect();
+    let factions: Vec<Faction> = visible.players.iter().map(|p| p.faction).collect();
+    let bots: Vec<Option<Style>> = (0..visible.players.len())
+        .map(|i| {
+            if i == HUMAN_SEAT.index() {
+                None
+            } else {
+                Some(rt.state.ai_styles.get(i).copied().unwrap_or(Style::Balanced))
+            }
+        })
+        .collect();
     MatchView {
         code: rt.state.id.ui_title().to_owned(),
         version: rt.version,
@@ -6380,12 +6901,13 @@ fn build_local_scenario_view(rt: &LocalScenarioRuntime) -> MatchView {
         players,
         teams,
         colors,
+        factions,
         game: Some(visible),
         ended: false,
         settings: balance::Settings::default(),
         random: false,
         reactions: Vec::new(),
-        bots: vec![None, Some(Style::Friendly)],
+        bots,
         can_undo: rt.undo_snapshot.is_some(),
         tournament: None,
         activity: None,
@@ -6926,5 +7448,279 @@ mod tests {
             !texts_after_bark.iter().any(|t| t == "You win!" || t == "Match Statistics"),
             "Victory Stats screen must stay closed while reading Old Torsten's finale message: {texts_after_bark:?}"
         );
+    }
+
+    #[test]
+    fn chapter_9_victory_triggers_outro_cutscene_before_next_chapter_card() {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn Ch9OutroRoot() -> impl IntoElement {
+            let app = AppState::new();
+            view()
+                .size_full()
+                .child(
+                    view()
+                        .size(px(40.0))
+                        .test_id("trigger-ch9-win")
+                        .on_press(move || {
+                            app.start_scenario(ScenarioId::Episode9);
+                            app.skip_scenario_cutscene();
+                            app.local_scenario.with(|slot| {
+                                let rt = slot.as_mut().unwrap();
+                                for b in rt.game.buildings.iter_mut().flatten() {
+                                    if b.owner == HUMAN_SEAT {
+                                        b.hp = 50;
+                                    }
+                                }
+                                // Keep Cassian's Round 5 bot turn brief so the replay settles well within test timeout.
+                                rt.game.units.retain(|u| u.owner == HUMAN_SEAT);
+                                rt.game.players[1].resources = Resources::default();
+                                rt.game.round = 5;
+                            });
+                            app.send(Action::EndTurn);
+                            // Fast-forward the turn-banner camera hold in this headless unit test
+                            // without cancelling the deferred scenario victory beat.
+                            app.camera_hold_until.replace(0.0);
+                            app.replay.with(|r| r.clear());
+                            app.camera_steps.with(Vec::clear);
+                        }),
+                )
+                .child(crate::tutorial::objective_overlay(app))
+                .child(crate::tutorial::bark_overlay(app))
+                .child(crate::cutscene::overlay(app))
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<Ch9OutroRoot>());
+        cfg.viewport = Size { width: Points(820.0), height: Points(820.0) };
+        let mut h = Headless::start(cfg).unwrap();
+        h.first_render().unwrap();
+
+        h.press("id:trigger-ch9-win").unwrap();
+
+        // Final bark fires first; tapping it transitions cleanly into the Act III Outro Cutscene!
+        h.wait_for("Halvar made it past the sea-wall! Hold my ledger, Commander… the cold tide's taking the pier!")
+            .unwrap();
+        h.press("id:tutorial-bark-banner").unwrap();
+        h.wait_for("The Fall of King's Cove").unwrap();
+        h.wait_for("ACT III FINALE · BENEATH THE TIDE").unwrap();
+
+        // Skipping or finishing the outro reveals the victory card with the Ch. 10 launch button.
+        h.press("id:story-cutscene-skip").unwrap();
+        h.wait_for("The Boats Escaped!").unwrap();
+        h.wait_for("Ch. 10 · The Salt-Grave →").unwrap();
+    }
+
+    #[test]
+    fn tap_focus_fires_only_once_per_turn_or_after_recenter() {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn TapFocusRoot() -> impl IntoElement {
+            let app = AppState::new();
+            view()
+                .size(px(40.0))
+                .test_id("run-tap-focus-checks")
+                .on_press(move || {
+                    // Fresh match starts armed once, then disarms on first consumption.
+                    assert!(app.take_tap_focus(), "fresh turn should allow 1 tap-to-focus");
+                    assert!(!app.take_tap_focus(), "second tap in same turn must not auto-focus");
+
+                    // Returning to the recentered view via look_at(None) re-arms 1 tap-to-focus.
+                    app.look_at(None);
+                    assert!(app.take_tap_focus(), "recentered view (look_at(None)) should re-arm 1 tap-to-focus");
+                    assert!(!app.take_tap_focus(), "second tap after recentering must not auto-focus");
+
+                    // Manual pan/zoom disarms tap-to-focus until Recenter or next turn.
+                    app.recenter();
+                    app.disarm_tap_focus();
+                    assert!(!app.take_tap_focus(), "manual pan/zoom must disarm tap-to-focus");
+
+                    // Clicking Recenter explicitly re-arms tap-to-focus for 1 tap only.
+                    app.recenter();
+                    assert!(app.focus.get_untracked().is_none());
+                    assert!(app.take_tap_focus(), "Recenter must re-arm 1 tap-to-focus");
+                    assert!(!app.take_tap_focus(), "subsequent taps after Recenter focus must not re-pan");
+
+                    // Story Mode Ch. 1 Turn 1 still allows 1 initial tap-to-focus, then disarms.
+                    app.start_scenario(ScenarioId::Episode1);
+                    app.skip_scenario_cutscene();
+                    assert!(app.focus.get_untracked().is_some());
+                    assert!(app.take_tap_focus(), "Turn 1 in Story Mode should still allow 1 initial tap-to-focus");
+                    assert!(!app.take_tap_focus(), "second tap on Turn 1 must not re-focus");
+
+                    // Clicking Recenter in Ch. 1 re-arms once; look_at(Some) consumes it.
+                    app.recenter();
+                    app.look_at(Some(TileId(2)));
+                    assert!(!app.take_tap_focus(), "look_at(Some) must consume tap-to-focus");
+
+                    // Moving a unit in Story Mode must NOT auto-pan the camera to the destination tile.
+                    let villager_id = app
+                        .game()
+                        .unwrap()
+                        .units
+                        .iter()
+                        .find(|u| u.owner == HUMAN_SEAT)
+                        .unwrap()
+                        .id;
+                    let focus_before_move = app.focus.get_untracked();
+                    app.send(Action::MoveUnit { unit: villager_id, to: TileId(0) });
+                    assert_eq!(
+                        app.focus.get_untracked(),
+                        focus_before_move,
+                        "moving a unit must not pan camera focus to the destination tile"
+                    );
+
+                    // Spectator Follow steps during a rival's turn must NOT disarm the
+                    // player's turn-start tap-to-focus, and tapping to focus must cancel
+                    // any queued turn-transition Recenter so it never snaps back out.
+                    app.arm_tap_focus();
+                    app.schedule_camera_steps(vec![
+                        (0.0, CameraStep::Follow(TileId(0))),
+                        (10_000.0, CameraStep::Recenter),
+                    ]);
+                    app.advance_camera(1.0);
+                    assert!(
+                        app.take_tap_focus(),
+                        "spectator Follow step must not disarm player's turn-start tap-to-focus"
+                    );
+                    app.focus_from_tap(TileId(1));
+                    app.advance_camera(20_000.0);
+                    assert_eq!(
+                        app.focus.get_untracked(),
+                        Some(TileId(1)),
+                        "focus_from_tap must cancel queued Recenter so camera stays zoomed on tapped tile"
+                    );
+
+                    // Ending turn and starting Round 2 re-arms tap-to-focus for the new turn.
+                    app.send(Action::EndTurn);
+                    assert!(app.take_tap_focus(), "starting Round 2 must re-arm 1 tap-to-focus");
+                    assert!(!app.take_tap_focus(), "second tap in Round 2 must stay put");
+                })
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<TapFocusRoot>());
+        cfg.viewport = Size { width: Points(820.0), height: Points(820.0) };
+        let mut h = Headless::start(cfg).unwrap();
+        h.first_render().unwrap();
+        h.press("id:run-tap-focus-checks").unwrap();
+    }
+
+    #[test]
+    fn play_tutorial_completion_routes_unpaid_to_home_paywall_and_paid_to_story_map() {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        fn win_episode_1(app: AppState) {
+            let (knight_id, final_outpost) = app.local_scenario.with(|slot| {
+                let rt = slot.as_mut().unwrap();
+                let lm = rt.state.landmarks;
+                rt.game.buildings[lm.halvar_watch.index()] = None;
+                if let Some(b) = rt.game.buildings[lm.halvar_camp.index()].as_mut() {
+                    b.hp = 1;
+                }
+                let adj_tile = rt.game.board.vertex(lm.halvar_camp).tiles[0];
+                let kid = UnitId(99);
+                let mut k = kings_cove_engine::Unit::new(
+                    kid,
+                    HUMAN_SEAT,
+                    kings_cove_engine::UnitKind::Knight,
+                    adj_tile,
+                );
+                k.ap = 2;
+                k.action_ready = true;
+                rt.game.units.push(k);
+                (kid, lm.halvar_camp)
+            });
+            app.send(Action::Attack {
+                unit: knight_id,
+                target: kings_cove_engine::Target::Building(final_outpost),
+            });
+        }
+
+        #[component]
+        fn PlayTutorialFinishRoot() -> impl IntoElement {
+            let app = AppState::new();
+            view()
+                .size_full()
+                .child(
+                    view()
+                        .size(px(40.0))
+                        .test_id("win-unpaid")
+                        .on_press(move || {
+                            app.auth_token.set(None);
+                            app.account.set(None);
+                            app.start_tutorial();
+                            win_episode_1(app);
+                        }),
+                )
+                .child(
+                    view()
+                        .size(px(40.0))
+                        .test_id("win-paid")
+                        .on_press(move || {
+                            app.auth_token.set(Some("paid-tok".into()));
+                            app.account.set(Some(AccountView {
+                                email: "paid@example.com".into(),
+                                owns_game: true,
+                                is_admin: false,
+                                price_display: "$5".into(),
+                                checkout_enabled: true,
+                                apple_iap_enabled: false,
+                                google_iap_enabled: false,
+                                iap_product_id: None,
+                                sent_gifts: vec![],
+                            }));
+                            app.start_tutorial();
+                            win_episode_1(app);
+                        }),
+                )
+                .child(dynamic(move || {
+                    Some(text(format!(
+                        "STATE:scen={:?},camp={},sel={:?},modal={:?}",
+                        app.active_scenario.get(),
+                        app.campaign_open.get(),
+                        app.campaign_selected.get(),
+                        app.account_modal.get(),
+                    )))
+                }))
+                .child(crate::tutorial::objective_overlay(app))
+                .child(crate::tutorial::bark_overlay(app))
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<PlayTutorialFinishRoot>());
+        cfg.viewport = Size { width: Points(820.0), height: Points(820.0) };
+        let mut h = Headless::start(cfg).unwrap();
+        h.first_render().unwrap();
+
+        // 1. Unpaid player finishes Play Tutorial -> no Next Chapter button; Continue opens Home + Paywall.
+        h.press("id:win-unpaid").unwrap();
+        h.wait_for("Keep your soggy rocks! See you at the next fjord!").unwrap();
+        h.press("id:tutorial-bark-banner").unwrap();
+        h.wait_for("King's Cove Secured!").unwrap();
+        h.wait_for("Continue →").unwrap();
+        let unpaid_nodes = h.screen().layout_nodes();
+        assert!(
+            !unpaid_nodes.iter().any(|n| n.test_id.as_deref() == Some("story-next-chapter-button")),
+            "Play Tutorial must not show Next Chapter button"
+        );
+        h.press("id:tutorial-finish-button").unwrap();
+        h.wait_for("STATE:scen=None,camp=false,sel=Episode2,modal=Paywall").unwrap();
+
+        // 2. Paid player finishes Play Tutorial -> no Next Chapter button; Story Map opens Campaign Chart.
+        h.press("id:win-paid").unwrap();
+        h.wait_for("Keep your soggy rocks! See you at the next fjord!").unwrap();
+        h.press("id:tutorial-bark-banner").unwrap();
+        h.wait_for("King's Cove Secured!").unwrap();
+        h.wait_for("Story Map →").unwrap();
+        let paid_nodes = h.screen().layout_nodes();
+        assert!(
+            !paid_nodes.iter().any(|n| n.test_id.as_deref() == Some("story-next-chapter-button")),
+            "Play Tutorial must not show Next Chapter button for paid players either"
+        );
+        h.press("id:tutorial-finish-button").unwrap();
+        h.wait_for("STATE:scen=None,camp=true,sel=Episode2,modal=Closed").unwrap();
     }
 }

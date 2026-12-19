@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use kings_cove_engine::{
-    Action, ActionEconomyImpact, Blockade, BlockerReason, BuildingKind, Event, Game, Phase, PlayerId,
+    Action, ActionEconomyImpact, Blockade, BlockerReason, BuildingKind, Event, Faction, Game, Phase, PlayerId,
     RepairTarget, Resource, ResourceConsumptionSource, ResourceDelta, ResourceProductionSource, Resources, Season,
     SetupPlacing, Target, TileBuildingKind, TileId, UnitId, UnitKind, VictoryReason, balance,
 };
@@ -125,8 +125,8 @@ pub(crate) fn glyph_icon(g: Glyph, color: u32, w: f32, h: f32) -> impl IntoEleme
     canvas(move || art::glyph(Painter::new(), g, color, w, h)).w(px(w)).h(px(h))
 }
 
-pub(crate) fn buildings_icon(s: f32, color: u32) -> impl IntoElement {
-    glyph_icon(Glyph::Building(BuildingKind::City), color, s * 1.15, s)
+pub(crate) fn buildings_icon_for(s: f32, color: u32, faction: Faction) -> impl IntoElement {
+    glyph_icon(Glyph::FactionBuilding(BuildingKind::City, faction), color, s * 1.15, s)
 }
 
 /// Two stacked cards: a hand of resources.
@@ -444,9 +444,13 @@ fn update_hud(app: AppState, edit: impl FnOnce(&mut Hud)) {
     }
 }
 
-/// One line of history for an event, or `None` for ones not worth a line.
-pub fn describe(names: &[String], e: &Event) -> Option<String> {
+/// Faction-aware history line for an event, using each player's faction names.
+pub fn describe_for(names: &[String], factions: &[Faction], e: &Event) -> Option<String> {
     let n = |p: PlayerId| rules::player_name(names, p);
+    let fac = |p: PlayerId| factions.get(p.index()).copied().unwrap_or_default();
+    let bname = |p: PlayerId, k: BuildingKind| k.name_for(fac(p));
+    let caster = |p: PlayerId| if fac(p) == Faction::Undead { "necromancer" } else { "mage" };
+    let blocker = |p: PlayerId| if fac(p) == Faction::Undead { "skeleton" } else { "knight" };
     Some(match e {
         Event::TurnStarted { player, round } => format!("Round {round}: {}'s turn", n(*player)),
         Event::Produced { player, resource, amount, .. } => {
@@ -497,17 +501,19 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
         }
         Event::ProductionBlocked { .. } => "A bandit blocked production".to_owned(),
         Event::BuiltRoad { player, .. } => format!("{} built a road", n(*player)),
-        Event::Built { player, kind, .. } => format!("{} placed {} {}", n(*player), article(*kind), kind.name()),
-        Event::Upgraded { player, to, .. } => format!("{} upgraded to a {}", n(*player), to.name()),
+        Event::Built { player, kind, .. } => {
+            format!("{} placed {} {}", n(*player), article_for(*kind, fac(*player)), bname(*player, *kind))
+        }
+        Event::Upgraded { player, to, .. } => format!("{} upgraded to a {}", n(*player), bname(*player, *to)),
         Event::TileBuildingBuilt { player, kind, .. } => format!("{} built a {}", n(*player), kind.name()),
         Event::UnitSpawned { owner, kind, .. } => format!("{}'s {} spawned", n(*owner), kind.name()),
         Event::UnitPromoted { player, kind, level, .. } => {
             format!("{}'s {} promoted to Lv {level}", n(*player), kind.name())
         }
         Event::MageUpgraded { player, branch, level, .. } => {
-            format!("{} upgraded a mage to {} Lv {level}", n(*player), branch.name())
+            format!("{} upgraded a {} to {} Lv {level}", n(*player), caster(*player), branch.name())
         }
-        Event::Summoned { player, kind, .. } => format!("{}'s mage summoned a {}", n(*player), kind.name()),
+        Event::Summoned { player, kind, .. } => format!("{}'s {} summoned a {}", n(*player), caster(*player), kind.name()),
         Event::SummonDismissed { player, .. } => format!("{}'s summon dissipated", n(*player)),
         Event::UnitMoved { player, .. } => format!("{} moved a unit", n(*player)),
         Event::UnitAttacked { attacker, damage, .. } => format!("{} attacked ({damage} dmg)", n(*attacker)),
@@ -521,10 +527,10 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
             }
         }
         Event::BuildingDamaged { owner, kind, hp_left, .. } => {
-            format!("{}'s {} took damage ({hp_left} HP left)", n(*owner), kind.name())
+            format!("{}'s {} took damage ({hp_left} HP left)", n(*owner), bname(*owner, *kind))
         }
         Event::BuildingDestroyed { attacker, owner, kind, .. } => {
-            format!("{} destroyed {}'s {}", n(*attacker), n(*owner), kind.name())
+            format!("{} destroyed {}'s {}", n(*attacker), n(*owner), bname(*owner, *kind))
         }
         Event::FinalStandActivated { owner, bonus_hp, .. } => {
             format!("{}'s final settlement fortified (+{bonus_hp} HP)", n(*owner))
@@ -537,8 +543,39 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
         }
         Event::Repaired { player, hp, .. } => format!("{} repaired a structure ({hp} HP)", n(*player)),
         Event::UnitHealed { player, hp, .. } => format!("{} healed a unit ({hp} HP)", n(*player)),
+        Event::SoulTollHarvested { player, mana, .. } => format!("{} reaped +{mana} Mana (Soul Toll)", n(*player)),
+        Event::TideOfferingPaid { player, food, mana } => {
+            format!("{} offered {food} Food for +{mana} Mana", n(*player))
+        }
+        Event::MireCurseStruck { caster, victim, damage, .. } => {
+            format!("{}'s Mire-Curse withered {}'s unit ({damage} dmg)", n(*caster), n(*victim))
+        }
+        Event::NecromancerSpawnChanged { player, kind, .. } => {
+            format!("{} set a necromancer to raise {}s", n(*player), kind.name())
+        }
+        Event::MinionDecayed { player, damage, destroyed, .. } => {
+            if *destroyed {
+                format!("{}'s unbound minion crumbled to dust", n(*player))
+            } else {
+                format!("{}'s unbound minion decayed (-{damage} HP)", n(*player))
+            }
+        }
+        Event::BonePileDropped { .. } => return None,
+        Event::BonePileCleared { player, .. } => format!("{} cleared a bone pile", n(*player)),
+        Event::BonePileRaised { player, .. } => format!("{} raised a skeleton from fallen bones", n(*player)),
+        Event::TileDiseased { .. } => "Unburied bones turned a tile diseased".to_owned(),
+        Event::DiseaseStruck { player, damage, destroyed, .. } => {
+            if *destroyed {
+                format!("{}'s unit succumbed to disease", n(*player))
+            } else {
+                format!("{}'s unit lost {damage} HP to disease", n(*player))
+            }
+        }
+        Event::DiseaseCleared { .. } => "Disease faded from a tile".to_owned(),
         Event::SpellCast { player, spell, .. } => format!("{} cast {}", n(*player), spell.name()),
-        Event::MageSpellCast { player, spell, .. } => format!("{}'s mage cast {}", n(*player), spell.name()),
+        Event::MageSpellCast { player, spell, .. } => {
+            format!("{}'s {} cast {}", n(*player), caster(*player), spell.name())
+        }
         Event::ProductionStopped { spell, .. } => format!("{} stopped a harvest", rules::spell_title(*spell)),
         Event::WindfallPaid { player, gained } => format!("{} collected a windfall: {gained}", n(*player)),
         Event::ItemAppeared { .. } => "An item appeared on the island".to_owned(),
@@ -562,9 +599,9 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
             Some(owner) => format!("{}'s ward struck {}'s unit ({damage} dmg)", n(*caster), n(*owner)),
             None => format!("{}'s ward struck a bandit ({damage} dmg)", n(*caster)),
         },
-        Event::BlockadeLaid { player, .. } => format!("{}'s knight blockaded a tile", n(*player)),
+        Event::BlockadeLaid { player, .. } => format!("{}'s {} blockaded a tile", n(*player), blocker(*player)),
         Event::BlockadeLifting { player, free_after, .. } => {
-            format!("{}'s knight is packing up its blockade (free after round {free_after})", n(*player))
+            format!("{}'s {} is packing up its blockade (free after round {free_after})", n(*player), blocker(*player))
         }
         Event::BlockadeEnded { player, .. } => format!("{}'s blockade lifted", n(*player)),
         Event::ProductionBlockaded { player, .. } => format!("{}'s blockade stopped a harvest", n(*player)),
@@ -612,12 +649,14 @@ pub fn describe(names: &[String], e: &Event) -> Option<String> {
         },
         Event::Won { player, reason } => match reason {
             VictoryReason::LastSurvivor => format!("{} wins by conquest!", n(*player)),
+            VictoryReason::Dominion { lead } => format!("{} wins by Dominion (+{lead} pts)!", n(*player)),
+            VictoryReason::KingOfTheHill => format!("{} wins King of the Hill!", n(*player)),
         },
     })
 }
 
-fn article(kind: BuildingKind) -> &'static str {
-    if kind == BuildingKind::Outpost { "an" } else { "a" }
+fn article_for(kind: BuildingKind, faction: Faction) -> &'static str {
+    if kind == BuildingKind::Outpost && faction == Faction::Human { "an" } else { "a" }
 }
 
 // ----- Top -----
@@ -640,6 +679,7 @@ struct Waiting {
     id: PlayerId,
     name: String,
     color: u32,
+    faction: Faction,
     buildings: u32,
 }
 
@@ -658,6 +698,7 @@ fn turn_queue(app: AppState) -> impl IntoElement {
                     id: p.id,
                     name: p.name.clone(),
                     color: palette::player_in(g, p.id),
+                    faction: p.faction,
                     buildings: g.player_corner_buildings(p.id),
                 })
                 .collect()
@@ -684,7 +725,7 @@ fn turn_queue(app: AppState) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(px(2.0))
-                .child(buildings_icon(11.0, w.color))
+                .child(buildings_icon_for(11.0, w.color, w.faction))
                 .child(bold(w.buildings.to_string(), 10.0, 0xffffff));
             Some(
                 view()
@@ -726,6 +767,11 @@ fn player_chip(g: &Game, p: &kings_cove_engine::Player, viewer: PlayerId, me: bo
     let color = palette::player_in(g, p.id);
     let show_mana = g.hud_summary(p.id).show_mana;
     let bld = g.player_corner_buildings(p.id);
+    let bld_label = if matches!(g.win_condition, kings_cove_engine::WinCondition::Dominion { .. }) {
+        format!("{}pt", g.player_dominion_points(p.id))
+    } else {
+        bld.to_string()
+    };
     let bld_badge = if p.eliminated {
         view()
             .px(px(5.0))
@@ -738,8 +784,8 @@ fn player_chip(g: &Game, p: &kings_cove_engine::Player, viewer: PlayerId, me: bo
             .flex_row()
             .items_center()
             .gap(px(3.0))
-            .child(buildings_icon(12.0, color))
-            .child(bold(bld.to_string(), 11.0, palette::INK))
+            .child(buildings_icon_for(12.0, color, p.faction))
+            .child(bold(bld_label, 11.0, palette::INK))
     };
     let stats = view()
         .flex_row()
@@ -908,10 +954,19 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
     Some(match g.phase {
         Phase::Finished { winner, reason } => match reason {
             VictoryReason::LastSurvivor => format!("{} wins by conquest!", rules::player_name(names, winner)),
+            VictoryReason::Dominion { lead } => {
+                format!("{} wins by Dominion (+{lead} pts)!", rules::player_name(names, winner))
+            }
+            VictoryReason::KingOfTheHill => {
+                format!("{} wins King of the Hill!", rules::player_name(names, winner))
+            }
         },
         Phase::Setup { step, placing } if g.current == seat => match placing {
             SetupPlacing::Building => {
-                format!("Tap a glowing spot for your starting {}", g.setup_building_kind(step).name())
+                format!(
+                    "Tap a glowing spot for your starting {}",
+                    g.setup_building_kind(step).name_for(g.faction_of(seat))
+                )
             }
             SetupPlacing::Road { .. } => "Tap a glowing edge for a road beside it".to_owned(),
         },
@@ -919,7 +974,14 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
         Phase::Playing if g.current != seat => return None,
         Phase::Playing => match app.mode.get() {
             Mode::Road => "Tap a glowing edge to build a road".to_owned(),
-            Mode::Outpost => "Tap a glowing spot on your roads for an outpost".to_owned(),
+            Mode::Outpost => {
+                let fac = g.faction_of(seat);
+                format!(
+                    "Tap a glowing spot on your roads for {} {}",
+                    article_for(BuildingKind::Outpost, fac),
+                    BuildingKind::Outpost.name_for(fac)
+                )
+            }
             Mode::Cast(spell, first) => rules::spell_hint(spell, first.is_some()),
             Mode::MageSpell(_, spell) => rules::spell_hint(spell, false),
             Mode::ConfirmAttack(u, target) => match g.combat_preview(u, target) {
@@ -952,29 +1014,31 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
             Mode::ConfirmWardMove(_, _) => {
                 format!("Enemy ward: takes {} dmg on entry — tap again to confirm", balance::WARD_DAMAGE)
             }
-            Mode::ConfirmGroupAttack(tile, target) => match crate::board::plan_group_attack(g, seat, tile, target) {
-                Some(plan) => {
-                    let suffix = if plan.kills {
-                        format!("{}× · -{} HP · KILL", plan.attackers, plan.total_damage)
-                    } else {
-                        format!("{}× · -{} HP ({}→{})", plan.attackers, plan.total_damage, plan.hp_before, plan.hp_after)
-                    };
-                    format!("Tap again to attack {} ({suffix})", rules::target_label(g, names, target))
+            Mode::ConfirmGroupAttack(tile, filter, target) => {
+                match crate::board::plan_group_attack(g, seat, tile, filter, target) {
+                    Some(plan) => {
+                        let suffix = if plan.kills {
+                            format!("{}× · -{} HP · KILL", plan.attackers, plan.total_damage)
+                        } else {
+                            format!("{}× · -{} HP ({}→{})", plan.attackers, plan.total_damage, plan.hp_before, plan.hp_after)
+                        };
+                        format!("Tap again to attack {} ({suffix})", rules::target_label(g, names, target))
+                    }
+                    None => "Tap target again to attack".to_owned(),
                 }
-                None => "Tap target again to attack".to_owned(),
-            },
-            Mode::ConfirmGroupWardMove(tile, to) => {
-                let count = crate::board::plan_group_move_units(g, seat, tile, to).len();
+            }
+            Mode::ConfirmGroupWardMove(tile, filter, to) => {
+                let count = crate::board::plan_group_move_units(g, seat, tile, filter, to).len();
                 format!(
                     "Enemy ward: {count} {} take {} dmg each — tap again to confirm",
                     if count == 1 { "unit will" } else { "units will" },
                     balance::WARD_DAMAGE
                 )
             }
-            Mode::TileUnits(tile) => {
-                let units = crate::board::tile_group_units(g, seat, tile);
+            Mode::TileUnits(tile, filter) => {
+                let units = crate::board::tile_group_units_filtered(g, seat, tile, filter);
                 let count = units.len();
-                let opts = crate::board::options(g, seat, Mode::TileUnits(tile));
+                let opts = crate::board::options(g, seat, Mode::TileUnits(tile, filter));
                 let mut hints = Vec::new();
                 if opts.iter().any(|o| o.kind == crate::board::OptKind::Move) {
                     hints.push("Gold: move all");
@@ -982,17 +1046,38 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                 if opts.iter().any(|o| o.kind == crate::board::OptKind::Attack) {
                     hints.push("Red: attack together");
                 }
-                hints.push("Tap a unit below for solo");
-                format!("{count} units selected · {}", hints.join(" · "))
+                hints.push("Tap tile to cycle");
+                let who = match filter {
+                    Some(k) => format!("{count} {}", if count == 1 { rules::unit_title(k) } else { rules::unit_plural(k) }),
+                    None => format!("{count} units"),
+                };
+                format!("{who} selected · {}", hints.join(" · "))
             }
             Mode::Unit(u) => match g.unit_context(seat, u) {
                 Some(ctx) => match ctx.unit.blockade {
-                    Some(Blockade::Holding) => "Knight holds a blockade: lift it below to free the unit".to_owned(),
+                    Some(Blockade::Holding) => {
+                        format!("{} holds a blockade: lift it below to free the unit", rules::unit_title(ctx.unit.kind))
+                    }
                     Some(Blockade::Lifting { free_after }) => {
-                        format!("Knight packing up blockade (free after round {free_after})")
+                        format!("{} packing up blockade (free after round {free_after})", rules::unit_title(ctx.unit.kind))
                     }
                     None => {
-                        let deg = if ctx.unsupplied { " · Unsupplied (-1 dmg)" } else { "" };
+                        let deg = if ctx.unsupplied {
+                            if ctx.unit.kind == UnitKind::Necromancer {
+                                " · Unfunded (spawning halted)"
+                            } else {
+                                " · Unsupplied (-1 dmg)"
+                            }
+                        } else {
+                            ""
+                        };
+                        let unb = if ctx.unbound { " · Unbound (-1 HP/t)" } else { "" };
+                        let ret = if let Some(cap) = ctx.necro_retinue {
+                            let mist = if g.is_dried_mist() { " · Dried Mist" } else { "" };
+                            format!(" · Retinue {}/{} · Tether {}t{mist}", cap.occupied, cap.max, ctx.necro_tether_radius)
+                        } else {
+                            String::new()
+                        };
                         let lv = if ctx.unit.level > 0 {
                             match ctx.next_level_xp {
                                 Some(need) => format!(" Lv {} ({}/{need} XP)", ctx.unit.level, ctx.unit.xp),
@@ -1022,7 +1107,7 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                         }
                         let tail = if hints.is_empty() { "Select an action below".to_owned() } else { hints.join(" · ") };
                         format!(
-                            "{}{lv} ({}/{} HP · {} MP{deg}{act}) · {tail}",
+                            "{}{lv} ({}/{} HP · {} MP{deg}{unb}{ret}{act}) · {tail}",
                             rules::unit_title(ctx.unit.kind),
                             ctx.unit.hp,
                             ctx.max_hp,
@@ -1077,8 +1162,9 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                     };
                     let lv = if u.level > 0 { format!(" Lv {}", u.level) } else { String::new() };
                     let deg = if g.is_unit_unsupplied(u) { " [unsupplied]" } else { "" };
+                    let unb = if g.is_unbound_minion(u) { " [unbound]" } else { "" };
                     s += &format!(
-                        " · {}'s {}{lv} ({}/{} HP){blockade}{deg}{}",
+                        " · {}'s {}{lv} ({}/{} HP){blockade}{deg}{unb}{}",
                         n(u.owner),
                         u.kind.name(),
                         u.hp,
@@ -1086,6 +1172,19 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                         if u.ready() { "" } else { " (resting)" }
                     );
                 }
+            }
+            if ctx.drowned_ground {
+                if g.is_dried_mist() {
+                    s += " · Dried Mist (Summer)";
+                } else {
+                    s += " · Drowned Ground (+1 HP/t)";
+                }
+            }
+            if let Some(bp) = ctx.bone_pile {
+                s += &format!(" · Fallen Bones (clear before round {} or turns diseased)", bp.last_round);
+            }
+            if let Some(dt) = ctx.diseased {
+                s += &format!(" · Diseased (-{} HP/t living · ends after round {})", balance::DISEASED_TILE_DAMAGE, dt.last_round);
             }
             if let Some(ref r) = ctx.robber {
                 s += &format!(" · bandit ({}/{} HP, blocks tile)", r.hp, balance::ROBBER_HP);
@@ -1121,9 +1220,15 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
             let ctx = g.vertex_context(seat, v);
             match ctx.building {
                 Some(b) => {
+                    let owner_fac = g.faction_of(b.owner);
                     let stand = if b.final_stand_granted && ctx.is_final_settlement { " · Final Stand" } else { "" };
                     let mana = if b.kind == BuildingKind::City {
-                        format!(" · +{} Mana cap", balance::CASTLE_MANA_CAPACITY)
+                        let bonus = if owner_fac == Faction::Undead {
+                            balance::BONEKEEP_MANA_CAPACITY
+                        } else {
+                            balance::CASTLE_MANA_CAPACITY
+                        };
+                        format!(" · +{bonus} Mana cap")
                     } else {
                         String::new()
                     };
@@ -1134,7 +1239,7 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                     format!(
                         "{}'s {} ({}/{} HP) · {}/tile{mana}{cap}{stand}",
                         n(b.owner),
-                        b.kind.name(),
+                        b.kind.name_for(owner_fac),
                         b.hp,
                         ctx.max_hp,
                         b.kind.yield_per_tile()
@@ -1646,6 +1751,59 @@ fn turn_briefing_overlay(app: AppState) -> impl IntoElement {
     })
 }
 
+/// Compact live progress badge shown under the season indicator for non-default
+/// match win conditions (`Dominion` point lead or `King of the Hill` shrine control).
+fn win_condition_badge(app: AppState) -> impl IntoElement {
+    dynamic(move || {
+        let info = app.view.with(|v| {
+            let mv = v.as_ref()?;
+            let g = mv.game.as_ref()?;
+            if matches!(g.phase, Phase::Finished { .. }) {
+                return None;
+            }
+            if let Some((my_pts, rival_pts, lead)) = g.dominion_status(mv.seat) {
+                let diff = my_pts as i32 - rival_pts as i32;
+                let sign = if diff >= 0 { "+" } else { "" };
+                let close = diff >= lead as i32 - 1;
+                let text = format!("Dominion {sign}{diff}/+{lead}");
+                let bg = if close { hexa(palette::GOLD, 0.94) } else { hexa(0x1f1912, 0.88) };
+                let fg = if close { palette::INK } else { 0xf5f1e7 };
+                let border = if close { palette::GOLD } else { palette::WOOD };
+                return Some((text, bg, fg, border));
+            }
+            if let Some((owned, total, holder, contested)) = g.koth_status(mv.seat) {
+                let (text, bg, fg, border) = if let Some(h) = holder {
+                    if g.are_allies(h, mv.seat) {
+                        ("Shrines held · Win next turn!".to_owned(), hexa(palette::GOLD, 0.96), palette::INK, palette::GOLD)
+                    } else {
+                        let who = rules::player_name(&mv.players, h);
+                        (format!("{who} wins next turn!"), hexa(palette::DANGER, 0.94), 0xffffff, palette::DANGER)
+                    }
+                } else if contested {
+                    (format!("Shrines {owned}/{total} · Contested"), hexa(0x2b1d12, 0.92), palette::GOLD, palette::GOLD)
+                } else {
+                    (format!("Shrines {owned}/{total}"), hexa(0x1f1912, 0.88), 0xf5f1e7, palette::WOOD)
+                };
+                return Some((text, bg, fg, border));
+            }
+            None
+        })?;
+        let (label_text, bg, fg, border) = info;
+        Some(
+            view()
+                .px(px(8.0))
+                .py(px(3.5))
+                .rounded(px(10.0))
+                .bg(bg)
+                .border_1()
+                .border_color(hexa(border, 0.78))
+                .shadow_md()
+                .test_id("hud-win-condition-badge")
+                .child(bold(label_text, 10.5, fg)),
+        )
+    })
+}
+
 fn top(app: AppState) -> impl IntoElement {
     let left_inset = move || {
         let hud = app.hud.get();
@@ -1684,6 +1842,7 @@ fn top(app: AppState) -> impl IntoElement {
                     ))
                 }))
                 .child(season_indicator(app))
+                .child(win_condition_badge(app))
                 .child(dynamic(move || {
                     app.is_tournament().then(|| {
                         view()
@@ -1792,7 +1951,7 @@ fn history_panel(app: AppState, bottom_docked: bool) -> impl IntoElement {
                         .events
                         .iter()
                         .rev()
-                        .filter_map(|e| describe(&mv.players, &e.event))
+                        .filter_map(|e| describe_for(&mv.players, &mv.factions, &e.event))
                         .take(14)
                         .map(|l| label(l, 12.0, palette::INK).number_of_lines(1))
                         .collect();
@@ -1819,7 +1978,7 @@ fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
                     Some(i) => Some(inspect_text(g, seat, &mv.players, i)),
                     None => prompt(app, g, seat, &mv.players),
                 };
-                let last = g.events.iter().rev().find_map(|e| describe(&mv.players, &e.event));
+                let last = g.events.iter().rev().find_map(|e| describe_for(&mv.players, &mv.factions, &e.event));
                 let (last_size, last_color) = if ask.is_some() { (11.0, 0xbdb7aa) } else { (12.5, 0xffffff) };
                 view()
                     .flex_row()
@@ -1837,7 +1996,7 @@ fn action_bar(app: AppState, side: DockSide) -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap(px(4.0))
-                            .child(buildings_icon(15.0, palette::player_in(g, seat)))
+                            .child(buildings_icon_for(15.0, palette::player_in(g, seat), g.faction_of(seat)))
                             .child(bold(g.player_corner_buildings(seat).to_string(), 15.0, 0xffffff)),
                     )
             })
@@ -1898,7 +2057,7 @@ fn resource_breakdown_popover(app: AppState) -> impl IntoElement {
         if app.is_spectating() {
             return None;
         }
-        let (bd, names) = app.view.with(|v| {
+        let (bd, names, seat_faction) = app.view.with(|v| {
             let mv = v.as_ref()?;
             let g = mv.game.as_ref()?;
             let summary = g.hud_summary(mv.seat);
@@ -1906,7 +2065,7 @@ fn resource_breakdown_popover(app: AppState) -> impl IntoElement {
                 return None;
             }
             let bd = g.resource_breakdown_from(mv.seat, &summary.economy, r);
-            Some((bd, mv.players.clone()))
+            Some((bd, mv.players.clone(), g.faction_of(mv.seat)))
         })?;
 
         let (net_str, net_col) = format_delta(bd.net_income);
@@ -2069,7 +2228,7 @@ fn resource_breakdown_popover(app: AppState) -> impl IntoElement {
                                     .items_center()
                                     .gap(px(5.0))
                                     .flex_1()
-                                    .child(bold(rules::building_title(kind), 11.5, palette::INK))
+                                    .child(bold(rules::building_title_for(kind, seat_faction), 11.5, palette::INK))
                                     .child(bold(format!("-{amount}"), 11.5, palette::DANGER)),
                             )
                             .child(bold(status_txt, 11.0, status_col)),
@@ -2613,6 +2772,10 @@ fn inventory(app: AppState, side: DockSide) -> impl IntoElement {
 fn unit_chip_title(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::BatteringRam => "Ram",
+        UnitKind::BoneCatapult => "Catapult",
+        UnitKind::LanternShade => "Shade",
+        UnitKind::RisenCrewman => "Crewman",
+        UnitKind::SeaColossus => "Colossus",
         _ => rules::unit_title(kind),
     }
 }
@@ -2620,13 +2783,21 @@ fn unit_chip_title(kind: UnitKind) -> &'static str {
 fn unit_kind_order(kind: UnitKind) -> u8 {
     match kind {
         UnitKind::Knight => 0,
-        UnitKind::Archer => 1,
-        UnitKind::Mage => 2,
-        UnitKind::BatteringRam => 3,
-        UnitKind::Giant => 4,
-        UnitKind::Wolf => 5,
-        UnitKind::Scout => 6,
-        UnitKind::Villager => 7,
+        UnitKind::Skeleton => 1,
+        UnitKind::Archer => 2,
+        UnitKind::Mage => 3,
+        UnitKind::Necromancer => 4,
+        UnitKind::BatteringRam => 5,
+        UnitKind::BoneCatapult => 6,
+        UnitKind::Giant => 7,
+        UnitKind::SeaColossus => 8,
+        UnitKind::Wolf => 9,
+        UnitKind::Wraith => 10,
+        UnitKind::RisenCrewman => 11,
+        UnitKind::Scout => 12,
+        UnitKind::LanternShade => 13,
+        UnitKind::Villager => 14,
+        UnitKind::Thrall => 15,
     }
 }
 
@@ -2845,7 +3016,7 @@ fn short_tile_target_label(g: &Game, target: Target) -> String {
             .unwrap_or_else(|| "Building".to_owned()),
         Target::Building(v) => g
             .building(v)
-            .map(|b| rules::building_title(b.kind).to_owned())
+            .map(|b| rules::building_title_for(b.kind, g.faction_of(b.owner)).to_owned())
             .unwrap_or_else(|| "Building".to_owned()),
         Target::Road(_) => "Road".to_owned(),
     }
@@ -2871,6 +3042,9 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                 }
                 if preview.heal_on_kill > 0 {
                     notes.push(format!("+{} HP on kill", preview.heal_on_kill));
+                }
+                if preview.soul_toll_on_kill > 0 {
+                    notes.push(format!("+{} Mana on kill", preview.soul_toll_on_kill));
                 }
                 if preview.xp_gained > 0 {
                     if preview.promotes_attacker {
@@ -2998,23 +3172,24 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                 bar.flex_row().items_center().child(info).child(btns)
             })
         }
-        Mode::ConfirmGroupAttack(tile, target) => {
+        Mode::ConfirmGroupAttack(tile, filter, target) => {
             let (target_name, plan, tile_choices, can_move_tile) = app.view.with(|v| {
                 let mv = v.as_ref()?;
                 let g = mv.game.as_ref()?;
-                let plan = crate::board::plan_group_attack(g, mv.seat, tile, target)?;
+                let plan = crate::board::plan_group_attack(g, mv.seat, tile, filter, target)?;
                 let tile_choices: Vec<(Target, String)> = attack_target_tile(g, target)
                     .map(|t_tile| {
-                        let choices: Vec<(Target, String)> = crate::board::tile_group_attack_targets(g, mv.seat, tile)
-                            .into_iter()
-                            .filter(|(t, _)| attack_target_tile(g, *t) == Some(t_tile))
-                            .map(|(t, p)| (t, format!("{} ({}× -{})", short_tile_target_label(g, t), p.attackers, p.total_damage)))
-                            .collect();
+                        let choices: Vec<(Target, String)> =
+                            crate::board::tile_group_attack_targets(g, mv.seat, tile, filter)
+                                .into_iter()
+                                .filter(|(t, _)| attack_target_tile(g, *t) == Some(t_tile))
+                                .map(|(t, p)| (t, format!("{} ({}× -{})", short_tile_target_label(g, t), p.attackers, p.total_damage)))
+                                .collect();
                         if choices.len() > 1 { choices } else { Vec::new() }
                     })
                     .unwrap_or_default();
                 let can_move_tile = match target {
-                    Target::TileBuilding(to) if crate::board::plan_group_move(g, mv.seat, tile, to).is_some() => {
+                    Target::TileBuilding(to) if crate::board::plan_group_move(g, mv.seat, tile, filter, to).is_some() => {
                         Some((to, g.warded_against(to, mv.seat)))
                     }
                     _ => None,
@@ -3050,7 +3225,7 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                         .active(|s| s.opacity(0.75).scale(0.96))
                         .on_press(move || {
                             sound::play(Cue::Tap, 0.25, 1.0);
-                            app.mode.set(Mode::ConfirmGroupAttack(tile, choice));
+                            app.mode.set(Mode::ConfirmGroupAttack(tile, filter, choice));
                         })
                         .child(bold(choice_label, 11.0, if active { 0xffffff } else { palette::INK }));
                     if !active {
@@ -3080,9 +3255,9 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
             if let Some((to, warded)) = can_move_tile {
                 btns = btns.child(pill("Move", palette::GOLD, palette::INK, !busy, move || {
                     if warded {
-                        app.mode.set(Mode::ConfirmGroupWardMove(tile, to));
+                        app.mode.set(Mode::ConfirmGroupWardMove(tile, filter, to));
                     } else if let Some((g, seat)) = app.game().zip(app.seat())
-                        && let Some(action) = crate::board::plan_group_move(&g, seat, tile, to)
+                        && let Some(action) = crate::board::plan_group_move(&g, seat, tile, filter, to)
                     {
                         app.mode.set(Mode::Idle);
                         app.send(action);
@@ -3090,7 +3265,7 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                 }));
             }
             btns = btns.child(pill("Cancel", palette::PAPER_DIM, palette::INK, true, move || {
-                app.mode.set(Mode::TileUnits(tile));
+                app.mode.set(Mode::TileUnits(tile, filter));
             }));
             let bar = view()
                 .rounded(px(14.0))
@@ -3105,12 +3280,12 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                 bar.flex_row().items_center().child(info).child(btns)
             })
         }
-        Mode::ConfirmGroupWardMove(tile, to) => {
+        Mode::ConfirmGroupWardMove(tile, filter, to) => {
             let (action, count) = app.view.with(|v| {
                 let mv = v.as_ref()?;
                 let g = mv.game.as_ref()?;
-                let count = crate::board::plan_group_move_units(g, mv.seat, tile, to).len();
-                let action = crate::board::plan_group_move(g, mv.seat, tile, to)?;
+                let count = crate::board::plan_group_move_units(g, mv.seat, tile, filter, to).len();
+                let action = crate::board::plan_group_move(g, mv.seat, tile, filter, to)?;
                 Some((action, count))
             })?;
             let info = view()
@@ -3131,7 +3306,7 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                     app.send(action.clone());
                 }))
                 .child(pill("Cancel", palette::PAPER_DIM, palette::INK, true, move || {
-                    app.mode.set(Mode::TileUnits(tile));
+                    app.mode.set(Mode::TileUnits(tile, filter));
                 }));
             let bar = view()
                 .rounded(px(14.0))
@@ -3192,7 +3367,7 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                 let repair_label = match target {
                     RepairTarget::Building(v) => g
                         .building(v)
-                        .map(|b| format!("Repair {}", rules::building_title(b.kind)))
+                        .map(|b| format!("Repair {}", rules::building_title_for(b.kind, g.faction_of(b.owner))))
                         .unwrap_or_else(|| "Repair Building".to_owned()),
                     RepairTarget::Road(_) => "Repair Road".to_owned(),
                     RepairTarget::TileBuilding(t) => g
@@ -3201,7 +3376,7 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                         .unwrap_or_else(|| "Repair Structure".to_owned()),
                 };
                 cards.push(action_card(
-                    Glyph::Unit(UnitKind::Villager),
+                    Glyph::Unit(UnitKind::civilian_for(g.faction_of(seat))),
                     palette::GO,
                     repair_label,
                     view().child(bold(format!("+{} HP", balance::REPAIR_AMOUNT), 10.5, palette::GO)),
@@ -3216,12 +3391,12 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                 ));
             }
 
-            // Knight blockade controls.
+            // Knight / Skeleton blockade controls.
             if ctx.can_lay_blockade {
                 let impact_view = ctx.blockade_impact.as_ref().and_then(|imp| economy_impact_strip(imp, false));
                 if let Some(impact_view) = impact_view {
                     let card = detail_action_card(
-                        Glyph::Unit(UnitKind::Knight),
+                        Glyph::Unit(ctx.unit.kind),
                         color,
                         "Blockade".to_owned(),
                         view().child(label("Stop tile yield", 9.5, palette::MUTED)),
@@ -3239,7 +3414,7 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                     cards.push(with_economy_preview(card, app, ctx.blockade_impact.as_ref()));
                 } else {
                     cards.push(action_card(
-                        Glyph::Unit(UnitKind::Knight),
+                        Glyph::Unit(ctx.unit.kind),
                         color,
                         "Blockade".to_owned(),
                         view().child(label("Stop tile yield", 10.5, palette::MUTED)),
@@ -3255,7 +3430,7 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                 }
             } else if ctx.can_lift_blockade {
                 cards.push(action_card(
-                    Glyph::Unit(UnitKind::Knight),
+                    Glyph::Unit(ctx.unit.kind),
                     color,
                     "Lift blockade".to_owned(),
                     view().child(label(format!("Free in {}r", balance::BLOCKADE_LIFT_ROUNDS), 10.5, palette::MUTED)),
@@ -3268,6 +3443,34 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                         app.send(Action::LiftBlockade { unit: unit_id });
                     },
                 ));
+            }
+
+            // Necromancer mobile auto-spawn toggle (Skeleton vs. Wraith when Salt-Crypt is active).
+            if let (Some(ret), Some(cur_spawn)) = (ctx.necro_retinue, ctx.necro_spawn_kind) {
+                let next_spawn = if cur_spawn == UnitKind::Wraith { UnitKind::Skeleton } else { UnitKind::Wraith };
+                let can_toggle = g.is_active(seat) && !busy && (next_spawn == UnitKind::Skeleton || ctx.necro_can_raise_wraith);
+                let sub_txt = if ctx.necro_can_raise_wraith {
+                    format!("{}/{} slots · Tap for {}", ret.occupied, ret.max, rules::unit_title(next_spawn))
+                } else {
+                    format!("{}/{} slots · Salt-Crypt: Wraith", ret.occupied, ret.max)
+                };
+                cards.push(
+                    action_card(
+                        Glyph::Unit(cur_spawn),
+                        color,
+                        format!("Raise: {}", rules::unit_title(cur_spawn)),
+                        view().child(label(sub_txt, 9.5, if ctx.necro_can_raise_wraith { palette::MANA } else { palette::MUTED })),
+                        cur_spawn == UnitKind::Wraith,
+                        can_toggle,
+                        false,
+                        vertical,
+                        move || {
+                            sound::play(Cue::Tap, 0.3, 1.0);
+                            app.send(Action::SetNecromancerSpawn { unit: unit_id, kind: next_spawn });
+                        },
+                    )
+                    .test_id("necro-spawn-toggle"),
+                );
             }
 
             // Mage spells (driven purely by ctx.mage_spells — mana costs, no cooldowns!).
@@ -3360,7 +3563,7 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
             {
                 let can_up = up.available && !busy;
                 cards.push(action_card(
-                    Glyph::Unit(UnitKind::Mage),
+                    Glyph::Unit(ctx.unit.kind),
                     color,
                     "Upgrade".to_owned(),
                     view().child(bold(
@@ -3469,6 +3672,7 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
 
             match inspect {
                 Inspect::Vertex(vertex) => {
+                    let faction = g.faction_of(seat);
                     let ctx = g.vertex_context(seat, vertex);
                     if let Some(opt) = ctx.build_outpost {
                         let body = view()
@@ -3479,9 +3683,9 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
                             .child(opt.blocker.as_ref().map(blocker_badge));
                         let action = opt.action.clone();
                         let card = detail_action_card(
-                            Glyph::Building(BuildingKind::Outpost),
+                            Glyph::FactionBuilding(BuildingKind::Outpost, faction),
                             color,
-                            "Build Outpost".to_owned(),
+                            format!("Build {}", rules::building_title_for(BuildingKind::Outpost, faction)),
                             None,
                             body,
                             false,
@@ -3519,9 +3723,9 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
                             .child(up.blocker.as_ref().map(blocker_badge));
                         let action = up.action.clone();
                         let card = detail_action_card(
-                            Glyph::Building(up.to),
+                            Glyph::FactionBuilding(up.to, faction),
                             color,
-                            format!("Upgrade {}", rules::building_title(up.to)),
+                            format!("Upgrade {}", rules::building_title_for(up.to, faction)),
                             sub,
                             body,
                             false,
@@ -3549,14 +3753,17 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
                         );
                     }
                     if cards.is_empty() {
-                        let title = ctx
+                        let (title, icon_kind, icon_fac) = ctx
                             .building
-                            .map(|b| rules::building_title(b.kind).to_owned())
-                            .unwrap_or_else(|| "Corner".to_owned());
+                            .map(|b| {
+                                let owner_fac = g.faction_of(b.owner);
+                                (rules::building_title_for(b.kind, owner_fac).to_owned(), b.kind, owner_fac)
+                            })
+                            .unwrap_or_else(|| ("Corner".to_owned(), BuildingKind::Outpost, faction));
                         cards.push(status_chip(
                             title,
                             "No actions available here".to_owned(),
-                            Glyph::Building(BuildingKind::Outpost),
+                            Glyph::FactionBuilding(icon_kind, icon_fac),
                             color,
                             vertical,
                         ));
@@ -3608,6 +3815,40 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
                         )
                         .test_id("toggle-spawner-pause");
                         cards.push(with_economy_preview(card, app, Some(&opt.economy_impact)));
+                    }
+                    if let Some(opt) = ctx.tide_offering {
+                        let body = view()
+                            .items_stretch()
+                            .gap(px(4.0))
+                            .child(action_cost_row(&opt.cost, &have))
+                            .child(opt.blocker.as_ref().map(blocker_badge));
+                        let action = opt.action.clone();
+                        cards.push(
+                            detail_action_card(
+                                Glyph::TileBuilding(TileBuildingKind::Tollhouse),
+                                palette::MANA,
+                                "Tide-Offering".to_owned(),
+                                view().child(bold(
+                                    format!(
+                                        "{} Food → +{} Mana",
+                                        balance::TIDE_OFFERING_FOOD_COST,
+                                        balance::TIDE_OFFERING_MANA_GAIN
+                                    ),
+                                    9.5,
+                                    palette::MANA,
+                                )),
+                                body,
+                                false,
+                                opt.available && !busy,
+                                opt.available,
+                                vertical,
+                                move || {
+                                    sound::play(Cue::Tap, 0.3, 1.0);
+                                    app.send(action.clone());
+                                },
+                            )
+                            .test_id("tide-offering-button"),
+                        );
                     }
                     if !ctx.market_rates.is_empty() {
                         let give = ctx.resource;
@@ -3723,6 +3964,8 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
                             "Neutral structure tile".to_owned()
                         } else if ctx.plains {
                             "Open plains · No harvest · Supports military & arcane buildings".to_owned()
+                        } else if g.is_undead(seat) {
+                            "Build a Barrow or Bonekeep nearby to develop this tile".to_owned()
                         } else {
                             "Build a Town or Castle nearby to develop this tile".to_owned()
                         };
@@ -3733,10 +3976,15 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
                         } else {
                             ctx.resource.name().to_owned()
                         };
+                        let tile_icon = if g.is_undead(seat) {
+                            TileBuildingKind::Tollhouse
+                        } else {
+                            TileBuildingKind::Market
+                        };
                         cards.push(status_chip(
                             tile_title,
                             sub,
-                            Glyph::TileBuilding(TileBuildingKind::Market),
+                            Glyph::TileBuilding(tile_icon),
                             color,
                             vertical,
                         ));
@@ -3826,9 +4074,10 @@ fn idle_quick_bar(app: AppState, vertical: bool) -> View {
                 if vertical { c } else { c.flex_1().min_w(px(0.0)).px(px(4.0)) }
             };
 
+            let faction = g.faction_of(seat);
             let build_card = root_card(
                 action_card(
-                    Glyph::Building(BuildingKind::Town),
+                    Glyph::FactionBuilding(BuildingKind::Town, faction),
                     color,
                     "Build".to_owned(),
                     None,
@@ -3842,7 +4091,6 @@ fn idle_quick_bar(app: AppState, vertical: bool) -> View {
                         app.trade_open.set(false);
                         app.units_open.set(false);
                         app.collapse_scenario_card();
-                        app.pan_to_current_scenario_focus();
                         app.build_open.set(true);
                     },
                 )
@@ -3895,9 +4143,10 @@ fn idle_quick_bar(app: AppState, vertical: bool) -> View {
             } else {
                 ("0 ready".to_owned(), palette::MUTED)
             };
+            let units_glyph = if faction == Faction::Undead { UnitKind::Skeleton } else { UnitKind::Knight };
             let units_card = root_card(
                 action_card(
-                    Glyph::Unit(UnitKind::Knight),
+                    Glyph::Unit(units_glyph),
                     color,
                     "Units".to_owned(),
                     view().child(label(units_sub_text, 10.0, units_sub_col)),
@@ -3971,11 +4220,12 @@ fn build_tray_bar(app: AppState, vertical: bool) -> View {
                 .child(nudge::ring(app, Anchor::Road)),
             );
 
+            let faction = g.faction_of(seat);
             let outpost_card = wrap_card(
                 action_card(
-                    Glyph::Building(BuildingKind::Outpost),
+                    Glyph::FactionBuilding(BuildingKind::Outpost, faction),
                     color,
-                    "Outpost".to_owned(),
+                    rules::building_title_for(BuildingKind::Outpost, faction).to_owned(),
                     cost_row(&outpost_cost, Some(&have), 12.0, 10.5),
                     mode == Mode::Outpost,
                     outpost_ok,
@@ -4077,10 +4327,16 @@ fn units_tray_bar(app: AppState, vertical: bool) -> View {
             }
 
             if cards.is_empty() {
+                let faction = g.faction_of(seat);
+                let empty_msg = if faction == Faction::Undead {
+                    "Barrows, Bonekeeps, and military spawners auto-produce units at end of turn"
+                } else {
+                    "Towns, Castles, and military spawners auto-produce units at end of turn"
+                };
                 cards.push(status_chip(
                     "No units".to_owned(),
-                    "Towns, Castles, and military spawners auto-produce units at end of turn".to_owned(),
-                    Glyph::Unit(UnitKind::Villager),
+                    empty_msg.to_owned(),
+                    Glyph::Unit(UnitKind::civilian_for(faction)),
                     color,
                     vertical,
                 ));
@@ -4098,14 +4354,14 @@ fn units_tray_bar(app: AppState, vertical: bool) -> View {
 /// Contextual actions for a multi-selected stack of friendly units on `tile`:
 /// group attack volleys, solo unit chips to command one unit individually,
 /// optional tile-building inspection, and Hold All.
-fn contextual_tile_units_actions(app: AppState, tile: TileId, vertical: bool) -> View {
+fn contextual_tile_units_actions(app: AppState, tile: TileId, filter: Option<UnitKind>, vertical: bool) -> View {
     view().child(dynamic(move || {
         let busy = app.busy.get();
         app.view.with(|v| {
             let mv = v.as_ref()?;
             let g = mv.game.as_ref()?;
             let seat = mv.seat;
-            let units = crate::board::tile_group_units(g, seat, tile);
+            let units = crate::board::tile_group_units_filtered(g, seat, tile, filter);
             if units.is_empty() {
                 return None;
             }
@@ -4113,7 +4369,7 @@ fn contextual_tile_units_actions(app: AppState, tile: TileId, vertical: bool) ->
             let mut cards: Vec<View> = Vec::new();
 
             // Quick group-attack cards for targets in range.
-            for (target, plan) in crate::board::tile_group_attack_targets(g, seat, tile) {
+            for (target, plan) in crate::board::tile_group_attack_targets(g, seat, tile, filter) {
                 let t_label = rules::target_label(g, &mv.players, target);
                 let badge = if plan.kills {
                     format!("{}× · -{} HP · KILL", plan.attackers, plan.total_damage)
@@ -4258,23 +4514,26 @@ fn tray(app: AppState, side: DockSide) -> impl IntoElement {
             return Some(confirm);
         }
         let mode = app.mode.get();
-        if let Mode::TileUnits(tile) = mode {
+        if let Mode::TileUnits(tile, filter) = mode {
             let count = app
                 .view
                 .with(|v| {
                     let mv = v.as_ref()?;
                     let g = mv.game.as_ref()?;
-                    Some(crate::board::tile_group_units(g, mv.seat, tile).len())
+                    Some(crate::board::tile_group_units_filtered(g, mv.seat, tile, filter).len())
                 })
                 .unwrap_or(0);
-            let title = format!("{count} units");
+            let title = match filter {
+                Some(k) => format!("{count} {}", if count == 1 { rules::unit_title(k) } else { rules::unit_plural(k) }),
+                None => format!("{count} units"),
+            };
             let back = back_button(title, vertical, move || {
                 app.mode.set(Mode::Idle);
                 if app.focus.get_untracked().is_some() {
                     app.look_at(None);
                 }
             });
-            let actions = contextual_tile_units_actions(app, tile, vertical);
+            let actions = contextual_tile_units_actions(app, tile, filter, vertical);
             return Some(if vertical {
                 view().gap(px(5.0)).child(back).child(actions)
             } else {
@@ -4913,7 +5172,7 @@ fn recenter_button(app: AppState) -> impl IntoElement {
         let (side, above, side_w, strip) = state.get()?;
         let narrow_map = window().width.0 - side_w < 380.0;
         let side_bottom = if narrow_map { strip + 6.0 } else { 0.0 };
-        let btn = pill("Recenter", palette::PAPER, palette::INK, true, move || app.look_at(None)).shadow_md();
+        let btn = pill("Recenter", palette::PAPER, palette::INK, true, move || app.recenter()).shadow_md();
         Some(match side {
             DockSide::Bottom => view()
                 .absolute()
@@ -5151,8 +5410,10 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
                 Mode::Unit(u) | Mode::MageSpell(u, _) | Mode::ConfirmAttack(u, _) | Mode::ConfirmWardMove(u, _) => {
                     g.unit_context(view_.seat, u).is_none_or(|ctx| !ctx.can_interact())
                 }
-                Mode::TileUnits(t) | Mode::ConfirmGroupAttack(t, _) | Mode::ConfirmGroupWardMove(t, _) => {
-                    crate::board::tile_group_units(g, view_.seat, t).is_empty()
+                Mode::TileUnits(t, filter)
+                | Mode::ConfirmGroupAttack(t, filter, _)
+                | Mode::ConfirmGroupWardMove(t, filter, _) => {
+                    crate::board::tile_group_units_filtered(g, view_.seat, t, filter).is_empty()
                 }
                 Mode::Road => !g.is_active(view_.seat) || !g.has_road_spot(view_.seat),
                 Mode::Outpost => !g.is_active(view_.seat) || !g.has_outpost_spot(view_.seat),
@@ -5187,6 +5448,7 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
         .child(trade::trade_offer(app))
         .child(bottom(app))
         .child(dock_snap_preview(app))
+        .child(crate::cutscene::overlay(app))
         .child(sheets::winner(app))
         .child(fx::fx_layer(app))
         .child(sheets::spellbook(app))

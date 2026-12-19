@@ -18,11 +18,11 @@ use crate::{
 };
 
 /// Readable medieval-inspired serif stack used exclusively for NPC dialogue text.
-const DIALOGUE_SERIF: &str = "Alegreya, Palatino, 'Palatino Linotype', 'Book Antiqua', Georgia, serif";
+pub(crate) const DIALOGUE_SERIF: &str = "Alegreya, Palatino, 'Palatino Linotype', 'Book Antiqua', Georgia, serif";
 /// Dark charcoal background for the dedicated NPC dialogue container (`#353535`).
 const DIALOGUE_BG: u32 = 0x353535;
 /// Warm off-white text color for NPC dialogue (`#F5F1E7`).
-const DIALOGUE_TEXT: u32 = 0xF5F1E7;
+pub(crate) const DIALOGUE_TEXT: u32 = 0xF5F1E7;
 
 /// Data-driven NPC profile for tutorial and future campaign dialogue panels.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -34,17 +34,32 @@ pub struct NpcProfile {
 
 /// Resolves the illustrated portrait and identity metadata for a scenario speaker.
 pub fn npc_profile(speaker: ScenarioSpeaker) -> NpcProfile {
+    let portrait_uri = match speaker {
+        ScenarioSpeaker::Torsten => sprites::PORTRAIT_TORSTEN,
+        ScenarioSpeaker::Halvar => sprites::PORTRAIT_HALVAR,
+        ScenarioSpeaker::BailiffOrm => sprites::PORTRAIT_BAILIFF_ORM,
+        ScenarioSpeaker::TorstenUndead => sprites::PORTRAIT_TORSTEN_UNDEAD,
+        ScenarioSpeaker::Maren => sprites::PORTRAIT_MAREN,
+        ScenarioSpeaker::MarenUndead => sprites::PORTRAIT_MAREN_UNDEAD,
+        ScenarioSpeaker::Valen => sprites::PORTRAIT_VALEN,
+        ScenarioSpeaker::Cassian => sprites::PORTRAIT_CASSIAN,
+        ScenarioSpeaker::AnchorWarden => sprites::PORTRAIT_ANCHOR_WARDEN,
+    };
+    NpcProfile { portrait_uri, name: speaker.name(), occupation: speaker.role() }
+}
+
+/// Signature `(accent, card_bg)` color pairing for a scenario speaker.
+pub(crate) fn speaker_theme(speaker: ScenarioSpeaker) -> (u32, u32) {
     match speaker {
-        ScenarioSpeaker::Torsten => NpcProfile {
-            portrait_uri: sprites::PORTRAIT_TORSTEN,
-            name: speaker.name(),
-            occupation: speaker.role(),
-        },
-        ScenarioSpeaker::Halvar => NpcProfile {
-            portrait_uri: sprites::PORTRAIT_HALVAR,
-            name: speaker.name(),
-            occupation: speaker.role(),
-        },
+        ScenarioSpeaker::Halvar => (0xe85d4a, 0x261513),
+        ScenarioSpeaker::BailiffOrm => (0xd96b52, 0x261614),
+        ScenarioSpeaker::Torsten => (palette::GOLD, 0x1f1912),
+        ScenarioSpeaker::TorstenUndead => (0x67d8c6, 0x102226),
+        ScenarioSpeaker::Maren => (0x6ea8e5, 0x131d29),
+        ScenarioSpeaker::MarenUndead => (0x7ce0d3, 0x102124),
+        ScenarioSpeaker::Valen => (0xe5a147, 0x261a11),
+        ScenarioSpeaker::Cassian => (0xf2c14e, 0x281714),
+        ScenarioSpeaker::AnchorWarden => (0x4ec4c9, 0x0d1b20),
     }
 }
 
@@ -65,7 +80,7 @@ fn npc_portrait(uri: &'static str) -> View {
 
 /// Typewriter dialogue reveal: reveals characters at ~55 chars/sec with brief
 /// natural pauses after sentence-ending punctuation, returning `(visible_slice, done)`.
-fn revealed_dialogue(full: &str, started_ms: f64, now_ms: f64) -> (&str, bool) {
+pub(crate) fn revealed_dialogue(full: &str, started_ms: f64, now_ms: f64) -> (&str, bool) {
     if started_ms <= 0.0 {
         return (full, true);
     }
@@ -88,7 +103,7 @@ fn revealed_dialogue(full: &str, started_ms: f64, now_ms: f64) -> (&str, bool) {
 
 /// Renders dialogue text with a smooth RPG-style typewriter reveal while reserving
 /// the exact final height before animation begins so nothing beneath shifts.
-fn dialogue_reveal_box(
+pub(crate) fn dialogue_reveal_box(
     app: AppState,
     full_text: String,
     started_ms: f64,
@@ -201,7 +216,12 @@ fn is_empty_corner(app: AppState, v: kings_cove_engine::VertexId) -> bool {
 }
 
 fn is_active_tutorial_turn(app: AppState) -> bool {
-    if !app.is_local_scenario() || app.scenario_turn_waiting.get() || app.scenario_beat_active.get() {
+    if !app.is_local_scenario()
+        || app.has_scenario_cutscene()
+        || app.scenario_bark.with(Option::is_some)
+        || app.scenario_turn_waiting.get()
+        || app.scenario_beat_active.get()
+    {
         return false;
     }
     app.view.with(|v| {
@@ -274,7 +294,7 @@ pub fn board_hint(app: AppState) -> Option<(ScenarioHintTarget, String)> {
                 if g.title == "Move Both Knights Together"
                     && let Some(stack_tile) = hint.focus_tile
                     && stack_tile != dest_tile
-                    && !matches!(mode, Mode::TileUnits(t) if t == stack_tile)
+                    && !matches!(mode, Mode::TileUnits(t, _) if t == stack_tile)
                 {
                     return Some((
                         ScenarioHintTarget::Tile(stack_tile),
@@ -306,6 +326,35 @@ pub fn board_hint(app: AppState) -> Option<(ScenarioHintTarget, String)> {
     })
 }
 
+/// Floating board-space tooltip text for the active tutorial hint.
+/// Hidden while the player is actively commanding units/combat or has collapsed
+/// the guide card so the floating pill never covers active gameplay!
+pub fn board_tooltip(app: AppState) -> Option<(ScenarioHintTarget, String)> {
+    let mode = app.mode.get();
+    let guide_open = app.scenario_guide_expanded.get();
+    // Never cover units/battlefield while commanding units, targeting spells, or confirming combat.
+    if matches!(
+        mode,
+        Mode::Unit(_)
+            | Mode::TileUnits(..)
+            | Mode::ConfirmAttack(..)
+            | Mode::ConfirmGroupAttack(..)
+            | Mode::ConfirmWardMove(..)
+            | Mode::ConfirmGroupWardMove(..)
+            | Mode::MageSpell(..)
+            | Mode::Cast(..)
+    ) {
+        return None;
+    }
+    // Only show the floating pill when the guide card is open, or while placing a Road/Outpost in guided chapters.
+    let placing_guided = matches!(mode, Mode::Road | Mode::Outpost)
+        && app.active_scenario.get().is_some_and(|id| id.is_guided());
+    if !guide_open && !placing_guided {
+        return None;
+    }
+    board_hint(app)
+}
+
 /// Compact Objective pill + collapsible Old Torsten harbor guide card pinned
 /// cleanly below the top bar. Animates smoothly folding up into the pill on
 /// collapse and never blocks board panning outside its bounds.
@@ -318,7 +367,7 @@ pub fn objective_overlay(app: AppState) -> impl IntoElement {
     let pill_scale = animated_value(1.0);
 
     effect(move || {
-        let active = app.is_local_scenario() && !app.scenario_turn_waiting.get();
+        let active = app.is_local_scenario() && !app.has_scenario_cutscene() && !app.scenario_turn_waiting.get();
         let expanded = app.scenario_guide_expanded.get();
         if !active {
             if let Some(t) = anim_task.replace(None) {
@@ -407,7 +456,7 @@ pub fn objective_overlay(app: AppState) -> impl IntoElement {
     });
 
     dynamic(move || {
-        if !app.is_local_scenario() || app.scenario_turn_waiting.get() {
+        if !app.is_local_scenario() || app.has_scenario_cutscene() || app.scenario_turn_waiting.get() {
             return None;
         }
         // Hide while full-screen victory or blocking sheets are open.
@@ -605,8 +654,10 @@ pub fn objective_overlay(app: AppState) -> impl IntoElement {
         });
 
         let guide_started_ms = app.scenario_guide_started_ms.get();
+        let active_id = app.active_scenario.get();
+        let next_chapter = active_id.and_then(|id| id.next());
         let guide_card = show_card.then(|| {
-            let profile = npc_profile(ScenarioSpeaker::Torsten);
+            let profile = npc_profile(guidance.guide_speaker);
             let controls = view()
                 .flex_row()
                 .items_center()
@@ -646,6 +697,70 @@ pub fn objective_overlay(app: AppState) -> impl IntoElement {
                         .child(bold("✕", 11.5, palette::MUTED)),
                 );
 
+            let from_tutorial = app.scenario_from_tutorial.get();
+            let paid = app.auth_token.with(Option::is_some)
+                && app.account.with(|a| a.as_ref().is_some_and(|a| a.owns_game));
+            let finale_actions = guidance.completed.then(|| {
+                let mut row = view().w_full().flex_row().gap(px(8.0)).pt(px(4.0));
+                if from_tutorial {
+                    row = row.child(
+                        view()
+                            .flex_1()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(hex(palette::GO))
+                            .items_center()
+                            .justify_center()
+                            .active(|s| s.opacity(0.8).scale(0.98))
+                            .test_id("tutorial-finish-button")
+                            .on_press(move || {
+                                sound::play(Cue::Tap, 0.3, 1.0);
+                                app.finish_tutorial();
+                            })
+                            .child(bold(if paid { "Story Map →" } else { "Continue →" }, 12.0, 0xffffff)),
+                    );
+                    return row;
+                }
+                if let Some(next_id) = next_chapter {
+                    row = row.child(
+                        view()
+                            .flex_1()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(hex(palette::GO))
+                            .items_center()
+                            .justify_center()
+                            .active(|s| s.opacity(0.8).scale(0.98))
+                            .test_id("story-next-chapter-button")
+                            .on_press(move || {
+                                sound::play(Cue::Tap, 0.3, 1.0);
+                                app.start_scenario(next_id);
+                            })
+                            .child(bold(format!("Ch. {} · {} →", next_id.chapter_number(), next_id.title()), 12.0, 0xffffff)),
+                    );
+                }
+                row.child(
+                    view()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(hexa(palette::WOOD, 0.16))
+                        .border_1()
+                        .border_color(hexa(palette::WOOD, 0.45))
+                        .items_center()
+                        .justify_center()
+                        .active(|s| s.opacity(0.8).scale(0.98))
+                        .test_id("story-back-to-map-button")
+                        .on_press(move || {
+                            sound::play(Cue::Tap, 0.25, 1.0);
+                            app.exit_to_campaign();
+                        })
+                        .child(bold("Story Map", 12.0, palette::INK)),
+                )
+            });
+
             let card = view()
                 .w_full()
                 .max_w(px(340.0))
@@ -673,7 +788,8 @@ pub fn objective_overlay(app: AppState) -> impl IntoElement {
                     guide_started_ms,
                     controls,
                 ))
-                .child(checklist_section);
+                .child(checklist_section)
+                .child(finale_actions);
             if expanded { card } else { card.pointer_events(PointerEvents::None) }
         });
 
@@ -822,7 +938,7 @@ fn achievement_toast(app: AppState, ach: crate::state::ScenarioAchievement) -> V
 /// milestone celebrations. Stays visible until the player taps anywhere on the bubble.
 pub fn bark_overlay(app: AppState) -> impl IntoElement {
     dynamic(move || {
-        if !app.is_local_scenario() || app.scenario_turn_waiting.get() {
+        if !app.is_local_scenario() || app.has_scenario_cutscene() || app.scenario_turn_waiting.get() {
             return None;
         }
         let finished = app.view.with(|v| {
@@ -845,10 +961,7 @@ pub fn bark_overlay(app: AppState) -> impl IntoElement {
         let right_pad = if side == DockSide::Right { hud.side_w + 16.0 } else { 16.0 };
 
         let profile = npc_profile(bark.speaker);
-        let (accent, bg) = match bark.speaker {
-            ScenarioSpeaker::Halvar => (0xe85d4a, 0x261513),
-            ScenarioSpeaker::Torsten => (palette::GOLD, 0x1f1912),
-        };
+        let (accent, bg) = speaker_theme(bark.speaker);
 
         let continue_arrow = view()
             .size(px(24.0))

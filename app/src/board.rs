@@ -7,7 +7,7 @@ use std::time::Duration;
 use kings_cove_engine::{
     Action, Blockade, BuildingKind, CombatPreview, EdgeId, Enchantment, Event, Game, InactiveReason, ItemKind,
     MageSpellTarget, Phase, PlayerId, RepairTarget, Resource, Resources, RobberId, ScenarioHintTarget, SeasonalEvent,
-    SetupPlacing, Spell, StructureKind, Target, TileId, UnitId, UnitKind, VertexId, balance,
+    SetupPlacing, Spell, StructureKind, Target, TileBuildingKind, TileId, UnitId, UnitKind, VertexId, balance,
 };
 use kings_cove_protocol::{ActivityKind, TurnActivity};
 use nsh_core::{
@@ -198,13 +198,32 @@ pub fn unit_slot(g: &Game, id: UnitId) -> Option<((f32, f32), f32)> {
             let dx = if slot == 0 { -0.29 * S } else { 0.29 * S };
             ((x + dx, y + 0.30 * S * PERSP_Y), 0.80)
         }
-        _ => {
+        3 => {
             let (dx, dy) = match slot {
                 0 => (-0.38 * S, 0.24 * S * PERSP_Y),
                 1 => (0.0, 0.46 * S * PERSP_Y),
                 _ => (0.38 * S, 0.24 * S * PERSP_Y),
             };
             ((x + dx, y + dy), 0.72)
+        }
+        4 => {
+            let (dx, dy) = match slot {
+                0 => (-0.32 * S, 0.14 * S * PERSP_Y),
+                1 => (0.32 * S, 0.14 * S * PERSP_Y),
+                2 => (-0.28 * S, 0.48 * S * PERSP_Y),
+                _ => (0.28 * S, 0.48 * S * PERSP_Y),
+            };
+            ((x + dx, y + dy), 0.66)
+        }
+        _ => {
+            let (dx, dy) = match slot {
+                0 => (-0.26 * S, 0.10 * S * PERSP_Y),
+                1 => (0.26 * S, 0.10 * S * PERSP_Y),
+                2 => (-0.42 * S, 0.42 * S * PERSP_Y),
+                3 => (0.0, 0.54 * S * PERSP_Y),
+                _ => (0.42 * S, 0.42 * S * PERSP_Y),
+            };
+            ((x + dx, y + dy), 0.62)
         }
     };
     Some((pos, scale))
@@ -341,7 +360,10 @@ impl Camera {
         let (left, top, usable_w, usable_h) = rect;
         let max_scale = (fit * 4.5).max(3.2);
         let (half_w, half_h) = (3.8 * HALF_SQRT3 * S, 3.2 * S * PERSP_Y);
-        let scale = ((usable_w - 16.0).max(40.0) / (2.0 * half_w)).min(usable_h / (2.0 * half_h)).clamp(fit, max_scale);
+        let min_focus_scale = (fit * 1.25).min(max_scale);
+        let scale = ((usable_w - 16.0).max(40.0) / (2.0 * half_w))
+            .min(usable_h / (2.0 * half_h))
+            .clamp(min_focus_scale, max_scale);
         let (cx, cy) = tile_pos(g, t);
         Camera { x: left + usable_w / 2.0 - cx * scale, y: top + usable_h / 2.0 - cy * scale, scale, fit }
     }
@@ -375,6 +397,7 @@ impl Camera {
     }
 
     /// Whether the camera is zoomed in at all past the full-island fit scale.
+    #[cfg(test)]
     pub fn is_zoomed_in(self) -> bool {
         self.scale > self.fit * 1.0001
     }
@@ -546,9 +569,9 @@ pub fn local_activity_kind(mode: Mode, inspect: Option<Inspect>) -> ActivityKind
         Mode::Unit(unit) => ActivityKind::Unit(unit),
         Mode::ConfirmAttack(unit, target) => ActivityKind::ConfirmAttack { unit, target },
         Mode::ConfirmWardMove(unit, tile) => ActivityKind::ConfirmWardMove { unit, tile },
-        Mode::TileUnits(tile) | Mode::ConfirmGroupAttack(tile, _) | Mode::ConfirmGroupWardMove(tile, _) => {
-            ActivityKind::InspectTile(tile)
-        }
+        Mode::TileUnits(tile, _)
+        | Mode::ConfirmGroupAttack(tile, _, _)
+        | Mode::ConfirmGroupWardMove(tile, _, _) => ActivityKind::InspectTile(tile),
         Mode::Idle => match inspect {
             Some(Inspect::Tile(t)) => ActivityKind::InspectTile(t),
             Some(Inspect::Vertex(v)) => ActivityKind::InspectVertex(v),
@@ -638,30 +661,152 @@ pub fn tile_interactive_units(g: &Game, seat: PlayerId, tile: TileId) -> Vec<Uni
 }
 
 /// Interactive friendly units included in multi-unit group selection on `tile`.
-/// Villagers are excluded so group commands never drag civilians into marches or combat.
+/// Civilians (Villagers / Thralls) are excluded so group commands never drag them into marches or combat.
 pub fn tile_group_units(g: &Game, seat: PlayerId, tile: TileId) -> Vec<UnitId> {
+    tile_group_units_filtered(g, seat, tile, None)
+}
+
+/// Interactive friendly units on `tile` matching optional `filter` (`None` = all combat units,
+/// `Some(kind)` = all interactive units of `kind`).
+pub fn tile_group_units_filtered(g: &Game, seat: PlayerId, tile: TileId, filter: Option<UnitKind>) -> Vec<UnitId> {
     g.units_at(tile)
         .filter(|u| {
             u.owner == seat
-                && u.kind != UnitKind::Villager
+                && !u.kind.can_repair()
+                && filter.is_none_or(|k| u.kind == k)
                 && g.unit_context(seat, u.id).is_some_and(|ctx| ctx.can_interact())
         })
         .map(|u| u.id)
         .collect()
 }
 
-/// All selected interactive units on `from` when every one of them can legally
-/// move together to `to` (fitting within `MAX_UNITS_PER_TILE`). Returns empty
-/// if any selected unit cannot reach `to` or the destination lacks room for all.
-pub fn plan_group_move_units(g: &Game, seat: PlayerId, from: TileId, to: TileId) -> Vec<UnitId> {
+fn kind_cycle_rank(kind: UnitKind) -> u8 {
+    match kind {
+        UnitKind::Knight => 0,
+        UnitKind::Skeleton => 1,
+        UnitKind::Archer => 2,
+        UnitKind::Wraith => 3,
+        UnitKind::Mage => 4,
+        UnitKind::Necromancer => 5,
+        UnitKind::BatteringRam => 6,
+        UnitKind::BoneCatapult => 7,
+        UnitKind::Giant => 8,
+        UnitKind::SeaColossus => 9,
+        UnitKind::Wolf => 10,
+        UnitKind::RisenCrewman => 11,
+        UnitKind::Scout => 12,
+        UnitKind::LanternShade => 13,
+        UnitKind::Villager => 14,
+        UnitKind::Thrall => 15,
+    }
+}
+
+/// Distinct interactive combat `UnitKind`s stacked on `tile`, ordered deterministically for tap cycling.
+pub fn tile_group_kinds(g: &Game, seat: PlayerId, tile: TileId) -> Vec<UnitKind> {
+    let mut kinds: Vec<UnitKind> = tile_group_units(g, seat, tile)
+        .into_iter()
+        .filter_map(|uid| g.unit(uid).map(|u| u.kind))
+        .collect();
+    kinds.sort_by_key(|&k| kind_cycle_rank(k));
+    kinds.dedup();
+    kinds
+}
+
+fn select_tile_kind(g: &Game, seat: PlayerId, tile: TileId, kind: UnitKind) -> Mode {
+    let matching = tile_group_units_filtered(g, seat, tile, Some(kind));
+    if matching.len() == 1 {
+        Mode::Unit(matching[0])
+    } else {
+        Mode::TileUnits(tile, Some(kind))
+    }
+}
+
+/// Cycles selection on a stacked tile `tile`:
+/// `All` → `All of Type 1` (or solo if 1 of that type) → `All of Type 2` → ... → `Tile / Building` → `All`.
+/// When every unit on the tile shares one type, cycles `All` → `Unit 1` → `Unit 2` → ... → `Tile / Building` → `All`.
+fn cycle_tile_selection(g: &Game, seat: PlayerId, tile: TileId, current: Mode) -> Tap {
+    let group = tile_group_units(g, seat, tile);
+    if group.len() < 2 {
+        return group.first().copied().map_or(Tap::Inspect(Some(Inspect::Tile(tile))), |u| Tap::Select(Mode::Unit(u)));
+    }
+    let kinds = tile_group_kinds(g, seat, tile);
+    if kinds.len() >= 2 {
+        match current {
+            Mode::TileUnits(t, None)
+            | Mode::ConfirmGroupAttack(t, None, _)
+            | Mode::ConfirmGroupWardMove(t, None, _)
+                if t == tile =>
+            {
+                Tap::Select(select_tile_kind(g, seat, tile, kinds[0]))
+            }
+            Mode::TileUnits(t, Some(cur_k))
+            | Mode::ConfirmGroupAttack(t, Some(cur_k), _)
+            | Mode::ConfirmGroupWardMove(t, Some(cur_k), _)
+                if t == tile =>
+            {
+                match kinds.iter().position(|&k| k == cur_k) {
+                    Some(idx) if idx + 1 < kinds.len() => Tap::Select(select_tile_kind(g, seat, tile, kinds[idx + 1])),
+                    _ => Tap::Inspect(Some(Inspect::Tile(tile))),
+                }
+            }
+            Mode::Unit(cur_id)
+            | Mode::MageSpell(cur_id, _)
+            | Mode::ConfirmAttack(cur_id, _)
+            | Mode::ConfirmWardMove(cur_id, _) => {
+                let Some(u) = g.unit(cur_id) else { return Tap::Select(Mode::TileUnits(tile, None)) };
+                if u.tile != tile {
+                    return Tap::Select(Mode::TileUnits(tile, None));
+                }
+                if u.kind.can_repair() {
+                    return Tap::Inspect(Some(Inspect::Tile(tile)));
+                }
+                match kinds.iter().position(|&k| k == u.kind) {
+                    Some(idx) if idx + 1 < kinds.len() => Tap::Select(select_tile_kind(g, seat, tile, kinds[idx + 1])),
+                    _ => Tap::Inspect(Some(Inspect::Tile(tile))),
+                }
+            }
+            _ => Tap::Select(Mode::TileUnits(tile, None)),
+        }
+    } else {
+        match current {
+            Mode::TileUnits(t, _)
+            | Mode::ConfirmGroupAttack(t, _, _)
+            | Mode::ConfirmGroupWardMove(t, _, _)
+                if t == tile =>
+            {
+                Tap::Select(Mode::Unit(group[0]))
+            }
+            Mode::Unit(cur_id)
+            | Mode::MageSpell(cur_id, _)
+            | Mode::ConfirmAttack(cur_id, _)
+            | Mode::ConfirmWardMove(cur_id, _) => match group.iter().position(|&id| id == cur_id) {
+                Some(idx) if idx + 1 < group.len() => Tap::Select(Mode::Unit(group[idx + 1])),
+                _ => Tap::Inspect(Some(Inspect::Tile(tile))),
+            },
+            _ => Tap::Select(Mode::TileUnits(tile, None)),
+        }
+    }
+}
+
+/// All selected interactive units on `from` (matching `filter`) when every one of them can legally
+/// move together to `to` (fitting within the faction's stacking limit: `3` Human, `5` Undead).
+/// Returns empty if any selected unit cannot reach `to` or the destination lacks room for all.
+pub fn plan_group_move_units(
+    g: &Game,
+    seat: PlayerId,
+    from: TileId,
+    filter: Option<UnitKind>,
+    to: TileId,
+) -> Vec<UnitId> {
     if from == to || to.index() >= g.board.tiles.len() {
         return Vec::new();
     }
-    let units = tile_group_units(g, seat, from);
+    let units = tile_group_units_filtered(g, seat, from, filter);
     if units.is_empty() {
         return Vec::new();
     }
-    let open_slots = balance::MAX_UNITS_PER_TILE.saturating_sub(g.units_at(to).count());
+    let max_stack = balance::max_units_per_tile(g.faction_of(seat));
+    let open_slots = max_stack.saturating_sub(g.units_at(to).count());
     if open_slots < units.len() {
         return Vec::new();
     }
@@ -673,10 +818,16 @@ pub fn plan_group_move_units(g: &Game, seat: PlayerId, from: TileId, to: TileId)
 }
 
 /// Plans a single atomic move action (`Action::MoveUnit` for 1 unit or
-/// `Action::MoveUnits` for 2+ units) for all eligible units on `from` moving
-/// to `to`, so group moves apply and undo together.
-pub fn plan_group_move(g: &Game, seat: PlayerId, from: TileId, to: TileId) -> Option<Action> {
-    let units = plan_group_move_units(g, seat, from, to);
+/// `Action::MoveUnits` for 2+ units) for all eligible units on `from` matching `filter`
+/// moving to `to`, so group moves apply and undo together.
+pub fn plan_group_move(
+    g: &Game,
+    seat: PlayerId,
+    from: TileId,
+    filter: Option<UnitKind>,
+    to: TileId,
+) -> Option<Action> {
+    let units = plan_group_move_units(g, seat, from, filter, to);
     match units.as_slice() {
         [] => None,
         [unit] => Some(Action::MoveUnit { unit: *unit, to }),
@@ -696,10 +847,16 @@ pub struct GroupAttackPlan {
     pub eliminates_player: Option<PlayerId>,
 }
 
-/// Dry-runs eligible units on `from` attacking `target` in priority order,
+/// Dry-runs eligible units on `from` (matching `filter`) attacking `target` in priority order,
 /// stopping automatically as soon as `target` is destroyed so no unit wastes its action.
-pub fn plan_group_attack(g: &Game, seat: PlayerId, from: TileId, target: Target) -> Option<GroupAttackPlan> {
-    let mut candidates: Vec<UnitId> = tile_group_units(g, seat, from)
+pub fn plan_group_attack(
+    g: &Game,
+    seat: PlayerId,
+    from: TileId,
+    filter: Option<UnitKind>,
+    target: Target,
+) -> Option<GroupAttackPlan> {
+    let mut candidates: Vec<UnitId> = tile_group_units_filtered(g, seat, from, filter)
         .into_iter()
         .filter(|&uid| g.combat_preview(uid, target).is_ok())
         .collect();
@@ -751,10 +908,15 @@ pub fn plan_group_attack(g: &Game, seat: PlayerId, from: TileId, target: Target)
     Some(GroupAttackPlan { actions, attackers, total_damage, hp_before, hp_after, kills, eliminates_player })
 }
 
-/// Deduplicated attack targets reachable by at least one interactive unit on `tile`.
-pub fn tile_group_attack_targets(g: &Game, seat: PlayerId, tile: TileId) -> Vec<(Target, GroupAttackPlan)> {
+/// Deduplicated attack targets reachable by at least one interactive unit on `tile` matching `filter`.
+pub fn tile_group_attack_targets(
+    g: &Game,
+    seat: PlayerId,
+    tile: TileId,
+    filter: Option<UnitKind>,
+) -> Vec<(Target, GroupAttackPlan)> {
     let mut targets: Vec<Target> = Vec::new();
-    for uid in tile_group_units(g, seat, tile) {
+    for uid in tile_group_units_filtered(g, seat, tile, filter) {
         if let Some(ctx) = g.unit_context(seat, uid) {
             for p in ctx.attack_previews {
                 if !targets.contains(&p.target) {
@@ -763,17 +925,21 @@ pub fn tile_group_attack_targets(g: &Game, seat: PlayerId, tile: TileId) -> Vec<
             }
         }
     }
-    targets.into_iter().filter_map(|t| plan_group_attack(g, seat, tile, t).map(|plan| (t, plan))).collect()
+    targets
+        .into_iter()
+        .filter_map(|t| plan_group_attack(g, seat, tile, filter, t).map(|plan| (t, plan)))
+        .collect()
 }
 
 fn tile_group_options(
     g: &Game,
     seat: PlayerId,
     tile: TileId,
+    filter: Option<UnitKind>,
     confirm_attack: Option<Target>,
     confirm_ward: Option<TileId>,
 ) -> Vec<Opt> {
-    let units = tile_group_units(g, seat, tile);
+    let units = tile_group_units_filtered(g, seat, tile, filter);
     if units.is_empty() {
         return Vec::new();
     }
@@ -800,11 +966,11 @@ fn tile_group_options(
     let move_tiles = common_moves.unwrap_or_default();
 
     let moves = move_tiles.into_iter().filter_map(|to| {
-        let action = plan_group_move(g, seat, tile, to)?;
+        let action = plan_group_move(g, seat, tile, filter, to)?;
         let warded = g.warded_against(to, seat);
         let confirming = warded && confirm_ward == Some(to);
         let then = if warded && !confirming {
-            Then::Pick(Mode::ConfirmGroupWardMove(tile, to))
+            Then::Pick(Mode::ConfirmGroupWardMove(tile, filter, to))
         } else {
             Then::Send(action)
         };
@@ -825,13 +991,13 @@ fn tile_group_options(
         Opt { spot, then: Then::Send(Action::Repair { unit, target }), kind: OptKind::Repair, confirming: false }
     });
 
-    let attacks = tile_group_attack_targets(g, seat, tile).into_iter().filter_map(|(target, plan)| {
+    let attacks = tile_group_attack_targets(g, seat, tile, filter).into_iter().filter_map(|(target, plan)| {
         let spot = target_spot(g, target)?;
         let confirming = confirm_attack == Some(target);
         let then = if confirming {
             Then::SendMany(plan.actions)
         } else {
-            Then::Pick(Mode::ConfirmGroupAttack(tile, target))
+            Then::Pick(Mode::ConfirmGroupAttack(tile, filter, target))
         };
         Some(Opt { spot, then, kind: OptKind::Attack, confirming })
     });
@@ -925,9 +1091,9 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
         Mode::Unit(unit) => unit_options(g, seat, unit, None, None),
         Mode::ConfirmAttack(unit, target) => unit_options(g, seat, unit, Some(target), None),
         Mode::ConfirmWardMove(unit, tile) => unit_options(g, seat, unit, None, Some(tile)),
-        Mode::TileUnits(tile) => tile_group_options(g, seat, tile, None, None),
-        Mode::ConfirmGroupAttack(tile, target) => tile_group_options(g, seat, tile, Some(target), None),
-        Mode::ConfirmGroupWardMove(tile, to) => tile_group_options(g, seat, tile, None, Some(to)),
+        Mode::TileUnits(tile, filter) => tile_group_options(g, seat, tile, filter, None, None),
+        Mode::ConfirmGroupAttack(tile, filter, target) => tile_group_options(g, seat, tile, filter, Some(target), None),
+        Mode::ConfirmGroupWardMove(tile, filter, to) => tile_group_options(g, seat, tile, filter, None, Some(to)),
     }
 }
 
@@ -995,7 +1161,7 @@ fn spot_distance(g: &Game, spot: Spot, p: (f32, f32)) -> f32 {
 
 fn opt_attack_target(opt: &Opt) -> Option<Target> {
     match &opt.then {
-        Then::Pick(Mode::ConfirmAttack(_, target) | Mode::ConfirmGroupAttack(_, target)) => Some(*target),
+        Then::Pick(Mode::ConfirmAttack(_, target) | Mode::ConfirmGroupAttack(_, _, target)) => Some(*target),
         Then::Send(Action::Attack { target, .. }) => Some(*target),
         Then::SendMany(actions) => match actions.first() {
             Some(Action::Attack { target, .. }) => Some(*target),
@@ -1053,49 +1219,54 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
             return Tap::Inspect(inspect_at(g, Some(seat), p));
         }
         if group.len() >= 2 {
-            // While already in single-unit mode on this tile, tapping another stacked unit
-            // (including a Villager) switches to it (or deselects the same unit); tapping
-            // tile space selects the non-Villager group.
-            if let Mode::Unit(cur) | Mode::MageSpell(cur, _) | Mode::ConfirmAttack(cur, _) | Mode::ConfirmWardMove(cur, _) = mode
-                && all.contains(&cur)
-            {
-                let picked = all
-                    .iter()
-                    .copied()
-                    .filter_map(|uid| {
-                        let d = unit_hit_dist(g, uid, p)?;
-                        (d <= 0.45 * S).then_some((d, uid))
-                    })
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .map(|(_, id)| id);
-                if let Some(uid) = picked {
-                    return Tap::Select(if uid == cur { Mode::Idle } else { Mode::Unit(uid) });
-                }
-                return Tap::Select(Mode::TileUnits(t));
-            }
-            // While already multi-selecting this tile, tapping directly on any unit
-            // (including an unselected Villager) picks that individual unit; tapping
-            // elsewhere on the tile deselects.
-            if matches!(
+            // Tapping directly on an excluded civilian (Villager / Thrall) selects it solo
+            // when already inspecting/cycling this tile.
+            let already_on_tile = matches!(
                 mode,
-                Mode::TileUnits(cur_t) | Mode::ConfirmGroupAttack(cur_t, _) | Mode::ConfirmGroupWardMove(cur_t, _)
+                Mode::TileUnits(cur_t, _)
+                    | Mode::ConfirmGroupAttack(cur_t, _, _)
+                    | Mode::ConfirmGroupWardMove(cur_t, _, _)
                     if cur_t == t
-            ) {
-                let picked = all
+            ) || matches!(
+                mode,
+                Mode::Unit(cur) | Mode::MageSpell(cur, _) | Mode::ConfirmAttack(cur, _) | Mode::ConfirmWardMove(cur, _)
+                    if all.contains(&cur)
+            );
+            if already_on_tile {
+                let picked_civ = all
                     .iter()
                     .copied()
+                    .filter(|&uid| g.unit(uid).is_some_and(|u| u.kind.can_repair()))
                     .filter_map(|uid| {
                         let d = unit_hit_dist(g, uid, p)?;
                         (d <= 0.30 * S).then_some((d, uid))
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .map(|(_, id)| id);
-                return Tap::Select(picked.map_or(Mode::Idle, Mode::Unit));
+                if let Some(civ_id) = picked_civ {
+                    let same_civ = matches!(mode, Mode::Unit(cur) if cur == civ_id);
+                    if !same_civ {
+                        return Tap::Select(Mode::Unit(civ_id));
+                    }
+                }
+                return cycle_tile_selection(g, seat, t, mode);
             }
-            // Tapping a tile with 2+ non-Villager stacked units multi-selects them (excluding Villagers).
-            return Tap::Select(Mode::TileUnits(t));
+            // First tap on a tile with 2+ combat units selects ALL of them (excluding civilians).
+            return Tap::Select(Mode::TileUnits(t, None));
         }
         if !all.is_empty() {
+            // If we already have a unit on `t` selected, tapping `t` again cycles through
+            // any remaining units on `t` and then into `Inspect::Tile(t)` so players can
+            // always reach the tile (to build) or tile building (to trade/pause) underneath!
+            if let Mode::Unit(cur) | Mode::MageSpell(cur, _) | Mode::ConfirmAttack(cur, _) | Mode::ConfirmWardMove(cur, _) =
+                mode
+                && let Some(idx) = all.iter().position(|&id| id == cur)
+            {
+                if idx + 1 < all.len() {
+                    return Tap::Select(Mode::Unit(all[idx + 1]));
+                }
+                return Tap::Inspect(Some(Inspect::Tile(t)));
+            }
             let picked = all
                 .iter()
                 .copied()
@@ -1106,12 +1277,7 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, id)| id);
             if let Some(uid) = picked {
-                let already = matches!(
-                    mode,
-                    Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
-                        if id == uid
-                );
-                return Tap::Select(if already { Mode::Idle } else { Mode::Unit(uid) });
+                return Tap::Select(Mode::Unit(uid));
             }
         }
     }
@@ -1661,7 +1827,7 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             let (_, deep, _) = art::spell_colors(spell);
             let label = format!("{}!", crate::rules::spell_title(spell));
             match spell {
-                Spell::Windfall => vec![
+                Spell::Windfall | Spell::TideReap => vec![
                     a(WINDFALL_WAVE_MS, AnimKind::WindfallWave),
                     Anim { start: start + 250.0, dur: 1300.0, kind: AnimKind::Float { at: (0.0, 0.0), color: deep, label } },
                 ],
@@ -1742,6 +1908,52 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
                 a(WARD_ZAP_MS, AnimKind::WardZap { from: tile, to: tile, color: color(caster) }),
                 a(1300.0, AnimKind::Float { at, color: deep, label: "Warded!".to_owned() }),
             ]
+        }
+        Event::SoulTollHarvested { tile, mana, .. } => {
+            let at = piece_pos(g, tile);
+            vec![Anim {
+                start: start + 220.0,
+                dur: 1200.0,
+                kind: AnimKind::Float { at, color: 0x0f766e, label: format!("+{mana} Mana") },
+            }]
+        }
+        Event::TideOfferingPaid { player, mana, .. } => {
+            let at = g
+                .tile_buildings
+                .iter()
+                .enumerate()
+                .find_map(|(i, tb)| {
+                    tb.filter(|tb| tb.owner == player && tb.kind == TileBuildingKind::Tollhouse)
+                        .map(|_| tile_pos(g, TileId(i as u16)))
+                })
+                .unwrap_or((0.0, 0.0));
+            vec![a(1200.0, AnimKind::Float { at, color: 0x0f766e, label: format!("+{mana} Mana") })]
+        }
+        Event::MireCurseStruck { tile, damage, .. } => {
+            let at = piece_pos(g, tile);
+            vec![a(1200.0, AnimKind::Float { at, color: 0x1c6b48, label: format!("Mire -{damage}") })]
+        }
+        Event::MinionDecayed { tile, damage, destroyed, .. } => {
+            let at = piece_pos(g, tile);
+            let label = if destroyed { "Crumbled!".to_owned() } else { format!("Unbound -{damage}") };
+            vec![a(1200.0, AnimKind::Float { at, color: 0xb45309, label })]
+        }
+        Event::BonePileRaised { tile, .. } => {
+            let at = piece_pos(g, tile);
+            vec![a(1300.0, AnimKind::Float { at, color: 0x0f766e, label: "Risen!".to_owned() })]
+        }
+        Event::TileDiseased { tile, .. } => {
+            let at = piece_pos(g, tile);
+            vec![a(1350.0, AnimKind::Float { at, color: 0x65a30d, label: "Diseased!".to_owned() })]
+        }
+        Event::DiseaseStruck { tile, damage, destroyed, .. } => {
+            let at = piece_pos(g, tile);
+            let label = if destroyed { "Plague!".to_owned() } else { format!("Disease -{damage}") };
+            vec![a(1200.0, AnimKind::Float { at, color: 0x65a30d, label })]
+        }
+        Event::BonePileCleared { tile, .. } => {
+            let at = piece_pos(g, tile);
+            vec![a(1000.0, AnimKind::Float { at, color: 0x64748b, label: "Bones cleared".to_owned() })]
         }
         _ => Vec::new(),
     }
@@ -1939,9 +2151,9 @@ fn action_origin_tile(g: &Game, mode: Mode) -> Option<TileId> {
         | Mode::ConfirmAttack(uid, _)
         | Mode::ConfirmWardMove(uid, _)
         | Mode::MageSpell(uid, _) => g.unit(uid).map(|u| u.tile),
-        Mode::TileUnits(tile) | Mode::ConfirmGroupAttack(tile, _) | Mode::ConfirmGroupWardMove(tile, _) => {
-            Some(tile)
-        }
+        Mode::TileUnits(tile, _)
+        | Mode::ConfirmGroupAttack(tile, _, _)
+        | Mode::ConfirmGroupWardMove(tile, _, _) => Some(tile),
         Mode::Cast(_, Some(first)) => Some(first),
         _ => None,
     }
@@ -2659,10 +2871,65 @@ fn draw_ground_highlights(mut p: Painter, s: &Scene, px1: f32) -> Painter {
         p = poly(p, &outline).stroke_color(hex(0xffffff)).line_width(3.0 * px1).stroke();
     }
 
-    // Each ward's reach: its tile and those around, ringed in its colour.
-    for e in g.enchantments.iter().filter(|e| e.spell == Spell::Ward) {
-        let (_, deep, glow) = art::spell_colors(Spell::Ward);
-        for t in std::iter::once(e.tile).chain(g.board.tile(e.tile).neighbors.iter().copied()) {
+    // Drowned Ground: Undead Barrow/Bonekeep territory tinted sea-slate (faded during Summer Dried Mist).
+    let dried_mist = g.is_dried_mist();
+    for t in g.board.tile_ids() {
+        if g.drowned_ground_owner(t).is_none() {
+            continue;
+        }
+        let c = tile_pos(g, t);
+        if !on_screen(s, c, S) {
+            continue;
+        }
+        let ring = hex_points(c, S * 0.96);
+        let fill_alpha = if dried_mist { 0.08 } else { 0.19 };
+        let rim_alpha = if dried_mist { 0.16 } else { 0.34 };
+        p = poly(p, &ring).fill_color(hexa(0x164e63, fill_alpha)).fill();
+        p = poly(p, &ring).stroke_color(hexa(0x2dd4bf, rim_alpha)).line_width(1.6 * px1).stroke();
+    }
+
+    // Temporarily Diseased tiles (from uncleared Fallen Bones): sickly olive-green haze & spores.
+    let disease_t = (s.now * 0.001) as f32;
+    for dt in &g.diseased_tiles {
+        let c = tile_pos(g, dt.tile);
+        if !on_screen(s, c, S) {
+            continue;
+        }
+        let ring = hex_points(c, S * 0.96);
+        let pulse = 0.5 + 0.5 * (disease_t * 2.4 + dt.tile.0 as f32 * 0.7).sin();
+        p = poly(p, &ring).fill_color(hexa(0x4d7c0f, 0.24 + 0.08 * pulse)).fill();
+        p = poly(p, &ring).stroke_color(hexa(0xa3e635, 0.55 + 0.20 * pulse)).line_width(2.0 * px1).stroke();
+        p = rising_motes(p, c, disease_t, dt.tile.0 as u32 * 13 + 7, 0xbef264);
+    }
+
+    // Selected Necromancer's active Command Tether radius (2 tiles normally, 1 tile in Summer).
+    if let Mode::Unit(uid) = s.mode
+        && let Some(necro) = g.unit(uid)
+        && necro.owner == s.seat
+        && necro.kind == UnitKind::Necromancer
+    {
+        let radius = g.necro_tether_radius();
+        for t in g.board.tile_ids() {
+            if g.board.tile_hex_distance(necro.tile, t) <= radius {
+                let c = tile_pos(g, t);
+                if !on_screen(s, c, S) {
+                    continue;
+                }
+                let ring = hex_points(c, S * 0.92);
+                p = poly(p, &ring).stroke_color(hexa(0x5ef2d6, 0.55)).line_width(2.2 * px1).stroke();
+            }
+        }
+    }
+
+    // Each ward's reach: single-tile for Hex Ward, 7-tile zone for Ward / Fog-Shroud.
+    for e in g.enchantments.iter().filter(|e| e.spell.is_ward()) {
+        let (_, deep, glow) = art::spell_colors(e.spell);
+        let zone: Vec<TileId> = if e.spell.is_area_ward() {
+            std::iter::once(e.tile).chain(g.board.tile(e.tile).neighbors.iter().copied()).collect()
+        } else {
+            vec![e.tile]
+        };
+        for t in zone {
             let c = tile_pos(g, t);
             if !on_screen(s, c, S) {
                 continue;
@@ -2959,7 +3226,7 @@ fn draw_action_overlay(mut p: Painter, s: &Scene, px1: f32) -> Painter {
         }
     }
 
-    if let Mode::TileUnits(t) | Mode::ConfirmGroupAttack(t, _) | Mode::ConfirmGroupWardMove(t, _) = s.mode {
+    if let Mode::TileUnits(t, _) | Mode::ConfirmGroupAttack(t, _, _) | Mode::ConfirmGroupWardMove(t, _, _) = s.mode {
         let outline = hex_points(tile_pos(g, t), S * 1.14);
         p = poly(p, &outline).stroke_color(hex(palette::GOLD)).line_width(5.0 * px1).stroke();
         p = poly(p, &outline).stroke_color(hex(0xffffff)).line_width(2.2 * px1).stroke();
@@ -3022,7 +3289,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
 
     // Selection & target circles that belong directly behind buildings/units.
     let confirm_target_ring = match s.mode {
-        Mode::ConfirmAttack(_, target) | Mode::ConfirmGroupAttack(_, target) => {
+        Mode::ConfirmAttack(_, target) | Mode::ConfirmGroupAttack(_, _, target) => {
             target_world_pos(g, target).map(|at| {
                 let r = match target {
                     Target::Road(_) => 0.26 * S,
@@ -3174,9 +3441,9 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         if let Some(cap) = capturer {
             let cap_col = palette::player_in(g, cap);
             let by = at.1 - 1.2 * u;
-            let bw = 54.0 * px1;
+            let bw = 68.0 * px1;
             p = art::small_ribbon_banner(p, (at.0, by), bw, 16.0 * px1, cap_col);
-            p = text_at(p, "1T CAP", (at.0, by - 0.3 * px1), 8.5 * px1, palette::ink_on(cap_col), 900, px1);
+            p = text_at(p, "CAPTURING", (at.0, by - 0.3 * px1), 8.2 * px1, palette::ink_on(cap_col), 900, px1);
         }
     }
 
@@ -3252,7 +3519,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             continue;
         }
         let b_line = 0.115 * bu;
-        p = art::building(p, at, b.kind, palette::player_in(g, b.owner), bu, b_line);
+        p = art::building_for(p, at, b.kind, g.faction_of(b.owner), palette::player_in(g, b.owner), bu, b_line);
         if s.theme.snow > 0.02 {
             p = art::building_snow(p, at, b.kind, bu, b_line, s.theme.snow);
         }
@@ -3345,6 +3612,16 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         }
     }
 
+    // Fallen Bones piles waiting for a Necromancer to raise (or a living unit to clear).
+    for bp in &g.bone_piles {
+        let at = (tile_pos(g, bp.tile).0 - 0.24 * S, tile_pos(g, bp.tile).1 + 0.04 * S * PERSP_Y);
+        if !on_screen(s, at, 0.9 * S) {
+            continue;
+        }
+        let r = (0.18 * S).max(6.0 * px1);
+        p = art::bone_pile(p, at, r, 0.11 * r);
+    }
+
     // Items waiting for a unit, with the rounds left before they vanish.
     for item in &g.items {
         let at = piece_pos(g, item.tile);
@@ -3433,10 +3710,13 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         // instead of slicing across its face/body.
         let selected_in_group = matches!(
             s.mode,
-            Mode::TileUnits(t) | Mode::ConfirmGroupAttack(t, _) | Mode::ConfirmGroupWardMove(t, _)
+            Mode::TileUnits(t, filter)
+            | Mode::ConfirmGroupAttack(t, filter, _)
+            | Mode::ConfirmGroupWardMove(t, filter, _)
                 if u.tile == t
                     && u.owner == s.seat
-                    && u.kind != UnitKind::Villager
+                    && !u.kind.can_repair()
+                    && filter.is_none_or(|k| u.kind == k)
                     && g.unit_context(s.seat, u.id).is_some_and(|ctx| ctx.can_interact())
         );
         let is_selected = selected_in_group
@@ -3502,6 +3782,17 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             let badge = (at.0 - 1.05 * ur, at.1 - 1.15 * ur);
             p = art::veterancy_stars(p, badge, u.level, 0.088 * scale * S, 1.1 * px1);
         }
+        // Unbound decay indicator (-1 HP/turn) when a Skeleton/Wraith is outside every friendly Necromancer's tether.
+        if g.is_unbound_minion(u) {
+            let dec = (at.0 + 1.12 * ur, at.1 - 0.45 * ur);
+            p = circle(p, dec, 0.105 * scale * S)
+                .fill_color(hex(0xd97706))
+                .fill()
+                .stroke_color(hex(0xffffff))
+                .line_width(1.2 * px1)
+                .stroke();
+            p = text_at(p, "!", (dec.0, dec.1 + 0.01 * scale * S), 0.11 * scale * S, 0xffffff, 900, px1);
+        }
         // Unsupplied indicator (-1 combat damage) when spawner is unfunded, paused, no influence, or destroyed.
         if g.is_unit_unsupplied(u) {
             let deg = (at.0 + 1.12 * ur, at.1 + 0.50 * ur);
@@ -3515,7 +3806,7 @@ pub fn draw_pieces(s: &Scene) -> Painter {
         }
         if my_turn && u.owner == s.seat && u.action_ready && u.blockade.is_none() {
             let show_action = u.kind.attack_range() > 0
-                || u.kind == UnitKind::Mage
+                || u.kind.is_caster()
                 || !g.repair_targets(s.seat, u.id).is_empty();
             if show_action {
                 let px_ = at.0 + 0.22 * scale * S;
@@ -3555,12 +3846,12 @@ pub fn draw_pieces(s: &Scene) -> Painter {
                 p = combat_preview_pill(p, at, &preview, px1);
             }
         }
-        Mode::ConfirmGroupAttack(tile, target) => {
-            if let (Some(plan), Some(at)) = (plan_group_attack(g, s.seat, tile, target), target_world_pos(g, target)) {
+        Mode::ConfirmGroupAttack(tile, filter, target) => {
+            if let (Some(plan), Some(at)) = (plan_group_attack(g, s.seat, tile, filter, target), target_world_pos(g, target)) {
                 p = group_combat_preview_pill(p, at, &plan, px1);
             }
         }
-        Mode::ConfirmWardMove(_, tile) | Mode::ConfirmGroupWardMove(_, tile) => {
+        Mode::ConfirmWardMove(_, tile) | Mode::ConfirmGroupWardMove(_, _, tile) => {
             p = ward_confirm_pill(p, piece_pos(g, tile), px1);
         }
         _ => {}
@@ -4546,7 +4837,7 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
     let e = ease_out(t);
     let (_, deep, glow) = art::spell_colors(spell);
     match spell {
-        Spell::Frost => {
+        Spell::Frost | Spell::MireCurse => {
             // Jagged ice cracks spider-webbing out from the tile center to all 6 corners.
             let corners = hex_points(c, S * 0.95);
             let crack_k = ease_out(phase(t, 0.0, 0.5));
@@ -4622,8 +4913,8 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
             let p = p.global_alpha(1.0 - phase(t, 0.7, 1.0));
             art::spell_emblem(p, spell, c, 0.42 * S * pop, 2.0 * px1).global_alpha(1.0)
         }
-        Spell::Luck => {
-            // Spinning lucky clover emblem dropping onto the number token with emerald-gold gleam.
+        Spell::Luck | Spell::SeaMist => {
+            // Spinning emblem dropping onto the hex with bright gleam.
             let spin = (1.0 - ease_out(phase(t, 0.0, 0.6))) * TAU * 1.5;
             let pop = ease_out_back(phase(t, 0.0, 0.42)).max(0.01);
             let fade = 1.0 - phase(t, 0.72, 1.0);
@@ -4640,10 +4931,10 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
                     .fill();
             }
             p = p.save().global_alpha(fade).translate(c.0, c.1 - 0.08 * S).rotate(spin).scale(pop, pop);
-            p = art::spell_emblem(p, Spell::Luck, (0.0, 0.0), 0.44 * S, 2.0 * px1);
+            p = art::spell_emblem(p, spell, (0.0, 0.0), 0.44 * S, 2.0 * px1);
             p.restore().global_alpha(1.0)
         }
-        Spell::Bolt => {
+        Spell::Bolt | Spell::Siphon => {
             // Crackling violet-white sky & ground lightning flash + Tiny Swords `FX_ARCANE`.
             let strike = phase(t, 0.0, 0.28);
             let fade = 1.0 - phase(t, 0.40, 1.0);
@@ -4695,7 +4986,7 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
             }
             p
         }
-        Spell::Shatter => {
+        Spell::Shatter | Spell::RuinTide => {
             // Fiery seismic fracture: radial shatter cracks + `FX_BOOM2` + crackling `FX_FIRE1` + flying debris!
             let crack_k = ease_out(phase(t, 0.0, 0.42));
             let fade = 1.0 - phase(t, 0.62, 1.0);
@@ -4739,7 +5030,7 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
             }
             p
         }
-        Spell::Mend => {
+        Spell::Mend | Spell::KnitBone => {
             // Tiny Swords Monk-inspired restoration bloom: radiant emerald-gold `FX_HEAL` + rising `+` glints.
             let fade = 1.0 - phase(t, 0.70, 1.0);
             p = poly(p, &hex_points(c, S * (0.90 + 0.70 * e)))
@@ -4764,7 +5055,7 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
             }
             p
         }
-        Spell::Ward => {
+        Spell::Ward | Spell::FogShroud => {
             // Hexagonal runic ward barrier snapping open with `FX_ARCANE` & glowing corner runes.
             let snap = ease_out_back(phase(t, 0.0, 0.36)).max(0.05);
             let fade = 1.0 - phase(t, 0.68, 1.0);
@@ -4784,11 +5075,16 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
             let p = p.global_alpha(fade);
             art::spell_emblem(p, spell, c, 0.40 * S * pop, 2.0 * px1).global_alpha(1.0)
         }
-        Spell::SummonWolf | Spell::SummonGiant => {
+        Spell::SummonWolf
+        | Spell::SummonGiant
+        | Spell::RaiseSkeleton
+        | Spell::CallWraith
+        | Spell::RaiseSeaColossus
+        | Spell::PressGang => {
             // Arcane conjuring portal: spinning rune circle -> `FX_ARCANE` swirl -> `FX_DUST2` landing cloud!
             let portal = ease_out_back(phase(t, 0.0, 0.32)).max(0.05);
             let fade = 1.0 - phase(t, 0.68, 1.0);
-            let big = spell == Spell::SummonGiant;
+            let big = matches!(spell, Spell::SummonGiant | Spell::RaiseSeaColossus);
             let ring_r = if big { 0.86 * S } else { 0.72 * S };
             p = art::rune_circle(p, (c.0, c.1 + 0.10 * S), ring_r * portal, t * 4.5, 0xa876ff, fade, px1);
             p = sprites::draw_centered_progress(
@@ -5538,8 +5834,9 @@ fn build_drop_anim(
     let sx = 1.0 + squash;
     let sy = (1.0 - squash).max(0.7);
     let pos = (at.0, at.1 - lift);
+    let faction = g.building(vertex).map_or(kings_cove_engine::Faction::Human, |b| g.faction_of(b.owner));
     p = p.save().translate(pos.0, pos.1).scale(sx, sy).translate(-pos.0, -pos.1);
-    p = art::building(p, pos, kind, color, 0.165 * S, 0.115 * 0.165 * S);
+    p = art::building_for(p, pos, kind, faction, color, 0.165 * S, 0.115 * 0.165 * S);
     p = p.restore();
     // Landing Tiny Swords dust clouds (`FX_DUST2` main burst + flanking `FX_DUST1` puffs).
     if land > 0.0 {
@@ -5672,7 +5969,12 @@ fn enchanted_tile(mut p: Painter, g: &Game, e: &Enchantment, tile: TileId, now: 
             p = rising_motes(p, c, t, seed, 0xffe066);
             p = twinkles(p, c, t, seed, 0xffffff);
         }
-        Spell::Ward => {
+        Spell::MireCurse => {
+            p = poly(p, &outline).fill_color(hexa(fill, 0.42 + 0.14 * pulse)).fill();
+            p = rising_motes(p, c, t, seed, 0x52d68a);
+            p = twinkles(p, c, t, seed, 0x99f6e4);
+        }
+        Spell::HexWard | Spell::Ward | Spell::FogShroud => {
             p = poly(p, &outline).fill_color(hexa(glow, 0.22 + 0.14 * pulse)).fill();
             p = twinkles(p, c, t, seed, 0xffffff);
         }
@@ -5878,7 +6180,7 @@ fn mage_cast_anim(
     let release = phase(t, 0.18, 0.56);
     if release > 0.0 && release < 1.0 {
         let fx = match spell {
-            Spell::Mend | Spell::Bounty => sprites::FX_HEAL,
+            Spell::Mend | Spell::Bounty | Spell::KnitBone => sprites::FX_HEAL,
             _ => sprites::FX_ARCANE,
         };
         p = sprites::draw_centered_progress(p, fx, staff, 0.72 * S, release);
@@ -5893,7 +6195,7 @@ fn mage_cast_anim(
     let perp = (-dy / len, dx / len);
 
     match spell {
-        Spell::Bolt => {
+        Spell::Bolt | Spell::Siphon => {
             // Crackling jagged arcane lightning bolt zipping from staff to target!
             let bolt_fade = 1.0 - phase(t, 0.58, 0.92);
             if fly > 0.0 && bolt_fade > 0.01 {
@@ -5929,7 +6231,7 @@ fn mage_cast_anim(
                 p = sprites::draw_centered_progress(p, sprites::FX_ARCANE, to, 1.32 * S, impact);
             }
         }
-        Spell::Shatter => {
+        Spell::Shatter | Spell::RuinTide => {
             // Blazing fiery meteoric orb arcing from staff to target -> fiery explosion + `FX_FIRE1`!
             let mid = lerp(staff, to, 0.5);
             let lift = (len * 0.36).clamp(0.55 * S, 1.65 * S);
@@ -5987,7 +6289,7 @@ fn mage_cast_anim(
                     .stroke();
             }
         }
-        Spell::Mend => {
+        Spell::Mend | Spell::KnitBone => {
             // Flowing emerald-gold healing ribbon + floating `+` motes arcing to the healed target!
             let mid = lerp(staff, to, 0.5);
             let ctrl = (mid.0, mid.1 - (len * 0.28).clamp(0.45 * S, 1.2 * S));
@@ -6720,10 +7022,9 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let r = rect();
         Some(match app.focus.get_untracked() {
             Some(t) if app.is_local_scenario_untracked() => {
-                // Keep focused tutorial units/targets cleanly below the top pill & guide card.
-                let top_pad = 96.0_f32.min((r.3 * 0.28).max(0.0));
-                let scen_rect = (r.0, r.1 + top_pad, r.2, (r.3 - top_pad).max(80.0));
-                Camera::focus(&g, t, scen_rect)
+                let guide_open = app.scenario_guide_expanded.get_untracked();
+                let checklist_open = app.scenario_checklist_open.get_untracked();
+                scenario_focus_camera(&g, t, r, guide_open, checklist_open)
             }
             Some(t) => Camera::focus(&g, t, r),
             None if app.is_local_scenario_untracked() => {
@@ -6848,23 +7149,20 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             Tap::Select(mode) => {
                 app.inspect.set(None);
                 app.mode.set(mode);
-                if !matches!(
-                    mode,
-                    Mode::ConfirmAttack(..)
-                        | Mode::ConfirmWardMove(..)
-                        | Mode::ConfirmGroupAttack(..)
-                        | Mode::ConfirmGroupWardMove(..)
-                ) {
-                    if mode == Mode::Idle {
-                        // Tapping the selected unit again lets it go: back out if focused.
-                        if app.focus.get_untracked().is_some() {
-                            app.look_at(None);
-                        }
-                    } else if !c.is_zoomed_in()
-                        && let Some(tile) = tile_under(&g, p)
-                    {
-                        app.look_at(Some(tile));
-                    }
+                let target_tile = match mode {
+                    Mode::Unit(id) => g.unit(id).map(|u| u.tile).or_else(|| tile_under(&g, p)),
+                    Mode::TileUnits(tile, _) => Some(tile),
+                    Mode::Idle
+                    | Mode::ConfirmAttack(..)
+                    | Mode::ConfirmWardMove(..)
+                    | Mode::ConfirmGroupAttack(..)
+                    | Mode::ConfirmGroupWardMove(..) => None,
+                    _ => tile_under(&g, p),
+                };
+                if let Some(tile) = target_tile
+                    && app.take_tap_focus()
+                {
+                    app.focus_from_tap(tile);
                 }
             }
             Tap::Inspect(i) => {
@@ -6874,30 +7172,31 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                 ) {
                     app.mode.set(Mode::Idle);
                 }
-                // Tapping the currently inspected tile again lets it go and
-                // shows the whole island (if zoomed in via focus).
+                // Tapping the currently inspected tile again deselects it without zooming out.
                 let again = matches!(i, Some(Inspect::Tile(_))) && app.inspect.get_untracked() == i;
                 if again {
                     app.inspect.set(None);
-                    if app.focus.get_untracked().is_some() {
-                        app.look_at(None);
-                    }
                 } else {
                     let prev = app.inspect.get_untracked();
                     let next = if prev == i { None } else { i };
-                    let my_turn = !app.is_spectating() && g.is_active(seat) && !app.is_replaying(crate::state::now_ms());
                     if next.is_some() {
                         app.pause_spectator_follow();
                     }
                     app.inspect.set(next);
-                    if let Some(tile) = tile_under(&g, p) {
-                        if !c.is_zoomed_in() {
-                            app.look_at(Some(tile));
+                    let target_tile = match next {
+                        Some(Inspect::Tile(tile)) => Some(tile),
+                        Some(Inspect::Vertex(v)) => {
+                            tile_under(&g, p).or_else(|| g.board.vertex(v).tiles.first().copied())
                         }
-                    } else if i.is_none() && (prev.is_some() || my_turn) {
-                        app.look_at(None);
-                    } else if next.is_none() && app.focus.get_untracked().is_some() {
-                        app.look_at(None);
+                        Some(Inspect::Edge(e)) => {
+                            tile_under(&g, p).or_else(|| g.board.edge(e).tiles.first().copied())
+                        }
+                        None => None,
+                    };
+                    if let Some(tile) = target_tile
+                        && app.take_tap_focus()
+                    {
+                        app.focus_from_tap(tile);
                     }
                 }
             }
@@ -6933,6 +7232,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                 gs.travelled += dx.abs() + dy.abs();
                 if gs.travelled > 8.0 || gs.multi {
                     app.pause_spectator_follow();
+                    app.disarm_tap_focus();
                     cam.update(|c| {
                         if let Some(c) = c {
                             c.x += dx;
@@ -7267,28 +7567,31 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     .absolute()
     .inset_0()
     .pointer_events(PointerEvents::None);
-    // Floating non-intrusive tooltip anchored cleanly above or below the highlighted
-    // tile/edge/corner, avoiding units, structures, buildings, and the top guide card.
+    // Floating non-intrusive tooltip anchored cleanly in an unobstructed pocket
+    // around the highlighted tile/edge/corner, avoiding units, structures,
+    // buildings, rich badges, HUD buttons, and the expanded top guide card.
     let tutorial_tooltip = dynamic(move || {
-        let (target, tip_text) = crate::tutorial::board_hint(app)?;
+        let (target, tip_text) = crate::tutorial::board_tooltip(app)?;
         let c = cam.get()?;
         let (vw, vh) = size.get();
         if vw <= 0.0 || vh <= 0.0 {
             return None;
         }
         let guide_expanded = app.scenario_guide_expanded.get();
+        let checklist_open = app.scenario_checklist_open.get();
+        let guide_clearance = tutorial_guide_clearance(guide_expanded, checklist_open);
         let rect = clear_rect((vw, vh), app.hud.get(), app.dock_side.get());
         let now = app.clock.get_untracked();
         let placed = app
             .with_display_game(now, |mv, g| {
-                place_tutorial_tooltip(g, mv.seat, c, target, &tip_text, rect, guide_expanded)
+                place_tutorial_tooltip_with_clearance(g, mv.seat, c, target, &tip_text, rect, guide_clearance)
             })??;
 
         let pill = view()
             .px(px(11.0))
             .py(px(6.0))
             .rounded(px(14.0))
-            .bg(hexa(0x14100b, 0.90))
+            .bg(hexa(0x14100b, 0.92))
             .border_1()
             .border_color(hexa(palette::GOLD, 0.85))
             .shadow_md()
@@ -7303,31 +7606,58 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             .absolute()
             .left(px(placed.box_x))
             .w(px(placed.box_w))
-            .items_center()
             .pointer_events(PointerEvents::None)
             .test_id("tutorial-board-tooltip")
             .child(pill);
-        let pill_box = if placed.below {
-            pill_box.top(px(placed.anchor_y + 8.0))
-        } else {
-            pill_box.bottom(px((vh - (placed.anchor_y - 8.0)).max(0.0)))
+        let pill_box = match placed.align {
+            TooltipAlign::Center => pill_box.items_center(),
+            TooltipAlign::Left => pill_box.items_start(),
+            TooltipAlign::Right => pill_box.items_end(),
         };
-        let dot = view()
-            .absolute()
-            .left(px(placed.dot_x - 3.5))
-            .top(px(placed.anchor_y - 3.5))
-            .size(px(7.0))
-            .rounded(px(999.0))
-            .bg(hex(palette::GOLD))
-            .pointer_events(PointerEvents::None);
+        let pill_box = if placed.pin_bottom {
+            pill_box.bottom(px((vh - (placed.box_y + placed.box_h)).max(0.0)))
+        } else {
+            pill_box.top(px(placed.box_y))
+        };
+
+        let leader = canvas(move || {
+            let mut p = Painter::new();
+            let dist = ((placed.dot_x - placed.lead_x).powi(2) + (placed.dot_y - placed.lead_y).powi(2)).sqrt();
+            if dist > 4.0 {
+                // Dark halo behind golden leader line so it reads clearly over light or dark terrain.
+                p = p
+                    .stroke_color(hexa(0x14100b, 0.72))
+                    .line_width(4.0)
+                    .line_cap(LineCap::Round)
+                    .begin_path()
+                    .move_to(placed.lead_x, placed.lead_y)
+                    .line_to(placed.dot_x, placed.dot_y)
+                    .stroke();
+                p = p
+                    .stroke_color(hexa(palette::GOLD, 0.92))
+                    .line_width(2.0)
+                    .line_cap(LineCap::Round)
+                    .begin_path()
+                    .move_to(placed.lead_x, placed.lead_y)
+                    .line_to(placed.dot_x, placed.dot_y)
+                    .stroke();
+            }
+            p = p.fill_color(hexa(0x14100b, 0.85));
+            p = art::circle(p, (placed.dot_x, placed.dot_y), 5.0).fill();
+            p = p.fill_color(hex(palette::GOLD));
+            art::circle(p, (placed.dot_x, placed.dot_y), 3.4).fill()
+        })
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::None);
 
         Some(
             view()
                 .absolute()
                 .inset_0()
                 .pointer_events(PointerEvents::None)
-                .child(pill_box)
-                .child(dot),
+                .child(leader)
+                .child(pill_box),
         )
     });
     // The board layers, reaching past the viewport so a pan or pinch can
@@ -7375,6 +7705,13 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         })
         .on_wheel(move |e: &WheelEvent| {
             app.pause_spectator_follow();
+            let intentional_move = match e.delta {
+                WheelDelta::Points(d) if !e.modifiers.ctrl => d.x.0.abs() + d.y.0.abs() > 8.0,
+                _ => true,
+            };
+            if intentional_move {
+                app.disarm_tap_focus();
+            }
             moving.update(|m| {
                 m.touch = false;
                 m.wheel = true;
@@ -7402,6 +7739,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         })
         .on_pinch(move |e: &PinchEvent| {
             app.pause_spectator_follow();
+            app.disarm_tap_focus();
             moving.update(|m| {
                 m.touch = false;
                 m.pinch = e.phase != PinchPhase::End;
@@ -7418,18 +7756,69 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         .child(tutorial_tooltip)
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum TooltipAlign {
+    Center,
+    Left,
+    Right,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 struct TooltipPlacement {
     below: bool,
+    pin_bottom: bool,
+    align: TooltipAlign,
     dot_x: f32,
+    dot_y: f32,
     anchor_y: f32,
     box_x: f32,
+    box_y: f32,
     box_w: f32,
+    box_h: f32,
+    lead_x: f32,
+    lead_y: f32,
 }
 
-/// Computes an unobstructed screen-space placement (Above vs Below) for a
-/// tutorial board tooltip so it never covers player units, selection brackets,
-/// structures, buildings, or the expanded top guide card.
+/// Vertical clearance (px below `clear_rect.top`) reserved by the top tutorial
+/// objective pill, expanded NPC guide card, and optional checklist drawer.
+fn tutorial_guide_clearance(guide_expanded: bool, checklist_open: bool) -> f32 {
+    if guide_expanded && checklist_open {
+        282.0
+    } else if guide_expanded {
+        220.0
+    } else {
+        52.0
+    }
+}
+
+/// Focuses the camera on tutorial/scenario tile `t`, semi-offsetting it downward
+/// enough that BOTH the focused tile AND its floating tooltip stay cleanly in view
+/// below the top guide card while keeping southern settlements above the bottom dock.
+fn scenario_focus_camera(
+    g: &Game,
+    t: TileId,
+    rect: (f32, f32, f32, f32),
+    guide_expanded: bool,
+    checklist_open: bool,
+) -> Camera {
+    let mut c = Camera::focus(g, t, rect);
+    let (_, ct, _, ch) = rect;
+    let tile_half_h = S * PERSP_Y * 0.92 * c.scale;
+    let tooltip_reserve = 56.0;
+    let guide_bottom = ct + tutorial_guide_clearance(guide_expanded, checklist_open);
+    let min_tile_sy = guide_bottom + tooltip_reserve + tile_half_h;
+    let max_tile_sy = (ct + ch - tile_half_h - 34.0).max(ct + ch * 0.5);
+    let base_sy = ct + ch * 0.5;
+    let target_sy = base_sy.max(min_tile_sy).min(max_tile_sy);
+    c.y += target_sy - base_sy;
+    c
+}
+
+/// Computes an unobstructed screen-space placement around a tutorial board target
+/// (evaluating above, below, left, right, diagonal, and high-above open pockets)
+/// so tooltips never cover units, selection badges, settlements, tile buildings,
+/// rich `2×` markers, HUD buttons, or the expanded top guide card.
+#[cfg(test)]
 fn place_tutorial_tooltip(
     g: &Game,
     seat: PlayerId,
@@ -7439,18 +7828,38 @@ fn place_tutorial_tooltip(
     clear: (f32, f32, f32, f32),
     guide_expanded: bool,
 ) -> Option<TooltipPlacement> {
-    let (wx, wy, rim_y, target_tile, target_vertex) = match target {
+    place_tutorial_tooltip_with_clearance(
+        g,
+        seat,
+        cam,
+        target,
+        tip_text,
+        clear,
+        tutorial_guide_clearance(guide_expanded, false),
+    )
+}
+
+fn place_tutorial_tooltip_with_clearance(
+    g: &Game,
+    seat: PlayerId,
+    cam: Camera,
+    target: ScenarioHintTarget,
+    tip_text: &str,
+    clear: (f32, f32, f32, f32),
+    guide_clearance: f32,
+) -> Option<TooltipPlacement> {
+    let (wx, wy, rim_x, rim_y, target_tile, target_vertex) = match target {
         ScenarioHintTarget::Tile(t) if t.index() < g.board.tiles.len() => {
             let (x, y) = tile_pos(g, t);
-            (x, y, S * PERSP_Y * 0.86, Some(t), None)
+            (x, y, S * 0.90, S * PERSP_Y * 0.86, Some(t), None)
         }
         ScenarioHintTarget::Edge(e) if e.index() < g.board.edges.len() => {
             let (x, y) = edge_mid(g, e);
-            (x, y, S * PERSP_Y * 0.36, None, None)
+            (x, y, S * 0.42, S * PERSP_Y * 0.36, None, None)
         }
         ScenarioHintTarget::Vertex(v) if v.index() < g.board.vertices.len() => {
             let (x, y) = vertex_pos(g, v);
-            (x, y, S * PERSP_Y * 0.42, None, Some(v))
+            (x, y, S * 0.48, S * PERSP_Y * 0.42, None, Some(v))
         }
         _ => return None,
     };
@@ -7458,104 +7867,288 @@ fn place_tutorial_tooltip(
     let (cl, ct, cw, ch) = clear;
     let sx = wx * cam.scale + cam.x;
     let sy_center = wy * cam.scale + cam.y;
-    let box_w = (cw - 24.0).clamp(150.0, 260.0);
-    let box_x = (sx - box_w * 0.5).clamp(cl + 10.0, (cl + cw - box_w - 10.0).max(cl + 10.0));
-    let raw_w = tip_text.len() as f32 * 6.8 + 24.0;
-    let est_w = raw_w.clamp(96.0, box_w);
-    let est_h = if raw_w > box_w { 46.0 } else { 30.0 };
-    let pill_cx = box_x + box_w * 0.5;
-    let rx0 = pill_cx - est_w * 0.5;
-    let rx1 = pill_cx + est_w * 0.5;
-    let dot_x = sx.clamp(rx0 + 14.0, (rx1 - 14.0).max(rx0 + 14.0));
+    let rim_sx = rim_x * cam.scale;
+    let rim_sy = rim_y * cam.scale;
 
-    let top_min = ct + if guide_expanded { 200.0 } else { 52.0 };
-    let bot_max = ct + ch - 10.0;
-    let unit_pad_x = 28.0 * cam.scale.clamp(0.75, 1.5);
-    let unit_pad_y = 32.0 * cam.scale.clamp(0.75, 1.5);
+    let max_box_w = (cw - 24.0).clamp(150.0, 260.0);
+    let raw_w = tip_text.len() as f32 * 6.8 + 26.0;
+    let est_w = raw_w.clamp(108.0, max_box_w);
+    let chars_per_line = ((max_box_w - 24.0) / 6.8).max(14.0);
+    let line_count = (tip_text.len() as f32 / chars_per_line).ceil().clamp(1.0, 3.0);
+    let est_h = 14.0 + line_count * 16.5;
 
-    let score_side = |below: bool| -> (f32, TooltipPlacement) {
-        let (raw_anchor_y, anchor_y, ry0, ry1) = if below {
-            let raw = (wy + rim_y) * cam.scale + cam.y;
-            let clamped = raw.clamp(top_min, (bot_max - est_h - 10.0).max(top_min));
-            (raw, clamped, clamped + 8.0, clamped + 8.0 + est_h)
-        } else {
-            let raw = (wy - rim_y) * cam.scale + cam.y;
-            let min_a = (top_min + est_h + 10.0).min(bot_max);
-            let clamped = raw.clamp(min_a, bot_max);
-            (raw, clamped, clamped - 8.0 - est_h, clamped - 8.0)
-        };
+    let min_x = cl + 10.0;
+    let max_x = (cl + cw - est_w - 10.0).max(min_x);
+    let top_min = ct + guide_clearance;
+    let bot_max = (ct + ch - 10.0).max(top_min + est_h);
 
-        let mut penalty = (anchor_y - raw_anchor_y).abs() * 14.0;
-        if below {
-            penalty += 15.0; // Natural above tie-breaker when both sides are open water.
-        }
-        let hits = |px: f32, py: f32, pad_x: f32, pad_y: f32| -> bool {
-            px >= rx0 - pad_x && px <= rx1 + pad_x && py >= ry0 - pad_y && py <= ry1 + pad_y
-        };
+    let sc = cam.scale.clamp(0.75, 1.65);
 
-        // Never cover the target center itself.
-        if hits(sx, sy_center, 14.0, 14.0) {
-            penalty += 6_000.0;
-        }
-        // Strongly avoid covering any unit (especially the player's own units & selection brackets!).
-        for u in &g.units {
-            let (ux, uy) = piece_pos(g, u.tile);
-            let (usx, usy) = (ux * cam.scale + cam.x, uy * cam.scale + cam.y);
-            if hits(usx, usy, unit_pad_x, unit_pad_y) {
-                penalty += if u.owner == seat { 10_000.0 } else { 3_000.0 };
-            }
-        }
-        // Avoid robbers, structures, and items on other tiles.
-        for r in &g.robbers {
-            if Some(r.tile) != target_tile {
-                let (px, py) = piece_pos(g, r.tile);
-                if hits(px * cam.scale + cam.x, py * cam.scale + cam.y, 20.0, 20.0) {
-                    penalty += 2_000.0;
-                }
-            }
-        }
-        for s in &g.structures {
-            if Some(s.tile) != target_tile {
-                let (px, py) = tile_pos(g, s.tile);
-                if hits(px * cam.scale + cam.x, py * cam.scale + cam.y, 20.0, 20.0) {
-                    penalty += 2_000.0;
-                }
-            }
-        }
-        for item in &g.items {
-            if Some(item.tile) != target_tile {
-                let (px, py) = tile_pos(g, item.tile);
-                if hits(px * cam.scale + cam.x, py * cam.scale + cam.y, 20.0, 20.0) {
-                    penalty += 2_000.0;
-                }
-            }
-        }
-        // Avoid settlement buildings on vertices (unless that vertex is the target).
-        for (idx, b) in g.buildings.iter().enumerate() {
-            let vid = VertexId(idx as u16);
-            if b.is_some() && Some(vid) != target_vertex {
-                let (vx, vy) = vertex_pos(g, vid);
-                if hits(vx * cam.scale + cam.x, vy * cam.scale + cam.y, 18.0, 18.0) {
-                    penalty += 1_500.0;
-                }
-            }
-        }
-        // Prefer hanging over open water rather than neighboring tiles.
-        for t in g.board.tile_ids() {
-            if Some(t) != target_tile {
-                let (tx, ty) = tile_pos(g, t);
-                if hits(tx * cam.scale + cam.x, ty * cam.scale + cam.y, 16.0, 16.0) {
-                    penalty += 200.0;
-                }
-            }
-        }
+    // Precompute obstacle rectangles `(x0, y0, x1, y1, penalty)` in screen space so
+    // every candidate placement is scored identically against real drawn art bounds.
+    let mut obstacles: Vec<(f32, f32, f32, f32, f32)> = Vec::new();
 
-        (penalty, TooltipPlacement { below, dot_x, anchor_y, box_x, box_w })
+    // 1. The target itself (never obscure the highlighted hex/edge/vertex).
+    obstacles.push((
+        sx - 20.0 * sc,
+        sy_center - 24.0 * sc,
+        sx + 20.0 * sc,
+        sy_center + 22.0 * sc,
+        14_000.0,
+    ));
+
+    // 2. Units (full sprite height + boot/action icon + HP bar below).
+    for u in &g.units {
+        let (ux, uy) = piece_pos(g, u.tile);
+        let (usx, usy) = (ux * cam.scale + cam.x, uy * cam.scale + cam.y);
+        let pen = if u.owner == seat { 18_000.0 } else { 9_000.0 };
+        obstacles.push((
+            usx - 32.0 * sc,
+            usy - 54.0 * sc,
+            usx + 34.0 * sc,
+            usy + 24.0 * sc,
+            pen,
+        ));
+    }
+
+    // 3. Robbers, neutral structures, items, and tile buildings.
+    for r in &g.robbers {
+        let (px, py) = piece_pos(g, r.tile);
+        let (rx, ry) = (px * cam.scale + cam.x, py * cam.scale + cam.y);
+        obstacles.push((rx - 26.0 * sc, ry - 44.0 * sc, rx + 26.0 * sc, ry + 20.0 * sc, 7_000.0));
+    }
+    for s in &g.structures {
+        let (px, py) = tile_pos(g, s.tile);
+        let (rx, ry) = (px * cam.scale + cam.x, py * cam.scale + cam.y);
+        obstacles.push((rx - 28.0 * sc, ry - 36.0 * sc, rx + 28.0 * sc, ry + 22.0 * sc, 7_000.0));
+    }
+    for item in &g.items {
+        let (px, py) = tile_pos(g, item.tile);
+        let (rx, ry) = (px * cam.scale + cam.x, py * cam.scale + cam.y);
+        obstacles.push((rx - 24.0 * sc, ry - 32.0 * sc, rx + 24.0 * sc, ry + 20.0 * sc, 7_000.0));
+    }
+    for (idx, tb) in g.tile_buildings.iter().enumerate() {
+        if tb.is_some() {
+            let (px, py) = tile_pos(g, TileId(idx as u16));
+            let (rx, ry) = (px * cam.scale + cam.x, py * cam.scale + cam.y);
+            obstacles.push((rx - 30.0 * sc, ry - 36.0 * sc, rx + 30.0 * sc, ry + 22.0 * sc, 7_500.0));
+        }
+    }
+
+    // 4. Settlement buildings on vertices (including HP bar below).
+    for (idx, b) in g.buildings.iter().enumerate() {
+        let vid = VertexId(idx as u16);
+        if b.is_some() && Some(vid) != target_vertex {
+            let (vx, vy) = vertex_pos(g, vid);
+            let (rx, ry) = (vx * cam.scale + cam.x, vy * cam.scale + cam.y);
+            obstacles.push((rx - 26.0 * sc, ry - 36.0 * sc, rx + 26.0 * sc, ry + 24.0 * sc, 8_000.0));
+        }
+    }
+
+    // 5. Rich `2×` resource badges (drawn near upper center of rich tiles) & gentle land-tile preference.
+    for t in g.board.tile_ids() {
+        let tile = g.board.tile(t);
+        let (tx, ty) = tile_pos(g, t);
+        let (rx, ry) = (tx * cam.scale + cam.x, ty * cam.scale + cam.y);
+        if tile.rich {
+            obstacles.push((rx - 22.0 * sc, ry - 44.0 * sc, rx + 22.0 * sc, ry - 10.0 * sc, 5_000.0));
+        }
+        if Some(t) != target_tile {
+            obstacles.push((rx - 26.0 * sc, ry - 20.0 * sc, rx + 26.0 * sc, ry + 20.0 * sc, 180.0));
+        }
+    }
+
+    // 6. Floating bottom-left Recenter pill and bottom-right Undo pill.
+    obstacles.push((cl, (bot_max - 48.0).max(top_min), cl + 124.0, bot_max + 4.0, 8_000.0));
+    obstacles.push(((cl + cw - 110.0).max(cl), (bot_max - 48.0).max(top_min), cl + cw, bot_max + 4.0, 5_000.0));
+
+    let overlap_area = |ax0: f32, ay0: f32, ax1: f32, ay1: f32, bx0: f32, by0: f32, bx1: f32, by1: f32| -> bool {
+        ax0 < bx1 && ax1 > bx0 && ay0 < by1 && ay1 > by0
     };
 
-    let (pen_above, above) = score_side(false);
-    let (pen_below, below) = score_side(true);
-    Some(if pen_below < pen_above { below } else { above })
+    let evaluate = |raw_x: f32,
+                    raw_y: f32,
+                    dot_x: f32,
+                    dot_y: f32,
+                    below: bool,
+                    pin_bottom: bool,
+                    align: TooltipAlign,
+                    base_bias: f32|
+     -> (f32, TooltipPlacement) {
+        let rx0 = raw_x.clamp(min_x, max_x);
+        let ry0 = raw_y.clamp(top_min, (bot_max - est_h).max(top_min));
+        let rx1 = rx0 + est_w;
+        let ry1 = ry0 + est_h;
+
+        let clamp_shift = (rx0 - raw_x).abs() + (ry0 - raw_y).abs();
+        let mut penalty = base_bias + clamp_shift * 22.0;
+
+        for &(ox0, oy0, ox1, oy1, pen) in &obstacles {
+            if overlap_area(rx0, ry0, rx1, ry1, ox0, oy0, ox1, oy1) {
+                penalty += pen;
+            }
+        }
+
+        // Leader line attachment point on the pill border closest to `(dot_x, dot_y)`.
+        let lead_x = dot_x.clamp(rx0 + 14.0, (rx1 - 14.0).max(rx0 + 14.0));
+        let lead_y = dot_y.clamp(ry0 + 6.0, (ry1 - 6.0).max(ry0 + 6.0));
+        let leader_len = ((dot_x - lead_x).powi(2) + (dot_y - lead_y).powi(2)).sqrt();
+        penalty += leader_len * 2.2;
+        // Prefer leader lines that don't cut across a unit sprite when a clean side pocket exists.
+        if leader_len > 24.0 {
+            let mid_x = (dot_x + lead_x) * 0.5;
+            let mid_y = (dot_y + lead_y) * 0.5;
+            for u in &g.units {
+                let (ux, uy) = piece_pos(g, u.tile);
+                let (usx, usy) = (ux * cam.scale + cam.x, uy * cam.scale + cam.y);
+                if (mid_x - usx).abs() < 26.0 * sc && mid_y >= usy - 48.0 * sc && mid_y <= usy + 20.0 * sc {
+                    penalty += 2_500.0;
+                }
+            }
+        }
+
+        let anchor_y = if pin_bottom { ry1 + 8.0 } else { ry0 - 8.0 };
+        (
+            penalty,
+            TooltipPlacement {
+                below,
+                pin_bottom,
+                align,
+                dot_x,
+                dot_y,
+                anchor_y,
+                box_x: rx0,
+                box_y: ry0,
+                box_w: est_w,
+                box_h: est_h,
+                lead_x,
+                lead_y,
+            },
+        )
+    };
+
+    let gap = 12.0;
+    let side_gap = 18.0;
+    let high_y = (sy_center - rim_sy - S * PERSP_Y * 1.45 * cam.scale - gap - est_h).max(top_min + 2.0);
+    let diag_x_off = rim_sx + 16.0;
+
+    let candidates = [
+        // 1. Directly above target (default when clear).
+        evaluate(
+            sx - est_w * 0.5,
+            sy_center - rim_sy - gap - est_h,
+            sx,
+            sy_center - rim_sy,
+            false,
+            true,
+            TooltipAlign::Center,
+            0.0,
+        ),
+        // 2. Directly below target.
+        evaluate(
+            sx - est_w * 0.5,
+            sy_center + rim_sy + gap,
+            sx,
+            sy_center + rim_sy,
+            true,
+            false,
+            TooltipAlign::Center,
+            15.0,
+        ),
+        // 3. Directly right of target.
+        evaluate(
+            sx + rim_sx + side_gap,
+            sy_center - est_h * 0.5,
+            sx + rim_sx,
+            sy_center,
+            false,
+            false,
+            TooltipAlign::Left,
+            30.0,
+        ),
+        // 4. Directly left of target.
+        evaluate(
+            sx - rim_sx - side_gap - est_w,
+            sy_center - est_h * 0.5,
+            sx - rim_sx,
+            sy_center,
+            false,
+            false,
+            TooltipAlign::Right,
+            35.0,
+        ),
+        // 5. Above-right diagonal pocket.
+        evaluate(
+            sx + diag_x_off,
+            sy_center - rim_sy - gap - est_h,
+            sx + rim_sx * 0.65,
+            sy_center - rim_sy * 0.75,
+            false,
+            true,
+            TooltipAlign::Left,
+            45.0,
+        ),
+        // 6. Above-left diagonal pocket.
+        evaluate(
+            sx - diag_x_off - est_w,
+            sy_center - rim_sy - gap - est_h,
+            sx - rim_sx * 0.65,
+            sy_center - rim_sy * 0.75,
+            false,
+            true,
+            TooltipAlign::Right,
+            50.0,
+        ),
+        // 7. Below-right diagonal pocket.
+        evaluate(
+            sx + diag_x_off,
+            sy_center + rim_sy + gap,
+            sx + rim_sx * 0.65,
+            sy_center + rim_sy * 0.75,
+            true,
+            false,
+            TooltipAlign::Left,
+            55.0,
+        ),
+        // 8. Below-left diagonal pocket.
+        evaluate(
+            sx - diag_x_off - est_w,
+            sy_center + rim_sy + gap,
+            sx - rim_sx * 0.65,
+            sy_center + rim_sy * 0.75,
+            true,
+            false,
+            TooltipAlign::Right,
+            60.0,
+        ),
+        // 9. High above (lifted above an adjacent north unit/tile into open water).
+        evaluate(
+            sx - est_w * 0.5,
+            high_y,
+            sx,
+            sy_center - rim_sy,
+            false,
+            true,
+            TooltipAlign::Center,
+            65.0,
+        ),
+        // 10. Farther right (clears an adjacent occupied east tile).
+        evaluate(
+            sx + rim_sx + S * 0.95 * cam.scale,
+            sy_center - est_h * 0.5,
+            sx + rim_sx,
+            sy_center,
+            false,
+            false,
+            TooltipAlign::Left,
+            80.0,
+        ),
+    ];
+
+    candidates
+        .into_iter()
+        .min_by(|(pa, _), (pb, _)| pa.total_cmp(pb))
+        .map(|(_, placed)| placed)
 }
 
 /// Draws a gentle pulsing golden highlight around a tutorial/scenario target
@@ -7885,22 +8478,33 @@ mod tests {
 
         // Tapping a tile with multiple stacked units from Mode::Idle selects ALL units on the tile!
         match resolve_tap(&g, PlayerId(0), Mode::Idle, tile_pos(&g, center)) {
-            Tap::Select(Mode::TileUnits(t)) => assert_eq!(t, center),
+            Tap::Select(Mode::TileUnits(t, None)) => assert_eq!(t, center),
             _ => panic!("expected tapping stacked tile to select all units via Mode::TileUnits"),
         }
-        // Tapping a specific unit's slot while in Mode::TileUnits narrows to that single unit,
-        // and switching directly between stacked friendlies in Mode::Unit still works.
-        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center), p2) {
+        // Repeated taps on a mixed tile cycle: All -> Knight (u2) -> Archer (u3) -> Mage (u1) -> All.
+        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center, None), tile_pos(&g, center)) {
             Tap::Select(Mode::Unit(id)) => assert_eq!(id, u2),
-            _ => panic!("expected narrowing selection to stacked unit u2"),
+            other => panic!("expected 2nd tap to select first type (Knight u2), got {other:?}"),
         }
-        match resolve_tap(&g, PlayerId(0), Mode::Unit(u2), p3) {
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(u2), tile_pos(&g, center)) {
             Tap::Select(Mode::Unit(id)) => assert_eq!(id, u3),
-            _ => panic!("expected switching selection to stacked unit u3"),
+            other => panic!("expected 3rd tap to cycle to next type (Archer u3), got {other:?}"),
+        }
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(u3), tile_pos(&g, center)) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, u1),
+            other => panic!("expected 4th tap to cycle to last type (Mage u1), got {other:?}"),
+        }
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(u1), tile_pos(&g, center)) {
+            Tap::Inspect(Some(Inspect::Tile(t))) => assert_eq!(t, center),
+            other => panic!("expected 5th tap to cycle to tile/building inspect, got {other:?}"),
+        }
+        match resolve_tap(&g, PlayerId(0), Mode::Idle, tile_pos(&g, center)) {
+            Tap::Select(Mode::TileUnits(t, None)) => assert_eq!(t, center),
+            other => panic!("expected 6th tap (from Idle/Inspect) to cycle back to All, got {other:?}"),
         }
 
         // Multi-select move: tapping a reachable neighbor tile in Mode::TileUnits moves ALL 3 stacked units atomically!
-        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center), tile_pos(&g, nb)) {
+        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center, None), tile_pos(&g, nb)) {
             Tap::Act(Action::MoveUnits { units, to }, next_mode) => {
                 assert_eq!(next_mode, Mode::Idle);
                 assert_eq!(to, nb);
@@ -7916,19 +8520,22 @@ mod tests {
         let mut g_partial = g.clone();
         g_partial.units.iter_mut().find(|u| u.id == u2).unwrap().ap = 0;
         g_partial.units.iter_mut().find(|u| u.id == u3).unwrap().ap = 0;
-        assert_eq!(plan_group_move(&g_partial, PlayerId(0), center, nb), Some(Action::MoveUnit { unit: u1, to: nb }));
+        assert_eq!(
+            plan_group_move(&g_partial, PlayerId(0), center, None, nb),
+            Some(Action::MoveUnit { unit: u1, to: nb })
+        );
 
         // Group move distance is capped by the slowest selected unit (intersection of reachable tiles):
         // u1 (2 MP) + u2 (1 MP) + u3 (2 MP) can move together to `nb` (dist 1) but NOT to `far` (dist 2).
         let mut g_mixed = g.clone();
         g_mixed.units.iter_mut().find(|u| u.id == u2).unwrap().ap = 1;
-        let mixed_opts = options(&g_mixed, PlayerId(0), Mode::TileUnits(center));
+        let mixed_opts = options(&g_mixed, PlayerId(0), Mode::TileUnits(center, None));
         assert!(mixed_opts.iter().any(|o| matches!(o.spot, Spot::Tile(t) if t == nb)), "dist 1 reachable by all");
         assert!(
             !mixed_opts.iter().any(|o| matches!(o.spot, Spot::Tile(t) if t == far)),
             "dist 2 exceeds slowest unit (1 MP) and must not be highlighted for group move"
         );
-        assert_eq!(plan_group_move(&g_mixed, PlayerId(0), center, far), None);
+        assert_eq!(plan_group_move(&g_mixed, PlayerId(0), center, None, far), None);
 
         // Strictly move-all: if a selected unit has 0 MP left (still selected via action_ready),
         // no gold group move tiles are shown until the player narrows to a solo unit.
@@ -7938,12 +8545,12 @@ mod tests {
             u2_mut.ap = 0;
             u2_mut.action_ready = true;
         }
-        let zero_opts = options(&g_zero_mp, PlayerId(0), Mode::TileUnits(center));
+        let zero_opts = options(&g_zero_mp, PlayerId(0), Mode::TileUnits(center, None));
         assert!(
             !zero_opts.iter().any(|o| o.kind == OptKind::Move),
             "0-MP unit in group must suppress group move tiles"
         );
-        assert_eq!(plan_group_move(&g_zero_mp, PlayerId(0), center, nb), None);
+        assert_eq!(plan_group_move(&g_zero_mp, PlayerId(0), center, None, nb), None);
 
         // Villagers are excluded from multi-select: on a tile with Villager + Knight + Archer,
         // tapping the tile multi-selects only [Knight, Archer], leaving the Villager untouched,
@@ -7951,7 +8558,7 @@ mod tests {
         let mut g_with_vil = g.clone();
         g_with_vil.units.iter_mut().find(|u| u.id == u1).unwrap().kind = UnitKind::Villager;
         assert_eq!(tile_group_units(&g_with_vil, PlayerId(0), center), vec![u2, u3]);
-        match resolve_tap(&g_with_vil, PlayerId(0), Mode::TileUnits(center), tile_pos(&g_with_vil, nb)) {
+        match resolve_tap(&g_with_vil, PlayerId(0), Mode::TileUnits(center, None), tile_pos(&g_with_vil, nb)) {
             Tap::Act(Action::MoveUnits { units, to }, Mode::Idle) => {
                 assert_eq!(to, nb);
                 assert_eq!(units, vec![u2, u3], "Villager must not be included in group move");
@@ -7959,7 +8566,7 @@ mod tests {
             other => panic!("expected group move of [u2, u3] without Villager, got {other:?}"),
         }
         let vil_pos = unit_pos(&g_with_vil, u1).unwrap();
-        match resolve_tap(&g_with_vil, PlayerId(0), Mode::TileUnits(center), vil_pos) {
+        match resolve_tap(&g_with_vil, PlayerId(0), Mode::TileUnits(center, None), vil_pos) {
             Tap::Select(Mode::Unit(id)) => assert_eq!(id, u1, "tapping Villager directly selects it solo"),
             other => panic!("expected solo Villager selection, got {other:?}"),
         }
@@ -7985,9 +8592,9 @@ mod tests {
         let mut blocker = kings_cove_engine::Unit::new(UnitId(399), PlayerId(0), UnitKind::Villager, nb);
         blocker.ap = 0;
         g_tight.units.push(blocker);
-        assert_eq!(plan_group_move(&g_tight, PlayerId(0), center, nb), None);
+        assert_eq!(plan_group_move(&g_tight, PlayerId(0), center, None, nb), None);
         assert!(
-            !options(&g_tight, PlayerId(0), Mode::TileUnits(center))
+            !options(&g_tight, PlayerId(0), Mode::TileUnits(center, None))
                 .iter()
                 .any(|o| matches!(o.spot, Spot::Tile(t) if t == nb)),
             "destination without room for all selected units must not be highlighted"
@@ -8107,18 +8714,23 @@ mod tests {
         g.units.push(enemy_scout);
 
         // 1. Attacking 3-HP enemy Town: 1st tap arms ConfirmGroupAttack, 2nd tap fires all 3 Knights!
-        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center), vertex_pos(&g, v_town)) {
-            Tap::Select(Mode::ConfirmGroupAttack(t, Target::Building(v))) => {
+        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center, None), vertex_pos(&g, v_town)) {
+            Tap::Select(Mode::ConfirmGroupAttack(t, None, Target::Building(v))) => {
                 assert_eq!(t, center);
                 assert_eq!(v, v_town);
             }
             _ => panic!("expected 1st tap to arm ConfirmGroupAttack on enemy town"),
         }
-        let town_plan = plan_group_attack(&g, PlayerId(0), center, Target::Building(v_town)).unwrap();
+        let town_plan = plan_group_attack(&g, PlayerId(0), center, None, Target::Building(v_town)).unwrap();
         assert_eq!(town_plan.attackers, 3);
         assert_eq!(town_plan.total_damage, 3);
         assert!(town_plan.kills);
-        match resolve_tap(&g, PlayerId(0), Mode::ConfirmGroupAttack(center, Target::Building(v_town)), vertex_pos(&g, v_town)) {
+        match resolve_tap(
+            &g,
+            PlayerId(0),
+            Mode::ConfirmGroupAttack(center, None, Target::Building(v_town)),
+            vertex_pos(&g, v_town),
+        ) {
             Tap::ActMany(actions, next_mode) => {
                 assert_eq!(next_mode, Mode::Idle);
                 assert_eq!(actions.len(), 3);
@@ -8127,10 +8739,107 @@ mod tests {
         }
 
         // 2. Attacking 2-HP enemy Scout: only 1 Knight attacks (other 2 Knights are not wasted on overkill!).
-        let scout_plan = plan_group_attack(&g, PlayerId(0), center, Target::Unit(scout_id)).unwrap();
+        let scout_plan = plan_group_attack(&g, PlayerId(0), center, None, Target::Unit(scout_id)).unwrap();
         assert_eq!(scout_plan.attackers, 1, "should stop volley once target dies");
         assert_eq!(scout_plan.total_damage, 2);
         assert!(scout_plan.kills);
+    }
+
+    #[test]
+    fn stacked_tile_tap_cycles_all_then_each_type_and_moves_five_unit_undead_stacks() {
+        let mut g = playing_game();
+        g.players[0].faction = kings_cove_engine::Faction::Undead;
+        g.units.clear();
+        g.robbers.clear();
+        g.items.clear();
+        let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
+        let nb = g.board.tile(center).neighbors[0];
+
+        // 1 Necromancer + 4 Skeletons = 5 stacked Undead units on `center`.
+        let necro = UnitId(700);
+        let skels = [UnitId(701), UnitId(702), UnitId(703), UnitId(704)];
+        let mut n = Unit::new(necro, PlayerId(0), UnitKind::Necromancer, center);
+        n.ap = 2;
+        n.action_ready = true;
+        g.units.push(n);
+        for id in skels {
+            let mut s = Unit::new(id, PlayerId(0), UnitKind::Skeleton, center);
+            s.ap = 2;
+            s.action_ready = true;
+            g.units.push(s);
+        }
+
+        let tap_center = tile_pos(&g, center);
+        // Tap 1: All 5 units.
+        let m1 = match resolve_tap(&g, PlayerId(0), Mode::Idle, tap_center) {
+            Tap::Select(m) => m,
+            other => panic!("tap 1 expected Select, got {other:?}"),
+        };
+        assert_eq!(m1, Mode::TileUnits(center, None));
+        // All 5 can move together to `nb`.
+        match resolve_tap(&g, PlayerId(0), m1, tile_pos(&g, nb)) {
+            Tap::Act(Action::MoveUnits { units, to }, Mode::Idle) => {
+                assert_eq!(to, nb);
+                assert_eq!(units.len(), 5);
+            }
+            other => panic!("expected 5-unit group move, got {other:?}"),
+        }
+
+        // Tap 2: All 4 Skeletons (leaves Necromancer behind!).
+        let m2 = match resolve_tap(&g, PlayerId(0), m1, tap_center) {
+            Tap::Select(m) => m,
+            other => panic!("tap 2 expected Select, got {other:?}"),
+        };
+        assert_eq!(m2, Mode::TileUnits(center, Some(UnitKind::Skeleton)));
+        match resolve_tap(&g, PlayerId(0), m2, tile_pos(&g, nb)) {
+            Tap::Act(Action::MoveUnits { units, to }, Mode::Idle) => {
+                assert_eq!(to, nb);
+                assert_eq!(units, skels.to_vec());
+            }
+            other => panic!("expected 4-Skeleton move leaving Necromancer, got {other:?}"),
+        }
+
+        // Tap 3: Solo Necromancer (1 of its type -> full Unit mode).
+        let m3 = match resolve_tap(&g, PlayerId(0), m2, tap_center) {
+            Tap::Select(m) => m,
+            other => panic!("tap 3 expected Select, got {other:?}"),
+        };
+        assert_eq!(m3, Mode::Unit(necro));
+
+        // Tap 4: Cycles to Tile / Building inspect so player can build or manage tile buildings!
+        match resolve_tap(&g, PlayerId(0), m3, tap_center) {
+            Tap::Inspect(Some(Inspect::Tile(t))) => assert_eq!(t, center),
+            other => panic!("tap 4 expected Inspect(Tile), got {other:?}"),
+        }
+        // Tap 5 (from Mode::Idle after Inspect): Wraps back to All 5 units!
+        let m5 = match resolve_tap(&g, PlayerId(0), Mode::Idle, tap_center) {
+            Tap::Select(m) => m,
+            other => panic!("tap 5 expected Select, got {other:?}"),
+        };
+        assert_eq!(m5, Mode::TileUnits(center, None));
+
+        // Single-unit tile with a building also cycles: Unit -> Tile/Building Inspect -> Unit!
+        let mut g_single = playing_game();
+        g_single.units.clear();
+        g_single.tile_buildings[center.index()] = Some(TileBuilding::new(PlayerId(0), TileBuildingKind::Armory));
+        let solo = UnitId(750);
+        let mut k = Unit::new(solo, PlayerId(0), UnitKind::Knight, center);
+        k.ap = 2;
+        k.action_ready = true;
+        g_single.units.push(k);
+        let solo_pos = unit_pos(&g_single, solo).unwrap();
+        match resolve_tap(&g_single, PlayerId(0), Mode::Idle, solo_pos) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, solo),
+            other => panic!("single-unit tap 1 expected Unit, got {other:?}"),
+        }
+        match resolve_tap(&g_single, PlayerId(0), Mode::Unit(solo), solo_pos) {
+            Tap::Inspect(Some(Inspect::Tile(t))) => assert_eq!(t, center),
+            other => panic!("single-unit tap 2 expected Inspect(Tile/Building), got {other:?}"),
+        }
+        match resolve_tap(&g_single, PlayerId(0), Mode::Idle, solo_pos) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, solo),
+            other => panic!("single-unit tap 3 expected Unit again, got {other:?}"),
+        }
     }
 
     #[test]
@@ -8243,11 +8952,23 @@ mod tests {
             other => panic!("expected Castle side tower click to inspect Castle, got {other:?}"),
         }
 
-        // Clicking the helmet/head of stacked unit `k2` in `Mode::TileUnits` selects `k2`.
+        // Tapping a same-type stack (`k1`, `k2`) cycles: All -> k1 -> k2 -> Tile/Building -> All.
         let p2 = unit_pos(&g, k2).unwrap();
-        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center), (p2.0, p2.1 - 0.28 * S)) {
+        match resolve_tap(&g, PlayerId(0), Mode::TileUnits(center, None), (p2.0, p2.1 - 0.28 * S)) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, k1),
+            other => panic!("expected 2nd tap on 2-Knight tile to cycle to k1, got {other:?}"),
+        }
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(k1), (p2.0, p2.1 - 0.28 * S)) {
             Tap::Select(Mode::Unit(id)) => assert_eq!(id, k2),
-            other => panic!("expected stacked unit head click to select k2, got {other:?}"),
+            other => panic!("expected 3rd tap on 2-Knight tile to cycle to k2, got {other:?}"),
+        }
+        match resolve_tap(&g, PlayerId(0), Mode::Unit(k2), (p2.0, p2.1 - 0.28 * S)) {
+            Tap::Inspect(Some(Inspect::Tile(t))) => assert_eq!(t, center),
+            other => panic!("expected 4th tap on 2-Knight tile to inspect tile/building, got {other:?}"),
+        }
+        match resolve_tap(&g, PlayerId(0), Mode::Idle, (p2.0, p2.1 - 0.28 * S)) {
+            Tap::Select(Mode::TileUnits(t, None)) => assert_eq!(t, center),
+            other => panic!("expected 5th tap on 2-Knight tile to wrap back to All, got {other:?}"),
         }
 
         // Clicking deep into a hex corner of a reachable neighbor moves there (no dead zone).
@@ -8424,7 +9145,7 @@ mod tests {
         g_mage.units.push(mage);
         g_mage.units.push(Unit::new(UnitId(11), PlayerId(1), UnitKind::Knight, enemy_tile));
 
-        for spell in [Spell::Frost, Spell::Bounty, Spell::Bolt, Spell::Shatter] {
+        for spell in [Spell::HexWard, Spell::Bounty, Spell::Bolt, Spell::Shatter] {
             let spell_opts = options(&g_mage, PlayerId(0), Mode::MageSpell(mage_id, spell));
             assert!(!spell_opts.is_empty(), "expected targets for {spell:?}");
             assert!(
@@ -9020,10 +9741,10 @@ mod tests {
     }
 
     #[test]
-    fn tutorial_tooltip_flips_below_chest_to_avoid_covering_villager() {
+    fn tutorial_tooltip_avoids_covering_villager_and_rich_badge_around_chest() {
         let (mut g, scen) = kings_cove_engine::ScenarioState::start(kings_cove_engine::ScenarioId::Episode1, "Ty");
         let lm = scen.landmarks;
-        // Move the player's Villager onto T0 (Lumber Mill, directly above-left of the T2 chest).
+        // Move the player's Villager onto T0 (directly above-left of the T2 iron tile).
         let villager = g.units.iter_mut().find(|u| u.owner == PlayerId(0)).unwrap();
         villager.tile = lm.mill_tile;
         let rect = (0.0, 56.0, 820.0, 600.0);
@@ -9038,16 +9759,98 @@ mod tests {
             false,
         )
         .expect("expected valid tooltip placement");
+        let (vx, vy) = piece_pos(&g, lm.mill_tile);
+        let (vsx, vsy) = (vx * cam.scale + cam.x, vy * cam.scale + cam.y);
+        let (rx0, ry0, rx1, ry1) = (placed.box_x, placed.box_y, placed.box_x + placed.box_w, placed.box_y + placed.box_h);
+        let overlaps = |ax0: f32, ay0: f32, ax1: f32, ay1: f32| rx0 < ax1 && rx1 > ax0 && ry0 < ay1 && ry1 > ay0;
         assert!(
-            placed.below,
-            "tooltip for T2 chest must flip below the tile so it never covers the Villager on T0: {placed:?}"
+            !overlaps(vsx - 28.0, vsy - 48.0, vsx + 28.0, vsy + 20.0),
+            "tooltip ({rx0:.1}..{rx1:.1}, {ry0:.1}..{ry1:.1}) must not cover Villager on T0 ({vsx:.1}, {vsy:.1})"
         );
-        let (_, vy) = piece_pos(&g, lm.mill_tile);
-        let villager_sy = vy * cam.scale + cam.y;
+        // Also must not cover T4's 2× Rich Food badge directly south of T2.
+        let (fx, fy) = tile_pos(&g, lm.south_food_tile);
+        let (fsx, fsy) = (fx * cam.scale + cam.x, fy * cam.scale + cam.y);
         assert!(
-            placed.anchor_y > villager_sy + 40.0,
-            "tooltip anchor ({}) should sit well below the Villager ({villager_sy})",
+            !overlaps(fsx - 20.0, fsy - 40.0, fsx + 20.0, fsy - 10.0),
+            "tooltip ({rx0:.1}..{rx1:.1}, {ry0:.1}..{ry1:.1}) must not cover Rich Food 2× badge ({fsx:.1}, {fsy:.1})"
+        );
+    }
+
+    #[test]
+    fn scenario_focus_camera_semi_offsets_lumber_mill_so_tile_and_tooltip_stay_in_view() {
+        let (g, scen) = kings_cove_engine::ScenarioState::start(kings_cove_engine::ScenarioId::Episode2, "Ty");
+        let mill = scen.chapter_tiles[0];
+        let rect = (0.0, 56.0, 820.0, 580.0);
+        let cam = scenario_focus_camera(&g, mill, rect, true, true);
+        let (wx, wy) = tile_pos(&g, mill);
+        let sx = wx * cam.scale + cam.x;
+        let sy = wy * cam.scale + cam.y;
+        assert!((sx - 410.0).abs() < 1.0, "Lumber Mill should be horizontally centered, got sx={sx}");
+        assert!(sy + S * PERSP_Y * 0.9 * cam.scale <= rect.1 + rect.3, "Lumber Mill must stay above bottom dock");
+
+        let guide_clearance = tutorial_guide_clearance(true, true);
+        let placed = place_tutorial_tooltip_with_clearance(
+            &g,
+            PlayerId(0),
+            cam,
+            ScenarioHintTarget::Tile(mill),
+            "Move your Villager onto the Lumber Mill to claim it",
+            rect,
+            guide_clearance,
+        )
+        .expect("expected valid tooltip placement");
+        assert!(!placed.below, "tooltip should sit cleanly above the semi-offset Lumber Mill: {placed:?}");
+        assert!(
+            placed.anchor_y - 54.0 >= rect.1 + guide_clearance - 2.0,
+            "tooltip must sit cleanly below expanded guide card + checklist: anchor_y={}",
             placed.anchor_y
         );
+    }
+
+    #[test]
+    fn chapter_1_repair_tooltip_never_covers_villager_or_outpost_on_desktop_or_phone() {
+        let (g, scen) = kings_cove_engine::ScenarioState::start(kings_cove_engine::ScenarioId::Episode1, "Ty");
+        let lm = scen.landmarks;
+        let tip = "Tap your Villager, then tap this Outpost to repair it";
+        let guide_clearance = tutorial_guide_clearance(true, true);
+
+        for (label, rect) in [
+            ("desktop_820", (0.0_f32, 56.0_f32, 820.0_f32, 620.0_f32)),
+            ("phone_400", (0.0_f32, 56.0_f32, 400.0_f32, 620.0_f32)),
+        ] {
+            let cam = scenario_focus_camera(&g, lm.rich_wood_tile, rect, true, true);
+            let placed = place_tutorial_tooltip_with_clearance(
+                &g,
+                PlayerId(0),
+                cam,
+                ScenarioHintTarget::Vertex(lm.player_town),
+                tip,
+                rect,
+                guide_clearance,
+            )
+            .expect("expected valid tooltip placement");
+
+            let (vx, vy) = piece_pos(&g, lm.rich_wood_tile);
+            let (vsx, vsy) = (vx * cam.scale + cam.x, vy * cam.scale + cam.y);
+            let (ox, oy) = vertex_pos(&g, lm.player_town);
+            let (osx, osy) = (ox * cam.scale + cam.x, oy * cam.scale + cam.y);
+
+            let (rx0, ry0, rx1, ry1) = (placed.box_x, placed.box_y, placed.box_x + placed.box_w, placed.box_y + placed.box_h);
+            let overlaps = |ax0: f32, ay0: f32, ax1: f32, ay1: f32| rx0 < ax1 && rx1 > ax0 && ry0 < ay1 && ry1 > ay0;
+
+            assert!(
+                !overlaps(vsx - 28.0, vsy - 48.0, vsx + 28.0, vsy + 20.0),
+                "[{label}] tooltip ({rx0:.1}..{rx1:.1}, {ry0:.1}..{ry1:.1}) must not cover Villager at ({vsx:.1}, {vsy:.1})"
+            );
+            assert!(
+                !overlaps(osx - 18.0, osy - 20.0, osx + 18.0, osy + 18.0),
+                "[{label}] tooltip ({rx0:.1}..{rx1:.1}, {ry0:.1}..{ry1:.1}) must not cover Outpost at ({osx:.1}, {osy:.1})"
+            );
+            assert!(
+                ry0 >= rect.1 + guide_clearance - 1.0,
+                "[{label}] tooltip top ({ry0:.1}) must clear expanded guide card ({:.1})",
+                rect.1 + guide_clearance
+            );
+        }
     }
 }

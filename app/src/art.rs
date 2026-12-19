@@ -9,7 +9,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use kings_cove_engine::{BuildingKind, Resource, Season, Spell, TileBuildingKind, UnitKind};
+use kings_cove_engine::{BuildingKind, Faction, Resource, Season, Spell, TileBuildingKind, UnitKind};
 use nsh_core::{
     canvas::{CanvasGradient, CanvasTextAlign, CanvasTextBaseline, LineCap, LineJoin},
     prelude::*,
@@ -542,6 +542,38 @@ pub fn edit_icon(p: Painter, s: f32, color: u32) -> Painter {
     p.begin_path().move_to(s * 0.56, s * 0.82).line_to(s * 0.84, s * 0.82).stroke()
 }
 
+/// Compact story-scroll icon (unrolled parchment with script lines) for Story Scene replay.
+pub fn scroll_icon(p: Painter, s: f32, color: u32) -> Painter {
+    let lw = (s * 0.10).max(1.2);
+    let mut p = p
+        .stroke_color(hex(color))
+        .line_width(lw)
+        .line_cap(LineCap::Round)
+        .line_join(LineJoin::Round);
+    // Main parchment body.
+    p = rrect(p, (s * 0.50, s * 0.50), s * 0.56, s * 0.68, s * 0.08).stroke();
+    // Top & bottom curled scroll rolls.
+    p = rrect(p, (s * 0.50, s * 0.18), s * 0.72, s * 0.14, s * 0.07)
+        .fill_color(hex(palette::PAPER))
+        .fill()
+        .stroke();
+    p = rrect(p, (s * 0.50, s * 0.82), s * 0.72, s * 0.14, s * 0.07)
+        .fill_color(hex(palette::PAPER))
+        .fill()
+        .stroke();
+    // Script lines.
+    p = p
+        .begin_path()
+        .move_to(s * 0.34, s * 0.42)
+        .line_to(s * 0.66, s * 0.42)
+        .move_to(s * 0.34, s * 0.54)
+        .line_to(s * 0.62, s * 0.54)
+        .move_to(s * 0.34, s * 0.66)
+        .line_to(s * 0.54, s * 0.66)
+        .stroke();
+    p
+}
+
 /// Chunky Tiny Swords device handoff icon: two overlapping slate/parchment screens
 /// linked by a golden transfer arrow.
 pub fn switch_device_icon(p: Painter, s: f32) -> Painter {
@@ -947,6 +979,111 @@ fn ground_shadow(p: Painter, (x, y): (f32, f32), rx: f32) -> Painter {
 
 /// Tiny Swords medieval corner settlements:
 /// - Outpost: timber watchtower pavilion with pitched faction shingled roof & pennant.
+/// Draws a faction-aware corner settlement:
+/// - Human: Outpost / Town / Castle.
+/// - Undead (Salt-Bound): Cairn (tide-stones + spectral lantern) / Barrow (burial mound + bone arch) /
+///   Bonekeep (slate fortress + twin bone spires & spectral brazier).
+pub fn building_for(
+    p: Painter,
+    (x, y): (f32, f32),
+    kind: BuildingKind,
+    faction: Faction,
+    color: u32,
+    u: f32,
+    line: f32,
+) -> Painter {
+    if faction == Faction::Human {
+        return building(p, (x, y), kind, color, u, line);
+    }
+    let at = |dx: f32, dy: f32| (x + dx * u, y + dy * u);
+    let slate_lit = 0x8ea0ab;
+    let slate_mid = 0x5d707d;
+    let slate_dark = 0x3b4a56;
+    let bone = 0xf2ede0;
+    let bone_shade = 0xd4cbb6;
+    let glow = 0x5ef2d6;
+    let dark_accent = palette::shade(color, 0.72);
+    let lw = (line * 1.1).max(0.25);
+
+    let mut p = ground_shadow(p, at(0.0, 1.2), 2.05 * u);
+    p = ink_pen(p, lw);
+
+    match kind {
+        BuildingKind::Outpost => {
+            // Cairn: weathered slate tide-stones, faction banner pole, and spectral sea-teal lantern.
+            p = p.begin_path().move_to(x - 0.1 * u, y - 0.9 * u).line_to(x - 0.1 * u, y - 2.25 * u).stroke();
+            p = poly(p, &[at(-0.1, -2.25), at(0.95, -1.98), at(0.75, -1.80), at(-0.1, -1.62)])
+                .fill_color(hex(color))
+                .fill()
+                .stroke();
+            // Stacked cairn stones.
+            p = rrect(p, at(0.0, 0.88), 2.02 * u, 0.56 * u, 0.22 * u).fill_color(hex(slate_dark)).fill().stroke();
+            p = rrect(p, at(-0.04, 0.36), 1.56 * u, 0.58 * u, 0.24 * u).fill_color(hex(slate_mid)).fill().stroke();
+            p = rrect(p, at(0.02, -0.14), 1.08 * u, 0.50 * u, 0.22 * u).fill_color(hex(slate_lit)).fill().stroke();
+            // Bone horn/crest arching over cairn.
+            p = poly(p, &[at(-0.78, 0.20), at(-1.02, -0.62), at(-0.62, -0.34), at(-0.46, 0.20)])
+                .fill_color(hex(bone))
+                .fill()
+                .stroke();
+            p = poly(p, &[at(0.78, 0.20), at(1.02, -0.62), at(0.62, -0.34), at(0.46, 0.20)])
+                .fill_color(hex(bone_shade))
+                .fill()
+                .stroke();
+            // Glowing spectral lantern niche.
+            p = circle(p, at(0.0, 0.22), 0.34 * u).fill_color(hex(0x1e2c33)).fill().stroke();
+            circle(p, at(0.0, 0.22), 0.19 * u).fill_color(hex(glow)).fill()
+        }
+        BuildingKind::Town => {
+            // Barrow: vaulted stone burial hall with sloped slate roof, faction ridge banner & bone-arch entrance.
+            p = rrect(p, at(0.0, 0.92), 2.38 * u, 0.42 * u, 0.12 * u).fill_color(hex(slate_dark)).fill().stroke();
+            let mound = [at(-1.24, 0.82), at(-1.12, -0.22), at(0.0, -1.32), at(1.12, -0.22), at(1.24, 0.82)];
+            p = poly(p, &mound).fill_color(hex(slate_mid)).fill();
+            p = poly(p, &[at(0.0, -1.32), at(1.12, -0.22), at(1.24, 0.82), at(0.0, 0.82)])
+                .fill_color(hex(slate_dark))
+                .fill();
+            p = poly(p, &mound).stroke();
+            // Faction eaves trim & bone ridge crest.
+            let roof = [at(-1.38, -0.14), at(0.0, -1.48), at(1.38, -0.14), at(1.02, -0.02), at(0.0, -0.96), at(-1.02, -0.02)];
+            p = poly(p, &roof).fill_color(hex(color)).fill().stroke();
+            p = poly(p, &[at(-0.34, -1.24), at(0.0, -1.86), at(0.34, -1.24)]).fill_color(hex(bone)).fill().stroke();
+            // Glowing crypt doorway framed in ivory ribs.
+            p = rrect(p, at(0.0, 0.34), 0.92 * u, 0.98 * u, 0.38 * u).fill_color(hex(bone)).fill().stroke();
+            p = rrect(p, at(0.0, 0.40), 0.62 * u, 0.78 * u, 0.26 * u).fill_color(hex(0x16242b)).fill().stroke();
+            circle(p, at(0.0, 0.28), 0.20 * u).fill_color(hex(glow)).fill()
+        }
+        BuildingKind::City => {
+            // Bonekeep: towering slate citadel with twin horned bone spires, faction drapes & glowing soul-gate.
+            p = rrect(p, at(0.0, 0.98), 2.74 * u, 0.42 * u, 0.10 * u).fill_color(hex(slate_dark)).fill().stroke();
+            // Left & right slate towers.
+            p = rrect(p, at(-0.92, -0.04), 0.86 * u, 1.88 * u, 0.10 * u).fill_color(hex(slate_lit)).fill().stroke();
+            p = rrect(p, at(0.92, -0.04), 0.86 * u, 1.88 * u, 0.10 * u).fill_color(hex(slate_mid)).fill().stroke();
+            // Central keep wall.
+            p = rrect(p, at(0.0, 0.18), 1.48 * u, 1.48 * u, 0.10 * u).fill_color(hex(slate_mid)).fill().stroke();
+            // Steep faction-colored spires topped with pale bone horns.
+            for (sx, col) in [(-0.92_f32, color), (0.92_f32, dark_accent)] {
+                p = poly(p, &[at(sx - 0.54, -0.94), at(sx, -2.02), at(sx + 0.54, -0.94)])
+                    .fill_color(hex(col))
+                    .fill()
+                    .stroke();
+                p = poly(p, &[at(sx - 0.18, -1.68), at(sx, -2.38), at(sx + 0.18, -1.68)])
+                    .fill_color(hex(bone))
+                    .fill()
+                    .stroke();
+            }
+            // Center banner & spectral brazier.
+            p = p.begin_path().move_to(x, y - 0.56 * u).line_to(x, y - 1.72 * u).stroke();
+            p = poly(p, &[at(0.0, -1.72), at(0.84, -1.46), at(0.0, -1.16)]).fill_color(hex(color)).fill().stroke();
+            // Arched ivory-bone gatehouse with glowing sea-teal mist.
+            p = rrect(p, at(0.0, 0.36), 1.06 * u, 1.12 * u, 0.44 * u).fill_color(hex(bone)).fill().stroke();
+            p = rrect(p, at(0.0, 0.44), 0.72 * u, 0.88 * u, 0.30 * u).fill_color(hex(0x132229)).fill().stroke();
+            p = circle(p, at(0.0, 0.32), 0.24 * u).fill_color(hex(glow)).fill();
+            // Glowing tower slits.
+            p = rrect(p, at(-0.92, -0.20), 0.18 * u, 0.42 * u, 0.08 * u).fill_color(hex(glow)).fill();
+            rrect(p, at(0.92, -0.20), 0.18 * u, 0.42 * u, 0.08 * u).fill_color(hex(glow)).fill()
+        }
+    }
+}
+
 /// - Town: stone-and-half-timber medieval cottage with chimney, faction roof & glowing window.
 /// - City (Castle): stone masonry fortress with twin crenellated towers, steep faction roofs,
 ///   arched wooden portcullis gate & fluttering golden banner.
@@ -1295,6 +1432,30 @@ pub fn tile_building_snow(
                 .fill()
                 .stroke()
         }
+        TileBuildingKind::Tollhouse => {
+            poly(p, &[at(-1.08, -0.64), at(1.08, -0.64), at(0.88, -1.04), at(-0.88, -1.04)])
+                .fill_color(cap)
+                .fill()
+                .stroke()
+        }
+        TileBuildingKind::SaltCrypt => {
+            poly(p, &[at(-1.02, -0.62), at(0.0, -1.18), at(1.02, -0.62), at(0.40, -0.76), at(-0.40, -0.76)])
+                .fill_color(cap)
+                .fill()
+                .stroke()
+        }
+        TileBuildingKind::RuneVault => {
+            poly(p, &[at(-0.66, -0.88), at(0.0, -1.56), at(0.66, -0.88), at(0.22, -1.0), at(-0.22, -1.0)])
+                .fill_color(cap)
+                .fill()
+                .stroke()
+        }
+        TileBuildingKind::WreckYard => {
+            poly(p, &[at(-1.04, -0.54), at(0.0, -1.18), at(1.04, -0.54), at(0.44, -0.72), at(-0.44, -0.72)])
+                .fill_color(cap)
+                .fill()
+                .stroke()
+        }
     }
 }
 
@@ -1479,6 +1640,7 @@ pub fn knight(p: Painter, (x, y): (f32, f32), color: u32, r: f32, line: f32) -> 
 pub fn spell_colors(spell: Spell) -> (u32, u32, u32) {
     match spell {
         Spell::Frost => (0xcfeeff, 0x2478b8, 0x96dcff),
+        Spell::HexWard => (0xdbeeff, 0x2a6fb8, 0x7ec8ff),
         Spell::Bounty => (0xffe88c, 0xc27b14, 0xffd447),
         Spell::Lure => (0xffd6cc, 0xb53828, 0xff8264),
         Spell::Windfall => (0xfff2c4, 0xb87308, 0xffcc42),
@@ -1489,6 +1651,18 @@ pub fn spell_colors(spell: Spell) -> (u32, u32, u32) {
         Spell::Shatter => (0xffdac4, 0xc2381a, 0xff8652),
         Spell::SummonWolf => (0xe2e8f0, 0x475569, 0x94a3b8),
         Spell::SummonGiant => (0xf4e3cc, 0x824c1c, 0xdaa466),
+        // Undead (Salt-Bound) spells — ghostly sea-teal, pale bone, and deep abyssal violet.
+        Spell::TideReap => (0xc4f8ec, 0x0f766e, 0x5eead4),
+        Spell::SeaMist => (0xd2f1f8, 0x1e607a, 0x7dd3fc),
+        Spell::PressGang => (0xe7e1d3, 0x4b3f35, 0xcabca0),
+        Spell::MireCurse => (0xcdf5dc, 0x1c6b48, 0x52d68a),
+        Spell::RaiseSkeleton => (0xf0ece0, 0x3b4d59, 0x99e6d8),
+        Spell::KnitBone => (0xd8faee, 0x16806c, 0x64f0cc),
+        Spell::FogShroud => (0xcce8f0, 0x1c5268, 0x76d6e6),
+        Spell::Siphon => (0xe8d9ff, 0x5b2ca8, 0xb88cff),
+        Spell::RuinTide => (0xd5d8ff, 0x2f3b96, 0x7d8aff),
+        Spell::CallWraith => (0xc8f4ff, 0x1a5f82, 0x67e8f9),
+        Spell::RaiseSeaColossus => (0xebe5d5, 0x334155, 0x94d8c8),
     }
 }
 
@@ -1842,6 +2016,18 @@ pub fn spell_emblem(p: Painter, spell: Spell, (x, y): (f32, f32), r: f32, line: 
             let p = poly(p, &shield).fill_color(ink).fill();
             segment(p.stroke_color(hex(0xffffff)).line_width(stroke * 0.8), at(0.0, -0.36), at(0.0, 0.36))
         }
+        Spell::HexWard => {
+            let hex_pts = [
+                at(0.0, -0.56),
+                at(0.48, -0.28),
+                at(0.48, 0.28),
+                at(0.0, 0.56),
+                at(-0.48, 0.28),
+                at(-0.48, -0.28),
+            ];
+            let p = poly(p, &hex_pts).fill_color(ink).fill();
+            circle(p, (x, y), r * 0.18).fill_color(hex(0xffffff)).fill()
+        }
         Spell::Mend => {
             let p = rrect(p, (x, y), r * 0.34, r * 0.98, r * 0.08).fill_color(ink).fill();
             rrect(p, (x, y), r * 0.98, r * 0.34, r * 0.08).fill_color(ink).fill()
@@ -1864,6 +2050,67 @@ pub fn spell_emblem(p: Painter, spell: Spell, (x, y): (f32, f32), r: f32, line: 
             let p = circle(p, at(0.0, -0.34), r * 0.25).fill_color(ink).fill();
             let body = [at(-0.50, -0.08), at(0.50, -0.08), at(0.34, 0.58), at(-0.34, 0.58)];
             poly(p, &body).fill_color(ink).fill()
+        }
+        Spell::TideReap => {
+            // Crescent sea-scythe wave.
+            let blade = [at(-0.52, -0.18), at(0.08, -0.60), at(0.54, -0.16), at(0.16, -0.26), at(-0.24, 0.08)];
+            let p = poly(p, &blade).fill_color(ink).fill();
+            segment(p.stroke_color(ink).line_width(stroke), at(0.24, -0.24), at(-0.28, 0.62))
+        }
+        Spell::SeaMist => {
+            let mut p = p.stroke_color(ink).line_width(stroke * 1.05);
+            for dy in [-0.28, 0.04, 0.36] {
+                p = p
+                    .begin_path()
+                    .move_to(x - 0.54 * r, y + dy * r)
+                    .quadratic_curve_to(point(px(x - 0.16 * r), px(y + (dy - 0.20) * r)), point(px(x), px(y + dy * r)))
+                    .quadratic_curve_to(point(px(x + 0.16 * r), px(y + (dy + 0.20) * r)), point(px(x + 0.54 * r), px(y + dy * r)))
+                    .stroke();
+            }
+            p
+        }
+        Spell::PressGang | Spell::RaiseSkeleton => {
+            // Crisp chibi skull sign.
+            let p = circle(p, at(0.0, -0.14), r * 0.44).fill_color(ink).fill();
+            let p = rrect(p, at(0.0, 0.34), r * 0.52, r * 0.32, r * 0.08).fill_color(ink).fill();
+            let p = circle(p, at(-0.16, -0.14), r * 0.11).fill_color(hex(0xffffff)).fill();
+            circle(p, at(0.16, -0.14), r * 0.11).fill_color(hex(0xffffff)).fill()
+        }
+        Spell::MireCurse => {
+            let p = circle(p, at(0.0, 0.14), r * 0.42).fill_color(ink).fill();
+            let p = circle(p, at(-0.34, -0.28), r * 0.14).fill_color(ink).fill();
+            circle(p, at(0.26, -0.38), r * 0.18).fill_color(ink).fill()
+        }
+        Spell::KnitBone => {
+            let p = segment(p.stroke_color(ink).line_width(stroke * 1.4), at(-0.42, -0.42), at(0.42, 0.42));
+            let p = segment(p, at(0.42, -0.42), at(-0.42, 0.42));
+            circle(p, (x, y), r * 0.20).fill_color(hex(0xffffff)).fill()
+        }
+        Spell::FogShroud => {
+            let shield = [at(-0.48, -0.52), at(0.48, -0.52), at(0.48, 0.0), at(0.0, 0.58), at(-0.48, 0.0)];
+            let p = poly(p, &shield).fill_color(ink).fill();
+            circle(p, at(0.0, -0.06), r * 0.20).fill_color(hex(0xffffff)).fill()
+        }
+        Spell::Siphon => {
+            let drop = [at(0.0, -0.60), at(0.42, 0.08), at(0.24, 0.54), at(-0.24, 0.54), at(-0.42, 0.08)];
+            let p = poly(p, &drop).fill_color(ink).fill();
+            circle(p, at(-0.08, 0.10), r * 0.12).fill_color(hex(0xffffff)).fill()
+        }
+        Spell::RuinTide => {
+            let p = star(p, (x, y), r * 0.66).fill_color(ink).fill();
+            circle(p, (x, y), r * 0.22).fill_color(hex(0x99f6e4)).fill()
+        }
+        Spell::CallWraith => {
+            let cowl = [at(0.0, -0.60), at(0.46, 0.04), at(0.32, 0.56), at(0.0, 0.34), at(-0.32, 0.56), at(-0.46, 0.04)];
+            let p = poly(p, &cowl).fill_color(ink).fill();
+            let p = circle(p, at(-0.14, -0.12), r * 0.09).fill_color(hex(0xffffff)).fill();
+            circle(p, at(0.14, -0.12), r * 0.09).fill_color(hex(0xffffff)).fill()
+        }
+        Spell::RaiseSeaColossus => {
+            let p = circle(p, at(0.0, -0.34), r * 0.28).fill_color(ink).fill();
+            let body = [at(-0.56, -0.06), at(0.56, -0.06), at(0.38, 0.58), at(-0.38, 0.58)];
+            let p = poly(p, &body).fill_color(ink).fill();
+            circle(p, at(0.0, 0.20), r * 0.14).fill_color(hex(0x99f6e4)).fill()
         }
     }
 }
@@ -2926,6 +3173,233 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 .stroke();
             circle(p, at(0.94, -0.14), r * 0.08).fill_color(hex(0xe4edf5)).fill().stroke()
         }
+        // ----- Undead (The Salt-Bound) Units -----
+        UnitKind::Thrall => {
+            // Hooded drowned harbor laborer carrying a driftwood repair mallet.
+            let mut p = ground_shadow(p, at(0.0, 0.96), r * 0.94);
+            p = ink_pen(p, lw);
+            let robe = [at(-0.58, 0.86), at(-0.46, -0.06), at(0.46, -0.06), at(0.58, 0.86)];
+            p = poly(p, &robe).fill_color(hex(color)).fill();
+            p = poly(p, &[at(0.02, -0.06), at(0.46, -0.06), at(0.58, 0.86), at(0.06, 0.86)])
+                .fill_color(hex(dark))
+                .fill();
+            p = poly(p, &robe).stroke();
+            // Pale skull face tucked under weathered hood.
+            p = circle(p, at(0.0, -0.36), r * 0.42).fill_color(hex(0xebe5d5)).fill().stroke();
+            p = poly(p, &[at(-0.54, -0.16), at(-0.46, -0.78), at(0.0, -1.02), at(0.46, -0.78), at(0.54, -0.16), at(0.32, -0.44), at(-0.32, -0.44)])
+                .fill_color(hex(0x3a4b57))
+                .fill()
+                .stroke();
+            p = circle(p, at(-0.14, -0.34), r * 0.075).fill_color(hex(0x5ef2d6)).fill();
+            p = circle(p, at(0.14, -0.34), r * 0.075).fill_color(hex(0x5ef2d6)).fill();
+            // Driftwood repair mallet.
+            p = p
+                .stroke_color(hex(0x6b5340))
+                .line_width((lw * 1.4).max(1.8))
+                .begin_path()
+                .move_to(x + 0.48 * r, y + 0.68 * r)
+                .line_to(x + 0.82 * r, y - 0.50 * r)
+                .stroke();
+            p = ink_pen(p, lw * 0.9);
+            rrect(p, at(0.84, -0.52), 0.56 * r, 0.30 * r, 0.08 * r)
+                .fill_color(hex(0x94a3b0))
+                .fill()
+                .stroke()
+        }
+        UnitKind::LanternShade => {
+            // Floating spectral harbor-light scout carrying a glowing sea-teal lantern.
+            let mut p = ground_shadow(p, at(0.0, 1.02), r * 0.80);
+            p = ink_pen(p, lw);
+            let wisp = [
+                at(0.0, -0.96),
+                at(0.56, -0.26),
+                at(0.46, 0.72),
+                at(0.16, 0.48),
+                at(0.0, 0.86),
+                at(-0.20, 0.48),
+                at(-0.48, 0.72),
+                at(-0.56, -0.26),
+            ];
+            p = poly(p, &wisp).fill_color(hex(color)).fill().stroke();
+            p = circle(p, at(-0.14, -0.32), r * 0.085).fill_color(hex(0x7efce4)).fill();
+            p = circle(p, at(0.14, -0.32), r * 0.085).fill_color(hex(0x7efce4)).fill();
+            // Glowing brass-and-mist harbor lantern.
+            p = circle(p, at(0.74, 0.04), r * 0.34).fill_color(hexa(0x5ef2d6, 0.35)).fill();
+            p = rrect(p, at(0.74, 0.04), 0.36 * r, 0.48 * r, 0.10 * r)
+                .fill_color(hex(0x5ef2d6))
+                .fill()
+                .stroke();
+            rrect(p, at(0.74, -0.24), 0.44 * r, 0.14 * r, 0.05 * r)
+                .fill_color(hex(0x3a4854))
+                .fill()
+                .stroke()
+        }
+        UnitKind::Skeleton => {
+            // Chibi Salt-Bound Skeleton warrior: ivory skull, ribcage, faction buckler & cutlass.
+            let mut p = ground_shadow(p, at(0.0, 0.98), r * 0.98);
+            p = ink_pen(p, lw);
+            // Ivory ribcage torso over dark tunic.
+            p = rrect(p, at(0.0, 0.30), 0.92 * r, 0.88 * r, 0.22 * r).fill_color(hex(0x28343d)).fill().stroke();
+            for dy in [0.06, 0.26, 0.46] {
+                p = rrect(p, at(0.0, dy), 0.64 * r, 0.11 * r, 0.04 * r).fill_color(hex(0xf2ede0)).fill();
+            }
+            // Round faction buckler on left.
+            p = circle(p, at(-0.62, 0.28), r * 0.42).fill_color(hex(color)).fill().stroke();
+            p = circle(p, at(-0.62, 0.28), r * 0.18).fill_color(hex(0xe8e2d2)).fill().stroke();
+            // Notched cutlass on right.
+            p = poly(p, &[at(0.56, 0.30), at(0.98, -0.78), at(1.16, -0.58), at(0.76, 0.36)])
+                .fill_color(hex(0xdce6f0))
+                .fill()
+                .stroke();
+            // Chibi skull + jaw + sea-teal eyes.
+            p = circle(p, at(0.0, -0.44), r * 0.48).fill_color(hex(0xf5f1e6)).fill().stroke();
+            p = rrect(p, at(0.0, -0.06), 0.48 * r, 0.22 * r, 0.06 * r).fill_color(hex(0xe8e2d2)).fill().stroke();
+            p = circle(p, at(-0.17, -0.44), r * 0.11).fill_color(hex(palette::INK)).fill();
+            p = circle(p, at(0.17, -0.44), r * 0.11).fill_color(hex(palette::INK)).fill();
+            p = circle(p, at(-0.17, -0.44), r * 0.055).fill_color(hex(0x5ef2d6)).fill();
+            p = circle(p, at(0.17, -0.44), r * 0.055).fill_color(hex(0x5ef2d6)).fill();
+            // Faction headband / tattered helm band.
+            rrect(p, at(0.0, -0.76), 0.78 * r, 0.18 * r, 0.06 * r).fill_color(hex(color)).fill().stroke()
+        }
+        UnitKind::Necromancer => {
+            // Salt-Bound sea-witch / bone-caller: horned cowl, dark faction robes, glowing soul-staff.
+            let mut p = ground_shadow(p, at(0.0, 0.98), r * 1.0);
+            p = ink_pen(p, lw);
+            let robe = [at(-0.68, 0.88), at(-0.46, -0.06), at(0.46, -0.06), at(0.66, 0.88)];
+            p = poly(p, &robe).fill_color(hex(color)).fill();
+            p = poly(p, &[at(0.0, -0.06), at(0.46, -0.06), at(0.66, 0.88), at(0.08, 0.88)])
+                .fill_color(hex(dark))
+                .fill();
+            p = poly(p, &robe).stroke();
+            // Bone collar mantle.
+            p = poly(p, &[at(-0.56, 0.08), at(0.0, 0.34), at(0.56, 0.08), at(0.40, -0.10), at(-0.40, -0.10)])
+                .fill_color(hex(0xebe5d5))
+                .fill()
+                .stroke();
+            // Shadowed cowl with twin bone horns & glowing violet-teal eyes.
+            p = circle(p, at(0.0, -0.42), r * 0.44).fill_color(hex(0x1f2b33)).fill().stroke();
+            p = poly(p, &[at(-0.34, -0.76), at(-0.72, -1.20), at(-0.14, -0.84)]).fill_color(hex(0xf2ede0)).fill().stroke();
+            p = poly(p, &[at(0.34, -0.76), at(0.72, -1.20), at(0.14, -0.84)]).fill_color(hex(0xf2ede0)).fill().stroke();
+            p = circle(p, at(-0.15, -0.40), r * 0.085).fill_color(hex(0x5ef2d6)).fill();
+            p = circle(p, at(0.15, -0.40), r * 0.085).fill_color(hex(0x5ef2d6)).fill();
+            // Gnarled driftwood staff topped with glowing soul orb.
+            p = p
+                .stroke_color(hex(0x5a4636))
+                .line_width((lw * 1.4).max(1.8))
+                .begin_path()
+                .move_to(x + 0.72 * r, y + 0.86 * r)
+                .line_to(x + 0.78 * r, y - 0.68 * r)
+                .stroke();
+            p = ink_pen(p, lw * 0.85);
+            p = circle(p, at(0.78, -0.78), r * 0.32).fill_color(hexa(0x5ef2d6, 0.35)).fill();
+            circle(p, at(0.78, -0.78), r * 0.22).fill_color(hex(0x7efce4)).fill().stroke()
+        }
+        UnitKind::BoneCatapult => {
+            // Wheeled driftwood siege cart with curved ribcage sling arm & glowing cursed boulder.
+            let mut p = ground_shadow(p, at(0.0, 0.94), r * 1.15);
+            p = ink_pen(p, lw);
+            // Catapult chassis.
+            p = rrect(p, at(0.0, 0.32), 1.72 * r, 0.56 * r, 0.14 * r)
+                .fill_color(hex(0x5c493a))
+                .fill()
+                .stroke();
+            // Faction side-banner trim.
+            p = rrect(p, at(0.0, 0.28), 1.24 * r, 0.26 * r, 0.06 * r)
+                .fill_color(hex(color))
+                .fill()
+                .stroke();
+            // Curved pale bone throwing arm.
+            p = poly(p, &[at(-0.18, 0.18), at(0.68, -0.78), at(0.84, -0.60), at(0.06, 0.22)])
+                .fill_color(hex(0xf2ede0))
+                .fill()
+                .stroke();
+            // Glowing cursed sea-stone payload in sling.
+            p = circle(p, at(0.84, -0.78), r * 0.30).fill_color(hex(0x5ef2d6)).fill().stroke();
+            // Twin spoked wheels.
+            for dx in [-0.54, 0.54] {
+                p = circle(p, at(dx, 0.68), r * 0.32).fill_color(hex(0x3a4854)).fill().stroke();
+                p = circle(p, at(dx, 0.68), r * 0.13).fill_color(hex(0xebe5d5)).fill();
+            }
+            p
+        }
+        UnitKind::RisenCrewman => {
+            // Compact risen sailor rising from pale mist with rusted blade.
+            let mut p = ground_shadow(p, at(0.0, 0.92), r * 0.85);
+            p = ink_pen(p, lw);
+            p = ellipse(p, at(0.0, 0.72), r * 0.66, r * 0.26, 0.0).fill_color(hexa(0x5ef2d6, 0.45)).fill();
+            p = rrect(p, at(0.0, 0.26), 0.78 * r, 0.74 * r, 0.18 * r).fill_color(hex(color)).fill().stroke();
+            p = circle(p, at(0.0, -0.34), r * 0.42).fill_color(hex(0xebe5d5)).fill().stroke();
+            p = circle(p, at(-0.14, -0.34), r * 0.08).fill_color(hex(0x5ef2d6)).fill();
+            p = circle(p, at(0.14, -0.34), r * 0.08).fill_color(hex(0x5ef2d6)).fill();
+            poly(p, &[at(0.46, 0.24), at(0.86, -0.50), at(0.98, -0.34), at(0.62, 0.34)])
+                .fill_color(hex(0xc4d0dc))
+                .fill()
+                .stroke()
+        }
+        UnitKind::Wraith => {
+            // Fast spectral hooded assassin with sweeping translucent veil & glowing teal claws.
+            let mut p = ground_shadow(p, at(0.0, 0.96), r * 0.90);
+            p = ink_pen(p, lw);
+            let shroud = [
+                at(0.0, -1.04),
+                at(0.68, -0.24),
+                at(0.76, 0.68),
+                at(0.32, 0.42),
+                at(0.0, 0.92),
+                at(-0.32, 0.42),
+                at(-0.76, 0.68),
+                at(-0.68, -0.24),
+            ];
+            p = poly(p, &shroud).fill_color(hex(0x28475c)).fill();
+            p = poly(p, &[at(0.0, -1.04), at(0.56, -0.26), at(0.46, 0.56), at(0.0, 0.28)])
+                .fill_color(hex(color))
+                .fill();
+            p = poly(p, &shroud).stroke();
+            // Spectral hood void & bright eyes.
+            p = circle(p, at(0.0, -0.38), r * 0.36).fill_color(hex(0x132029)).fill().stroke();
+            p = circle(p, at(-0.14, -0.38), r * 0.095).fill_color(hex(0x7efce4)).fill();
+            p = circle(p, at(0.14, -0.38), r * 0.095).fill_color(hex(0x7efce4)).fill();
+            // Glowing spectral scythe-claw.
+            poly(p, &[at(0.48, 0.02), at(1.06, -0.44), at(0.96, 0.04), at(0.54, 0.24)])
+                .fill_color(hex(0x7efce4))
+                .fill()
+                .stroke()
+        }
+        UnitKind::SeaColossus => {
+            // Towering bone-and-driftwood sea-leviathan titan with glowing ribcage core & heavy anchor.
+            let mut p = ground_shadow(p, at(0.0, 1.06), r * 1.24);
+            p = ink_pen(p, lw);
+            let torso = [
+                at(-0.88, 0.88),
+                at(-0.98, -0.36),
+                at(-0.46, -0.78),
+                at(0.46, -0.78),
+                at(0.98, -0.36),
+                at(0.88, 0.88),
+            ];
+            p = poly(p, &torso).fill_color(hex(0x465866)).fill().stroke();
+            // Faction shoulder plates.
+            p = circle(p, at(-0.74, -0.34), r * 0.34).fill_color(hex(color)).fill().stroke();
+            p = circle(p, at(0.74, -0.34), r * 0.34).fill_color(hex(dark)).fill().stroke();
+            // Glowing sea-teal core framed by ivory ribs.
+            p = circle(p, at(0.0, 0.16), r * 0.36).fill_color(hex(0x5ef2d6)).fill().stroke();
+            for dy in [-0.04, 0.16, 0.36] {
+                p = rrect(p, at(0.0, dy), 0.96 * r, 0.12 * r, 0.04 * r).fill_color(hex(0xf2ede0)).fill().stroke();
+            }
+            // Horned skull crown.
+            p = circle(p, at(0.0, -0.78), r * 0.40).fill_color(hex(0xf5f1e6)).fill().stroke();
+            p = circle(p, at(-0.14, -0.78), r * 0.085).fill_color(hex(0x5ef2d6)).fill();
+            p = circle(p, at(0.14, -0.78), r * 0.085).fill_color(hex(0x5ef2d6)).fill();
+            // Massive anchor-club on right.
+            p = rrect(p, at(0.96, 0.04), r * 0.34, r * 1.40, r * 0.12)
+                .fill_color(hex(0x3a4954))
+                .fill()
+                .stroke();
+            rrect(p, at(0.96, -0.46), r * 0.56, r * 0.20, r * 0.06)
+                .fill_color(hex(0x94a8b8))
+                .fill()
+                .stroke()
+        }
     }
 }
 
@@ -3096,6 +3570,97 @@ pub fn tile_building(
             p = circle(p, at(0.0, 0.34), 0.26 * u).fill_color(hex(0x855022)).fill().stroke();
             circle(p, at(0.0, 0.34), 0.10 * u).fill_color(hex(palette::GOLD)).fill()
         }
+        // ----- Undead (Salt-Bound) Special Tile Buildings -----
+        TileBuildingKind::Tollhouse => {
+            // Weathered driftwood harbor tollhouse with faction canopy & hanging spectral lantern.
+            p = rrect(p, at(0.0, 0.34), 2.02 * u, 1.12 * u, 0.10 * u)
+                .fill_style(vgrad(y - 0.20 * u, y + 0.90 * u, 0x6f7f8c, 0x3b4852))
+                .fill()
+                .stroke();
+            let roof = [at(-1.26, -0.20), at(1.26, -0.20), at(0.96, -1.04), at(-0.96, -1.04)];
+            p = poly(p, &roof).fill_color(hex(accent)).fill();
+            p = poly(p, &[at(0.10, -1.04), at(0.96, -1.04), at(1.26, -0.20), at(0.10, -0.20)])
+                .fill_color(hex(accent_dark))
+                .fill();
+            p = poly(p, &roof).stroke();
+            // Glowing sea-teal soul-lantern emblem.
+            p = circle(p, at(0.0, 0.38), 0.42 * u).fill_color(hex(0x16242b)).fill().stroke();
+            circle(p, at(0.0, 0.38), 0.24 * u)
+                .fill_color(hex(if active { 0x5ef2d6 } else { 0x6d7d87 }))
+                .fill()
+        }
+        TileBuildingKind::SaltCrypt => {
+            // Salt-encrusted slate mausoleum with peaked faction roof, glowing wraith arch & crystalline salt spires.
+            p = rrect(p, at(0.0, 0.30), 1.98 * u, 1.20 * u, 0.12 * u)
+                .fill_style(vgrad(y - 0.30 * u, y + 0.90 * u, 0x8aa1ae, 0x435663))
+                .fill()
+                .stroke();
+            let roof = [at(-1.20, -0.28), at(0.0, -1.18), at(1.20, -0.28)];
+            p = poly(p, &roof).fill_color(hex(accent)).fill();
+            p = poly(p, &[at(0.0, -1.18), at(1.20, -0.28), at(0.0, -0.28)])
+                .fill_color(hex(accent_dark))
+                .fill();
+            p = poly(p, &roof).stroke();
+            // Salt-crystal shards flanking the crypt.
+            p = poly(p, &[at(-1.05, 0.84), at(-0.92, -0.02), at(-0.72, 0.84)])
+                .fill_color(hex(0xe6f7f5))
+                .fill()
+                .stroke();
+            p = poly(p, &[at(0.72, 0.84), at(0.92, -0.02), at(1.05, 0.84)])
+                .fill_color(hex(0xccebe7))
+                .fill()
+                .stroke();
+            // Spectral wraith doorway arch.
+            p = rrect(p, at(0.0, 0.44), 0.86 * u, 0.78 * u, 0.34 * u)
+                .fill_color(hex(if active { 0x103c42 } else { 0x2c363e }))
+                .fill()
+                .stroke();
+            // Glowing wraith wisp inside the crypt arch.
+            circle(p, at(0.0, 0.36), 0.24 * u)
+                .fill_color(hex(if active { 0x7efce4 } else { 0x7b8994 }))
+                .fill()
+        }
+        TileBuildingKind::RuneVault => {
+            // Dark slate obelisk spire with faction banner trim, floating soul-flame & glowing rune.
+            let tower = [at(-0.74, 0.88), at(-0.56, -0.78), at(0.56, -0.78), at(0.74, 0.88)];
+            p = poly(p, &tower)
+                .fill_style(vgrad(y - 0.78 * u, y + 0.88 * u, 0x5c6e7c, 0x2c3944))
+                .fill()
+                .stroke();
+            let spire = [at(-0.76, -0.74), at(0.0, -1.62), at(0.76, -0.74)];
+            p = poly(p, &spire).fill_color(hex(accent)).fill();
+            p = poly(p, &[at(0.0, -1.62), at(0.76, -0.74), at(0.0, -0.74)])
+                .fill_color(hex(accent_dark))
+                .fill();
+            p = poly(p, &spire).stroke();
+            if active {
+                p = circle(p, at(0.0, -1.84), 0.20 * u).fill_color(hex(0x5ef2d6)).fill().stroke();
+            }
+            // Glowing rune diamond on obelisk face.
+            poly(p, &[at(0.0, -0.26), at(0.32, 0.20), at(0.0, 0.66), at(-0.32, 0.20)])
+                .fill_color(hex(if active { 0x5ef2d6 } else { 0x7c8a96 }))
+                .fill()
+                .stroke()
+        }
+        TileBuildingKind::WreckYard => {
+            // Driftwood ship-rib siege yard with faction roof & bone catapult wheel.
+            p = rrect(p, at(0.0, 0.28), 2.04 * u, 1.18 * u, 0.10 * u)
+                .fill_style(vgrad(y - 0.32 * u, y + 0.88 * u, 0x6e5d4f, 0x3f342c))
+                .fill()
+                .stroke();
+            let roof = [at(-1.24, -0.28), at(0.0, -1.16), at(1.24, -0.28)];
+            p = poly(p, &roof).fill_color(hex(accent)).fill();
+            p = poly(p, &[at(0.0, -1.16), at(1.24, -0.28), at(0.0, -0.28)])
+                .fill_color(hex(accent_dark))
+                .fill();
+            p = poly(p, &roof).stroke();
+            // Bone-rimmed catapult wheel + glowing core.
+            p = circle(p, at(0.0, 0.34), 0.46 * u).fill_color(hex(0xf2ede0)).fill().stroke();
+            p = circle(p, at(0.0, 0.34), 0.24 * u).fill_color(hex(0x283842)).fill().stroke();
+            circle(p, at(0.0, 0.34), 0.11 * u)
+                .fill_color(hex(if active { 0x5ef2d6 } else { 0x7c8a96 }))
+                .fill()
+        }
     }
 }
 
@@ -3228,6 +3793,7 @@ pub fn rich_badge(p: Painter, (x, y): (f32, f32), r: f32, line: f32) -> Painter 
 pub enum Glyph {
     Road,
     Building(BuildingKind),
+    FactionBuilding(BuildingKind, Faction),
     Unit(UnitKind),
     TileBuilding(TileBuildingKind),
     Spell(Spell),
@@ -3236,6 +3802,38 @@ pub enum Glyph {
     Hold,
     Chest,
     Shrine,
+}
+
+/// Draws a Fallen Bones battlefield pile (crossed ivory bones, weathered skull & faint teal glow).
+pub fn bone_pile(p: Painter, (x, y): (f32, f32), r: f32, line: f32) -> Painter {
+    let lw = line.max(1.0);
+    let mut p = ground_shadow(p, (x, y + 0.42 * r), r * 1.1);
+    p = circle(p, (x, y + 0.08 * r), r * 0.92).fill_color(hexa(0x5ef2d6, 0.22)).fill();
+    // Crossed ivory bones underneath.
+    p = p
+        .stroke_color(hex(palette::INK))
+        .line_width((lw * 2.2).max(2.6))
+        .line_cap(LineCap::Round)
+        .begin_path()
+        .move_to(x - 0.72 * r, y - 0.18 * r)
+        .line_to(x + 0.72 * r, y + 0.42 * r)
+        .move_to(x + 0.72 * r, y - 0.18 * r)
+        .line_to(x - 0.72 * r, y + 0.42 * r)
+        .stroke();
+    p = p
+        .stroke_color(hex(0xf2ede0))
+        .line_width((lw * 1.25).max(1.5))
+        .begin_path()
+        .move_to(x - 0.72 * r, y - 0.18 * r)
+        .line_to(x + 0.72 * r, y + 0.42 * r)
+        .move_to(x + 0.72 * r, y - 0.18 * r)
+        .line_to(x - 0.72 * r, y + 0.42 * r)
+        .stroke();
+    // Weathered skull resting atop the bones.
+    p = ink_pen(p, lw * 0.9);
+    p = circle(p, (x, y - 0.12 * r), r * 0.46).fill_color(hex(0xf5f1e6)).fill().stroke();
+    p = circle(p, (x - 0.16 * r, y - 0.12 * r), r * 0.10).fill_color(hex(0x1f2933)).fill();
+    circle(p, (x + 0.16 * r, y - 0.12 * r), r * 0.10).fill_color(hex(0x1f2933)).fill()
 }
 
 /// `glyph` drawn to fit a `w` × `h` box at the origin, in `color`.
@@ -3247,6 +3845,11 @@ pub fn glyph(p: Painter, glyph: Glyph, color: u32, w: f32, h: f32) -> Painter {
             let u = h / if kind == BuildingKind::City { 6.2 } else { 4.8 };
             let y = if kind == BuildingKind::City { h * 0.60 } else { h * 0.54 };
             building(p, (c.0, y), kind, color, u, 1.25)
+        }
+        Glyph::FactionBuilding(kind, faction) => {
+            let u = h / if kind == BuildingKind::City { 6.2 } else { 4.8 };
+            let y = if kind == BuildingKind::City { h * 0.60 } else { h * 0.54 };
+            building_for(p, (c.0, y), kind, faction, color, u, 1.25)
         }
         Glyph::Unit(kind) => unit_piece(p, (c.0, h * 0.54), kind, color, h * 0.34, 1.25),
         Glyph::TileBuilding(kind) => tile_building(p, (c.0, h * 0.58), kind, color, true, h * 0.28, 1.15),

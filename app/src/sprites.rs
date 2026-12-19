@@ -116,6 +116,13 @@ pub fn all_uris() -> Vec<&'static str> {
     }
     push(&mut out, PORTRAIT_TORSTEN);
     push(&mut out, PORTRAIT_HALVAR);
+    push(&mut out, PORTRAIT_BAILIFF_ORM);
+    push(&mut out, PORTRAIT_TORSTEN_UNDEAD);
+    push(&mut out, PORTRAIT_MAREN);
+    push(&mut out, PORTRAIT_MAREN_UNDEAD);
+    push(&mut out, PORTRAIT_VALEN);
+    push(&mut out, PORTRAIT_CASSIAN);
+    push(&mut out, PORTRAIT_ANCHOR_WARDEN);
 
     out
 }
@@ -601,6 +608,13 @@ pub fn draw_nine_slice(
 
 pub const PORTRAIT_TORSTEN: &str = "asset:/@kings-cove-app/portraits/torsten.png";
 pub const PORTRAIT_HALVAR: &str = "asset:/@kings-cove-app/portraits/halvar.png";
+pub const PORTRAIT_BAILIFF_ORM: &str = "asset:/@kings-cove-app/portraits/bailiff_orm.png";
+pub const PORTRAIT_TORSTEN_UNDEAD: &str = "asset:/@kings-cove-app/portraits/torsten_undead.png";
+pub const PORTRAIT_MAREN: &str = "asset:/@kings-cove-app/portraits/maren.png";
+pub const PORTRAIT_MAREN_UNDEAD: &str = "asset:/@kings-cove-app/portraits/maren_undead.png";
+pub const PORTRAIT_VALEN: &str = "asset:/@kings-cove-app/portraits/valen.png";
+pub const PORTRAIT_CASSIAN: &str = "asset:/@kings-cove-app/portraits/cassian.png";
+pub const PORTRAIT_ANCHOR_WARDEN: &str = "asset:/@kings-cove-app/portraits/anchor_warden.png";
 
 // ----- Animated Terrain, Sea & Clouds -----
 

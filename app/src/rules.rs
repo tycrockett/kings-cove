@@ -3,7 +3,7 @@
 //! comes from `kings_cove_engine::queries` — zero duplicated rules live here.
 
 use kings_cove_engine::{
-    BlockerReason, BuildingCapacity, BuildingKind, CombatPreview, CombatTargetClass, DeficitConsequence, Game,
+    BlockerReason, BuildingCapacity, BuildingKind, CombatPreview, CombatTargetClass, DeficitConsequence, Faction, Game,
     InactiveReason, ItemKind, MageBranch, PlayerId, RecurringSkipReason, Resource, Resources, Season,
     SeasonalModifiers, SpawnerStatus, Spell, StarvationWarning, StructureKind, Target, TileBuildingKind, UnitDeficit,
     UnitKind, balance,
@@ -12,10 +12,17 @@ use kings_cove_engine::{
 use crate::art::Glyph;
 
 pub fn building_title(kind: BuildingKind) -> &'static str {
-    match kind {
-        BuildingKind::Outpost => "Outpost",
-        BuildingKind::Town => "Town",
-        BuildingKind::City => "Castle",
+    building_title_for(kind, Faction::Human)
+}
+
+pub fn building_title_for(kind: BuildingKind, faction: Faction) -> &'static str {
+    match (faction, kind) {
+        (Faction::Human, BuildingKind::Outpost) => "Outpost",
+        (Faction::Human, BuildingKind::Town) => "Town",
+        (Faction::Human, BuildingKind::City) => "Castle",
+        (Faction::Undead, BuildingKind::Outpost) => "Cairn",
+        (Faction::Undead, BuildingKind::Town) => "Barrow",
+        (Faction::Undead, BuildingKind::City) => "Bonekeep",
     }
 }
 
@@ -26,6 +33,10 @@ pub fn tile_building_title(kind: TileBuildingKind) -> &'static str {
         TileBuildingKind::ArcheryRange => "Archery Range",
         TileBuildingKind::Arcanum => "Arcanum",
         TileBuildingKind::Siegeworks => "Siegeworks",
+        TileBuildingKind::Tollhouse => "Tollhouse",
+        TileBuildingKind::RuneVault => "Rune-Vault",
+        TileBuildingKind::SaltCrypt => "Salt-Crypt",
+        TileBuildingKind::WreckYard => "Wreck-Yard",
     }
 }
 
@@ -39,6 +50,14 @@ pub fn unit_title(kind: UnitKind) -> &'static str {
         UnitKind::BatteringRam => "Battering Ram",
         UnitKind::Wolf => "Wolf",
         UnitKind::Giant => "Giant",
+        UnitKind::Thrall => "Thrall",
+        UnitKind::LanternShade => "Lantern-Shade",
+        UnitKind::Skeleton => "Skeleton",
+        UnitKind::Necromancer => "Necromancer",
+        UnitKind::BoneCatapult => "Bone Catapult",
+        UnitKind::RisenCrewman => "Risen Crewman",
+        UnitKind::Wraith => "Wraith",
+        UnitKind::SeaColossus => "Sea-Colossus",
     }
 }
 
@@ -52,6 +71,14 @@ pub fn unit_plural(kind: UnitKind) -> &'static str {
         UnitKind::BatteringRam => "Battering Rams",
         UnitKind::Wolf => "Wolves",
         UnitKind::Giant => "Giants",
+        UnitKind::Thrall => "Thralls",
+        UnitKind::LanternShade => "Lantern-Shades",
+        UnitKind::Skeleton => "Skeletons",
+        UnitKind::Necromancer => "Necromancers",
+        UnitKind::BoneCatapult => "Bone Catapults",
+        UnitKind::RisenCrewman => "Risen Crewmen",
+        UnitKind::Wraith => "Wraiths",
+        UnitKind::SeaColossus => "Sea-Colossi",
     }
 }
 
@@ -78,19 +105,7 @@ pub fn spawner_status_text(st: &SpawnerStatus) -> String {
 }
 
 pub fn spell_title(spell: Spell) -> &'static str {
-    match spell {
-        Spell::Windfall => "Windfall",
-        Spell::Luck => "Luck",
-        Spell::Lure => "Lure",
-        Spell::Frost => "Frost",
-        Spell::Bounty => "Bounty",
-        Spell::Mend => "Mend",
-        Spell::Ward => "Ward",
-        Spell::Bolt => "Bolt",
-        Spell::Shatter => "Shatter",
-        Spell::SummonWolf => "Summon Wolf",
-        Spell::SummonGiant => "Summon Giant",
-    }
+    spell.name()
 }
 
 pub fn spell_summary(spell: Spell) -> String {
@@ -98,7 +113,23 @@ pub fn spell_summary(spell: Spell) -> String {
         Spell::Windfall => "Every corner building immediately harvests all adjacent unblocked tiles.".to_owned(),
         Spell::Luck => format!("Immediately harvest {}× from one unblocked tile touching your buildings.", balance::LUCK_MULTIPLIER),
         Spell::Lure => "Relocate any bandit to any free tile (frozen through this round).".to_owned(),
+        Spell::TideReap => format!(
+            "Immediately harvests up to {} tiles and gains +1 Mana per {} Food reaped.",
+            balance::WINDFALL_MAX_TILES,
+            balance::TIDE_REAP_FOOD_PER_MANA,
+        ),
+        Spell::SeaMist => format!(
+            "Target your tile for {}× instant harvest, or an enemy tile to curse & block it for {} rounds.",
+            balance::LUCK_MULTIPLIER,
+            balance::FROST_ROUNDS,
+        ),
+        Spell::PressGang => "Converts any roaming bandit on the map into a loyal Skeleton Warrior.".to_owned(),
         Spell::Frost => format!("Blocks a tile's harvest for {} rounds.", balance::FROST_ROUNDS),
+        Spell::HexWard => format!(
+            "Places a single-tile ward dealing {} dmg to enemy units & bandits on or entering that tile for {} rounds.",
+            balance::WARD_DAMAGE,
+            balance::WARD_ROUNDS,
+        ),
         Spell::Bounty => format!("Multiplies a tile's harvest by {}× for {} rounds.", balance::BOUNTY_MULTIPLIER, balance::BOUNTY_ROUNDS),
         Spell::Mend => format!("Restores {} HP to a friendly unit, building, road, or special building.", balance::MEND_HEAL),
         Spell::Ward => format!("Creates a 7-tile ward dealing {} dmg to enemy units & bandits for {} rounds.", balance::WARD_DAMAGE, balance::WARD_ROUNDS),
@@ -106,22 +137,75 @@ pub fn spell_summary(spell: Spell) -> String {
         Spell::Shatter => format!("Deals {} dmg to an adjacent enemy unit, bandit, building, road, or special building.", balance::SHATTER_DAMAGE),
         Spell::SummonWolf => format!("Summons a Wolf ({} HP, {} MP, {} upkeep).", balance::WOLF_HP, balance::WOLF_AP, balance::unit_upkeep(UnitKind::Wolf)),
         Spell::SummonGiant => format!("Summons a Giant ({} HP, {} MP, {} upkeep).", balance::GIANT_HP, balance::GIANT_AP, balance::unit_upkeep(UnitKind::Giant)),
+        Spell::MireCurse => format!(
+            "Blocks a tile's harvest for {} rounds and deals {} dmg to living enemies starting their turn there.",
+            balance::FROST_ROUNDS,
+            balance::MIRE_CURSE_DAMAGE,
+        ),
+        Spell::RaiseSkeleton => format!(
+            "Raises a Risen Crewman ({} HP, {} MP, {} upkeep).",
+            balance::RISEN_CREWMAN_HP,
+            balance::RISEN_CREWMAN_AP,
+            balance::unit_upkeep(UnitKind::RisenCrewman),
+        ),
+        Spell::KnitBone => format!(
+            "Heals +{} HP to every allied unit on a tile, or repairs +{} HP to a structure.",
+            balance::KNIT_BONE_STACK_HEAL,
+            balance::KNIT_BONE_STRUCT_HEAL,
+        ),
+        Spell::FogShroud => format!(
+            "Creates a 7-tile spectral fog dealing {} dmg to enemy units & bandits for {} rounds.",
+            balance::WARD_DAMAGE,
+            balance::WARD_ROUNDS,
+        ),
+        Spell::Siphon => format!(
+            "Deals {} dmg to an adjacent enemy unit or bandit (+{} bonus Mana on kill).",
+            balance::SIPHON_DAMAGE,
+            balance::SIPHON_KILL_MANA,
+        ),
+        Spell::RuinTide => format!(
+            "Deals {} dmg to EVERY enemy unit on a tile, or {} dmg to an enemy structure.",
+            balance::RUIN_TIDE_UNIT_DAMAGE,
+            balance::RUIN_TIDE_STRUCT_DAMAGE,
+        ),
+        Spell::CallWraith => format!(
+            "Summons a Wraith ({} HP, {} MP, {} upkeep).",
+            balance::WRAITH_HP,
+            balance::WRAITH_AP,
+            balance::unit_upkeep(UnitKind::Wraith),
+        ),
+        Spell::RaiseSeaColossus => format!(
+            "Summons a Sea-Colossus ({} HP, {} MP, {} upkeep).",
+            balance::SEA_COLOSSUS_HP,
+            balance::SEA_COLOSSUS_AP,
+            balance::unit_upkeep(UnitKind::SeaColossus),
+        ),
     }
 }
 
 pub fn spell_rules(spell: Spell) -> Vec<String> {
     let cost = balance::spell_mana_cost(spell);
+    let caster_label = if spell.faction() == Faction::Undead { "Necromancer" } else { "Mage" };
     let scope = if spell.is_global() {
         format!("Global spell · {cost} Mana (or free with a matching Scroll).")
     } else {
-        format!("Mage spell · {cost} Mana + 1 Action (max 1 spell per Mage per turn).")
+        format!("{caster_label} spell · {cost} Mana + 1 Action (max 1 spell per {caster_label} per turn).")
     };
     let mut lines = vec![scope, spell_summary(spell)];
     if spell.duration_rounds().is_some() {
         lines.push("Casting a tile enchantment on a tile that already holds one replaces it.".to_owned());
     }
-    if matches!(spell, Spell::SummonWolf | Spell::SummonGiant) {
-        lines.push("Max 1 active summon per Mage. Summons cannot collect items and dissipate if their Mage falls.".to_owned());
+    if matches!(
+        spell,
+        Spell::SummonWolf
+            | Spell::SummonGiant
+            | Spell::RaiseSkeleton
+            | Spell::CallWraith
+            | Spell::RaiseSeaColossus
+    ) {
+        lines.push(format!(
+            "Max 1 active summon per {caster_label}. Summons cannot collect items and dissipate if their {caster_label} falls."
+        ));
     }
     lines
 }
@@ -129,16 +213,25 @@ pub fn spell_rules(spell: Spell) -> Vec<String> {
 pub fn spell_hint(spell: Spell, picked_first: bool) -> String {
     match (spell, picked_first) {
         (Spell::Luck, _) => "Tap a tile touching your building for Luck".to_owned(),
+        (Spell::SeaMist, _) => "Tap your tile (2× harvest) or an enemy tile (curse & block)".to_owned(),
+        (Spell::PressGang, _) => "Tap any bandit to turn it into a loyal Skeleton".to_owned(),
         (Spell::Lure, false) => "Tap the bandit to lure".to_owned(),
         (Spell::Lure, true) => "Tap a free tile to lure it to".to_owned(),
-        (Spell::Windfall, _) => String::new(),
-        (Spell::Frost | Spell::Bounty | Spell::Ward, _) => {
+        (Spell::Windfall | Spell::TideReap, _) => String::new(),
+        (Spell::Frost | Spell::HexWard | Spell::Bounty | Spell::Ward | Spell::MireCurse | Spell::FogShroud, _) => {
             format!("Tap your tile or an adjacent tile for {}", spell.name())
         }
-        (Spell::Mend, _) => "Tap a damaged friendly unit, building, or road in range".to_owned(),
-        (Spell::Bolt, _) => "Tap an adjacent enemy unit or bandit".to_owned(),
-        (Spell::Shatter, _) => "Tap an adjacent enemy unit, bandit, building, or road".to_owned(),
-        (Spell::SummonWolf | Spell::SummonGiant, _) => "Tap an adjacent free tile to summon".to_owned(),
+        (Spell::Mend | Spell::KnitBone, _) => "Tap a damaged friendly unit, building, or road in range".to_owned(),
+        (Spell::Bolt | Spell::Siphon, _) => "Tap an adjacent enemy unit or bandit".to_owned(),
+        (Spell::Shatter | Spell::RuinTide, _) => "Tap an adjacent enemy unit, bandit, building, or road".to_owned(),
+        (
+            Spell::SummonWolf
+            | Spell::SummonGiant
+            | Spell::RaiseSkeleton
+            | Spell::CallWraith
+            | Spell::RaiseSeaColossus,
+            _,
+        ) => "Tap an adjacent free tile to summon".to_owned(),
     }
 }
 
@@ -166,6 +259,31 @@ pub fn branch_summary(branch: MageBranch) -> String {
             balance::GIANT_HP,
             balance::GIANT_AP,
             balance::spell_mana_cost(Spell::SummonGiant),
+        ),
+        MageBranch::GraveKeeper => format!(
+            "Lv 2: Knit Bone (+{} stack heal, {}M) → Lv 3: Fog-Shroud ({} dmg 7-tile zone, {}M)",
+            balance::KNIT_BONE_STACK_HEAL,
+            balance::spell_mana_cost(Spell::KnitBone),
+            balance::WARD_DAMAGE,
+            balance::spell_mana_cost(Spell::FogShroud),
+        ),
+        MageBranch::HexWeaver => format!(
+            "Lv 2: Siphon ({} dmg +{}M kill, {}M) → Lv 3: Ruin-Tide ({} AoE / {} struct, {}M)",
+            balance::SIPHON_DAMAGE,
+            balance::SIPHON_KILL_MANA,
+            balance::spell_mana_cost(Spell::Siphon),
+            balance::RUIN_TIDE_UNIT_DAMAGE,
+            balance::RUIN_TIDE_STRUCT_DAMAGE,
+            balance::spell_mana_cost(Spell::RuinTide),
+        ),
+        MageBranch::BoneCaller => format!(
+            "Lv 2: Wraith ({} HP, {} MP, {}M) → Lv 3: Sea-Colossus ({} HP, {} MP, {}M)",
+            balance::WRAITH_HP,
+            balance::WRAITH_AP,
+            balance::spell_mana_cost(Spell::CallWraith),
+            balance::SEA_COLOSSUS_HP,
+            balance::SEA_COLOSSUS_AP,
+            balance::spell_mana_cost(Spell::RaiseSeaColossus),
         ),
     }
 }
@@ -221,6 +339,7 @@ pub fn deficit_label(deficit: UnitDeficit) -> String {
         UnitDeficit::EquipmentDegraded => format!("Unsupplied (-{} dmg)", balance::UNSUPPLIED_DAMAGE_PENALTY),
         UnitDeficit::Disrepair => format!("Disrepair (-{} HP)", balance::DISREPAIR_DAMAGE),
         UnitDeficit::ManaCollapse => "Mana collapse".to_owned(),
+        UnitDeficit::UnfundedNecromancer => "Unfunded (spawning halted)".to_owned(),
     }
 }
 
@@ -259,6 +378,7 @@ pub fn deficit_consequence_text(c: &DeficitConsequence) -> (String, bool) {
                 }
                 UnitDeficit::Disrepair => format!("Disrepair (-{damage} HP/turn)"),
                 UnitDeficit::ManaCollapse => format!("Mana collapse (-{damage} HP/turn)"),
+                UnitDeficit::UnfundedNecromancer => "Necromancer spawning halted".to_owned(),
             };
             let noun = if count == 1 { "unit" } else { "units" };
             if next_turn_count > 0 {
@@ -299,7 +419,7 @@ pub fn target_label(g: &Game, names: &[String], target: Target) -> String {
             .unwrap_or_else(|| "Enemy unit".to_owned()),
         Target::Building(v) => g
             .building(v)
-            .map(|b| format!("{}'s {}", player_name(names, b.owner), building_title(b.kind)))
+            .map(|b| format!("{}'s {}", player_name(names, b.owner), building_title_for(b.kind, g.faction_of(b.owner))))
             .unwrap_or_else(|| "Building".to_owned()),
         Target::Road(e) => g
             .road(e)
@@ -316,6 +436,10 @@ pub fn target_label(g: &Game, names: &[String], target: Target) -> String {
 pub fn combat_preview_badge(preview: &CombatPreview) -> String {
     if preview.eliminates_player.is_some() {
         format!("-{} · Eliminates!", preview.damage)
+    } else if preview.destroys_target && preview.spillover_kills > 0 {
+        format!("-{} · {} KILLS (cleave)", preview.damage, 1 + preview.spillover_kills)
+    } else if preview.destroys_target && preview.spillover_damage > 0 {
+        format!("-{} · Destroys (+{} cleave)", preview.damage, preview.spillover_damage)
     } else if preview.destroys_target {
         format!("-{} · Destroys", preview.damage)
     } else {
@@ -556,7 +680,9 @@ pub fn rulebook() -> Vec<Section> {
             Some(Glyph::Building(BuildingKind::City)),
             None,
             vec![
-                "Win by conquest: destroy every opposing team's Outposts, Towns, and Castles until only your kingdom or team survives.".to_owned(),
+                "Conquest (default): destroy every opposing team's Outposts, Towns, and Castles until only your kingdom or team survives. Conquest always remains active as a fallback in every mode.".to_owned(),
+                "Dominion (optional): outscore every rival team by the configured settlement point lead (Outpost/Cairn = 1 pt, Town/Barrow = 2 pts, Castle/Bonekeep = 3 pts).".to_owned(),
+                "King of the Hill (optional): control every Shrine on the island uncontested until the start of your next turn. Stepping an opposing unit onto any Shrine contests it and pauses the victory hold.".to_owned(),
                 "Teams: pick matching team colors in the lobby (including bots) to play as allies — teammates share victory, can stack units, repair/mend each other, and never harm each other with attacks or wards.".to_owned(),
                 "When a player loses their final corner building, they are eliminated and all of their remaining units, roads, and special buildings fall.".to_owned(),
             ],
@@ -629,11 +755,29 @@ pub fn rulebook() -> Vec<Section> {
                         TileBuildingKind::ArcheryRange => format!("Auto-spawns up to {} Archers (end of turn)", balance::ARCHERY_RANGE_ARCHER_CAPACITY),
                         TileBuildingKind::Arcanum => format!("+{} Mana/turn & auto-spawns up to {} Mages (end of turn)", balance::ARCANUM_MANA_INCOME, balance::ARCANUM_MAGE_CAPACITY),
                         TileBuildingKind::Siegeworks => format!("Auto-spawns up to {} Battering Rams (end of turn)", balance::SIEGEWORKS_RAM_CAPACITY),
+                        TileBuildingKind::Tollhouse => format!(
+                            "Undead: {}:1 tile trade, recurring trades & Tide-Offering ({} Food → {} Mana/turn)",
+                            balance::MARKET_TRADE_RATE,
+                            balance::TIDE_OFFERING_FOOD_COST,
+                            balance::TIDE_OFFERING_MANA_GAIN,
+                        ),
+                        TileBuildingKind::RuneVault => format!(
+                            "Undead: +{} Mana/turn & auto-spawns up to {} Necromancers ({} in Winter); each Necromancer auto-raises weak Skeletons",
+                            balance::RUNE_VAULT_MANA_INCOME,
+                            balance::RUNE_VAULT_NECROMANCER_CAPACITY,
+                            balance::RUNE_VAULT_NECROMANCER_CAPACITY + balance::UNDEAD_WINTER_CAPACITY_BONUS,
+                        ),
+                        TileBuildingKind::SaltCrypt => "Undead: unlocks Wraiths (2 HP, 4 MP, 2 dmg) as a per-Necromancer auto-spawn toggle".to_owned(),
+                        TileBuildingKind::WreckYard => format!(
+                            "Undead: auto-spawns up to {} Range-2 Bone Catapults ({} in Winter)",
+                            balance::WRECK_YARD_CATAPULT_CAPACITY,
+                            balance::WRECK_YARD_CATAPULT_CAPACITY + balance::UNDEAD_WINTER_CAPACITY_BONUS,
+                        ),
                     };
                     format!(
                         "• {} ({} tier, {}, {}): {}.",
                         tile_building_title(k),
-                        building_title(k.required_tier()),
+                        building_title_for(k.required_tier(), k.faction()),
                         k.cost(),
                         up_s,
                         role,
@@ -702,6 +846,37 @@ pub fn rulebook() -> Vec<Section> {
                 format!(
                     "Final Stand: a player's last remaining corner building gains +{} bonus HP, but remains destructible. Losing it eliminates the player.",
                     balance::FINAL_SETTLEMENT_BONUS_HP,
+                ),
+            ],
+        ),
+        page(
+            "Factions: Free Coves vs. The Salt-Bound",
+            Some(Glyph::Unit(UnitKind::Skeleton)),
+            None,
+            vec![
+                "Choose your faction in the lobby (for yourself or any bot): Humans (Free Coves) or Undead (The Salt-Bound).".to_owned(),
+                "Humans: Kill-Healing restores HP on every kill, Spring grants +25% recruitment cap & -10% build cost, and Summer grants +1 MP & -25% military Food upkeep.".to_owned(),
+                format!(
+                    "Undead (The Salt-Bound): stack up to {} units per tile! Rune-Vaults raise solo Necromancers ({}/turn upkeep) who bring in 1 weak Skeleton (2 HP, 1 dmg) or 1 Wraith (with a Salt-Crypt) each turn after, up to {} retinue slots ({} in Winter). Bone Catapults spawn from Wreck-Yards.",
+                    balance::UNDEAD_MAX_UNITS_PER_TILE,
+                    balance::NECROMANCER_UPKEEP,
+                    balance::NECROMANCER_RETINUE_BASE,
+                    balance::NECROMANCER_RETINUE_BASE + balance::NECROMANCER_RETINUE_WINTER_BONUS,
+                ),
+                format!(
+                    "Command Tether & Drowned Ground: Skeletons & Wraiths must stay within {} tiles of their own Necromancer or suffer Unbound decay (-{} HP/turn); orphaned minions are never adopted by another Necromancer. Barrow/Bonekeep territory turns into Drowned Ground (+{} HP regen/turn). Fallen combat units leave Bone Piles that nearby Necromancers raise into bonus Skeletons.",
+                    balance::NECROMANCER_TETHER_RADIUS,
+                    balance::UNBOUND_DECAY_DAMAGE,
+                    balance::DROWNED_GROUND_HEAL,
+                ),
+                format!(
+                    "Opposite Seasons & Soul Toll: Undead surge in Winter (0 heating, full MP, +{} retinue slots) but weaken in Summer (Dried Mist pauses Drowned Ground regen & shrinks tether to {} tile). Kills harvest +{} / +{} Mana via Soul Toll instead of healing; Tollhouses trade 2:1 & transmute {} Food → {} Mana.",
+                    balance::NECROMANCER_RETINUE_WINTER_BONUS,
+                    balance::NECROMANCER_SUMMER_TETHER_RADIUS,
+                    balance::SOUL_TOLL_LIGHT,
+                    balance::SOUL_TOLL_HEAVY,
+                    balance::TIDE_OFFERING_FOOD_COST,
+                    balance::TIDE_OFFERING_MANA_GAIN,
                 ),
             ],
         ),

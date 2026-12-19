@@ -503,6 +503,8 @@ pub fn layer(app: AppState) -> impl IntoElement {
         let _ = app.scenario_hud_hint_hold.get();
         let _ = app.scenario_beat_active.get();
         let _ = app.scenario_turn_waiting.get();
+        let _ = app.scenario_bark.with(Option::is_some);
+        let _ = app.has_scenario_cutscene();
         untracked(move || measure_all(app));
     });
 
@@ -510,6 +512,10 @@ pub fn layer(app: AppState) -> impl IntoElement {
     let bubble_size = signal(None::<(Anchor, String, DockSide, i32, f32, f32)>);
 
     dynamic(move || {
+        if app.has_scenario_cutscene() || app.scenario_bark.with(Option::is_some) {
+            drawn.replace(None);
+            return None;
+        }
         let (anchor, text, dismiss_on_outside) = if let Some((a, t)) = crate::tutorial::hud_hint(app) {
             (a, t, false)
         } else if let Some(nudge) = shown(app) {

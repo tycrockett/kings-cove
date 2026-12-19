@@ -2,7 +2,8 @@
 //! rulebook, winner card, game menu, and ended-match notice.
 
 use kings_cove_engine::{
-    Action, Answer, BuildingKind, Game, Phase, PlayerId, Spell, TileBuildingKind, UnitId, VictoryReason, balance,
+    Action, Answer, BuildingKind, Game, Phase, PlayerId, Spell, TileBuildingKind, UnitId, UnitKind, VictoryReason,
+    balance,
 };
 use nsh_core::prelude::*;
 
@@ -114,7 +115,7 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
     let close = move || app.spellbook_open.set(false);
     when(app.spellbook_open, move || {
         let status = dynamic(move || {
-            let (mana, cap, rate) = app.view.with(|v| {
+            let (mana, cap, rate, is_undead) = app.view.with(|v| {
                 let v = v.as_ref()?;
                 let g = v.game.as_ref()?;
                 let summary = g.hud_summary(v.seat);
@@ -122,17 +123,25 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                     summary.economy.stockpile.mana,
                     summary.economy.mana_capacity,
                     summary.economy.production.passive_mana,
+                    g.is_undead(v.seat),
                 ))
             })?;
             let rate_str = if rate > 0 {
                 format!(" (+{rate}/turn)")
+            } else if is_undead {
+                format!(" (full · Bonekeep +{} cap)", kings_cove_engine::balance::BONEKEEP_MANA_CAPACITY)
             } else {
                 format!(" (full · Castle +{} cap)", kings_cove_engine::balance::CASTLE_MANA_CAPACITY)
+            };
+            let caster_note = if is_undead {
+                "No cooldowns — Global & Necromancer spells share Mana; Scrolls cast free."
+            } else {
+                "No cooldowns — Global & Mage spells share Mana; Scrolls cast free."
             };
             Some(
                 view()
                     .child(bold(format!("Mana pool: {mana}/{cap}{rate_str}"), 12.5, palette::MANA))
-                    .child(label("No cooldowns — Global & Mage spells share Mana; Scrolls cast free.", 11.5, palette::MUTED)),
+                    .child(label(caster_note, 11.5, palette::MUTED)),
             )
         });
         let rows = dynamic(move || {
@@ -144,11 +153,13 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
                 let seat = view_.seat;
                 let have = g.players[seat.index()].resources;
                 let opts = g.global_spell_options(seat);
+                let has_picked = opts.iter().any(|o| o.spell == picked);
                 let rows: Vec<View> = opts
                     .into_iter()
-                    .map(|opt| {
+                    .enumerate()
+                    .map(|(idx, opt)| {
                         let spell = opt.spell;
-                        let open = spell == picked;
+                        let open = if has_picked { spell == picked } else { idx == 0 };
                         let head = view()
                             .flex_row()
                             .items_center()
@@ -249,12 +260,14 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
     sheet(open, close, move || {
         let unit = app.mage_upgrade.get()?;
         let busy = app.busy.get();
-        let (seat_color, up) = app.view.with(|v| {
+        let (seat_color, is_undead, up) = app.view.with(|v| {
             let view_ = v.as_ref()?;
             let g = view_.game.as_ref()?;
             let ctx = g.unit_context(view_.seat, unit)?;
-            Some((palette::player_in(g, view_.seat), ctx.mage_upgrade?))
+            Some((palette::player_in(g, view_.seat), g.is_undead(view_.seat), ctx.mage_upgrade?))
         })?;
+        let caster_name = if is_undead { "Necromancer" } else { "Mage" };
+        let caster_lower = if is_undead { "necromancer" } else { "mage" };
         let blocker_view = up
             .blocker
             .as_ref()
@@ -316,12 +329,12 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
                         ),
                 )
                 .child(label(
-                    format!("Auto-unlocks when this mage reaches {cost} XP (currently {} XP).", up.unit_xp),
+                    format!("Auto-unlocks when this {caster_lower} reaches {cost} XP (currently {} XP).", up.unit_xp),
                     13.0,
                     palette::MUTED,
                 ))
         } else {
-            view().child(label("This mage has reached maximum level (Lv 3).", 14.0, palette::MUTED))
+            view().child(label(format!("This {caster_lower} has reached maximum level (Lv 3)."), 14.0, palette::MUTED))
         };
         Some(
             view()
@@ -330,7 +343,10 @@ pub fn mage_upgrade(app: AppState) -> impl IntoElement {
                     view()
                         .flex_row()
                         .items_center()
-                        .child(bold(format!("Upgrade Mage (Lv {})", up.current_level), 20.0, palette::INK).flex_1())
+                        .child(
+                            bold(format!("Upgrade {caster_name} (Lv {})", up.current_level), 20.0, palette::INK)
+                                .flex_1(),
+                        )
                         .child(bold(format!("{} XP", up.unit_xp), 15.0, palette::GOLD)),
                 )
                 .child(blocker_view)
@@ -455,10 +471,22 @@ pub fn winner(app: AppState) -> impl IntoElement {
                 let my_team_won = g.is_winner(view_.seat);
                 let is_champion = tournament.and_then(|t| t.champion).is_some();
                 let reason_text = if team_game {
-                    format!("{} victory — all rival teams defeated!", win_team.label())
+                    match reason {
+                        VictoryReason::LastSurvivor => format!("{} victory — all rival teams defeated!", win_team.label()),
+                        VictoryReason::Dominion { lead } => {
+                            format!("{} victory by Dominion — led rivals by +{lead} settlement points!", win_team.label())
+                        }
+                        VictoryReason::KingOfTheHill => {
+                            format!("{} victory by King of the Hill — held every Shrine!", win_team.label())
+                        }
+                    }
                 } else {
                     match reason {
                         VictoryReason::LastSurvivor => "Victory by Conquest — Last Survivor!".to_owned(),
+                        VictoryReason::Dominion { lead } => {
+                            format!("Victory by Dominion — +{lead} settlement point lead!")
+                        }
+                        VictoryReason::KingOfTheHill => "Victory by King of the Hill — all Shrines held!".to_owned(),
                     }
                 };
                 let headline = match (tournament.is_some(), is_champion, team_game, my_team_won, me) {
@@ -686,7 +714,12 @@ pub fn winner(app: AppState) -> impl IntoElement {
                     .border_b(px(2.0))
                     .border_color(hex(palette::GOLD))
                     .gap(px(6.0))
-                    .child(glyph_icon(Glyph::Building(BuildingKind::City), color, 68.0, 52.0))
+                    .child(glyph_icon(
+                        Glyph::FactionBuilding(BuildingKind::City, g.faction_of(w)),
+                        color,
+                        68.0,
+                        52.0,
+                    ))
                     .child(bold(headline, 28.0, palette::INK).text_center())
                     .child(bold(reason_text, 13.5, palette::MUTED).text_center())
                     .child(
@@ -749,18 +782,29 @@ pub fn winner(app: AppState) -> impl IntoElement {
                         .flex_1(),
                     );
                 if is_scenario {
+                    let from_tutorial = app.scenario_from_tutorial.get();
                     footer_btns = footer_btns
                         .child(
                             pill("Replay tutorial", palette::GO, 0xffffff, true, move || app.restart_scenario())
                                 .flex_1(),
                         )
                         .child(
-                            pill("Back to home", palette::INK, 0xffffff, true, move || {
-                                app.leave();
-                                if !owns_game {
-                                    app.open_start_match();
-                                }
-                            })
+                            pill(
+                                if from_tutorial && owns_game { "Story Map" } else { "Back to home" },
+                                palette::INK,
+                                0xffffff,
+                                true,
+                                move || {
+                                    if from_tutorial {
+                                        app.finish_tutorial();
+                                    } else {
+                                        app.leave();
+                                        if !owns_game {
+                                            app.open_start_match();
+                                        }
+                                    }
+                                },
+                            )
                             .flex_1(),
                         );
                 } else if tournament.is_some() {
@@ -808,69 +852,132 @@ pub fn winner(app: AppState) -> impl IntoElement {
     })
 }
 
+const UNIT_SUMMARY_ORDER: [UnitKind; 16] = [
+    UnitKind::Knight,
+    UnitKind::Skeleton,
+    UnitKind::Archer,
+    UnitKind::Mage,
+    UnitKind::Necromancer,
+    UnitKind::BatteringRam,
+    UnitKind::BoneCatapult,
+    UnitKind::Giant,
+    UnitKind::SeaColossus,
+    UnitKind::Wolf,
+    UnitKind::Wraith,
+    UnitKind::RisenCrewman,
+    UnitKind::Scout,
+    UnitKind::LanternShade,
+    UnitKind::Villager,
+    UnitKind::Thrall,
+];
+
+fn unit_summary_index(kind: UnitKind) -> usize {
+    match kind {
+        UnitKind::Knight => 0,
+        UnitKind::Skeleton => 1,
+        UnitKind::Archer => 2,
+        UnitKind::Mage => 3,
+        UnitKind::Necromancer => 4,
+        UnitKind::BatteringRam => 5,
+        UnitKind::BoneCatapult => 6,
+        UnitKind::Giant => 7,
+        UnitKind::SeaColossus => 8,
+        UnitKind::Wolf => 9,
+        UnitKind::Wraith => 10,
+        UnitKind::RisenCrewman => 11,
+        UnitKind::Scout => 12,
+        UnitKind::LanternShade => 13,
+        UnitKind::Villager => 14,
+        UnitKind::Thrall => 15,
+    }
+}
+
+fn format_unit_counts(counts: &[(UnitKind, usize)]) -> String {
+    let parts: Vec<String> = counts
+        .iter()
+        .map(|&(kind, count)| {
+            let name = if count == 1 { rules::unit_title(kind) } else { rules::unit_plural(kind) };
+            format!("{count} {name}")
+        })
+        .collect();
+    match parts.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [head @ .., last] => format!("{}, and {last}", head.join(", ")),
+    }
+}
+
 /// Human-readable summary of remaining actions for `seat` (excluding held units)
 /// shown inside the End Turn confirmation modal.
 pub fn remaining_turn_action_lines(g: &Game, seat: PlayerId, held_units: &[UnitId]) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut unit_total = 0usize;
-    let mut unit_move = 0usize;
-    let mut unit_act = 0usize;
+    let mut act_counts = [0usize; UNIT_SUMMARY_ORDER.len()];
+    let mut move_counts = [0usize; UNIT_SUMMARY_ORDER.len()];
     for u in g.units.iter().filter(|u| u.owner == seat && !held_units.contains(&u.id)) {
         if let Some(ctx) = g.unit_context(seat, u.id)
             && ctx.has_remaining_actions
         {
-            unit_total += 1;
-            if ctx.unit.ap > 0 && !ctx.move_targets.is_empty() {
-                unit_move += 1;
-            }
-            if !ctx.attack_previews.is_empty()
+            let idx = unit_summary_index(u.kind);
+            let can_move = ctx.unit.ap > 0 && !ctx.move_targets.is_empty();
+            let can_act = !ctx.attack_previews.is_empty()
                 || !ctx.repair_targets.is_empty()
                 || ctx.can_lay_blockade
                 || ctx.can_lift_blockade
                 || ctx.mage_spells.iter().any(|s| s.available)
-                || ctx.mage_upgrade.as_ref().is_some_and(|m| m.available)
-            {
-                unit_act += 1;
+                || ctx.mage_upgrade.as_ref().is_some_and(|m| m.available);
+            if can_act || !can_move {
+                act_counts[idx] += 1;
+            }
+            if can_move {
+                move_counts[idx] += 1;
             }
         }
     }
-    if unit_total > 0 {
-        let noun = if unit_total == 1 { "unit" } else { "units" };
-        let line = match (unit_move > 0, unit_act > 0) {
-            (true, true) => format!("{unit_total} {noun} can still move or act"),
-            (true, false) => format!(
-                "{unit_total} {noun} still {} movement AP",
-                if unit_total == 1 { "has" } else { "have" }
-            ),
-            (false, true) => format!(
-                "{unit_total} {noun} still {} an action",
-                if unit_total == 1 { "has" } else { "have" }
-            ),
-            (false, false) => format!("{unit_total} {noun} can still act"),
-        };
-        lines.push(line);
+
+    let act_summary: Vec<(UnitKind, usize)> = UNIT_SUMMARY_ORDER
+        .iter()
+        .copied()
+        .zip(act_counts)
+        .filter(|&(_, count)| count > 0)
+        .collect();
+    if !act_summary.is_empty() {
+        lines.push(format!("{} can act", format_unit_counts(&act_summary)));
     }
 
-    let mut builds: Vec<&'static str> = Vec::new();
+    let move_summary: Vec<(UnitKind, usize)> = UNIT_SUMMARY_ORDER
+        .iter()
+        .copied()
+        .zip(move_counts)
+        .filter(|&(_, count)| count > 0)
+        .collect();
+    if !move_summary.is_empty() {
+        let total_move: usize = move_summary.iter().map(|&(_, c)| c).sum();
+        let verb = if total_move == 1 { "has" } else { "have" };
+        lines.push(format!("{} {verb} movement points", format_unit_counts(&move_summary)));
+    }
+
+    let faction = g.faction_of(seat);
+    let mut builds: Vec<String> = Vec::new();
     if g.has_road_spot(seat) {
-        builds.push("Road");
+        builds.push("Road".to_owned());
     }
     if g.has_outpost_spot(seat) {
-        builds.push("Outpost");
+        builds.push(rules::building_title_for(BuildingKind::Outpost, faction).to_owned());
     }
     if g.has_upgrade_spot(seat, BuildingKind::Town) {
-        builds.push("Town upgrade");
+        builds.push(format!("{} upgrade", rules::building_title_for(BuildingKind::Town, faction)));
     }
     if g.has_upgrade_spot(seat, BuildingKind::City) {
-        builds.push("Castle upgrade");
+        builds.push(format!("{} upgrade", rules::building_title_for(BuildingKind::City, faction)));
     }
-    for &kind in &TileBuildingKind::ALL {
+    for &kind in TileBuildingKind::for_faction(faction) {
         if g.has_tile_building_spot(seat, kind) {
-            builds.push(rules::tile_building_title(kind));
+            builds.push(rules::tile_building_title(kind).to_owned());
         }
     }
     if !builds.is_empty() {
-        let shown: Vec<&str> = builds.iter().take(3).copied().collect();
+        let shown: Vec<&str> = builds.iter().take(3).map(String::as_str).collect();
         let extra = builds.len().saturating_sub(3);
         let list = if extra > 0 {
             format!("{} (+{extra} more)", shown.join(", "))
@@ -880,7 +987,7 @@ pub fn remaining_turn_action_lines(g: &Game, seat: PlayerId, held_units: &[UnitI
         lines.push(format!("Can build: {list}"));
     }
 
-    let spells = Spell::GLOBAL.iter().filter(|&&s| g.has_spell_target(seat, s)).count();
+    let spells = Spell::global_for(faction).iter().filter(|&&s| g.has_spell_target(seat, s)).count();
     if spells > 0 {
         lines.push(format!(
             "{spells} {} ready to cast",
@@ -901,7 +1008,7 @@ pub fn remaining_turn_action_lines(g: &Game, seat: PlayerId, held_units: &[UnitI
 }
 
 /// Confirmation modal shown when the player presses End Turn while meaningful
-/// actions (unit AP/orders, builds/upgrades, spells, or trades) are still available.
+/// actions (unit movement points, unit actions, builds/upgrades, spells, or trades) are still available.
 pub fn confirm_end_turn(app: AppState) -> impl IntoElement {
     let open = computed(move || {
         app.confirm_end_turn.get()
@@ -1294,6 +1401,12 @@ pub fn menu(app: AppState) -> impl IntoElement {
                             .gap(px(7.0))
                             .test_id("match-menu-utilities")
                             .child(menu_utility_btn(
+                                "Story scene",
+                                "menu-replay-story-scene",
+                                canvas(move || art::scroll_icon(Painter::new(), 18.0, palette::INK)).size(px(18.0)),
+                                move || app.replay_scenario_intro(),
+                            ))
+                            .child(menu_utility_btn(
                                 "How to play",
                                 "menu-how-to-play",
                                 canvas(move || art::spellbook(Painter::new(), 18.0, 20.0)).w(px(18.0)).h(px(20.0)),
@@ -1465,13 +1578,24 @@ pub fn menu(app: AppState) -> impl IntoElement {
                     });
 
                     let exit_section = if is_scenario {
-                        view().w_full().child(menu_exit_row(
-                            "Exit tutorial",
-                            "menu-exit-tutorial",
-                            false,
-                            art::exit_door_icon,
-                            move || app.leave(),
-                        ))
+                        let is_ep1 = app.active_scenario.get() == Some(kings_cove_engine::ScenarioId::Episode1);
+                        view()
+                            .w_full()
+                            .gap(px(5.0))
+                            .child(menu_exit_row(
+                                "Story Map",
+                                "menu-story-map",
+                                false,
+                                |p, s, _| art::trophy_icon(p, s),
+                                move || app.exit_to_campaign(),
+                            ))
+                            .child(menu_exit_row(
+                                if is_ep1 { "Exit tutorial" } else { "Exit to Home" },
+                                "menu-exit-tutorial",
+                                false,
+                                art::exit_door_icon,
+                                move || app.leave(),
+                            ))
                     } else {
                         view().w_full().gap(px(5.0)).child(exit_toggle).child(exit_drawer)
                     };
@@ -1677,4 +1801,87 @@ pub fn ended(app: AppState) -> impl IntoElement {
             )
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use kings_cove_engine::{Building, BuildingKind, Game, Phase, PlayerId, Resources, Rng, TileId, Unit, UnitId, UnitKind, balance::Settings};
+
+    use super::remaining_turn_action_lines;
+
+    fn test_game() -> Game {
+        let mut rng = Rng::new(71);
+        let mut g = Game::new(&["Alice".into(), "Bob".into()], &Settings::default(), &mut rng);
+        g.phase = Phase::Playing;
+        g.round = 3;
+        g.current = PlayerId(0);
+        g.robbers.clear();
+        g.items.clear();
+        let t0 = TileId(0);
+        let v0 = g.board.tile(t0).vertices[0];
+        let v1 = g.board.tile(TileId(g.board.tiles.len() as u16 - 1)).vertices[0];
+        g.buildings[v0.index()] = Some(Building::new(PlayerId(0), BuildingKind::Town));
+        g.buildings[v1.index()] = Some(Building::new(PlayerId(1), BuildingKind::Town));
+        g.players[0].resources = Resources::ZERO;
+        g.players[1].resources = Resources::ZERO;
+        g
+    }
+
+    #[test]
+    fn remaining_turn_lines_separate_actions_and_movement_points_without_acronyms() {
+        let mut g = test_game();
+        let t0 = TileId(0);
+        // 3 Knights with 0 movement points left, still able to act (e.g. blockade / combat).
+        for i in 0..3u32 {
+            let mut k = Unit::new(UnitId(10 + i), PlayerId(0), UnitKind::Knight, t0);
+            k.ap = 0;
+            k.action_ready = true;
+            g.units.push(k);
+        }
+        // 2 Villagers with movement points left and no repair targets.
+        for i in 0..2u32 {
+            let mut v = Unit::new(UnitId(20 + i), PlayerId(0), UnitKind::Villager, t0);
+            v.ap = 2;
+            v.action_ready = true;
+            g.units.push(v);
+        }
+
+        let lines = remaining_turn_action_lines(&g, PlayerId(0), &[]);
+        assert_eq!(lines, vec!["3 Knights can act", "2 Villagers have movement points"]);
+        for line in &lines {
+            assert!(!line.contains("AP"), "must not use AP acronym: {line}");
+            assert!(!line.contains("MP"), "must not use MP acronym: {line}");
+        }
+    }
+
+    #[test]
+    fn remaining_turn_lines_handle_singular_mixed_kinds_and_held_units() {
+        let mut g = test_game();
+        let t0 = TileId(0);
+
+        let mut knight = Unit::new(UnitId(10), PlayerId(0), UnitKind::Knight, t0);
+        knight.ap = 2;
+        knight.action_ready = true;
+        g.units.push(knight);
+
+        let mut villager = Unit::new(UnitId(11), PlayerId(0), UnitKind::Villager, t0);
+        villager.ap = 2;
+        villager.action_ready = true;
+        g.units.push(villager);
+
+        let mut scout = Unit::new(UnitId(12), PlayerId(0), UnitKind::Scout, t0);
+        scout.ap = 3;
+        scout.action_ready = true;
+        g.units.push(scout);
+
+        let lines = remaining_turn_action_lines(&g, PlayerId(0), &[]);
+        assert_eq!(
+            lines,
+            vec!["1 Knight can act", "1 Knight, 1 Scout, and 1 Villager have movement points"]
+        );
+
+        // Holding the Knight and Scout leaves only 1 Villager -> singular verb ("has").
+        let held_lines = remaining_turn_action_lines(&g, PlayerId(0), &[UnitId(10), UnitId(12)]);
+        assert_eq!(held_lines, vec!["1 Villager has movement points"]);
+    }
 }
