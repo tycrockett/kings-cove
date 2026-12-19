@@ -160,7 +160,7 @@ pub(super) fn episode_2_guidance(state: &ScenarioState, game: &Game) -> Scenario
             step: total,
             total_steps: total,
             title: "Smuggler's Strait Cleared!".into(),
-            detail: "Halvar's manifest reveals a bigger threat—the Gilded Charter.".into(),
+            detail: "Halvar's manifest reveals he was hauling iron to ancient shrines for Lord Cassian.".into(),
             guide_line: ScenarioId::Episode2.epilogue().into(),
             guide_speaker: ScenarioSpeaker::Torsten,
             hint: None,
@@ -668,12 +668,12 @@ pub(super) fn observe_tutorial_events(state: &mut ScenarioState, events: &[Event
                     ScenarioId::Episode2 => state.trigger_bark(
                         "ch2_halvar_truth",
                         ScenarioSpeaker::Halvar,
-                        "Alright, alright—truce! Stop swinging and read my manifest! The Gilded Charter just took the outer islands!",
+                        "Alright, alright—truce! Read my manifest! I wasn't hoarding that iron—Lord Cassian's Charter paid me to haul it to the northern shrines!",
                     ),
                     ScenarioId::Episode3 => state.trigger_bark(
                         "ch3_orm_defeated",
                         ScenarioSpeaker::BailiffOrm,
-                        "You burned a Chartered banner?! Swim back south I shall—and when Admiral Valen's squadron hears of this, King's Cove will pay in steel!",
+                        "You burned a Chartered depot?! Swim back south I shall—and when Admiral Valen's squadron hears of this, King's Cove will pay in steel!",
                     ),
                     _ => None,
                 }.or(bark);

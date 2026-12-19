@@ -87,7 +87,7 @@ const fn introduce(
 }
 
 // ============================================================================
-// Act I · The Free Coves (Chapters 1–3)
+// Act I · The Iron Debt (Chapters 1–3)
 // ============================================================================
 
 const CH1_INTRO_LINES: &[DialogueLine] = &[
@@ -102,7 +102,7 @@ const CH1_INTRO_LINES: &[DialogueLine] = &[
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "Bad news for your first morning: our watch outpost took a beating before sunrise. Halvar's skiffs are back in the bay.",
+        "Bad news for your first morning: our watch outpost took a beating before sunrise. Halvar's skiffs are back in the bay—and he's stripping every iron vein he can reach.",
     ),
     introduce(
         ScenarioSpeaker::Halvar,
@@ -111,11 +111,11 @@ const CH1_INTRO_LINES: &[DialogueLine] = &[
         "Halvar",
         "Raider Captain of the Eastern Fjords",
         "Eastern Fjords · Rival",
-        "Hah! New banner over King's Cove? Listen up—the iron veins and eastern moorings belong to my crew, and I'm taking what's owed!",
+        "Hah! New banner over King's Cove? Listen up—I've got a quota to meet before the next tide, and every iron ingot in this bay is coming aboard my skiffs!",
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "Ignore his bluster. Patch our outpost, raise an armory, and run Halvar right back across the bridge.",
+        "A quota? Since when does a cove raider answer to quotas? Patch our outpost, raise an armory, and run Halvar back across the bridge.",
     ),
 ];
 
@@ -126,15 +126,15 @@ const CH2_INTRO_LINES: &[DialogueLine] = &[
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "Funny thing, though: Halvar's a nuisance, not a hoarder. Why is a cove raider stockpiling enough iron to arm three fleets?",
+        "Funny thing, though: Halvar's a nuisance, not a smith. Why is a cove raider hauling enough iron to arm three fleets—and who is he meeting out past the narrows?",
     ),
     say(
         ScenarioSpeaker::Halvar,
-        "Followed me into Smuggler's Strait, did you? Keep your nose out of my cargo, Commander—I need every ingot I can haul!",
+        "Followed me into Smuggler's Strait, did you? Turn back, Commander—if I miss this shipment, you don't want to know who comes collecting!",
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "He's dug in behind bows and narrow shoals. Claim the neutral mill, open a Market, and break his strait—then we'll get answers.",
+        "He's dug in behind bows and narrow shoals. Claim the neutral mill, open a Market, and break his strait—then we'll find out who's buying all that iron.",
     ),
 ];
 
@@ -142,11 +142,11 @@ const CH3_INTRO_LINES: &[DialogueLine] = &[
     say_as(
         ScenarioSpeaker::Halvar,
         "Truce-Bound Raider",
-        "See? I told you I wasn't arming against King's Cove! While we were trading blows in the strait, Lord Cassian's bailiff marched straight into Frostfall Keep.",
+        "You read the manifest—I wasn't forging weapons against King's Cove. I hauled Cassian's iron north, and I saw what they're doing with it… some kind of dark magic, bolting iron straight onto ancient shrines.",
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "The Gilded Charter? Lord Cassian's southern merchant empire never sails this far north unless there's tribute to squeeze.",
+        "Lord Cassian? The Gilded Charter never sails this far north for charity—and iron chained to old shrines makes no sense on any ledger I've ever seen.",
     ),
     introduce(
         ScenarioSpeaker::BailiffOrm,
@@ -155,26 +155,22 @@ const CH3_INTRO_LINES: &[DialogueLine] = &[
         "Bailiff Orm",
         "Imperial Tax-Bailiff of the Gilded Charter",
         "The Gilded Charter · Enemy",
-        "By writ of Lord-Governor Cassian, Frostfall Keep is hereby seized. King's Cove owes three winters of back-tariffs—payable in iron or blood.",
+        "Imperial infrastructure is none of a fisherman's concern. By writ of Lord-Governor Cassian, Frostfall Keep is seized—pay three winters of iron tariffs, or be swept aside.",
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "A tax-bailiff behind stone walls, and Winter's on the wind. Raise a Castle, bring Mages and Rams, and send Orm swimming south.",
+        "A tax-bailiff hiding secrets behind stone walls, and Winter's on the wind. Raise a Castle, bring Mages and Rams, and send Orm swimming south.",
     ),
 ];
 
 // ============================================================================
-// Act II · The Gilded War (Chapters 4–6)
+// Act II · Iron & Shrines (Chapters 4–6)
 // ============================================================================
 
 const CH4_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::Torsten,
-        "Word of Bailiff Orm's cold swim spread fast. The Charter didn't send soldiers next—they sent a Factor with chests of southern gold.",
-    ),
-    say(
-        ScenarioSpeaker::Torsten,
-        "Worse, Jarl Soren of the southern cliffs took their coin. Now both Soren and the Charter Factor are racing to claim the central quarry.",
+        "Word of Bailiff Orm's cold swim spread fast. Before we could trace his iron crates, the Charter sent a Factor with chests of gold to buy off Jarl Soren and lock down the outer fjords.",
     ),
     introduce(
         ScenarioSpeaker::Maren,
@@ -183,7 +179,11 @@ const CH4_INTRO_LINES: &[DialogueLine] = &[
         "Maren",
         "Coastal Mage of the Outer Shoals",
         "The Free Coves · Ally",
-        "I'm Maren. The Charter taxed my cliff-shrines and burned two watch-beacons—if you're pushing them out of the fjords, my wards are yours.",
+        "I'm Maren. Charter crews wrapped my cliff-shrines in heavy iron chains last week—the old stones went dead-cold, and the sea-mist around them smells like salt and graves.",
+    ),
+    say(
+        ScenarioSpeaker::Maren,
+        "Whatever Lord Cassian is channeling through those shrines, it isn't trade. If you're pushing his banners out of the fjords, my wards are yours.",
     ),
     say(
         ScenarioSpeaker::Maren,
@@ -194,7 +194,7 @@ const CH4_INTRO_LINES: &[DialogueLine] = &[
 const CH5_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::Maren,
-        "My cliff-lanterns just spotted red-and-gold sails beyond the fog. The Charter's done with bailiffs and bribes.",
+        "My cliff-lanterns just spotted red-and-gold warships beyond the fog. The Charter is sealing off the iron narrows—they're desperate to keep us away from their inner islands.",
     ),
     introduce(
         ScenarioSpeaker::Valen,
@@ -203,67 +203,67 @@ const CH5_INTRO_LINES: &[DialogueLine] = &[
         "Admiral Valen",
         "Commander of the First Imperial Squadron",
         "The Gilded Charter · Enemy",
-        "I am Admiral Valen. You burned Lord Cassian's banner at Frostfall and humiliated his Factor—now let us see how northern timber fares against Imperial steel.",
+        "I am Admiral Valen. You burned Lord Cassian's banner at Frostfall and meddled in matters far beyond your coves. This strait is closed by Imperial decree.",
     ),
     say_as(
         ScenarioSpeaker::Halvar,
         "Free Coves Captain",
-        "Room on your flank, Commander? I promised a truce—and nobody raids northern piers except me! My skiffs sail under your flag today.",
+        "Room on your flank, Commander? I hauled half the iron they're using for whatever's out there—and I mean to put it right. My skiffs sail under your flag today!",
     ),
     say_as(
         ScenarioSpeaker::Halvar,
         "Free Coves Captain",
-        "Two coves against one pompous admiral. Push from the north while I hit his southern flank—let's turn his beachhead into driftwood!",
+        "Two coves against one pompous admiral. Push from the north while I hit his southern flank—let's break his cordon and see what Cassian's hiding!",
     ),
 ];
 
 const CH6_INTRO_LINES: &[DialogueLine] = &[
     say(
-        ScenarioSpeaker::Valen,
-        "Well fought at the narrows, Commander. I underestimated your raider friend—I will not make that mistake twice.",
+        ScenarioSpeaker::Torsten,
+        "We pushed past Valen's narrows right into dead Winter—and look at that iron-chained Shrine behind his lines. The mist around it is glowing green…",
     ),
     say(
         ScenarioSpeaker::Valen,
-        "Why waste Knights on your walls when Winter will fight for me? My Frost Mages hold the harbor mill and mine—let King's Cove freeze.",
+        "You insisted on seeing Lord Cassian's work, Commander? Then behold what your northern iron bought. Witness the first waking—the Charter's tireless new legion!",
+    ),
+    say(
+        ScenarioSpeaker::Maren,
+        "By the deep—those aren't men! Skeletal soldiers tethered to a bone-caller right beside Valen's Knights! That's what the iron chains on the shrines were for—he's raising the dead!",
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "He's locked the strait in dead Winter, Commander. Our Towns and Castles burn extra Food and Wood just to stay warm.",
-    ),
-    say(
-        ScenarioSpeaker::Torsten,
-        "Keep our hearths fed, crack Valen's blockade line, and torch his supply piers before the snow buries us.",
+        "And this Winter chill only feeds them while our Towns and Castles burn extra Food and Wood. Hold our hearths together, shatter Valen's blockade, and end this experiment!",
     ),
 ];
 
 // ============================================================================
-// Act III · The Breaking of the Cove (Chapters 7–9)
+// Act III · The Cursed Shrine (Chapters 7–9)
 // ============================================================================
 
 const CH7_INTRO_LINES: &[DialogueLine] = &[
     say(
-        ScenarioSpeaker::Torsten,
-        "Summer thawed the harbor, and Valen pulled his battered squadron south to his fortified toll-citadel—the Golden Toll.",
-    ),
-    say(
         ScenarioSpeaker::Maren,
-        "If we strike while the roads are clear, we can shatter his Castles before Lord Cassian sends fresh ships from the capital.",
+        "That Winter depot was only a trial run. Summer opened the road south, and Valen pulled back to the Golden Toll—his fortified garrison is swarming with more of Cassian's bound dead.",
     ),
     say_as(
         ScenarioSpeaker::Halvar,
         "Free Coves Captain",
-        "Careful, Commander—Valen withdrew awfully fast for a man who hates losing. Still, I'll stay north to guard the shipping lanes.",
+        "I knew those iron chains smelled like black magic… Commander, I'll take my fast skiffs north to watch King's Cove and the shipping lanes while you crack Valen's fortress.",
     ),
     say(
         ScenarioSpeaker::Valen,
-        "Ah—right on schedule. Bring your entire northern fleet to my walls, Commander. Let us see how long you linger here.",
+        "Bring your entire northern fleet to my walls, Commander. My Knights and Cassian's bound dead will keep you entertained right where Lord Cassian wants you.",
+    ),
+    say(
+        ScenarioSpeaker::Maren,
+        "Strike fast with Castles, veteran Mages, and Rams—Valen sounds far too calm for a man losing a war.",
     ),
 ];
 
 const CH8_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::Valen,
-        "Did you truly think I held the Golden Toll alone, Commander? I was the bait to draw your fleet south—Lord Cassian himself is already sailing into your empty harbor.",
+        "Did you truly think the Golden Toll was our prize, Commander? I was the bait to draw your fleet south—Lord Cassian has already anchored his Master Shrine in your empty harbor.",
     ),
     introduce(
         ScenarioSpeaker::Cassian,
@@ -272,131 +272,127 @@ const CH8_INTRO_LINES: &[DialogueLine] = &[
         "Lord Cassian",
         "Lord-Governor of the Gilded Charter",
         "The Gilded Charter · Supreme Enemy",
-        "King's Cove has cost my ledger enough ink. Vanguard, corsairs—seal the middle strait so these northern rebels arrive in time to watch their home burn.",
+        "Living soldiers eat, complain, and bleed. The dead obey iron and mana forever. Vanguard, bound legion—seal the middle strait so these rebels arrive just in time to kneel.",
     ),
     say(
         ScenarioSpeaker::Maren,
-        "We raced north as fast as our sails could carry us, and Cassian's trap snapped shut right across the strait! Vanguard to the north, hired corsairs to the south.",
-    ),
-    say(
-        ScenarioSpeaker::Maren,
-        "Smash through both lines, Commander—every round we lose here is another pier burning at King's Cove!",
+        "His living Vanguard on the north shore and a full Undead host on the south—fighting together as one army! Smash through both lines so we can reach King's Cove!",
     ),
 ];
 
 const CH9_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::Cassian,
-        "At last, the famous Commander of King's Cove returns to the ashes. Surrender the harbor and I shall let your townsfolk live as Charter subjects.",
+        "Too late, Commander. The Master Shrine is bolted straight into your harbor stone, and its tide of dead is already spilling across King's Cove.",
     ),
     say(
-        ScenarioSpeaker::Torsten,
-        "Too many Imperial hulls to break, Commander—his whole Golden Armada is at our piers. We can't win this fight outright.",
+        ScenarioSpeaker::Maren,
+        "I can feel the binding from here! We can break his summoning by shattering that Cursed Shrine—but its iron-bound mana will detonate across the whole shore. Every living soul still here will die!",
     ),
     say_as(
         ScenarioSpeaker::Halvar,
         "Free Coves Captain",
-        "I've got every fishing skiff and timber barge lashed to the west pier! Give me six rounds to get the townsfolk past the breakwater!",
+        "Then nobody touches that Shrine until my boats are clear! I've got every skiff and timber barge lashed to the west pier—hold them off for five rounds while I get our townsfolk past the breakwater!",
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "You heard him. Maren and I are staying at your side—hold the Evacuation Pier through Round 6, no matter what Cassian throws at us.",
+        "You heard him, Commander. Maren and I are staying at your side. Hold the line through Round 5 so Halvar gets everyone out—then we break that Shrine ourselves.",
     ),
 ];
 
 const CH9_OUTRO_LINES: &[DialogueLine] = &[
+    say(
+        ScenarioSpeaker::Maren,
+        "The iron chains just snapped—you shattered the heart of the Shrine! Halvar, pull those barges clear of the shockwave!",
+    ),
     say_as(
         ScenarioSpeaker::Halvar,
         "Free Coves Captain",
-        "The last refugee barge cleared the breakwater! Commander—Torsten—Maren! The pier's collapsing, jump for the boat!",
-    ),
-    say(
-        ScenarioSpeaker::Maren,
-        "Too late—Cassian's rams just shattered the sea-wall! Halvar, take the people north! Don't turn back!",
+        "Commander—Torsten—Maren! The pier is caving in—jump for the boats! Don't stay there!",
     ),
     say(
         ScenarioSpeaker::Cassian,
-        "Let the northern sea swallow their stubbornness. King's Cove belongs to the Gilded Charter at last.",
+        "Fools! You've ruptured the Master Shrine—its curse will swallow every soul still standing on that pier!",
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "They made it out, Commander… hold fast to my ledger. The cold tide's taking us down—and the sea keeps a long memory.",
+        "Halvar's boats made it past the breakwater, Commander… hold fast to my ledger. The blue fire's taking us down—and if the curse wants us, it's getting all of us.",
     ),
 ];
 
 // ============================================================================
-// Act IV · The Drowned Reach (Chapters 10–12)
+// Act IV · Breaking the Leash (Chapters 10–12)
 // ============================================================================
 
 const CH10_INTRO_LINES: &[DialogueLine] = &[
     introduce(
         ScenarioSpeaker::TorstenUndead,
         None,
-        "REBORN IN THE DEEP",
+        "REBORN IN THE CURSE",
         "Old Torsten",
         "Drowned Quartermaster of the Salt-Bound",
         "The Salt-Bound · Undead Ally",
-        "Easy now, Commander… shake the kelp off your boots. Yes, we're bones—and yes, I still kept the harbor ledger dry. Mostly.",
+        "Easy now, Commander… shake the kelp off your boots. The Shrine's backlash killed us—and raised us as bones. Yes, I still kept the harbor ledger dry. Mostly.",
     ),
     say(
         ScenarioSpeaker::TorstenUndead,
-        "Welcome to the Drowned Reach. Down here, drowned crews who refuse to rest rise as the Salt-Bound—run on cold sea-mana instead of bread.",
+        "Here's the twist Cassian never counted on: because we shattered his Master Shrine up close, our minds snapped free of his iron leash. Down here we run on cold sea-mana instead of bread.",
     ),
     say(
         ScenarioSpeaker::TorstenUndead,
-        "Maren's somewhere deeper in the reef, and the drowned crews whisper of an ancient jailer—the Anchor-Warden—who locks the way back to the surface.",
+        "Maren washed deeper into the shoal—and the rest of Cassian's Undead army is still chained down here waiting for his call. If we break his grip, we can turn his own legion against him.",
     ),
     say(
         ScenarioSpeaker::TorstenUndead,
-        "First, a territorial ghost-pirate named Captain Skegg hogs the sunken shipyard east of us. Raise a Tollhouse and Rune-Vault and take his yard!",
+        "Start with Captain Skegg—one of Cassian's bound yard-captains hogging the sunken docks east of us. Raise a Tollhouse and Rune-Vault and take his yard!",
     ),
 ];
 
 const CH11_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::TorstenUndead,
-        "Skegg's shipyard is ours, and look what's shining past the reef—blue rune-light! Only one mage paints wards that neat.",
+        "Skegg's yard is ours, and look what's shining past the reef—blue rune-light! Only one mage paints wards that neat.",
     ),
     introduce(
         ScenarioSpeaker::MarenUndead,
         None,
-        "REBORN IN THE DEEP",
+        "REBORN IN THE CURSE",
         "Maren",
         "Bone-Seer of the Salt-Bound",
         "The Salt-Bound · Undead Ally",
-        "Still alive—well, close enough, Commander. The sunken runes down here answer far faster than surface fire ever did.",
+        "Still standing—well, close enough, Commander. Breaking the Master Shrine freed my mind too, and these sunken runes answer far faster than surface fire ever did.",
     ),
     say(
         ScenarioSpeaker::MarenUndead,
-        "I found the Whirlpool Gate back to King's Cove, but a Drowned Corsair guards the shoal ahead with bone-ships of his own.",
+        "I traced the iron tethers binding Cassian's legion: they all run past this shoal to one master keeper. First, Cassian's bound Drowned Corsair blocks the channel ahead.",
     ),
     say(
         ScenarioSpeaker::MarenUndead,
-        "Use our Salt-Crypt Wraiths to slip through his lines and build a Wreck-Yard for Bone-Catapults. We're sailing home.",
+        "Use our Salt-Crypt Wraiths to slip through his lines and build a Wreck-Yard for Bone-Catapults. Every crew we free swells our army.",
     ),
 ];
 
 const CH12_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::MarenUndead,
-        "There it is—the Whirlpool Gate! Three massive iron sea-chains pin the current shut so no drowned hull can ever climb to the surface.",
+        "There it is—the Whirlpool Gate! Three massive iron sea-chains bind the whole Undead host to Lord Cassian's command, and his chief keeper guards them all.",
     ),
     introduce(
         ScenarioSpeaker::AnchorWarden,
         None,
-        "GUARDIAN INTRODUCED",
+        "ENEMY INTRODUCED",
         "The Anchor-Warden",
-        "Ancient Keeper of the Drowned Reach",
-        "The Abyssal Ledger · Enemy",
-        "Halt, oath-breakers. The sea keeps what the sea claims. Your names are inked in salt—you will not carry dead bones back to the sun.",
+        "Iron-Chained Keeper of Cassian's Host",
+        "Cassian's Bound Legion · Enemy",
+        "Halt, unbound dead. The iron writ binds every bone in this trench to the Lord-Governor's call. You will bend to the chains—or be ground to salt.",
     ),
     say(
         ScenarioSpeaker::TorstenUndead,
-        "With respect, iron-helm, nobody touches MY ledger! Besides, Lord Cassian still owes King's Cove a harbor.",
+        "With respect, iron-helm, nobody puts King's Cove on Cassian's ledger—dead or alive!",
     ),
     say(
         ScenarioSpeaker::MarenUndead,
-        "The freezing abyssal current empowers our Winter Surge! Shatter all three of the Anchor-Warden's Sea-Chain bastions and break the gate open!",
+        "The freezing abyssal current empowers our Winter Surge! Shatter all three of the Anchor-Warden's Sea-Chain bastions—break his chains, and Cassian's entire Undead army is ours!",
     ),
 ];
 
@@ -407,20 +403,21 @@ const CH12_INTRO_LINES: &[DialogueLine] = &[
 const CH13_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::TorstenUndead,
-        "Surface air! Freezing Winter fog, snow on the timber—never thought I'd miss northern weather. Look! That's Halvar's rebel jetty!",
+        "Surface air! Freezing Winter fog, snow on the timber—and look through the mist, Commander! That's Halvar's rebel jetty, and his people look half-starved!",
     ),
     say_as(
         ScenarioSpeaker::Halvar,
         "Free Coves Rebel",
-        "Hold the planks, lads! Valen's got us boxed in—wait… what in the nine fjords is sailing out of that green fog?!",
-    ),
-    say(
-        ScenarioSpeaker::Valen,
-        "Impossible… skeletal hulls flying the banner of King's Cove?! Sound battle stations—keep those ghosts off our flanks!",
+        "Sound the horn! Skeletal warships coming out of the fog—Cassian sent his dead to finish off the survivors!",
     ),
     say(
         ScenarioSpeaker::TorstenUndead,
-        "Ho there, Halvar! You still owe two barrels of pitch and a mooring fee! Now form up beside us—Winter belongs to the dead!",
+        "Hold on, Halvar—it's us! He can't hear a word over the surf and he thinks we died on that pier! All he sees are bone-ships!",
+    ),
+    say_as(
+        ScenarioSpeaker::Halvar,
+        "Free Coves Rebel",
+        "You took the Commander, Torsten, and Maren at King's Cove—you're not taking these people too! Form the shield wall, lads!",
     ),
 ];
 
@@ -428,58 +425,60 @@ const CH14_INTRO_LINES: &[DialogueLine] = &[
     say_as(
         ScenarioSpeaker::Halvar,
         "Free Coves Captain",
-        "Valen's armada is broken, and the northern coves are rising! Cassian's holed up in his sunlit southern fortress—the Gilded Bastion.",
+        "Still can't believe my eyes—you three actually came back with Cassian's own dead army! While we were hiding in the fog, Cassian taxed the coves dry and starved every living harbor.",
+    ),
+    say_as(
+        ScenarioSpeaker::Halvar,
+        "Free Coves Captain",
+        "I'm rallying every living skiff in the fjords to meet you at King's Cove. First, crack Cassian's sunlit southern fortress—the Gilded Bastion—and flush him out!",
     ),
     say(
         ScenarioSpeaker::Cassian,
-        "So Valen wasn't losing his mind. Drowned harbor rats crawling back out of the surf! Let's see how your cold mist survives High Summer sun!",
+        "My own legion… marching under the dead banner of King's Cove?! Clever—but I forged that curse, Commander! Let's see how your cold mist survives High Summer sun!",
     ),
     say(
         ScenarioSpeaker::MarenUndead,
-        "He chose his ground well, Commander. High Summer dries our mist—our Command Tether shrinks to 1 tile and Drowned Ground won't heal us.",
-    ),
-    say(
-        ScenarioSpeaker::MarenUndead,
-        "Keep our Necromancers tight behind our Wraiths and Bone-Catapults. Crack his golden walls and force Cassian into the open!",
+        "He knows our weakness well. High Summer dries our mist—our Command Tether shrinks to 1 tile and Drowned Ground won't heal us. Keep our Necromancers tight behind our Wraiths and Catapults!",
     ),
 ];
 
 const CH15_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::TorstenUndead,
-        "Full circle, Commander—we're back on King's Cove's own piers! Cassian's bringing every last warship up from the south for a desperate final assault.",
+        "Full circle, Commander—King's Cove itself! Cassian pulled his Golden Armada and Admiral Valen right back to our home waters for one last stand.",
+    ),
+    say_as(
+        ScenarioSpeaker::Halvar,
+        "Free Coves Captain",
+        "Every living ship that survived Cassian's famine is flying beside your bone-fleet today, Commander! Living steel on the north flank, your Salt-Bound on the south—let's end him!",
+    ),
+    say(
+        ScenarioSpeaker::Valen,
+        "Lord Cassian, their dead legion and northern rebels are closing from both sides—your dark magic has ruined the entire Charter!",
     ),
     say(
         ScenarioSpeaker::Cassian,
-        "If I cannot rule these northern waters, I will burn every pier of King's Cove to the waterline! Forward, Golden Armada!",
-    ),
-    say(
-        ScenarioSpeaker::AnchorWarden,
-        "And from the northern trench, the deep collects its debt. Neither gilded tyrant nor mutinous dead shall defy the Anchor.",
-    ),
-    say(
-        ScenarioSpeaker::MarenUndead,
-        "Cassian to the south, the Anchor-Warden to the north, and King's Cove in our hands. End them both—claim our harbor forever!",
+        "Silence, Valen! If I cannot rule these northern waters, I will burn every pier of King's Cove to the waterline! Forward, Golden Armada!",
     ),
 ];
 
 const CH15_OUTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::Cassian,
-        "The Gilded Charter… ruined by ghosts and northern fishermen… impossible!",
+        "My Golden Armada… broken by my own summoned dead and northern fishermen… impossible!",
     ),
     say(
-        ScenarioSpeaker::AnchorWarden,
-        "Your will outlasts even the iron chains of the deep. Keep your harbor, Commander—the tide yields King's Cove to you.",
+        ScenarioSpeaker::Valen,
+        "Strike the banners… the Gilded Charter is finished in the north. Yield the harbor.",
     ),
     say_as(
         ScenarioSpeaker::Halvar,
         "Free Coves Captain",
-        "Ha! Living skiffs and ghost-ships anchoring side by side—nobody in the nine fjords will ever dare tax this bay again!",
+        "Ha! Living skiffs and ghost-ships anchoring side by side—our people can finally come home, and nobody will ever starve or tax this bay again!",
     ),
     say(
         ScenarioSpeaker::MarenUndead,
-        "The beacons are lit from cliff to cliff. Our people are coming home, Commander.",
+        "The cliff-beacons are lit warm gold again, free of every iron chain. Our people are coming home, Commander.",
     ),
     say(
         ScenarioSpeaker::TorstenUndead,

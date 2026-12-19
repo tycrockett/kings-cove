@@ -1,12 +1,12 @@
-//! Chapters 10–15 — Act IV (*The Drowned Reach*) & Act V (*The Rising Tide*),
+//! Chapters 10–15 — Act IV (*Breaking the Leash*) & Act V (*The Rising Tide*),
 //! playable **Undead (*The Salt-Bound*)** campaign:
-//! - **Ch 10 (*The Salt-Grave* — Undead Guide)**: Semi-guided onboarding for Tollhouse Tide-Offering,
-//!   Rune-Vault solo Necromancers, auto-raised tethered Skeletons, 5-unit stacking, Fallen Bones & Soul Toll.
-//! - **Ch 11 (*The Bone-Caller's Shoal*)**: Salt-Crypt Wraith toggling, Bonekeep + Wreck-Yard Bone-Catapults & Press-Gang.
-//! - **Ch 12 (*Breaking the Anchor*)**: Undead vs. Undead siege shattering the Anchor-Warden's 3 Sea-Chain Bastions.
-//! - **Ch 13 (*Ghosts on the Jetty*)**: Living + Dead Alliance (Undead You + Living Halvar vs. Valen) in Locked Winter!
-//! - **Ch 14 (*The Gilded Bastion*)**: Locked Summer (*Dried Mist* 1-tile tether) assault on Cassian's Golden Citadel.
-//! - **Ch 15 (*King's Cove, Undying*)**: Grand 3-way finale — You (center) vs. Cassian (Human) & Anchor-Warden (Undead)!
+//! - **Ch 10 (*The Salt-Grave* — Undead Guide)**: Wake up Undead free of Cassian's leash; learn Tollhouse,
+//!   Rune-Vault Necromancers, tethered Skeletons, 5-unit stacking, Fallen Bones & Soul Toll vs. Captain Skegg.
+//! - **Ch 11 (*The Bone-Caller's Shoal*)**: Free Maren, deploy Wraiths & Bone-Catapults vs. Cassian's Drowned Corsair.
+//! - **Ch 12 (*Breaking the Anchor*)**: Shatter the Anchor-Warden's 3 Sea-Chain Bastions to seize Cassian's entire Undead army.
+//! - **Ch 13 (*Ghosts on the Jetty*)**: Mistaken-identity battle — Undead You vs. Living Halvar in Winter fog before he recognizes you!
+//! - **Ch 14 (*The Gilded Bastion*)**: Locked Summer (*Dried Mist* 1-tile tether) assault on Cassian's sunlit citadel.
+//! - **Ch 15 (*King's Cove, Undying*)**: Grand 2v2 Finale — Your Undead Army + Living Halvar vs. Lord Cassian & Admiral Valen!
 
 use crate::{
     BuildingKind, Event, Faction, Game, MageBranch, Phase, PlayerColor, PlayerId, Resource, Season, StructureKind,
@@ -412,7 +412,7 @@ pub(super) fn build_episode_12(player_name: &str) -> (Game, ScenarioState) {
 }
 
 // ============================================================================
-// Chapter 13: Ghosts on the Jetty (Undead You + Living Halvar vs. Valen in Winter!)
+// Chapter 13: Ghosts on the Jetty (Mistaken-Identity Battle: Undead You vs. Living Halvar!)
 // ============================================================================
 
 pub(super) fn build_episode_13(player_name: &str) -> (Game, ScenarioState) {
@@ -427,15 +427,14 @@ pub(super) fn build_episode_13(player_name: &str) -> (Game, ScenarioState) {
         board,
         &[
             (&clean, TeamId(1), PlayerColor::Blue, Faction::Undead),
-            ("Halvar", TeamId(1), PlayerColor::White, Faction::Human),
-            ("Admiral Valen", TeamId(2), PlayerColor::Red, Faction::Human),
+            ("Halvar", TeamId(2), PlayerColor::Red, Faction::Human),
         ],
     );
-    game.lock_season(Season::Winter); // Undead Winter Surge vs. freezing Imperial siege!
+    game.lock_season(Season::Winter); // Undead Winter Surge through the fog!
 
-    // Player's Ghost-Fleet landing (northwest): Bonekeep + Rune-Vault + Salt-Crypt + Necromancer + 4 minions!
-    let p_keep = helpers::safe_vertex_on(&game, 0, 0);
-    let p_barrow = helpers::safe_vertex_on(&game, 4, 1);
+    // Player's Ghost-Fleet landing (west): Bonekeep + Barrow + Rune-Vault + Salt-Crypt + Necromancer + 3 minions!
+    let p_keep = helpers::safe_vertex_on(&game, 1, 0);
+    let p_barrow = helpers::safe_vertex_on(&game, 4, 2);
     helpers::place_settlement(&mut game, HUMAN_SEAT, p_keep, BuildingKind::City);
     helpers::place_settlement(&mut game, HUMAN_SEAT, p_barrow, BuildingKind::Town);
     helpers::lay_road_path(&mut game, HUMAN_SEAT, p_keep, p_barrow);
@@ -446,35 +445,27 @@ pub(super) fn build_episode_13(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(4), n1);
     helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(4), n1);
 
-    // Living Halvar (southwest rebel jetty, TeamId(1)!): Town + Armory + battered Knights!
-    let h_town = helpers::safe_vertex_on(&game, 3, 5);
-    helpers::place_settlement(&mut game, PlayerId(1), h_town, BuildingKind::Town);
-    helpers::place_tile_building(&mut game, PlayerId(1), TileId(3), TileBuildingKind::Armory);
-    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(7));
-    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Archer, TileId(3));
-
-    // Admiral Valen (east): Twin Castles + Armory + Archery Range + Siegeworks!
-    let v_c1 = helpers::safe_vertex_on(&game, 17, 2);
-    let v_c2 = helpers::safe_vertex_on(&game, 14, 1);
-    helpers::place_settlement(&mut game, PlayerId(2), v_c1, BuildingKind::City);
-    helpers::place_settlement(&mut game, PlayerId(2), v_c2, BuildingKind::City);
-    helpers::lay_road_path(&mut game, PlayerId(2), v_c1, v_c2);
-    helpers::place_tile_building(&mut game, PlayerId(2), TileId(17), TileBuildingKind::Armory);
-    helpers::place_tile_building(&mut game, PlayerId(2), TileId(14), TileBuildingKind::ArcheryRange);
-    helpers::place_unit(&mut game, PlayerId(2), UnitKind::Knight, TileId(13));
-    helpers::place_unit(&mut game, PlayerId(2), UnitKind::Knight, TileId(14));
-    helpers::place_unit(&mut game, PlayerId(2), UnitKind::Archer, TileId(17));
+    // Living Halvar's rebel jetty (east): thinks you're Cassian's dead coming to wipe out the survivors!
+    let h_c1 = helpers::safe_vertex_on(&game, 17, 3);
+    let h_t1 = helpers::safe_vertex_on(&game, 14, 1);
+    helpers::place_settlement(&mut game, PlayerId(1), h_c1, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(1), h_t1, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, PlayerId(1), h_c1, h_t1);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(17), TileBuildingKind::Armory);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(14), TileBuildingKind::ArcheryRange);
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(13));
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(14));
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Archer, TileId(17));
 
     game.players[0].resources = balance::res_mana(10, 10, 6, 10, 7);
-    game.players[1].resources = balance::res_mana(6, 6, 10, 5, 2);
-    game.players[2].resources = balance::res_mana(8, 8, 12, 8, 4);
+    game.players[1].resources = balance::res_mana(8, 8, 12, 8, 3);
 
     let state = base_state(
         ScenarioId::Episode13,
-        vec![TileId(3), TileId(17)],
-        vec![p_keep, h_town, v_c1],
+        vec![TileId(1), TileId(14), TileId(17)],
+        vec![p_keep, h_c1, h_t1],
         ScenarioVictoryRule::Conquest,
-        vec![bot::Style::Balanced, bot::Style::Ruthless, bot::Style::Ruthless],
+        vec![bot::Style::Balanced, bot::Style::Balanced],
     );
     (game, state)
 }
@@ -549,7 +540,7 @@ pub(super) fn build_episode_14(player_name: &str) -> (Game, ScenarioState) {
 }
 
 // ============================================================================
-// Chapter 15: King's Cove, Undying (Grand 3-Way Finale!)
+// Chapter 15: King's Cove, Undying (Grand 2v2 Finale: Undead You + Living Halvar vs. Cassian & Valen!)
 // ============================================================================
 
 pub(super) fn build_episode_15(player_name: &str) -> (Game, ScenarioState) {
@@ -566,66 +557,82 @@ pub(super) fn build_episode_15(player_name: &str) -> (Game, ScenarioState) {
         board,
         &[
             (&clean, TeamId(1), PlayerColor::Blue, Faction::Undead),
+            ("Halvar", TeamId(1), PlayerColor::White, Faction::Human),
             ("Lord Cassian", TeamId(2), PlayerColor::Red, Faction::Human),
-            ("Anchor-Warden", TeamId(3), PlayerColor::Purple, Faction::Undead),
+            ("Admiral Valen", TeamId(2), PlayerColor::Purple, Faction::Human),
         ],
     );
     game.season.current = Season::Winter;
     game.season.duration = Some(5);
 
-    // Player holds central King's Cove! Bonekeep + Barrow + full 4-building Undead kit!
-    let p_keep = helpers::safe_vertex_on(&game, 9, 0);
-    let p_barrow = helpers::safe_vertex_on(&game, 8, 3);
+    // Player's full Undead Army (southwest beachhead, Team 1): Bonekeep + Barrow + full 4-building Undead kit!
+    let p_keep = helpers::safe_vertex_on(&game, 3, 5);
+    let p_barrow = helpers::safe_vertex_on(&game, 7, 4);
     helpers::place_settlement(&mut game, HUMAN_SEAT, p_keep, BuildingKind::City);
     helpers::place_settlement(&mut game, HUMAN_SEAT, p_barrow, BuildingKind::Town);
     helpers::lay_road_path(&mut game, HUMAN_SEAT, p_keep, p_barrow);
-    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(9), TileBuildingKind::RuneVault);
-    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(8), TileBuildingKind::SaltCrypt);
-    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(10), TileBuildingKind::WreckYard);
-    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(5), TileBuildingKind::Tollhouse);
-    let n1 = helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Necromancer, TileId(9));
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(3), TileBuildingKind::RuneVault);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(7), TileBuildingKind::SaltCrypt);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(4), TileBuildingKind::WreckYard);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(8), TileBuildingKind::Tollhouse);
+    let n1 = helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Necromancer, TileId(7));
     if let Some(u) = game.units.iter_mut().find(|u| u.id == n1) {
         u.level = 3;
         u.xp = balance::MAGE_LV3_XP;
         u.mage_branch = Some(MageBranch::BoneCaller);
     }
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(9), n1);
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(9), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(8), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(8), n1);
     helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(8), n1);
-    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneCatapult, TileId(10));
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneCatapult, TileId(4));
 
-    // Lord Cassian's Final Golden Armada (south shore, Human).
+    // Allied Living Halvar (northwest flank, Team 1): Castle + Town + Armory + Archery Range + Free Coves fleet!
+    let h_keep = helpers::safe_vertex_on(&game, 0, 0);
+    let h_town = helpers::safe_vertex_on(&game, 5, 1);
+    helpers::place_settlement(&mut game, PlayerId(1), h_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(1), h_town, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, PlayerId(1), h_keep, h_town);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(1), TileBuildingKind::Armory);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(0), TileBuildingKind::ArcheryRange);
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(5));
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(5));
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Archer, TileId(1));
+
+    // Lord Cassian's Golden Armada Flagship (southeast shore, Team 2, Human).
     let c_keep = helpers::safe_vertex_on(&game, 17, 4);
     let c_town = helpers::safe_vertex_on(&game, 14, 5);
-    helpers::place_settlement(&mut game, PlayerId(1), c_keep, BuildingKind::City);
-    helpers::place_settlement(&mut game, PlayerId(1), c_town, BuildingKind::Town);
-    helpers::lay_road_path(&mut game, PlayerId(1), c_keep, c_town);
-    helpers::place_tile_building(&mut game, PlayerId(1), TileId(17), TileBuildingKind::Armory);
-    helpers::place_tile_building(&mut game, PlayerId(1), TileId(14), TileBuildingKind::ArcheryRange);
-    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(14));
-    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Archer, TileId(17));
+    helpers::place_settlement(&mut game, PlayerId(2), c_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(2), c_town, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, PlayerId(2), c_keep, c_town);
+    helpers::place_tile_building(&mut game, PlayerId(2), TileId(17), TileBuildingKind::Armory);
+    helpers::place_tile_building(&mut game, PlayerId(2), TileId(14), TileBuildingKind::Siegeworks);
+    helpers::place_unit(&mut game, PlayerId(2), UnitKind::Knight, TileId(14));
+    helpers::place_unit(&mut game, PlayerId(2), UnitKind::Knight, TileId(14));
+    helpers::place_unit(&mut game, PlayerId(2), UnitKind::BatteringRam, TileId(17));
 
-    // The Anchor-Warden's Abyssal Fleet (north shore, Undead).
-    let w_keep = helpers::safe_vertex_on(&game, 1, 0);
-    let w_barrow = helpers::safe_vertex_on(&game, 0, 5);
-    helpers::place_settlement(&mut game, PlayerId(2), w_keep, BuildingKind::City);
-    helpers::place_settlement(&mut game, PlayerId(2), w_barrow, BuildingKind::Town);
-    helpers::lay_road_path(&mut game, PlayerId(2), w_keep, w_barrow);
-    helpers::place_tile_building(&mut game, PlayerId(2), TileId(1), TileBuildingKind::RuneVault);
-    let wn = helpers::place_unit(&mut game, PlayerId(2), UnitKind::Necromancer, TileId(1));
-    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(0), wn);
-    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Wraith, TileId(1), wn);
+    // Admiral Valen's Imperial Squadron (northeast shore, Team 2, Human).
+    let v_keep = helpers::safe_vertex_on(&game, 11, 1);
+    let v_town = helpers::safe_vertex_on(&game, 15, 0);
+    helpers::place_settlement(&mut game, PlayerId(3), v_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(3), v_town, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, PlayerId(3), v_keep, v_town);
+    helpers::place_tile_building(&mut game, PlayerId(3), TileId(11), TileBuildingKind::Armory);
+    helpers::place_tile_building(&mut game, PlayerId(3), TileId(15), TileBuildingKind::ArcheryRange);
+    helpers::place_unit(&mut game, PlayerId(3), UnitKind::Knight, TileId(11));
+    helpers::place_unit(&mut game, PlayerId(3), UnitKind::Archer, TileId(15));
+    helpers::place_unit(&mut game, PlayerId(3), UnitKind::Mage, TileId(11));
 
     game.players[0].resources = balance::res_mana(12, 12, 8, 12, 9);
-    game.players[1].resources = balance::res_mana(8, 8, 10, 8, 5);
-    game.players[2].resources = balance::res_mana(8, 8, 6, 8, 6);
+    game.players[1].resources = balance::res_mana(10, 10, 12, 9, 4);
+    game.players[2].resources = balance::res_mana(10, 10, 12, 10, 5);
+    game.players[3].resources = balance::res_mana(9, 9, 12, 8, 5);
 
     let state = base_state(
         ScenarioId::Episode15,
-        vec![TileId(9), TileId(17), TileId(1)],
-        vec![p_keep, c_keep, w_keep],
+        vec![TileId(9), TileId(17), TileId(11)],
+        vec![p_keep, h_keep, c_keep, v_keep],
         ScenarioVictoryRule::Conquest,
-        vec![bot::Style::Balanced, bot::Style::Ruthless, bot::Style::Ruthless],
+        vec![bot::Style::Balanced, bot::Style::Ruthless, bot::Style::Ruthless, bot::Style::Ruthless],
     );
     (game, state)
 }
@@ -644,7 +651,7 @@ pub(super) fn act4_5_guidance(state: &ScenarioState, game: &Game) -> ScenarioGui
     let title_obj = match state.id {
         ScenarioId::Episode12 => format!("Shatter the Anchor-Warden's Sea-Chain Bastions ({buildings_left} left)"),
         ScenarioId::Episode15 if enemies_left > 1 => {
-            format!("Defeat Cassian & the Anchor-Warden ({enemies_left} rivals left)")
+            format!("Destroy Cassian & Valen's Golden Armada ({enemies_left} fleets left)")
         }
         _ => format!("Destroy {} Holdings ({buildings_left} left)", helpers::possessive(sole_rival)),
     };
@@ -716,14 +723,14 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                     bark = state.trigger_bark(
                         "ch12_warden_speaks",
                         ScenarioSpeaker::AnchorWarden,
-                        "Your bones strain against iron forged before King's Cove had a pier. No drowned keel has ever snapped my three chains.",
+                        "Your bones strain against iron forged to bind an army. No unbound dead has ever snapped my three chains.",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode13 && *round == 2 {
                     bark = state.trigger_bark(
-                        "ch13_halvar_shock",
+                        "ch13_halvar_mistake",
                         ScenarioSpeaker::Halvar,
-                        "Hah! A skeleton waving a wet harbor ledger and Maren's ghosts tearing through Valen's flank—I knew the sea couldn't keep King's Cove down!",
+                        "Stay back, bone-ships! You took the Commander and King's Cove—I won't let Cassian starve out my jetty too!",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode14 && *round == 2 {
@@ -737,7 +744,7 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                     bark = state.trigger_bark(
                         "ch15_finale_clash",
                         ScenarioSpeaker::Cassian,
-                        "First you refuse to pay my tariffs, and now you refuse to stay dead?! Sink them—every last bone!",
+                        "First you shatter my Master Shrine, then you steal my own Undead army?! Sink them—living and dead alike!",
                     ).or(bark);
                 }
             }
@@ -746,50 +753,46 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                     ScenarioId::Episode10 => state.trigger_bark(
                         "ch10_skegg_falls",
                         ScenarioSpeaker::TorstenUndead,
-                        "Sunken shipyard's ours! Now let's haul anchor and find Maren before she curses the whole ocean.",
+                        "Skegg's yard is ours, and his crew answers to us! Now let's haul anchor and find Maren deeper in the reef.",
                     ),
                     ScenarioId::Episode11 => state.trigger_bark(
                         "ch11_maren_ready",
                         ScenarioSpeaker::MarenUndead,
-                        "The shoal bows to us. Ahead lies the whirlpool gate—and the Anchor-Warden's three iron chains.",
+                        "Cassian's Corsair is broken. Ahead lies the Whirlpool Gate—and the Anchor-Warden holding Cassian's three master chains.",
                     ),
                     ScenarioId::Episode12 => state.trigger_bark(
                         "ch12_chains_broken",
                         ScenarioSpeaker::AnchorWarden,
-                        "Impossible… the chains snap! Sail upward if you dare, salt-thief—the deep will follow you to shore!",
+                        "Impossible… the master chains snap! The Lord-Governor's leash is broken—the entire legion answers to you now!",
                     ),
-                    ScenarioId::Episode13 => {
-                        if *player == PlayerId(2) {
-                            state.trigger_bark(
-                                "ch13_valen_sunk",
-                                ScenarioSpeaker::Valen,
-                                "Dead men… fighting beside free raiders?! Sound retreat—warn Lord Cassian the harbor's ghosts have returned!",
-                            )
-                        } else {
-                            state.trigger_bark(
-                                "ch13_halvar_down",
-                                ScenarioSpeaker::Halvar,
-                                "My jetty's gone—pulling my crew back into the fog! Don't let Valen slip away, Commander!",
-                            )
-                        }
-                    }
+                    ScenarioId::Episode13 => state.trigger_bark(
+                        "ch13_halvar_recognizes",
+                        ScenarioSpeaker::Halvar,
+                        "Wait—hold your blades! Is that a SKELETON waving Torsten's wet harbor ledger?! Commander?! Maren?! You survived—and these bone-ships answer to YOU?!",
+                    ),
                     ScenarioId::Episode14 => state.trigger_bark(
                         "ch14_cassian_flees",
                         ScenarioSpeaker::Cassian,
-                        "My Gilded Bastion… broken! Pull the remaining armada back north—we burn King's Cove to the waterline!",
+                        "My Gilded Bastion… broken by my own summoned dead! Pull the Golden Armada back to King's Cove—Valen, hold the harbor!",
                     ),
                     ScenarioId::Episode15 => {
                         if *player == PlayerId(1) {
                             state.trigger_bark(
+                                "ch15_halvar_down",
+                                ScenarioSpeaker::Halvar,
+                                "My flagship's taking water—hauling off to patch the hull! Finish Cassian for King's Cove, Commander!",
+                            )
+                        } else if *player == PlayerId(2) {
+                            state.trigger_bark(
                                 "ch15_cassian_down",
                                 ScenarioSpeaker::Cassian,
-                                "No—my flagship is going down! The Gilded Charter's fleet… shattered!",
+                                "No—my flagship is going down! Hold the line, Golden Armada!",
                             )
                         } else {
                             state.trigger_bark(
-                                "ch15_warden_down",
-                                ScenarioSpeaker::AnchorWarden,
-                                "My abyssal chains… broken even here on the surface!",
+                                "ch15_valen_down",
+                                ScenarioSpeaker::Valen,
+                                "My squadron is lost… Lord Cassian's dark pact has doomed us all!",
                             )
                         }
                     }

@@ -7439,7 +7439,7 @@ mod tests {
         h.press("id:tutorial-bark-banner").unwrap();
         h.wait_for_gone("Keep your soggy rocks! See you at the next fjord!", Duration::from_secs(3)).unwrap();
         h.wait_for("King's Cove Secured!").unwrap();
-        h.wait_for("Clean work, Commander. Ledger's balanced, piers are ours, and Halvar's rowing for his life.")
+        h.wait_for("Clean work, Commander. Ledger's balanced, piers are ours, and Halvar's rowing for his life—leaving half his iron crates behind.")
             .unwrap();
         h.settle();
 
@@ -7463,7 +7463,7 @@ mod tests {
                 .child(
                     view()
                         .size(px(40.0))
-                        .test_id("trigger-ch9-win")
+                        .test_id("trigger-ch9-evac")
                         .on_press(move || {
                             app.start_scenario(ScenarioId::Episode9);
                             app.skip_scenario_cutscene();
@@ -7474,14 +7474,54 @@ mod tests {
                                         b.hp = 50;
                                     }
                                 }
-                                // Keep Cassian's Round 5 bot turn brief so the replay settles well within test timeout.
+                                // Keep enemy Round 5 bot turns brief so the replay settles well within test timeout.
                                 rt.game.units.retain(|u| u.owner == HUMAN_SEAT);
-                                rt.game.players[1].resources = Resources::default();
+                                for p in &mut rt.game.players[1..] {
+                                    p.resources = Resources::default();
+                                }
                                 rt.game.round = 5;
                             });
                             app.send(Action::EndTurn);
-                            // Fast-forward the turn-banner camera hold in this headless unit test
-                            // without cancelling the deferred scenario victory beat.
+                            // Fast-forward the turn-banner camera hold in this headless unit test.
+                            app.camera_hold_until.replace(0.0);
+                            app.replay.with(|r| r.clear());
+                            app.camera_steps.with(Vec::clear);
+                        }),
+                )
+                .child(
+                    view()
+                        .size(px(40.0))
+                        .test_id("trigger-ch9-shatter")
+                        .on_press(move || {
+                            let (attacker, shrine_v) = app.local_scenario.with(|slot| {
+                                let rt = slot.as_mut().unwrap();
+                                let kings_cove_engine::scenario::ScenarioVictoryRule::EvacuateThenShatter {
+                                    shrine_vertex,
+                                    ..
+                                } = rt.state.victory_rule
+                                else {
+                                    panic!("expected EvacuateThenShatter on Ch. 9");
+                                };
+                                assert_eq!(
+                                    rt.game.building(shrine_vertex).expect("weakened shrine").hp,
+                                    1,
+                                    "Cursed Shrine must weaken to 1 HP on Round 6"
+                                );
+                                // Position one of the player's Knights adjacent to the weakened Cursed Shrine to land the final blow.
+                                let adjacent_tile = rt.game.board.vertex(shrine_vertex).tiles[0];
+                                let knight = rt
+                                    .game
+                                    .units
+                                    .iter_mut()
+                                    .find(|u| u.owner == HUMAN_SEAT && u.kind == kings_cove_engine::UnitKind::Knight)
+                                    .expect("player starting Knight in Ch. 9");
+                                knight.tile = adjacent_tile;
+                                (knight.id, shrine_vertex)
+                            });
+                            app.send(Action::Attack {
+                                unit: attacker,
+                                target: kings_cove_engine::Target::Building(shrine_v),
+                            });
                             app.camera_hold_until.replace(0.0);
                             app.replay.with(|r| r.clear());
                             app.camera_steps.with(Vec::clear);
@@ -7497,18 +7537,20 @@ mod tests {
         let mut h = Headless::start(cfg).unwrap();
         h.first_render().unwrap();
 
-        h.press("id:trigger-ch9-win").unwrap();
-
-        // Final bark fires first; tapping it transitions cleanly into the Act III Outro Cutscene!
-        h.wait_for("The last barge just cleared the breakwater! We made it—now get off that pier, Commander!")
+        // Stage 1: Round 6 evacuation completes -> Halvar signals the player to shatter the weakened Shrine.
+        h.press("id:trigger-ch9-evac").unwrap();
+        h.wait_for("The last barge just cleared the breakwater! Everyone's safe—now shatter that Cursed Shrine, Commander!")
             .unwrap();
         h.press("id:tutorial-bark-banner").unwrap();
+
+        // Stage 2: Player lands the final blow on the 2-HP Cursed Shrine -> Act III Outro Cutscene erupts!
+        h.press("id:trigger-ch9-shatter").unwrap();
         h.wait_for("The Fall of King's Cove").unwrap();
         h.wait_for("ACT III FINALE · BENEATH THE TIDE").unwrap();
 
         // Skipping or finishing the outro reveals the victory card with the Ch. 10 launch button.
         h.press("id:story-cutscene-skip").unwrap();
-        h.wait_for("The Boats Escaped!").unwrap();
+        h.wait_for("The Cursed Shrine Shattered!").unwrap();
         h.wait_for("Ch. 10 · The Salt-Grave →").unwrap();
     }
 

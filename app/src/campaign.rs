@@ -184,10 +184,6 @@ pub fn screen(app: AppState) -> View {
                 "Cleared ✓"
             } else if !is_open {
                 "Locked"
-            } else if ch.is_tutorial() {
-                "Tutorial"
-            } else if ch == ScenarioId::Episode10 {
-                "Undead Guide"
             } else {
                 "Ready"
             };

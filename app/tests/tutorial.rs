@@ -54,14 +54,14 @@ fn free_tier_tutorial_launches_locally_with_semi_guided_hud_and_clean_exit() {
     app.wait_for("The Tide That Returns").unwrap();
     app.settle();
     let camp_texts = screen_texts(&app);
-    assert!(camp_texts.iter().any(|t| t == "Act I · The Free Coves"), "expected Act I header: {camp_texts:?}");
+    assert!(camp_texts.iter().any(|t| t == "Act I · The Iron Debt"), "expected Act I header: {camp_texts:?}");
     assert!(camp_texts.iter().any(|t| t == "Ch. 1 · Saltwind Cove"), "expected Ch 1 card: {camp_texts:?}");
 
     // Tapping Act IV previews the Undead (Salt-Bound) arc, then switch back to Act I and launch Ch 1!
     app.press("id:campaign-act-4").unwrap();
-    app.wait_for("Act IV · The Drowned Reach").unwrap();
+    app.wait_for("Act IV · Breaking the Leash").unwrap();
     app.press("id:campaign-act-1").unwrap();
-    app.wait_for("Act I · The Free Coves").unwrap();
+    app.wait_for("Act I · The Iron Debt").unwrap();
     let act1_texts = screen_texts(&app);
     assert!(
         act1_texts.iter().any(|t| t == "Introduces: Old Torsten & Halvar"),
@@ -195,7 +195,7 @@ fn free_tier_tutorial_launches_locally_with_semi_guided_hud_and_clean_exit() {
     app.wait_for("Exit tutorial").unwrap();
     let menu_texts = screen_texts(&app);
     assert!(menu_texts.iter().any(|t| t == "Story scene"), "expected Story scene replay button: {menu_texts:?}");
-    assert!(menu_texts.iter().any(|t| t == "Tutorial"), "expected Tutorial header: {menu_texts:?}");
+    assert!(menu_texts.iter().any(|t| t == "Ch. 1 · Act I"), "expected Ch. 1 header: {menu_texts:?}");
     assert!(menu_texts.iter().any(|t| t == "King's Cove"), "expected King's Cove subtitle: {menu_texts:?}");
     assert!(menu_texts.iter().any(|t| t == "Restart"), "expected Restart utility button: {menu_texts:?}");
     assert!(
@@ -272,7 +272,7 @@ fn desktop_square_cutscene_layout_fits_within_viewport_for_undead_act() {
     app.press("id:campaign-unlock-all").unwrap();
     app.wait_for("All Unlocked").unwrap();
     app.press("id:campaign-act-4").unwrap();
-    app.wait_for("Act IV · The Drowned Reach").unwrap();
+    app.wait_for("Act IV · Breaking the Leash").unwrap();
     app.press("id:campaign-chapter-11").unwrap();
     app.wait_for("Introduces: Maren").unwrap();
     app.press("id:campaign-play-button").unwrap();
@@ -280,7 +280,7 @@ fn desktop_square_cutscene_layout_fits_within_viewport_for_undead_act() {
     // Advance to beat 2 where Undead Maren (Bone-Seer) is introduced with her portrait & dossier banner.
     app.wait_for("Chapter 11 · The Bone-Caller's Shoal").unwrap();
     app.press("id:story-cutscene-next").unwrap();
-    app.wait_for("REBORN IN THE DEEP").unwrap();
+    app.wait_for("REBORN IN THE CURSE").unwrap();
     app.settle();
 
     let nodes = app.screen().layout_nodes();

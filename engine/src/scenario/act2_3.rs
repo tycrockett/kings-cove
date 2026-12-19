@@ -1,10 +1,10 @@
-//! Chapters 4–9 — Act II (*The Gilded War*) & Act III (*The Breaking of the Cove*), Human campaign:
-//! - **Ch 4 (*The Merchant's Price*)**: 3-player FFA over rich central quarries; Maren joins.
+//! Chapters 4–9 — Act II (*Iron & Shrines*) & Act III (*The Cursed Shrine*), Human campaign:
+//! - **Ch 4 (*The Merchant's Price*)**: 3-player FFA over iron-chained cliff-shrines; Maren joins.
 //! - **Ch 5 (*Twin Tides*)**: 2v1 Allied battle (You + Halvar vs. Admiral Valen).
-//! - **Ch 6 (*The Winter Blockade*)**: Locked Winter siege against Valen's Knights & Frost Mages.
-//! - **Ch 7 (*The Golden Toll*)**: Locked Summer fortress assault against Valen's toll-citadel.
-//! - **Ch 8 (*Harbor of Smoke*)**: 3-player two-front rearguard race back to King's Cove.
-//! - **Ch 9 (*The Last Pier*)**: Hold-out climax at King's Cove — survive through Round 6 while Halvar evacuates!
+//! - **Ch 6 (*The Winter Blockade*)**: Locked Winter reveal — Valen + Cassian's experimental Undead force.
+//! - **Ch 7 (*The Golden Toll*)**: Locked Summer fortress assault vs. Valen & a Shrine-bound Undead garrison.
+//! - **Ch 8 (*Harbor of Smoke*)**: Allied Charter Vanguard + Bound Undead host ambush the middle strait.
+//! - **Ch 9 (*The Last Pier*)**: Two-stage climax — hold out 5 rounds while Halvar evacuates, then shatter the weakened Cursed Shrine!
 
 use crate::{
     BuildingKind, Event, Faction, Game, MageBranch, Phase, PlayerColor, PlayerId, Resource, Season, StructureKind,
@@ -12,7 +12,7 @@ use crate::{
 };
 
 use super::{
-    HUMAN_SEAT, RIVAL_SEAT, ScenarioBark, ScenarioGuidance, ScenarioHint, ScenarioHintTarget, ScenarioId,
+    HUMAN_SEAT, ScenarioBark, ScenarioGuidance, ScenarioHint, ScenarioHintTarget, ScenarioId,
     ScenarioObjective, ScenarioSpeaker, ScenarioState, ScenarioVictoryRule, base_state, helpers,
 };
 
@@ -168,7 +168,7 @@ pub(super) fn build_episode_5(player_name: &str) -> (Game, ScenarioState) {
 }
 
 // ============================================================================
-// Chapter 6: The Winter Blockade (Locked Winter Siege vs. Valen)
+// Chapter 6: The Winter Blockade (Locked Winter — First Undead Reveal!)
 // ============================================================================
 
 pub(super) fn build_episode_6(player_name: &str) -> (Game, ScenarioState) {
@@ -183,16 +183,17 @@ pub(super) fn build_episode_6(player_name: &str) -> (Game, ScenarioState) {
     let mut game = helpers::make_scenario_game(
         board,
         &[
-            (&clean, TeamId::from_index(0), PlayerColor::Blue, Faction::Human),
-            ("Admiral Valen", TeamId::from_index(1), PlayerColor::Red, Faction::Human),
+            (&clean, TeamId(1), PlayerColor::Blue, Faction::Human),
+            ("Admiral Valen", TeamId(2), PlayerColor::Red, Faction::Human),
+            ("Shrine Experiment", TeamId(2), PlayerColor::Purple, Faction::Undead),
         ],
     );
     game.lock_season(Season::Winter);
 
-    helpers::place_structure(&mut game, TileId(6), StructureKind::LumberMill, Some(RIVAL_SEAT));
-    helpers::place_structure(&mut game, TileId(12), StructureKind::Mine, Some(RIVAL_SEAT));
+    helpers::place_structure(&mut game, TileId(6), StructureKind::LumberMill, Some(PlayerId(1)));
+    helpers::place_structure(&mut game, TileId(12), StructureKind::Shrine, Some(PlayerId(2)));
 
-    // Player starts with Castle + Town + Market + Armory + strong Winter reserves.
+    // Player starts with Castle + Town + Market + Armory + strong Winter reserves (west).
     let p_castle = helpers::safe_vertex_on(&game, 1, 0);
     let p_town = helpers::safe_vertex_on(&game, 4, 2);
     helpers::place_settlement(&mut game, HUMAN_SEAT, p_castle, BuildingKind::City);
@@ -204,33 +205,40 @@ pub(super) fn build_episode_6(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Archer, TileId(1));
     helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Villager, TileId(0));
 
-    // Valen holds the east supply pier with a Castle, Town, Arcanum, Frost Mage & blockading Knights!
-    let v_castle = helpers::safe_vertex_on(&game, 17, 3);
-    let v_town = helpers::safe_vertex_on(&game, 14, 1);
-    helpers::place_settlement(&mut game, RIVAL_SEAT, v_castle, BuildingKind::City);
-    helpers::place_settlement(&mut game, RIVAL_SEAT, v_town, BuildingKind::Town);
-    helpers::lay_road_path(&mut game, RIVAL_SEAT, v_castle, v_town);
-    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(17), TileBuildingKind::Arcanum);
-    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(14), TileBuildingKind::Armory);
-    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Knight, TileId(9));
-    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Mage, TileId(14));
-    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Archer, TileId(17));
+    // Admiral Valen holds the southeast supply pier with Castle + Town + Armory + Knights/Archer.
+    let v_castle = helpers::safe_vertex_on(&game, 17, 4);
+    let v_town = helpers::safe_vertex_on(&game, 14, 5);
+    helpers::place_settlement(&mut game, PlayerId(1), v_castle, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(1), v_town, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, PlayerId(1), v_castle, v_town);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(17), TileBuildingKind::Armory);
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(9));
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Archer, TileId(17));
 
-    game.players[HUMAN_SEAT.index()].resources = balance::res_mana(10, 8, 12, 6, 4);
-    game.players[RIVAL_SEAT.index()].resources = balance::res_mana(8, 6, 10, 6, 4);
+    // Cassian's experimental Undead detachment tethered to the northeast iron-chained Shrine!
+    let exp_cairn = helpers::safe_vertex_on(&game, 11, 1);
+    helpers::place_settlement(&mut game, PlayerId(2), exp_cairn, BuildingKind::Town);
+    helpers::place_tile_building(&mut game, PlayerId(2), TileId(11), TileBuildingKind::RuneVault);
+    let exp_necro = helpers::place_unit(&mut game, PlayerId(2), UnitKind::Necromancer, TileId(11));
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(12), exp_necro);
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(12), exp_necro);
+
+    game.players[0].resources = balance::res_mana(10, 8, 12, 6, 4);
+    game.players[1].resources = balance::res_mana(7, 6, 10, 5, 3);
+    game.players[2].resources = balance::res_mana(4, 4, 3, 5, 4);
 
     let state = base_state(
         ScenarioId::Episode6,
-        vec![TileId(6), TileId(12), TileId(17)],
-        vec![p_castle, v_castle, v_town],
+        vec![TileId(12), TileId(6), TileId(17)],
+        vec![p_castle, v_castle, exp_cairn],
         ScenarioVictoryRule::Conquest,
-        vec![bot::Style::Balanced, bot::Style::Balanced],
+        vec![bot::Style::Balanced, bot::Style::Balanced, bot::Style::Friendly],
     );
     (game, state)
 }
 
 // ============================================================================
-// Chapter 7: The Golden Toll (Locked Summer Fortress Siege)
+// Chapter 7: The Golden Toll (Locked Summer — Valen + Bound Undead Garrison)
 // ============================================================================
 
 pub(super) fn build_episode_7(player_name: &str) -> (Game, ScenarioState) {
@@ -245,12 +253,13 @@ pub(super) fn build_episode_7(player_name: &str) -> (Game, ScenarioState) {
     let mut game = helpers::make_scenario_game(
         board,
         &[
-            (&clean, TeamId::from_index(0), PlayerColor::Blue, Faction::Human),
-            ("Admiral Valen", TeamId::from_index(1), PlayerColor::Red, Faction::Human),
+            (&clean, TeamId(1), PlayerColor::Blue, Faction::Human),
+            ("Admiral Valen", TeamId(2), PlayerColor::Red, Faction::Human),
+            ("Bound Garrison", TeamId(2), PlayerColor::Purple, Faction::Undead),
         ],
     );
     game.lock_season(Season::Summer);
-    helpers::place_structure(&mut game, TileId(9), StructureKind::Shrine, Some(RIVAL_SEAT));
+    helpers::place_structure(&mut game, TileId(9), StructureKind::Shrine, Some(PlayerId(2)));
 
     // Player expedition force: Castle + Town + Armory + Siegeworks + Lv 2 Mage + Ram + 2 Knights.
     let p_castle = helpers::safe_vertex_on(&game, 1, 0);
@@ -270,34 +279,46 @@ pub(super) fn build_episode_7(player_name: &str) -> (Game, ScenarioState) {
         u.mage_branch = Some(MageBranch::Battlemage);
     }
 
-    // Valen's Golden Toll: Twin Castles + Armory + Archery Range + Arcanum + fortified garrison.
-    let v_c1 = helpers::safe_vertex_on(&game, 17, 3);
-    let v_c2 = helpers::safe_vertex_on(&game, 14, 1);
-    helpers::place_settlement(&mut game, RIVAL_SEAT, v_c1, BuildingKind::City);
-    helpers::place_settlement(&mut game, RIVAL_SEAT, v_c2, BuildingKind::City);
-    helpers::lay_road_path(&mut game, RIVAL_SEAT, v_c1, v_c2);
-    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(16), TileBuildingKind::Armory);
-    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(14), TileBuildingKind::ArcheryRange);
-    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(13), TileBuildingKind::Arcanum);
-    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Knight, TileId(13));
-    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Archer, TileId(14));
-    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Mage, TileId(17));
+    // Valen's southern wall of the Golden Toll (Human): Castle + Town + Armory + Archery Range.
+    let v_c1 = helpers::safe_vertex_on(&game, 17, 4);
+    let v_t1 = helpers::safe_vertex_on(&game, 14, 5);
+    helpers::place_settlement(&mut game, PlayerId(1), v_c1, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(1), v_t1, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, PlayerId(1), v_c1, v_t1);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(17), TileBuildingKind::Armory);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(14), TileBuildingKind::ArcheryRange);
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(13));
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Archer, TileId(14));
 
-    game.players[HUMAN_SEAT.index()].resources = balance::res_mana(10, 10, 10, 8, 6);
-    game.players[RIVAL_SEAT.index()].resources = balance::res_mana(8, 8, 8, 6, 5);
+    // Cassian's Bound Undead Garrison holding the northern Shrine wing (Bonekeep + Salt-Crypt + Wraith + Catapult!).
+    let u_keep = helpers::safe_vertex_on(&game, 11, 1);
+    let u_cairn = helpers::safe_vertex_on(&game, 15, 0);
+    helpers::place_settlement(&mut game, PlayerId(2), u_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(2), u_cairn, BuildingKind::Outpost);
+    helpers::lay_road_path(&mut game, PlayerId(2), u_keep, u_cairn);
+    helpers::place_tile_building(&mut game, PlayerId(2), TileId(11), TileBuildingKind::RuneVault);
+    helpers::place_tile_building(&mut game, PlayerId(2), TileId(15), TileBuildingKind::SaltCrypt);
+    let u_necro = helpers::place_unit(&mut game, PlayerId(2), UnitKind::Necromancer, TileId(11));
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(11), u_necro);
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Wraith, TileId(11), u_necro);
+    helpers::place_unit(&mut game, PlayerId(2), UnitKind::BoneCatapult, TileId(15));
+
+    game.players[0].resources = balance::res_mana(10, 10, 10, 8, 6);
+    game.players[1].resources = balance::res_mana(7, 7, 7, 5, 3);
+    game.players[2].resources = balance::res_mana(6, 6, 4, 6, 5);
 
     let state = base_state(
         ScenarioId::Episode7,
-        vec![TileId(9), TileId(14), TileId(17)],
-        vec![p_castle, v_c1, v_c2],
+        vec![TileId(9), TileId(11), TileId(17)],
+        vec![p_castle, v_c1, u_keep],
         ScenarioVictoryRule::Conquest,
-        vec![bot::Style::Balanced, bot::Style::Ruthless],
+        vec![bot::Style::Balanced, bot::Style::Balanced, bot::Style::Balanced],
     );
     (game, state)
 }
 
 // ============================================================================
-// Chapter 8: Harbor of Smoke (3-Player Rearguard Race)
+// Chapter 8: Harbor of Smoke (Allied Vanguard + Bound Undead Host Ambush!)
 // ============================================================================
 
 pub(super) fn build_episode_8(player_name: &str) -> (Game, ScenarioState) {
@@ -312,7 +333,7 @@ pub(super) fn build_episode_8(player_name: &str) -> (Game, ScenarioState) {
         &[
             (&clean, TeamId(1), PlayerColor::Blue, Faction::Human),
             ("Charter Vanguard", TeamId(2), PlayerColor::Red, Faction::Human),
-            ("Hired Corsairs", TeamId(3), PlayerColor::Purple, Faction::Human),
+            ("Bound Undead", TeamId(2), PlayerColor::Purple, Faction::Undead),
         ],
     );
     game.season.current = Season::Autumn;
@@ -331,7 +352,7 @@ pub(super) fn build_episode_8(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Archer, TileId(8));
     helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Mage, TileId(8));
 
-    // Imperial Vanguard (north shore).
+    // Imperial Vanguard (north shore, Human, allied Team 2).
     let v_town = helpers::safe_vertex_on(&game, 1, 0);
     let v_out = helpers::safe_vertex_on(&game, 5, 1);
     helpers::place_settlement(&mut game, PlayerId(1), v_town, BuildingKind::Town);
@@ -340,31 +361,33 @@ pub(super) fn build_episode_8(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_tile_building(&mut game, PlayerId(1), TileId(1), TileBuildingKind::Armory);
     helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(5));
 
-    // Hired Corsairs (south shore).
-    let c_town = helpers::safe_vertex_on(&game, 17, 4);
-    let c_out = helpers::safe_vertex_on(&game, 14, 5);
-    helpers::place_settlement(&mut game, PlayerId(2), c_town, BuildingKind::Town);
-    helpers::place_settlement(&mut game, PlayerId(2), c_out, BuildingKind::Outpost);
-    helpers::lay_road_path(&mut game, PlayerId(2), c_town, c_out);
-    helpers::place_tile_building(&mut game, PlayerId(2), TileId(17), TileBuildingKind::ArcheryRange);
-    helpers::place_unit(&mut game, PlayerId(2), UnitKind::Archer, TileId(14));
+    // Cassian's Bound Undead host (south shore, Undead, allied Team 2!).
+    let u_barrow = helpers::safe_vertex_on(&game, 17, 4);
+    let u_cairn = helpers::safe_vertex_on(&game, 14, 5);
+    helpers::place_settlement(&mut game, PlayerId(2), u_barrow, BuildingKind::Town);
+    helpers::place_settlement(&mut game, PlayerId(2), u_cairn, BuildingKind::Outpost);
+    helpers::lay_road_path(&mut game, PlayerId(2), u_barrow, u_cairn);
+    helpers::place_tile_building(&mut game, PlayerId(2), TileId(17), TileBuildingKind::RuneVault);
+    let u_necro = helpers::place_unit(&mut game, PlayerId(2), UnitKind::Necromancer, TileId(17));
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(14), u_necro);
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Wraith, TileId(14), u_necro);
 
     game.players[0].resources = balance::res_mana(9, 9, 9, 8, 5);
     game.players[1].resources = balance::res_mana(5, 5, 5, 4, 2);
-    game.players[2].resources = balance::res_mana(5, 5, 5, 4, 2);
+    game.players[2].resources = balance::res_mana(5, 5, 4, 5, 4);
 
     let state = base_state(
         ScenarioId::Episode8,
         vec![TileId(9), TileId(1), TileId(17)],
-        vec![p_castle, v_town, c_town],
+        vec![p_castle, v_town, u_barrow],
         ScenarioVictoryRule::Conquest,
-        vec![bot::Style::Balanced, bot::Style::Ruthless, bot::Style::Balanced],
+        vec![bot::Style::Balanced, bot::Style::Balanced, bot::Style::Balanced],
     );
     (game, state)
 }
 
 // ============================================================================
-// Chapter 9: The Last Pier (Hold-Out Climax — Survive through Round 6!)
+// Chapter 9: The Last Pier (Evacuate 5 Rounds, Then Shatter the Weakened Shrine!)
 // ============================================================================
 
 pub(super) fn build_episode_9(player_name: &str) -> (Game, ScenarioState) {
@@ -378,14 +401,18 @@ pub(super) fn build_episode_9(player_name: &str) -> (Game, ScenarioState) {
     let mut game = helpers::make_scenario_game(
         board,
         &[
-            (&clean, TeamId::from_index(0), PlayerColor::Blue, Faction::Human),
-            ("Lord Cassian", TeamId::from_index(1), PlayerColor::Red, Faction::Human),
+            (&clean, TeamId(1), PlayerColor::Blue, Faction::Human),
+            ("Lord Cassian", TeamId(2), PlayerColor::Red, Faction::Human),
+            ("Cursed Shrine", TeamId(2), PlayerColor::Purple, Faction::Undead),
         ],
     );
     game.lock_season(Season::Winter);
     game.robbers_quiet_until = 999;
 
-    // Player's burning home harbor: King's Cove Castle + Evacuation Pier Outpost + Armory + Archery Range + Mage.
+    // Master Shrine bolted right onto King's Cove's central harbor tile!
+    helpers::place_structure(&mut game, TileId(9), StructureKind::Shrine, Some(PlayerId(2)));
+
+    // Player's burning home harbor (west): King's Cove Castle + Evacuation Pier Outpost + Armory + Range + Maren.
     let p_castle = helpers::safe_vertex_on(&game, 0, 0);
     let p_pier = helpers::safe_vertex_on(&game, 3, 4);
     helpers::place_settlement(&mut game, HUMAN_SEAT, p_castle, BuildingKind::City);
@@ -404,48 +431,82 @@ pub(super) fn build_episode_9(player_name: &str) -> (Game, ScenarioState) {
         u.mage_branch = Some(MageBranch::Warden);
     }
 
-    // Lord Cassian's overwhelming Golden Armada landing from the east!
-    let c_c1 = helpers::safe_vertex_on(&game, 17, 2);
-    let c_c2 = helpers::safe_vertex_on(&game, 15, 1);
-    helpers::place_settlement(&mut game, RIVAL_SEAT, c_c1, BuildingKind::City);
-    helpers::place_settlement(&mut game, RIVAL_SEAT, c_c2, BuildingKind::City);
-    helpers::lay_road_path(&mut game, RIVAL_SEAT, c_c1, c_c2);
-    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(17), TileBuildingKind::Armory);
-    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(15), TileBuildingKind::Siegeworks);
-    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(14), TileBuildingKind::ArcheryRange);
-    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Knight, TileId(13));
-    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Knight, TileId(14));
-    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Archer, TileId(15));
-    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::BatteringRam, TileId(17));
+    // Lord Cassian's living Golden Armada landing from the southeast!
+    let c_c1 = helpers::safe_vertex_on(&game, 17, 4);
+    let c_t1 = helpers::safe_vertex_on(&game, 14, 5);
+    helpers::place_settlement(&mut game, PlayerId(1), c_c1, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(1), c_t1, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, PlayerId(1), c_c1, c_t1);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(17), TileBuildingKind::Armory);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(14), TileBuildingKind::ArcheryRange);
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(13));
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Archer, TileId(14));
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::BatteringRam, TileId(17));
 
-    game.players[HUMAN_SEAT.index()].resources = balance::res_mana(10, 10, 12, 8, 6);
-    game.players[RIVAL_SEAT.index()].resources = balance::res_mana(14, 14, 14, 12, 6);
+    // The Cursed Master Shrine bastion right on central TileId(9) — shielded while Halvar evacuates (Rounds 1–5),
+    // then exposed at 1 HP on Round 6 so the player can land the climactic self-sacrifice final blow!
+    let shrine_vertex = helpers::safe_vertex_on(&game, 9, 0);
+    let shrine_anchor = helpers::safe_vertex_on(&game, 15, 0);
+    helpers::place_settlement(&mut game, PlayerId(2), shrine_vertex, BuildingKind::City);
+    if let Some(b) = game.buildings[shrine_vertex.index()].as_mut() {
+        b.hp = 25;
+    }
+    helpers::place_settlement(&mut game, PlayerId(2), shrine_anchor, BuildingKind::Outpost);
+    helpers::lay_road_path(&mut game, PlayerId(2), shrine_vertex, shrine_anchor);
+    helpers::place_tile_building(&mut game, PlayerId(2), TileId(11), TileBuildingKind::RuneVault);
+    let s_necro = helpers::place_unit(&mut game, PlayerId(2), UnitKind::Necromancer, TileId(11));
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(9), s_necro);
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(9), s_necro);
+
+    game.players[0].resources = balance::res_mana(10, 10, 12, 8, 6);
+    game.players[1].resources = balance::res_mana(10, 10, 10, 8, 4);
+    game.players[2].resources = balance::res_mana(6, 6, 4, 8, 6);
 
     let state = base_state(
         ScenarioId::Episode9,
-        vec![TileId(0), TileId(4), TileId(17)],
-        vec![p_castle, p_pier, c_c1],
-        ScenarioVictoryRule::SurviveRounds { target_round: 6 },
-        vec![bot::Style::Balanced, bot::Style::Ruthless],
+        vec![TileId(9), TileId(4), TileId(17)],
+        vec![p_castle, p_pier, shrine_vertex],
+        ScenarioVictoryRule::EvacuateThenShatter { evac_round: 6, shrine_vertex },
+        vec![bot::Style::Balanced, bot::Style::Ruthless, bot::Style::Balanced],
     );
     (game, state)
 }
 
 pub(super) fn sync_episode_9(state: &mut ScenarioState, game: &mut Game) {
-    // Scripted Imperial reinforcement waves on Rounds 3 & 5 to make the last stand intense!
+    let shrine_vertex = match state.victory_rule {
+        ScenarioVictoryRule::EvacuateThenShatter { shrine_vertex, .. } => shrine_vertex,
+        _ => return,
+    };
+
+    // During Rounds 1–5 (while townsfolk are still ashore), keep the Cursed Shrine bastion
+    // shielded so it cannot be shattered prematurely before Halvar's barges clear the breakwater.
+    if game.round < 6 {
+        if let Some(b) = game.buildings[shrine_vertex.index()].as_mut() {
+            b.hp = 25;
+        }
+    } else if !state.has_milestone("shrine_exposed") {
+        // Round 6: Halvar's barges cleared the breakwater — expose & weaken the Cursed Shrine to 1 HP
+        // so any unit can land the climactic final blow!
+        state.mark_milestone("shrine_exposed");
+        if let Some(b) = game.buildings[shrine_vertex.index()].as_mut() {
+            b.hp = 1;
+        }
+    }
+
+    // Scripted Imperial + Undead reinforcement waves on Rounds 3 & 5 to make the hold-out intense!
     if game.round >= 3 && !state.has_milestone("wave_1") {
         state.mark_milestone("wave_1");
         if game.units_at(TileId(17)).count() < balance::MAX_UNITS_PER_TILE {
-            helpers::place_unit(game, RIVAL_SEAT, UnitKind::Knight, TileId(17));
+            helpers::place_unit(game, PlayerId(1), UnitKind::Knight, TileId(17));
         }
         if game.units_at(TileId(15)).count() < balance::MAX_UNITS_PER_TILE {
-            helpers::place_unit(game, RIVAL_SEAT, UnitKind::BatteringRam, TileId(15));
+            helpers::place_unit(game, PlayerId(1), UnitKind::BatteringRam, TileId(15));
         }
     }
     if game.round >= 5 && !state.has_milestone("wave_2") {
         state.mark_milestone("wave_2");
         if game.units_at(TileId(14)).count() < balance::MAX_UNITS_PER_TILE {
-            helpers::place_unit(game, RIVAL_SEAT, UnitKind::Knight, TileId(14));
+            helpers::place_unit(game, PlayerId(1), UnitKind::Knight, TileId(14));
         }
     }
 }
@@ -458,39 +519,59 @@ pub(super) fn act2_3_guidance(state: &ScenarioState, game: &Game) -> ScenarioGui
     let won = matches!(game.phase, Phase::Finished { winner, .. } if winner == HUMAN_SEAT);
     let speaker = state.id.guide_speaker();
 
-    if let ScenarioVictoryRule::SurviveRounds { target_round } = state.victory_rule {
-        let rounds_done = game.round.saturating_sub(1).min(target_round - 1);
-        let needed = target_round - 1;
+    if let ScenarioVictoryRule::EvacuateThenShatter { evac_round, shrine_vertex } = state.victory_rule {
+        let evac_done = won || game.round >= evac_round;
+        let needed = evac_round - 1;
+        let rounds_done = game.round.saturating_sub(1).min(needed);
         let objectives = vec![
             ScenarioObjective {
                 id: "ch9_hold".into(),
-                title: format!("Hold the Evacuation Pier ({rounds_done}/{needed} rounds)"),
-                done: won,
+                title: format!("Hold for Halvar's Evacuation ({rounds_done}/{needed} rounds)"),
+                done: evac_done,
             },
             ScenarioObjective {
-                id: "ch9_keep".into(),
-                title: "Keep King's Cove Standing".into(),
-                done: won || !game.players[HUMAN_SEAT.index()].eliminated,
+                id: "ch9_shatter".into(),
+                title: "Shatter the Weakened Cursed Shrine".into(),
+                done: won,
             },
         ];
+        let hint = if !won && evac_done && game.building(shrine_vertex).is_some() {
+            Some(ScenarioHint {
+                target: ScenarioHintTarget::Vertex(shrine_vertex),
+                tooltip: "Strike the weakened Cursed Shrine (1 HP) to break Cassian's ritual!".into(),
+                focus_tile: Some(TileId(9)),
+            })
+        } else {
+            None
+        };
         return ScenarioGuidance {
-            step: if won { 2 } else { 1 },
+            step: if evac_done { 2 } else { 1 },
             total_steps: 2,
-            title: if won { "The Boats Escaped!".into() } else { format!("Hold Out — Round {}/{target_round}", game.round) },
-            detail: if won {
-                "Halvar cleared the breakwater as King's Cove slipped into the tide.".into()
+            title: if won {
+                "The Cursed Shrine Shattered!".into()
+            } else if evac_done {
+                "Shatter the Cursed Shrine!".into()
             } else {
-                format!("Survive until Round {target_round} while Cassian's Golden Armada closes in.")
+                format!("Hold the Pier — Round {}/{needed}", game.round.min(needed))
+            },
+            detail: if won {
+                "Halvar's barges escaped as the Shrine's backlash swallowed the harbor.".into()
+            } else if evac_done {
+                "The refugees are clear! Land the final blow on the weakened Cursed Shrine (1 HP).".into()
+            } else {
+                format!("Survive {needed} rounds while Halvar evacuates the townsfolk—do NOT shatter the Shrine yet!")
             },
             guide_line: if won {
                 ScenarioId::Episode9.epilogue().into()
+            } else if evac_done {
+                "Halvar's boats cleared the breakwater! The Cursed Shrine's ward just cracked—strike it down and break Cassian's ritual!".into()
             } else if game.round >= 4 {
                 "Almost there, Commander! Last boats are loading—repair the walls and hold the line!".into()
             } else {
-                "Cassian brought the whole fleet. Keep your Castle standing until Halvar clears the breakwater!".into()
+                "Cassian's fleet and dead are everywhere. Keep King's Cove standing while Halvar gets everyone past the breakwater!".into()
             },
             guide_speaker: speaker,
-            hint: None,
+            hint,
             objectives,
             completed: won,
         };
@@ -567,9 +648,9 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                 }
                 if state.id == ScenarioId::Episode9 && *round >= 6 {
                     bark = state.trigger_bark(
-                        "ch9_fall_into_tide",
+                        "ch9_shrine_weakened",
                         ScenarioSpeaker::Halvar,
-                        "The last barge just cleared the breakwater! We made it—now get off that pier, Commander!",
+                        "The last barge just cleared the breakwater! Everyone's safe—now shatter that Cursed Shrine, Commander!",
                     ).or(bark);
                 }
             }
@@ -585,7 +666,7 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                             state.trigger_bark(
                                 "ch4_maren_win",
                                 ScenarioSpeaker::Maren,
-                                "Both banners are broken and the quarry is ours! Keep your wards sharp—Admiral Valen's sails won't be far behind.",
+                                "Both banners are broken and the quarry is ours! Whatever Cassian bound into those shrines is waking—and Valen's sails are on the horizon.",
                             )
                         } else if *player == PlayerId(1) {
                             state.trigger_bark(
@@ -606,7 +687,7 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                             state.trigger_bark(
                                 "ch5_valen_retreat",
                                 ScenarioSpeaker::Valen,
-                                "Impressive for harbor rats. Let's see how bravely you sail when Winter locks the straits.",
+                                "Impressive for harbor rats. Follow me into the Winter strait if you're so eager to see what your iron built.",
                             )
                         } else {
                             state.trigger_bark(
@@ -616,39 +697,81 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                             )
                         }
                     }
-                    ScenarioId::Episode6 => state.trigger_bark(
-                        "ch6_torsten_thaw",
-                        ScenarioSpeaker::Torsten,
-                        "Supply piers are ash! We beat Valen's Winter blockade—now it's our turn to sail south.",
-                    ),
-                    ScenarioId::Episode7 => state.trigger_bark(
-                        "ch7_smoke_north",
-                        ScenarioSpeaker::Maren,
-                        "The Golden Toll is ours… wait—look to the northern horizon! Black smoke over King's Cove!",
-                    ),
+                    ScenarioId::Episode6 => {
+                        if *player == PlayerId(1) {
+                            state.mark_milestone("ch6_valen_down");
+                        } else if *player == PlayerId(2) {
+                            state.mark_milestone("ch6_exp_down");
+                        }
+                        if state.has_milestone("ch6_valen_down") && state.has_milestone("ch6_exp_down") {
+                            state.trigger_bark(
+                                "ch6_torsten_thaw",
+                                ScenarioSpeaker::Torsten,
+                                "Valen's blockade and that bone-experiment are both ash! Now we know what Cassian's doing with our iron—he's raising the dead!",
+                            )
+                        } else if *player == PlayerId(2) {
+                            state.trigger_bark(
+                                "ch6_exp_out",
+                                ScenarioSpeaker::Maren,
+                                "The Shrine experiment collapsed! Now crush Admiral Valen's supply piers before he escapes!",
+                            )
+                        } else {
+                            state.trigger_bark(
+                                "ch6_valen_out",
+                                ScenarioSpeaker::Torsten,
+                                "Valen's fleeing south—now smash that cursed bone-shrine before it raises any more dead!",
+                            )
+                        }
+                    }
+                    ScenarioId::Episode7 => {
+                        if *player == PlayerId(1) {
+                            state.mark_milestone("ch7_valen_down");
+                        } else if *player == PlayerId(2) {
+                            state.mark_milestone("ch7_undead_down");
+                        }
+                        if state.has_milestone("ch7_valen_down") && state.has_milestone("ch7_undead_down") {
+                            state.trigger_bark(
+                                "ch7_smoke_north",
+                                ScenarioSpeaker::Maren,
+                                "The Golden Toll is ours… wait—look to the northern horizon! Black smoke and green fire over King's Cove!",
+                            )
+                        } else if *player == PlayerId(1) {
+                            state.trigger_bark(
+                                "ch7_valen_out",
+                                ScenarioSpeaker::Maren,
+                                "Valen's living line broke! Clear out Cassian's bound Undead garrison from the Shrine wing!",
+                            )
+                        } else {
+                            state.trigger_bark(
+                                "ch7_undead_out",
+                                ScenarioSpeaker::Maren,
+                                "The bound Undead garrison is shattered! Finish Admiral Valen's Golden Toll!",
+                            )
+                        }
+                    }
                     ScenarioId::Episode8 => {
                         if *player == PlayerId(1) {
                             state.mark_milestone("ch8_vanguard_down");
                         } else if *player == PlayerId(2) {
-                            state.mark_milestone("ch8_corsairs_down");
+                            state.mark_milestone("ch8_undead_down");
                         }
-                        if state.has_milestone("ch8_vanguard_down") && state.has_milestone("ch8_corsairs_down") {
+                        if state.has_milestone("ch8_vanguard_down") && state.has_milestone("ch8_undead_down") {
                             state.trigger_bark(
                                 "ch8_home_bound",
                                 ScenarioSpeaker::Maren,
-                                "Both shores are clear, but Cassian's armada is already at our piers. Full sail for King's Cove!",
+                                "Both shores are clear, but Cassian's Master Shrine is already anchored at our piers. Full sail for King's Cove!",
                             )
                         } else if *player == PlayerId(1) {
                             state.trigger_bark(
                                 "ch8_vanguard_out",
                                 ScenarioSpeaker::Maren,
-                                "The Charter Vanguard's line snapped! Sweep those hired corsairs off the southern shore!",
+                                "Cassian's living Vanguard broke! Now shatter his bound Undead host on the southern shore!",
                             )
                         } else {
                             state.trigger_bark(
-                                "ch8_corsairs_out",
+                                "ch8_undead_out",
                                 ScenarioSpeaker::Maren,
-                                "The hired corsairs scattered! Smash through the Charter Vanguard to open the strait!",
+                                "The bound Undead host collapsed! Smash through the Charter Vanguard to open the strait!",
                             )
                         }
                     }
