@@ -45,12 +45,13 @@ impl Game {
                 gained.mana = balance::MANA_CRYSTAL_FIND;
             }
             ItemKind::Scroll => {
-                let spell = rng.pick(&Spell::GLOBAL).expect("global spells");
+                let pool = Spell::global_for(self.faction_of(player));
+                let spell = rng.pick(pool).expect("global spells");
                 self.players[p].scrolls.push(spell);
                 scroll = Some(spell);
             }
             ItemKind::Recruit => {
-                // Spawn a free Scout (0 upkeep, 4 AP, cannot attack) on a free neighbor of finder,
+                // Spawn a free Scout / Lantern-Shade (0 upkeep, 4 AP, cannot attack) on a free neighbor of finder,
                 // else free tile adjacent to owned settlement, else Food supplies fallback.
                 let spawn_tile = self
                     .board
@@ -69,7 +70,8 @@ impl Game {
                     });
                 if let Some(at) = spawn_tile {
                     let id = UnitId(self.next_id());
-                    self.units.push(Unit::new(id, player, UnitKind::Scout, at));
+                    let scout_kind = UnitKind::scout_for(self.faction_of(player));
+                    self.units.push(Unit::new(id, player, scout_kind, at));
                     recruited_scout = Some((id, at));
                 } else {
                     gained = balance::res(0, 0, balance::SUPPLIES_FIND, 0);

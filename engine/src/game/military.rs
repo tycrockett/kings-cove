@@ -8,7 +8,7 @@ use crate::{
     balance,
     contracts::{BuildingCapacity, CombatPreview, CombatTargetClass, RecruitOrigin, RecruitSource},
     game::{
-        Answer, Blockade, Event, Game, MoveAnchor, RepairTarget, RuleError, Target, Unit, UnitKind,
+        Answer, Blockade, BonePile, Event, Game, MoveAnchor, RepairTarget, RuleError, Target, Unit, UnitKind,
     },
     types::{EdgeId, PlayerId, Resources, RobberId, TileId, UnitId, VertexId},
 };
@@ -72,6 +72,7 @@ impl Game {
     /// `occupied` may exceed `max`, pausing new recruitment until below `max`.
     pub fn building_capacity(&self, source: RecruitSource) -> Option<BuildingCapacity> {
         let mods = self.seasonal_modifiers();
+        let season = self.season.current;
         match source {
             RecruitSource::Settlement(v) => {
                 let b = self.building(v)?;
@@ -79,17 +80,19 @@ impl Game {
                 if base_max == 0 {
                     return None;
                 }
-                let max = mods.apply_recruitment_capacity(base_max);
+                let faction = self.faction_of(b.owner);
+                let unit_kind = UnitKind::civilian_for(faction);
+                let max = mods.apply_recruitment_capacity_for(base_max, season, faction, false);
                 let occupied = self
                     .units
                     .iter()
                     .filter(|u| {
                         u.owner == b.owner
-                            && u.kind == UnitKind::Villager
+                            && u.kind == unit_kind
                             && u.recruit_origin == Some(RecruitOrigin::Settlement(v))
                     })
                     .count() as u32;
-                Some(BuildingCapacity { unit_kind: UnitKind::Villager, occupied, max })
+                Some(BuildingCapacity { unit_kind, occupied, max })
             }
             RecruitSource::TileBuilding(tile) => {
                 let tb = self.tile_building(tile)?;
@@ -98,7 +101,8 @@ impl Game {
                 if base_max == 0 {
                     return None;
                 }
-                let max = mods.apply_recruitment_capacity(base_max);
+                let faction = self.faction_of(tb.owner);
+                let max = mods.apply_recruitment_capacity_for(base_max, season, faction, unit_kind.is_military());
                 let occupied = self
                     .units
                     .iter()
@@ -109,6 +113,24 @@ impl Game {
                     })
                     .count() as u32;
                 Some(BuildingCapacity { unit_kind, occupied, max })
+            }
+            RecruitSource::Necromancer(necro_id) => {
+                let necro = self.unit(necro_id)?;
+                if necro.kind != UnitKind::Necromancer {
+                    return None;
+                }
+                let unit_kind = if necro.effective_necro_spawn() == UnitKind::Wraith
+                    && self.has_active_salt_crypt(necro.owner)
+                {
+                    UnitKind::Wraith
+                } else {
+                    UnitKind::Skeleton
+                };
+                Some(BuildingCapacity {
+                    unit_kind,
+                    occupied: self.necro_retinue_used(necro_id),
+                    max: self.necro_retinue_max(),
+                })
             }
         }
     }
@@ -130,6 +152,9 @@ impl Game {
     /// `UnitId` order) when a recruitment building is constructed or upgraded.
     /// Prevents demolition/destruction + reconstruction capacity exploits.
     pub(super) fn adopt_orphaned_units(&mut self, owner: PlayerId, source: RecruitSource) {
+        if matches!(source, RecruitSource::Necromancer(_)) {
+            return;
+        }
         let Some(cap) = self.building_capacity(source) else { return };
         let mut slots = cap.remaining();
         if slots == 0 {
@@ -161,16 +186,56 @@ impl Game {
     /// True when `unit`'s originating spawner is unfunded, has lost influence,
     /// is paused, or was destroyed (orphaned), applying the `-1 dmg` Unsupplied penalty.
     pub fn is_unit_unsupplied(&self, unit: &Unit) -> bool {
-        if unit.kind.attack_range() == 0 || unit.kind.is_summon() {
+        if unit.kind == UnitKind::Necromancer {
+            return unit.necro_unfunded;
+        }
+        if unit.kind.attack_range() == 0 || unit.is_spell_summon() {
             return false;
         }
         match unit.recruit_origin {
             Some(RecruitOrigin::TileBuilding(tile)) => {
                 self.tile_building(tile).is_none_or(|tb| tb.owner != unit.owner || tb.inactive.is_some())
             }
-            Some(RecruitOrigin::Orphaned) => true,
-            Some(RecruitOrigin::Settlement(_)) | None => false,
+            Some(RecruitOrigin::Orphaned) => !unit.kind.is_tethered_minion(),
+            Some(RecruitOrigin::Settlement(_)) | Some(RecruitOrigin::Necromancer(_)) | None => false,
         }
+    }
+
+    pub fn can_set_necromancer_spawn(
+        &self,
+        player: PlayerId,
+        unit_id: UnitId,
+        kind: UnitKind,
+    ) -> Result<(), RuleError> {
+        let u = self.owned_unit(player, unit_id)?;
+        if u.kind != UnitKind::Necromancer {
+            return Err(RuleError::InvalidTarget);
+        }
+        match kind {
+            UnitKind::Skeleton => Ok(()),
+            UnitKind::Wraith => {
+                if self.has_active_salt_crypt(player) {
+                    Ok(())
+                } else {
+                    Err(RuleError::RequiresSaltCrypt)
+                }
+            }
+            _ => Err(RuleError::InvalidTarget),
+        }
+    }
+
+    pub(super) fn set_necromancer_spawn(
+        &mut self,
+        player: PlayerId,
+        unit_id: UnitId,
+        kind: UnitKind,
+    ) -> Result<(), RuleError> {
+        self.can_set_necromancer_spawn(player, unit_id, kind)?;
+        if let Some(u) = self.units.iter_mut().find(|u| u.id == unit_id) {
+            u.necro_spawn = Some(kind);
+        }
+        self.log(Event::NecromancerSpawnChanged { player, unit: unit_id, kind });
+        Ok(())
     }
 
     /// Deterministic spawn tile choice for an auto-spawning building.
@@ -214,6 +279,22 @@ impl Game {
                     .or_else(|| tb_valid.then_some(tb_tile))
                     .or_else(|| nbs.first().copied())
             }
+            RecruitSource::Necromancer(necro_id) => {
+                let n_tile = self.unit(necro_id)?.tile;
+                let self_valid = self.can_stack_unit_on(owner, None, n_tile) && self.item_at(n_tile).is_none();
+                if self_valid && !self.warded_against(n_tile, owner) {
+                    return Some(n_tile);
+                }
+                let mut nbs = self.board.tile(n_tile).neighbors.clone();
+                nbs.sort();
+                nbs.dedup();
+                nbs.retain(|&t| self.can_stack_unit_on(owner, None, t) && self.item_at(t).is_none());
+                nbs.iter()
+                    .copied()
+                    .find(|&t| !self.warded_against(t, owner))
+                    .or_else(|| self_valid.then_some(n_tile))
+                    .or_else(|| nbs.first().copied())
+            }
         }
     }
 
@@ -223,6 +304,21 @@ impl Game {
         if self.is_inactive_player(owner) {
             return;
         }
+        // Snapshot already-standing funded Necromancers BEFORE Step 2 so a newly spawned
+        // Necromancer enters solo and begins raising minions starting on the following turn.
+        let mut necro_ids: Vec<UnitId> = if self.is_undead(owner) {
+            let mut ids: Vec<UnitId> = self
+                .units
+                .iter()
+                .filter(|u| u.owner == owner && u.kind == UnitKind::Necromancer && !u.necro_unfunded)
+                .map(|u| u.id)
+                .collect();
+            ids.sort();
+            ids
+        } else {
+            Vec::new()
+        };
+
         // 1. Settlements (Towns & Castles -> Villagers, ascending VertexId).
         for idx in 0..self.buildings.len() {
             let Some(b) = self.buildings[idx] else { continue };
@@ -243,10 +339,11 @@ impl Game {
             }
             let Some(tile) = self.auto_spawn_tile(owner, source) else { continue };
             let id = UnitId(self.next_id());
-            let mut unit = Unit::new(id, owner, UnitKind::Villager, tile);
+            let civilian = UnitKind::civilian_for(self.faction_of(owner));
+            let mut unit = Unit::new(id, owner, civilian, tile);
             unit.recruit_origin = Some(RecruitOrigin::Settlement(v));
             self.units.push(unit);
-            self.log(Event::UnitSpawned { unit: id, owner, kind: UnitKind::Villager, source, tile });
+            self.log(Event::UnitSpawned { unit: id, owner, kind: civilian, source, tile });
             if self.ward_hits_unit(owner, id, tile) {
                 self.arrived(owner, id, tile);
             }
@@ -281,6 +378,135 @@ impl Game {
                 self.arrived(owner, id, tile);
             }
         }
+
+        // 3. Existing funded Undead Necromancers: auto-spawn 1 Skeleton (or 1 Wraith with Salt-Crypt)
+        //    per turn after the turn they spawned, plus Fallen Bones re-animation within tether.
+        if !self.is_undead(owner) {
+            return;
+        }
+        // Retain only Necromancers still alive after earlier spawn steps.
+        necro_ids.retain(|id| self.unit(*id).is_some());
+
+        let has_crypt = self.has_active_salt_crypt(owner);
+        let max_retinue = self.necro_retinue_max();
+        let tether_r = self.necro_tether_radius();
+
+        for necro_id in &necro_ids {
+            let Some(spawn_choice) = self.unit(*necro_id).map(Unit::effective_necro_spawn) else {
+                continue;
+            };
+            let spawn_kind = if spawn_choice == UnitKind::Wraith && has_crypt {
+                UnitKind::Wraith
+            } else {
+                UnitKind::Skeleton
+            };
+            let weight = balance::necro_retinue_weight(spawn_kind);
+            let source = RecruitSource::Necromancer(*necro_id);
+
+            if self.necro_retinue_used(*necro_id) + weight <= max_retinue
+                && let Some(tile) = self.auto_spawn_tile(owner, source)
+            {
+                let id = UnitId(self.next_id());
+                let mut unit = Unit::new(id, owner, spawn_kind, tile);
+                unit.recruit_origin = Some(RecruitOrigin::Necromancer(*necro_id));
+                self.units.push(unit);
+                self.log(Event::UnitSpawned { unit: id, owner, kind: spawn_kind, source, tile });
+                if self.ward_hits_unit(owner, id, tile) {
+                    self.arrived(owner, id, tile);
+                }
+            }
+        }
+
+        // 4. Fallen Bones: each funded Necromancer consumes up to 1 nearby Bone Pile within tether
+        //    to raise a bonus Skeleton directly on that battlefield tile.
+        for necro_id in necro_ids {
+            let Some(n_tile) = self.unit(necro_id).map(|u| u.tile) else { continue };
+            let mut pile_tiles: Vec<TileId> = self
+                .bone_piles
+                .iter()
+                .map(|bp| bp.tile)
+                .filter(|&t| {
+                    self.board.tile_hex_distance(n_tile, t) <= tether_r
+                        && self.can_stack_unit_on(owner, None, t)
+                        && !self.warded_against(t, owner)
+                })
+                .collect();
+            pile_tiles.sort();
+            let Some(tile) = pile_tiles.into_iter().next() else { continue };
+            self.bone_piles.retain(|bp| bp.tile != tile);
+            let id = UnitId(self.next_id());
+            let mut unit = Unit::new(id, owner, UnitKind::Skeleton, tile);
+            unit.recruit_origin = Some(RecruitOrigin::Necromancer(necro_id));
+            self.units.push(unit);
+            self.log(Event::BonePileRaised { player: owner, necromancer: necro_id, unit: id, tile });
+            self.log(Event::UnitSpawned {
+                unit: id,
+                owner,
+                kind: UnitKind::Skeleton,
+                source: RecruitSource::Necromancer(necro_id),
+                tile,
+            });
+            if self.ward_hits_unit(owner, id, tile) {
+                self.arrived(owner, id, tile);
+            }
+        }
+    }
+
+    /// Turn-start Undead effects:
+    /// 1. Unbound minions outside Necromancer command tether decay `-1 HP` (crumbling at 0 HP without dropping Bone Piles).
+    /// 2. Surviving tethered Undead units standing on friendly Drowned Ground regenerate `+1 HP` outside Summer.
+    pub(super) fn apply_undead_turn_start_effects(&mut self, player: PlayerId) {
+        if !self.is_undead(player) {
+            return;
+        }
+        let mut unbound_ids: Vec<UnitId> = self
+            .units
+            .iter()
+            .filter(|u| u.owner == player && self.is_unbound_minion(u))
+            .map(|u| u.id)
+            .collect();
+        unbound_ids.sort();
+        for uid in unbound_ids {
+            let Some(idx) = self.units.iter().position(|u| u.id == uid) else { continue };
+            let dmg = balance::UNBOUND_DECAY_DAMAGE;
+            let tile = self.units[idx].tile;
+            let destroyed = self.units[idx].hp <= dmg;
+            if destroyed {
+                self.units[idx].hp = 0;
+                self.log(Event::MinionDecayed { player, unit: uid, tile, damage: dmg, destroyed: true });
+                self.fall_inner(uid, false);
+            } else {
+                self.units[idx].hp -= dmg;
+                self.log(Event::MinionDecayed { player, unit: uid, tile, damage: dmg, destroyed: false });
+            }
+        }
+
+        if !self.is_dried_mist() {
+            let mut heal_ids: Vec<UnitId> = self
+                .units
+                .iter()
+                .filter(|u| {
+                    u.owner == player
+                        && !self.is_unbound_minion(u)
+                        && self.is_drowned_ground(player, u.tile)
+                        && u.hp < u.max_hp()
+                })
+                .map(|u| u.id)
+                .collect();
+            heal_ids.sort();
+            for uid in heal_ids {
+                if let Some(u) = self.units.iter_mut().find(|u| u.id == uid) {
+                    let before = u.hp;
+                    u.hp = (u.hp + balance::DROWNED_GROUND_HEAL).min(u.max_hp());
+                    let gained = u.hp - before;
+                    if gained > 0 {
+                        let tile = u.tile;
+                        let hp = u.hp;
+                        self.log(Event::UnitHealed { player, unit: uid, tile, hp });
+                    }
+                }
+            }
+        }
     }
 
     /// Awards per-unit XP to `unit_id` and triggers automatic Lv 2 / Lv 3 promotions
@@ -297,7 +523,7 @@ impl Game {
         let kind = self.units[idx].kind;
         let owner = self.units[idx].owner;
 
-        if kind == UnitKind::Mage {
+        if kind.is_caster() {
             if self.units[idx].level == 2
                 && let Some(branch) = self.units[idx].mage_branch
                 && self.units[idx].xp >= balance::MAGE_LV3_XP
@@ -341,6 +567,18 @@ impl Game {
             let tile = self.units[idx].tile;
             self.log(Event::UnitHealed { player: owner, unit: unit_id, tile, hp: after });
         }
+    }
+
+    /// Awards Soul Toll Mana to an Undead player on a military kill or structure raze
+    /// (may exceed passive Mana capacity, just like Mana Crystals).
+    pub(super) fn harvest_soul_toll(&mut self, player: PlayerId, unit: Option<UnitId>, tile: TileId, mana: u32) {
+        if mana == 0 {
+            return;
+        }
+        if let Some(p) = self.players.get_mut(player.index()) {
+            p.resources.mana += mana;
+        }
+        self.log(Event::SoulTollHarvested { player, unit, tile, mana });
     }
 
     fn movable_unit(&self, player: PlayerId, id: UnitId) -> Result<(&Unit, MoveAnchor), RuleError> {
@@ -562,9 +800,58 @@ impl Game {
         Ok(())
     }
 
+    /// Deterministic spillover priority for melee cleave on stacked tiles:
+    /// frontline combat units absorb spillover first, protecting Necromancers/Mages and civilians behind them.
+    fn spillover_priority(kind: UnitKind) -> u8 {
+        if kind.is_caster() {
+            1
+        } else if !kind.is_military() {
+            2
+        } else {
+            0
+        }
+    }
+
+    /// Computes leftover melee cleave damage `(unit_id, damage)` spilling onto other enemy units
+    /// sharing `primary_uid`'s tile. Only melee attacks (`attack_range() == 1`) cleave.
+    fn melee_spillover_plan(&self, attacker: &Unit, primary_uid: UnitId, total_damage: u32) -> Vec<(UnitId, u32)> {
+        if attacker.kind.attack_range() != 1 {
+            return Vec::new();
+        }
+        let Some(primary) = self.unit(primary_uid) else {
+            return Vec::new();
+        };
+        if total_damage <= primary.hp {
+            return Vec::new();
+        }
+        let mut rem = total_damage - primary.hp;
+        let mut others: Vec<&Unit> = self
+            .units_at(primary.tile)
+            .filter(|u| {
+                u.id != primary_uid
+                    && u.summoner != Some(primary_uid)
+                    && !self.are_allies(u.owner, attacker.owner)
+            })
+            .collect();
+        others.sort_by_key(|u| (Self::spillover_priority(u.kind), u.hp, u.id.0));
+        let mut hits = Vec::new();
+        for u in others {
+            if rem == 0 {
+                break;
+            }
+            let hit = rem.min(u.hp);
+            if hit > 0 {
+                hits.push((u.id, hit));
+                rem -= hit;
+            }
+        }
+        hits
+    }
+
     fn validate_attack_geometry(&self, attacker: &Unit, target: Target) -> Result<ResolvedAttack, RuleError> {
         let range = attacker.kind.attack_range();
-        let (class, target_hp_before, final_stand, eliminates_owner, kill_xp, kill_heal) = match target {
+        let undead_attacker = self.is_undead(attacker.owner);
+        let (class, target_hp_before, final_stand, eliminates_owner, kill_xp, kill_heal, soul_toll) = match target {
             Target::Robber(rid) => {
                 if attacker.kind.unit_damage() == 0 {
                     return Err(RuleError::InvalidTarget);
@@ -574,13 +861,19 @@ impl Game {
                 if dist == 0 || dist > range {
                     return Err(RuleError::NotAdjacent);
                 }
+                let (heal, toll) = if undead_attacker {
+                    (0, balance::robber_soul_toll_amount())
+                } else {
+                    (balance::robber_kill_heal_amount(), 0)
+                };
                 (
                     CombatTargetClass::UnitOrRobber,
                     robber.hp,
                     false,
                     None,
                     balance::XP_KILL_LIGHT,
-                    balance::robber_kill_heal_amount(),
+                    heal,
+                    toll,
                 )
             }
             Target::Unit(uid) => {
@@ -595,13 +888,19 @@ impl Game {
                 if dist == 0 || dist > range {
                     return Err(RuleError::NotAdjacent);
                 }
+                let (heal, toll) = if undead_attacker {
+                    (0, balance::soul_toll_amount(other.kind))
+                } else {
+                    (balance::kill_heal_amount(other.kind), 0)
+                };
                 (
                     CombatTargetClass::UnitOrRobber,
                     other.hp,
                     false,
                     None,
                     balance::kill_xp(other.kind),
-                    balance::kill_heal_amount(other.kind),
+                    heal,
+                    toll,
                 )
             }
             Target::Building(v) => {
@@ -620,12 +919,13 @@ impl Game {
                     return Err(RuleError::NotAdjacent);
                 }
                 let is_final = self.is_final_settlement(v);
-                let heal = if attacker.kind == UnitKind::BatteringRam {
+                let heal = if !undead_attacker && attacker.kind == UnitKind::BatteringRam {
                     balance::RAM_RAZE_SETTLEMENT_HEAL
                 } else {
                     0
                 };
-                (class, b.hp, is_final, is_final.then_some(b.owner), balance::XP_DESTROY_BUILDING, heal)
+                let toll = if undead_attacker { balance::structure_soul_toll_amount(class) } else { 0 };
+                (class, b.hp, is_final, is_final.then_some(b.owner), balance::XP_DESTROY_BUILDING, heal, toll)
             }
             Target::Road(e) => {
                 let r = self.road(e).ok_or(RuleError::InvalidTarget)?;
@@ -637,12 +937,17 @@ impl Game {
                 if !in_range {
                     return Err(RuleError::NotAdjacent);
                 }
-                let heal = if attacker.kind == UnitKind::BatteringRam {
+                let heal = if !undead_attacker && attacker.kind == UnitKind::BatteringRam {
                     balance::RAM_RAZE_LIGHT_HEAL
                 } else {
                     0
                 };
-                (CombatTargetClass::LightStructure, r.hp, false, None, balance::XP_DESTROY_ROAD, heal)
+                let toll = if undead_attacker {
+                    balance::structure_soul_toll_amount(CombatTargetClass::LightStructure)
+                } else {
+                    0
+                };
+                (CombatTargetClass::LightStructure, r.hp, false, None, balance::XP_DESTROY_ROAD, heal, toll)
             }
             Target::TileBuilding(t) => {
                 let tb = self.tile_building(t).ok_or(RuleError::InvalidTarget)?;
@@ -652,12 +957,17 @@ impl Game {
                 if self.board.tile_hex_distance(attacker.tile, t) > range {
                     return Err(RuleError::NotAdjacent);
                 }
-                let heal = if attacker.kind == UnitKind::BatteringRam {
+                let heal = if !undead_attacker && attacker.kind == UnitKind::BatteringRam {
                     balance::RAM_RAZE_LIGHT_HEAL
                 } else {
                     0
                 };
-                (CombatTargetClass::LightStructure, tb.hp, false, None, balance::XP_DESTROY_BUILDING, heal)
+                let toll = if undead_attacker {
+                    balance::structure_soul_toll_amount(CombatTargetClass::LightStructure)
+                } else {
+                    0
+                };
+                (CombatTargetClass::LightStructure, tb.hp, false, None, balance::XP_DESTROY_BUILDING, heal, toll)
             }
         };
 
@@ -674,9 +984,32 @@ impl Game {
         let target_hp_after = target_hp_before.saturating_sub(damage);
         let destroys_target = target_hp_after == 0;
         let eliminates_player = if destroys_target { eliminates_owner } else { None };
-        let xp_gained = if destroys_target && attacker.kind.can_level_up() { kill_xp } else { 0 };
+        let mut xp_gained = if destroys_target && attacker.kind.can_level_up() { kill_xp } else { 0 };
+        let mut heal_on_kill = if destroys_target { kill_heal } else { 0 };
+        let mut soul_toll_on_kill = if destroys_target { soul_toll } else { 0 };
+        let mut spillover_damage = 0u32;
+        let mut spillover_kills = 0u32;
+
+        if let Target::Unit(uid) = target {
+            for (spill_uid, spill_hit) in self.melee_spillover_plan(attacker, uid, damage) {
+                spillover_damage += spill_hit;
+                if let Some(su) = self.unit(spill_uid)
+                    && spill_hit >= su.hp
+                {
+                    spillover_kills += 1;
+                    if attacker.kind.can_level_up() {
+                        xp_gained += balance::kill_xp(su.kind);
+                    }
+                    if undead_attacker {
+                        soul_toll_on_kill += balance::soul_toll_amount(su.kind);
+                    } else {
+                        // Kill-healing applies at most once per attack (highest single victim heal).
+                        heal_on_kill = heal_on_kill.max(balance::kill_heal_amount(su.kind));
+                    }
+                }
+            }
+        }
         let promotes_attacker = attacker.next_level_xp().is_some_and(|need| attacker.xp + xp_gained >= need);
-        let heal_on_kill = if destroys_target { kill_heal } else { 0 };
 
         Ok(ResolvedAttack {
             preview: CombatPreview {
@@ -690,8 +1023,11 @@ impl Game {
                 final_stand_reduction,
                 attacker_unsupplied: unsupplied,
                 heal_on_kill,
+                soul_toll_on_kill,
                 xp_gained,
                 promotes_attacker,
+                spillover_damage,
+                spillover_kills,
             },
             raw_damage,
         })
@@ -786,8 +1122,30 @@ impl Game {
             Target::Unit(uid) => {
                 let tile = self.unit(uid).expect("checked").tile;
                 let dmg = resolved.preview.damage;
+                let attacker_snapshot = self.unit(id).expect("checked").clone();
+                let spillover = self.melee_spillover_plan(&attacker_snapshot, uid, dmg);
+                let primary_hit = if spillover.is_empty() {
+                    dmg
+                } else {
+                    self.unit(uid).map_or(dmg, |u| dmg.min(u.hp))
+                };
                 self.log(Event::UnitAttacked { attacker: player, unit: id, from: attacker_tile, to: tile, damage: dmg });
-                self.damage_unit(Some(player), Some(id), uid, dmg);
+                let mut best_kill_heal = 0u32;
+                let primary_kind = self.unit(uid).map(|u| u.kind);
+                let survived = self.damage_unit_inner(Some(player), Some(id), uid, primary_hit, false);
+                if !survived && !self.is_undead(player) && let Some(pk) = primary_kind {
+                    best_kill_heal = best_kill_heal.max(balance::kill_heal_amount(pk));
+                }
+                for (spill_uid, spill_hit) in spillover {
+                    let spill_kind = self.unit(spill_uid).map(|u| u.kind);
+                    let spill_survived = self.damage_unit_inner(Some(player), Some(id), spill_uid, spill_hit, false);
+                    if !spill_survived && !self.is_undead(player) && let Some(sk) = spill_kind {
+                        best_kill_heal = best_kill_heal.max(balance::kill_heal_amount(sk));
+                    }
+                }
+                if best_kill_heal > 0 {
+                    self.heal_unit_from_kill(id, best_kill_heal);
+                }
             }
             Target::Building(v) => {
                 self.damage_building(player, Some(id), v, resolved.raw_damage);
@@ -826,6 +1184,17 @@ impl Game {
         unit_id: UnitId,
         damage: u32,
     ) -> bool {
+        self.damage_unit_inner(attacker, attacker_unit, unit_id, damage, true)
+    }
+
+    fn damage_unit_inner(
+        &mut self,
+        attacker: Option<PlayerId>,
+        attacker_unit: Option<UnitId>,
+        unit_id: UnitId,
+        damage: u32,
+        apply_kill_heal: bool,
+    ) -> bool {
         let Some(i) = self.units.iter().position(|u| u.id == unit_id) else { return false };
         let owner = self.units[i].owner;
         let victim_kind = self.units[i].kind;
@@ -846,10 +1215,17 @@ impl Game {
             self.fall(unit_id);
             if let Some(by) = attacker
                 && by != owner
-                && let Some(killer) = attacker_unit
             {
-                self.award_unit_xp(killer, balance::kill_xp(victim_kind));
-                self.heal_unit_from_kill(killer, balance::kill_heal_amount(victim_kind));
+                if let Some(killer) = attacker_unit {
+                    self.award_unit_xp(killer, balance::kill_xp(victim_kind));
+                }
+                if self.is_undead(by) {
+                    self.harvest_soul_toll(by, attacker_unit, tile, balance::soul_toll_amount(victim_kind));
+                } else if apply_kill_heal
+                    && let Some(killer) = attacker_unit
+                {
+                    self.heal_unit_from_kill(killer, balance::kill_heal_amount(victim_kind));
+                }
             }
             false
         } else {
@@ -895,6 +1271,10 @@ impl Game {
             self.log(Event::RobberKilled { by: attacker, robber: robber_id, tile, bounty });
             if let Some(killer) = attacker_unit {
                 self.award_unit_xp(killer, balance::XP_KILL_LIGHT);
+            }
+            if self.is_undead(attacker) {
+                self.harvest_soul_toll(attacker, attacker_unit, tile, balance::robber_soul_toll_amount());
+            } else if let Some(killer) = attacker_unit {
                 self.heal_unit_from_kill(killer, balance::robber_kill_heal_amount());
             }
         }
@@ -925,11 +1305,21 @@ impl Game {
             self.buildings[v.index()] = None;
             self.orphan_units_of(victim, RecruitSource::Settlement(v));
             self.log(Event::BuildingDestroyed { attacker, owner: victim, vertex: v, kind: b.kind });
-            if attacker != victim
-                && let Some(killer) = attacker_unit
-            {
-                self.award_unit_xp(killer, balance::XP_DESTROY_BUILDING);
-                if self.unit(killer).is_some_and(|u| u.kind == UnitKind::BatteringRam) {
+            if attacker != victim {
+                if let Some(killer) = attacker_unit {
+                    self.award_unit_xp(killer, balance::XP_DESTROY_BUILDING);
+                }
+                if self.is_undead(attacker) {
+                    let class = if b.kind.is_settlement() {
+                        CombatTargetClass::Settlement
+                    } else {
+                        CombatTargetClass::LightStructure
+                    };
+                    let tile = self.board.vertex(v).tiles.first().copied().unwrap_or(TileId(0));
+                    self.harvest_soul_toll(attacker, attacker_unit, tile, balance::structure_soul_toll_amount(class));
+                } else if let Some(killer) = attacker_unit
+                    && self.unit(killer).is_some_and(|u| u.kind == UnitKind::BatteringRam)
+                {
                     self.heal_unit_from_kill(killer, balance::RAM_RAZE_SETTLEMENT_HEAL);
                 }
             }
@@ -1036,11 +1426,21 @@ impl Game {
         if r.hp == 0 {
             self.roads[e.index()] = None;
             self.log(Event::RoadDestroyed { attacker, owner: r.owner, edge: e });
-            if attacker != r.owner
-                && let Some(killer) = attacker_unit
-            {
-                self.award_unit_xp(killer, balance::XP_DESTROY_ROAD);
-                if self.unit(killer).is_some_and(|u| u.kind == UnitKind::BatteringRam) {
+            if attacker != r.owner {
+                if let Some(killer) = attacker_unit {
+                    self.award_unit_xp(killer, balance::XP_DESTROY_ROAD);
+                }
+                if self.is_undead(attacker) {
+                    let tile = self.board.edge(e).tiles.first().copied().unwrap_or(TileId(0));
+                    self.harvest_soul_toll(
+                        attacker,
+                        attacker_unit,
+                        tile,
+                        balance::structure_soul_toll_amount(CombatTargetClass::LightStructure),
+                    );
+                } else if let Some(killer) = attacker_unit
+                    && self.unit(killer).is_some_and(|u| u.kind == UnitKind::BatteringRam)
+                {
                     self.heal_unit_from_kill(killer, balance::RAM_RAZE_LIGHT_HEAL);
                 }
             }
@@ -1068,11 +1468,20 @@ impl Game {
             self.tile_buildings[tile.index()] = None;
             self.orphan_units_of(tb.owner, RecruitSource::TileBuilding(tile));
             self.log(Event::TileBuildingDestroyed { attacker, owner: tb.owner, tile, kind: tb.kind });
-            if attacker != tb.owner
-                && let Some(killer) = attacker_unit
-            {
-                self.award_unit_xp(killer, balance::XP_DESTROY_BUILDING);
-                if self.unit(killer).is_some_and(|u| u.kind == UnitKind::BatteringRam) {
+            if attacker != tb.owner {
+                if let Some(killer) = attacker_unit {
+                    self.award_unit_xp(killer, balance::XP_DESTROY_BUILDING);
+                }
+                if self.is_undead(attacker) {
+                    self.harvest_soul_toll(
+                        attacker,
+                        attacker_unit,
+                        tile,
+                        balance::structure_soul_toll_amount(CombatTargetClass::LightStructure),
+                    );
+                } else if let Some(killer) = attacker_unit
+                    && self.unit(killer).is_some_and(|u| u.kind == UnitKind::BatteringRam)
+                {
                     self.heal_unit_from_kill(killer, balance::RAM_RAZE_LIGHT_HEAL);
                 }
             }
@@ -1081,7 +1490,70 @@ impl Game {
         }
     }
 
+    /// Expires old diseased tiles, and turns any uncleared Fallen Bones piles whose
+    /// timer elapsed into temporary Diseased tiles (`DISEASED_TILE_DURATION` rounds).
+    pub(super) fn expire_disease_and_bone_piles(&mut self, round: u32) {
+        let mut cleared_tiles = Vec::new();
+        self.diseased_tiles.retain(|dt| {
+            if dt.last_round <= round {
+                cleared_tiles.push(dt.tile);
+                false
+            } else {
+                true
+            }
+        });
+        for tile in cleared_tiles {
+            self.log(Event::DiseaseCleared { tile });
+        }
+
+        let mut rotted_tiles = Vec::new();
+        self.bone_piles.retain(|bp| {
+            if bp.last_round <= round {
+                rotted_tiles.push(bp.tile);
+                false
+            } else {
+                true
+            }
+        });
+        for tile in rotted_tiles {
+            let last_round = round + balance::DISEASED_TILE_DURATION;
+            if let Some(existing) = self.diseased_tiles.iter_mut().find(|dt| dt.tile == tile) {
+                existing.last_round = existing.last_round.max(last_round);
+            } else {
+                self.diseased_tiles.push(crate::DiseasedTile { tile, last_round });
+            }
+            self.log(Event::TileDiseased { tile, last_round });
+        }
+    }
+
+    /// Living (non-Undead) units starting their turn on a Diseased tile lose `DISEASED_TILE_DAMAGE` HP.
+    /// Disease deaths do not drop a fresh Bone Pile (preventing infinite loops).
+    pub(super) fn apply_disease_tick(&mut self, player: PlayerId) {
+        let victims: Vec<(UnitId, TileId)> = self
+            .units
+            .iter()
+            .filter(|u| u.owner == player && !u.kind.is_undead() && self.diseased_tile_at(u.tile).is_some())
+            .map(|u| (u.id, u.tile))
+            .collect();
+        let dmg = balance::DISEASED_TILE_DAMAGE;
+        for (uid, tile) in victims {
+            let Some(i) = self.units.iter().position(|u| u.id == uid) else { continue };
+            let hp_left = self.units[i].hp.saturating_sub(dmg);
+            self.units[i].hp = hp_left;
+            let destroyed = hp_left == 0;
+            self.log(Event::UnitDamaged { player, unit: uid, tile, damage: dmg, hp_left });
+            self.log(Event::DiseaseStruck { player, unit: uid, tile, damage: dmg, destroyed });
+            if destroyed {
+                self.fall_inner(uid, false);
+            }
+        }
+    }
+
     pub(super) fn fall(&mut self, id: UnitId) {
+        self.fall_inner(id, true);
+    }
+
+    fn fall_inner(&mut self, id: UnitId, drop_bone_pile: bool) {
         let Some(i) = self.units.iter().position(|u| u.id == id) else { return };
         let unit = self.units.remove(i);
         // If a unit dies during its own owner's turn (e.g. Ward/Trap), skip the immediate
@@ -1103,8 +1575,17 @@ impl Game {
         }
         self.clear_abandoned_capture(unit.tile, unit.owner);
         self.log(Event::UnitDied { player: unit.owner, unit: unit.id, tile: unit.tile, kind: unit.kind });
-        if unit.kind == UnitKind::Mage {
+        // Combat deaths drop Fallen Bones (Bone Pile) for 2 rounds unless a pile is already present.
+        if drop_bone_pile && unit.kind.is_military() && !unit.is_spell_summon() && self.bone_pile_at(unit.tile).is_none()
+        {
+            self.bone_piles.push(BonePile { tile: unit.tile, last_round: self.round + balance::BONE_PILE_DURATION });
+            self.log(Event::BonePileDropped { tile: unit.tile });
+        }
+        if unit.kind.is_caster() {
             self.dismiss_summons_of(unit.id);
+            if unit.kind == UnitKind::Necromancer {
+                self.orphan_units_of(unit.owner, RecruitSource::Necromancer(unit.id));
+            }
         }
     }
 }

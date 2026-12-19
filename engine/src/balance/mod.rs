@@ -106,20 +106,21 @@ impl MapSize {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MapShape {
-    /// Rings of tiles around a centre tile: a hexagon.
-    #[default]
-    Classic,
     /// A free-form island in one piece, with capes and bays but no lakes.
+    #[default]
     Wild,
+    /// Rings of tiles around a centre tile: a hexagon.
+    #[serde(alias = "classic")]
+    Hex,
 }
 
 impl MapShape {
-    pub const ALL: [MapShape; 2] = [MapShape::Classic, MapShape::Wild];
+    pub const ALL: [MapShape; 2] = [MapShape::Wild, MapShape::Hex];
 
     pub const fn label(self) -> &'static str {
         match self {
-            MapShape::Classic => "Classic",
             MapShape::Wild => "Wild",
+            MapShape::Hex => "Hex",
         }
     }
 }
@@ -163,7 +164,71 @@ const fn max(a: usize, b: usize) -> usize {
     if a > b { a } else { b }
 }
 
-/// What a match is played with: its island and the structures on it.
+/// Default weighted settlement point lead required to win under [`WinCondition::Dominion`].
+pub const DEFAULT_DOMINION_LEAD: u32 = 10;
+/// Minimum configurable settlement point lead for [`WinCondition::Dominion`].
+pub const MIN_DOMINION_LEAD: u32 = 2;
+/// Maximum configurable settlement point lead for [`WinCondition::Dominion`].
+pub const MAX_DOMINION_LEAD: u32 = 30;
+/// Standard lobby presets for [`WinCondition::Dominion`].
+pub const DOMINION_LEAD_PRESETS: [u32; 5] = [10, 15, 20, 25, 30];
+
+/// Victory condition for a match (Conquest / Last Survivor always remains active as a fallback).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WinCondition {
+    /// Eliminate all opposing teams (default).
+    #[default]
+    Conquest,
+    /// Exceed every rival team by at least `lead` weighted settlement points
+    /// (Outpost/Cairn = 1, Town/Barrow = 2, Castle/Bonekeep = 3).
+    Dominion { lead: u32 },
+    /// Hold uncontested control of every Shrine on the island until the start of your next turn.
+    KingOfTheHill,
+}
+
+impl WinCondition {
+    pub const fn label(self) -> &'static str {
+        match self {
+            WinCondition::Conquest => "Conquest",
+            WinCondition::Dominion { .. } => "Dominion",
+            WinCondition::KingOfTheHill => "King of the Hill",
+        }
+    }
+
+    pub fn summary(self) -> String {
+        match self {
+            WinCondition::Conquest => "Conquest".to_owned(),
+            WinCondition::Dominion { lead } => format!("Dominion (+{lead})"),
+            WinCondition::KingOfTheHill => "King of the Hill".to_owned(),
+        }
+    }
+
+    pub const fn sanitized(self) -> Self {
+        match self {
+            WinCondition::Dominion { lead } => {
+                let clamped = if lead < MIN_DOMINION_LEAD {
+                    MIN_DOMINION_LEAD
+                } else if lead > MAX_DOMINION_LEAD {
+                    MAX_DOMINION_LEAD
+                } else {
+                    lead
+                };
+                WinCondition::Dominion { lead: clamped }
+            }
+            other => other,
+        }
+    }
+
+    pub const fn dominion_lead(self) -> Option<u32> {
+        match self {
+            WinCondition::Dominion { lead } => Some(lead),
+            _ => None,
+        }
+    }
+}
+
+/// What a match is played with: its island, structures, and victory condition.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -176,9 +241,21 @@ pub struct Settings {
     pub mines: Amount,
     #[serde(default)]
     pub mills: Amount,
+    #[serde(default)]
+    pub win_condition: WinCondition,
 }
 
 impl Settings {
+    /// Normalizes settings so invariants hold (clamping Dominion lead and ensuring
+    /// King of the Hill always spawns at least `Amount::Few` shrines).
+    pub const fn sanitized(mut self) -> Self {
+        self.win_condition = self.win_condition.sanitized();
+        if matches!(self.win_condition, WinCondition::KingOfTheHill) && matches!(self.shrines, Amount::Off) {
+            self.shrines = Amount::Few;
+        }
+        self
+    }
+
     /// Settings drawn for a match of `players`: an island that suits them,
     /// any shape and any number of each structure.
     pub fn random(players: usize, rng: &mut Rng) -> Settings {
@@ -189,6 +266,7 @@ impl Settings {
             shrines: rng.pick(&Amount::ALL).expect("amounts"),
             mines: rng.pick(&Amount::ALL).expect("amounts"),
             mills: rng.pick(&Amount::ALL).expect("amounts"),
+            win_condition: WinCondition::Conquest,
         }
     }
 }

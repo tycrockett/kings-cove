@@ -90,16 +90,22 @@ pub enum VictoryReason {
     #[default]
     #[serde(alias = "victory_points")]
     LastSurvivor,
+    /// Winning team held a weighted settlement point lead of at least `lead` over every rival team.
+    Dominion { lead: u32 },
+    /// Winning team held uncontested control of every Shrine on the island until their next turn.
+    KingOfTheHill,
 }
 
 /// Where a directly recruited unit is trained from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecruitSource {
-    /// Town or Castle recruiting a Villager onto an adjacent tile.
+    /// Town or Castle recruiting a Villager/Thrall onto an adjacent tile.
     Settlement(VertexId),
-    /// Active Armory, Arcanum, or Siegeworks recruiting its specialist unit.
+    /// Active Armory, Arcanum, Siegeworks, Rune-Vault, or Wreck-Yard recruiting its specialist unit.
     TileBuilding(TileId),
+    /// Funded Undead Necromancer auto-raising a Skeleton or Wraith around itself.
+    Necromancer(UnitId),
 }
 
 /// Originating recruitment building association stored on each directly recruited unit.
@@ -110,6 +116,8 @@ pub enum RecruitOrigin {
     Settlement(VertexId),
     /// Associated with a standing recruiting special building at `TileId`.
     TileBuilding(TileId),
+    /// Auto-raised by a Necromancer (`UnitId`) and counted against its retinue cap.
+    Necromancer(UnitId),
     /// Originating recruitment building was destroyed while this unit survived.
     /// The unit stays alive and functional and is automatically adopted by the
     /// owner's next newly built or upgraded compatible recruitment building.
@@ -121,6 +129,7 @@ impl From<RecruitSource> for RecruitOrigin {
         match source {
             RecruitSource::Settlement(v) => RecruitOrigin::Settlement(v),
             RecruitSource::TileBuilding(t) => RecruitOrigin::TileBuilding(t),
+            RecruitSource::Necromancer(u) => RecruitOrigin::Necromancer(u),
         }
     }
 }
@@ -179,6 +188,8 @@ pub enum UnitDeficit {
     Disrepair,
     /// Mana upkeep unpaid: summoned creature suffers mana collapse damage.
     ManaCollapse,
+    /// Iron or Mana upkeep unpaid on a Necromancer: auto-spawning halted until funded.
+    UnfundedNecromancer,
 }
 
 /// Why a recurring trade agreement skipped automatic settlement at round end.
@@ -458,9 +469,17 @@ pub struct CombatPreview {
     pub attacker_unsupplied: bool,
     #[serde(default)]
     pub heal_on_kill: u32,
+    #[serde(default)]
+    pub soul_toll_on_kill: u32,
     pub xp_gained: u32,
     #[serde(default)]
     pub promotes_attacker: bool,
+    /// Leftover melee cleave damage that spills over onto other enemies on the same tile.
+    #[serde(default)]
+    pub spillover_damage: u32,
+    /// Additional enemy units killed on the same tile by melee cleave spillover.
+    #[serde(default)]
+    pub spillover_kills: u32,
 }
 
 /// Structured reason why a contextual action is unavailable.

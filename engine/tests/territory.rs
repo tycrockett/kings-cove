@@ -157,7 +157,7 @@ fn outpost_town_castle_influence_geometry_interior_and_coastal() {
 
 #[test]
 fn influence_geometry_wild_maps_and_local_unlock_tier_equivalence() {
-    for (seed, shape) in [(11, MapShape::Classic), (23, MapShape::Wild), (41, MapShape::Wild)] {
+    for (seed, shape) in [(11, MapShape::Hex), (23, MapShape::Wild), (41, MapShape::Wild)] {
         let mut rng = Rng::new(seed);
         let board = Board::generate(MapSize::ExtraSmall, shape, &mut rng);
 
@@ -385,7 +385,7 @@ fn overlapping_influence_same_player_and_multi_player_exclusive_placement() {
     let summary = g.influence_at(center, P0);
     assert_eq!(summary.tile, center);
     assert_eq!(summary.owner_tiers, vec![(P0, BuildingKind::City)]);
-    assert_eq!(summary.unlocked_for_viewer, TileBuildingKind::ALL.to_vec());
+    assert_eq!(summary.unlocked_for_viewer, TileBuildingKind::HUMAN.to_vec());
     assert_eq!(summary.ring_owner, None);
 
     // Multi-player overlap: P0 has Town at v0, P1 has Castle at v4.
@@ -407,7 +407,7 @@ fn overlapping_influence_same_player_and_multi_player_exclusive_placement() {
 
     let s1 = g.influence_at(center, P1);
     assert_eq!(s1.owner_tiers, vec![(P0, BuildingKind::Town), (P1, BuildingKind::City)]);
-    assert_eq!(s1.unlocked_for_viewer, TileBuildingKind::ALL.to_vec());
+    assert_eq!(s1.unlocked_for_viewer, TileBuildingKind::HUMAN.to_vec());
 
     // P0 builds Armory on `center` first.
     g.apply(P0, Action::BuildTileBuilding { kind: TileBuildingKind::Armory, tile: center }, &mut rng).unwrap();

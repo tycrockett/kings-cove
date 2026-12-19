@@ -1,0 +1,787 @@
+//! Chapters 10–15 — Act IV (*The Drowned Reach*) & Act V (*The Rising Tide*),
+//! playable **Undead (*The Salt-Bound*)** campaign:
+//! - **Ch 10 (*The Salt-Grave* — Undead Guide)**: Semi-guided onboarding for Tollhouse Tide-Offering,
+//!   Rune-Vault solo Necromancers, auto-raised tethered Skeletons, 5-unit stacking, Fallen Bones & Soul Toll.
+//! - **Ch 11 (*The Bone-Caller's Shoal*)**: Salt-Crypt Wraith toggling, Bonekeep + Wreck-Yard Bone-Catapults & Press-Gang.
+//! - **Ch 12 (*Breaking the Anchor*)**: Undead vs. Undead siege shattering the Anchor-Warden's 3 Sea-Chain Bastions.
+//! - **Ch 13 (*Ghosts on the Jetty*)**: Living + Dead Alliance (Undead You + Living Halvar vs. Valen) in Locked Winter!
+//! - **Ch 14 (*The Gilded Bastion*)**: Locked Summer (*Dried Mist* 1-tile tether) assault on Cassian's Golden Citadel.
+//! - **Ch 15 (*King's Cove, Undying*)**: Grand 3-way finale — You (center) vs. Cassian (Human) & Anchor-Warden (Undead)!
+
+use crate::{
+    BuildingKind, Event, Faction, Game, MageBranch, Phase, PlayerColor, PlayerId, Resource, Season, StructureKind,
+    TeamId, TileBuildingKind, TileId, UnitKind, balance, board::Board, bot,
+};
+
+use super::{
+    HUMAN_SEAT, RIVAL_SEAT, ScenarioBark, ScenarioGuidance, ScenarioHint, ScenarioHintTarget, ScenarioId,
+    ScenarioObjective, ScenarioSpeaker, ScenarioState, ScenarioVictoryRule, base_state, helpers,
+};
+
+// ============================================================================
+// Chapter 10: The Salt-Grave (Guided Undead Onboarding)
+// ============================================================================
+
+pub(super) fn build_episode_10(player_name: &str) -> (Game, ScenarioState) {
+    let clean = helpers::clean_player_name(player_name);
+    let coords: Vec<(i32, i32)> = vec![
+        (-2, -1), // T0: Food (shows Undead use Food via Tide-Offering!)
+        (-1, -1), // T1: Rich Stone
+        (-2, 0),  // T2: Rich Iron (feeds Necromancer Iron+Mana upkeep!)
+        (-1, 0),  // T3: Wood (Player Barrow influence)
+        (-2, 1),  // T4: Food
+        (-1, 1),  // T5: Plains (ideal Rune-Vault / Tollhouse spot)
+        (0, -1),  // T6: Ancient Shrine (+1 Mana/turn neutral)
+        (0, 0),   // T7: Central Reef Stone
+        (0, 1),   // T8: Central Shoal Iron
+        (1, -1),  // T9: Skegg's North Wood
+        (1, 0),   // T10: Skegg's Reef Food
+        (1, 1),   // T11: Skegg's Iron
+        (2, 0),   // T12: Skegg's Sunken Yard Stone
+        (2, -1),  // T13: Skegg's East Pier Wood
+    ];
+    let mut board = Board::from_coords(coords);
+    helpers::set_tile(&mut board, 0, Resource::Food, false, false, false);
+    helpers::set_tile(&mut board, 1, Resource::Stone, true, false, false);
+    helpers::set_tile(&mut board, 2, Resource::Iron, true, false, false);
+    helpers::set_tile(&mut board, 3, Resource::Wood, false, false, false);
+    helpers::set_tile(&mut board, 4, Resource::Food, false, false, false);
+    helpers::set_tile(&mut board, 5, Resource::Wood, false, false, true);
+    helpers::set_tile(&mut board, 6, Resource::Stone, false, true, false);
+    helpers::set_tile(&mut board, 7, Resource::Stone, false, false, false);
+    helpers::set_tile(&mut board, 8, Resource::Iron, false, false, false);
+    helpers::set_tile(&mut board, 9, Resource::Wood, false, false, false);
+    helpers::set_tile(&mut board, 10, Resource::Food, false, false, false);
+    helpers::set_tile(&mut board, 11, Resource::Iron, false, false, false);
+    helpers::set_tile(&mut board, 12, Resource::Stone, false, false, false);
+    helpers::set_tile(&mut board, 13, Resource::Wood, false, false, false);
+
+    let mut game = helpers::make_scenario_game(
+        board,
+        &[
+            (&clean, TeamId::from_index(0), PlayerColor::Blue, Faction::Undead),
+            ("Captain Skegg", TeamId::from_index(1), PlayerColor::Purple, Faction::Undead),
+        ],
+    );
+    // Lock Autumn (calm underworld mist — Drowned Ground regen + 2-tile Command Tether active!).
+    game.lock_season(Season::Autumn);
+    game.robbers_quiet_until = 999;
+
+    helpers::place_structure(&mut game, TileId(6), StructureKind::Shrine, None);
+
+    // Player starts with a Barrow (Town) + Cairn (Outpost) + Thrall + enough reserves to build
+    // a Tollhouse AND a Rune-Vault right away!
+    let p_barrow = helpers::vertex_shared_by(&game, &[1, 2, 3]);
+    let p_cairn = helpers::vertex_shared_by(&game, &[3, 4, 5]);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_barrow, BuildingKind::Town);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_cairn, BuildingKind::Outpost);
+    helpers::lay_road_path(&mut game, HUMAN_SEAT, p_barrow, p_cairn);
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Thrall, TileId(1));
+
+    // Captain Skegg (territorial ghost-pirate) holds the east yard with a Barrow + Cairn + 1 Necromancer + 2 Skeletons.
+    let s_cairn = helpers::vertex_shared_by(&game, &[7, 9, 10]);
+    let s_barrow = helpers::vertex_shared_by(&game, &[10, 12, 13]);
+    helpers::place_settlement(&mut game, RIVAL_SEAT, s_cairn, BuildingKind::Outpost);
+    helpers::place_settlement(&mut game, RIVAL_SEAT, s_barrow, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, RIVAL_SEAT, s_cairn, s_barrow);
+    let skegg_necro = helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Necromancer, TileId(12));
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(10), skegg_necro);
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(10), skegg_necro);
+
+    game.players[HUMAN_SEAT.index()].resources = balance::res_mana(8, 9, 6, 5, 2);
+    game.players[RIVAL_SEAT.index()].resources = balance::res_mana(4, 4, 3, 4, 2);
+
+    let state = base_state(
+        ScenarioId::Episode10,
+        vec![TileId(3), TileId(5), TileId(6), TileId(12)],
+        vec![p_barrow, s_cairn, s_barrow],
+        ScenarioVictoryRule::Conquest,
+        vec![bot::Style::Balanced, bot::Style::Friendly],
+    );
+    (game, state)
+}
+
+pub(super) fn episode_10_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
+    let won = matches!(game.phase, Phase::Finished { winner, .. } if winner == HUMAN_SEAT);
+    let has_tollhouse = game
+        .tile_buildings
+        .iter()
+        .flatten()
+        .any(|tb| tb.owner == HUMAN_SEAT && tb.kind == TileBuildingKind::Tollhouse);
+    let used_offering = state.has_milestone("tide_offering");
+    let has_vault = game
+        .tile_buildings
+        .iter()
+        .flatten()
+        .any(|tb| tb.owner == HUMAN_SEAT && tb.kind == TileBuildingKind::RuneVault);
+    let has_necro = game.units.iter().any(|u| u.owner == HUMAN_SEAT && u.kind == UnitKind::Necromancer);
+    let has_minion = game.units.iter().any(|u| u.owner == HUMAN_SEAT && u.kind.is_tethered_minion());
+
+    let objectives = vec![
+        ScenarioObjective { id: "ch10_toll".into(), title: "Build a Tollhouse".into(), done: has_tollhouse },
+        ScenarioObjective { id: "ch10_offer".into(), title: "Use Tide-Offering (3 Food → +1 Mana)".into(), done: used_offering },
+        ScenarioObjective { id: "ch10_vault".into(), title: "Build a Rune-Vault (+2 Mana & Necromancer)".into(), done: has_vault },
+        ScenarioObjective { id: "ch10_horde".into(), title: "Raise a Necromancer & Tethered Skeleton".into(), done: has_necro && has_minion },
+        ScenarioObjective { id: "ch10_win".into(), title: "Seize Captain Skegg's Shipyard".into(), done: won },
+    ];
+    let total = objectives.len();
+
+    if won {
+        return ScenarioGuidance {
+            step: total,
+            total_steps: total,
+            title: "The Salt-Grave Claimed!".into(),
+            detail: "The Salt-Bound rally beneath your banner.".into(),
+            guide_line: ScenarioId::Episode10.epilogue().into(),
+            guide_speaker: ScenarioSpeaker::TorstenUndead,
+            hint: None,
+            objectives,
+            completed: true,
+        };
+    }
+
+    if !has_tollhouse {
+        let spot = game
+            .board
+            .tile_ids()
+            .find(|&t| game.can_build_tile_building(HUMAN_SEAT, TileBuildingKind::Tollhouse, t).is_ok());
+        return ScenarioGuidance {
+            step: 1,
+            total_steps: total,
+            title: "Build a Tollhouse".into(),
+            detail: "Tollhouses give 2:1 bank trade AND convert 3 Food into +1 Mana once per turn.".into(),
+            guide_line: "Good news, Captain: dead men don't eat wheat! Drop a Tollhouse on a tile near your Barrow so we can turn Food straight into Mana.".into(),
+            guide_speaker: ScenarioSpeaker::TorstenUndead,
+            hint: spot.map(|t| ScenarioHint {
+                target: ScenarioHintTarget::Tile(t),
+                tooltip: "Build a Tollhouse here to unlock 2:1 trade & Tide-Offering".into(),
+                focus_tile: Some(t),
+            }),
+            objectives,
+            completed: false,
+        };
+    }
+
+    if !used_offering {
+        let toll_tile = game.tile_buildings.iter().enumerate().find_map(|(i, slot)| {
+            slot.as_ref()
+                .filter(|tb| tb.owner == HUMAN_SEAT && tb.kind == TileBuildingKind::Tollhouse)
+                .map(|_| TileId(i as u16))
+        });
+        let have_food = game.players[HUMAN_SEAT.index()].resources.food;
+        let hint = match toll_tile {
+            Some(tt) if have_food >= balance::TIDE_OFFERING_FOOD_COST => {
+                let res_name = game.board.tile(tt).resource.name();
+                let unit_on_toll = game.units_at(tt).any(|u| u.owner == HUMAN_SEAT);
+                Some(ScenarioHint {
+                    target: ScenarioHintTarget::Tile(tt),
+                    tooltip: if unit_on_toll {
+                        format!("Tap this {res_name} Tollhouse tile (tap past your unit) to use Tide-Offering (3 Food → +1 Mana)")
+                    } else {
+                        format!("Tap this {res_name} Tollhouse tile to use Tide-Offering (3 Food → +1 Mana)")
+                    },
+                    focus_tile: Some(tt),
+                })
+            }
+            Some(tt) => Some(ScenarioHint {
+                target: ScenarioHintTarget::EndTurn,
+                tooltip: "End turn to harvest 3 Food for Tide-Offering at your Tollhouse".into(),
+                focus_tile: Some(tt),
+            }),
+            None => None,
+        };
+        let res_note = toll_tile
+            .map(|tt| {
+                let r = game.board.tile(tt).resource.name();
+                format!(" (and 2:1 trades specifically for {r}, the tile it sits on)")
+            })
+            .unwrap_or_default();
+        return ScenarioGuidance {
+            step: 2,
+            total_steps: total,
+            title: "Use Tide-Offering".into(),
+            detail: "Tap your Tollhouse tile on the board and spend 3 Food for +1 Mana.".into(),
+            guide_line: format!(
+                "Tap your Tollhouse tile directly on the board and use Tide-Offering to burn 3 Food for +1 Mana{res_note}!"
+            ),
+            guide_speaker: ScenarioSpeaker::TorstenUndead,
+            hint,
+            objectives,
+            completed: false,
+        };
+    }
+
+    if !has_vault {
+        let spot = game
+            .board
+            .tile_ids()
+            .find(|&t| game.can_build_tile_building(HUMAN_SEAT, TileBuildingKind::RuneVault, t).is_ok());
+        return ScenarioGuidance {
+            step: 3,
+            total_steps: total,
+            title: "Build a Rune-Vault".into(),
+            detail: "Rune-Vaults generate +2 Mana/turn and raise solo Necromancers who auto-summon Skeletons.".into(),
+            guide_line: "Unlike the living, we don't build barracks—we raise Necromancers from Rune-Vaults! Each Necromancer raises 1 Skeleton per turn and holds them on a 2-tile tether.".into(),
+            guide_speaker: ScenarioSpeaker::TorstenUndead,
+            hint: spot.map(|t| ScenarioHint {
+                target: ScenarioHintTarget::Tile(t),
+                tooltip: "Build a Rune-Vault here (+2 Mana/turn, spawns Necromancers)".into(),
+                focus_tile: Some(t),
+            }),
+            objectives,
+            completed: false,
+        };
+    }
+
+    if !has_necro || !has_minion {
+        return ScenarioGuidance {
+            step: 4,
+            total_steps: total,
+            title: if has_necro { "Raise Your First Skeleton".into() } else { "Raise Your First Necromancer".into() },
+            detail: if has_necro {
+                "Your Necromancer spawns solo—end turn and he'll auto-raise a tethered Skeleton (stack up to 5 per tile!).".into()
+            } else {
+                "End your turn so your Rune-Vault raises a solo Necromancer (costs 1 Iron + 1 Mana/turn upkeep).".into()
+            },
+            guide_line: if has_necro {
+                "There's your Necromancer! He starts solo, then raises 1 Skeleton every turn up to 4 retinue slots. Keep them within 2 tiles of him—if he dies, they decay!".into()
+            } else {
+                "End your turn and let the Rune-Vault wake our first Necromancer. We can stack up to 5 Salt-Bound units on a single hex!".into()
+            },
+            guide_speaker: ScenarioSpeaker::TorstenUndead,
+            hint: Some(ScenarioHint {
+                target: ScenarioHintTarget::EndTurn,
+                tooltip: if has_necro {
+                    "End turn for your Necromancer to auto-raise a Skeleton".into()
+                } else {
+                    "End turn for your Rune-Vault to raise a Necromancer".into()
+                },
+                focus_tile: None,
+            }),
+            objectives,
+            completed: false,
+        };
+    }
+
+    let hint = helpers::first_enemy_building(game).map(|(v, t)| ScenarioHint {
+        target: ScenarioHintTarget::Vertex(v),
+        tooltip: "March your Necromancer & Skeleton stack onto Captain Skegg's yard".into(),
+        focus_tile: Some(t),
+    });
+    ScenarioGuidance {
+        step: 5,
+        total_steps: total,
+        title: "Seize Captain Skegg's Shipyard".into(),
+        detail: "March your Necromancer with your Skeletons (kills grant Soul Toll Mana & drop Fallen Bones!).".into(),
+        guide_line: "Keep your Necromancer right behind your Skeletons—frontline bones even shield him from melee cleave! Smash Skegg's Cairn and Barrow.".into(),
+        guide_speaker: ScenarioSpeaker::TorstenUndead,
+        hint,
+        objectives,
+        completed: false,
+    }
+}
+
+// ============================================================================
+// Chapter 11: The Bone-Caller's Shoal (Salt-Crypt Wraiths & Bone-Catapults)
+// ============================================================================
+
+pub(super) fn build_episode_11(player_name: &str) -> (Game, ScenarioState) {
+    let clean = helpers::clean_player_name(player_name);
+    let mut board = Board::hexagon(2);
+    helpers::paint_default_resources(&mut board);
+    helpers::set_tile(&mut board, 1, Resource::Iron, true, false, false);
+    helpers::set_tile(&mut board, 4, Resource::Stone, true, false, false);
+    helpers::set_tile(&mut board, 9, Resource::Iron, true, false, false);
+
+    let mut game = helpers::make_scenario_game(
+        board,
+        &[
+            (&clean, TeamId::from_index(0), PlayerColor::Blue, Faction::Undead),
+            ("Drowned Corsair", TeamId::from_index(1), PlayerColor::Purple, Faction::Undead),
+        ],
+    );
+    game.lock_season(Season::Autumn);
+    helpers::place_robber(&mut game, TileId(9), 10); // Prime target for Press-Gang!
+
+    // Player starts with Bonekeep + Barrow + Rune-Vault + Salt-Crypt + Lv 2 Maren Necromancer + Skeletons!
+    let p_keep = helpers::safe_vertex_on(&game, 1, 0);
+    let p_barrow = helpers::safe_vertex_on(&game, 4, 2);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_barrow, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, HUMAN_SEAT, p_keep, p_barrow);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(1), TileBuildingKind::RuneVault);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(4), TileBuildingKind::SaltCrypt);
+    let maren = helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Necromancer, TileId(1));
+    if let Some(u) = game.units.iter_mut().find(|u| u.id == maren) {
+        u.level = 2;
+        u.xp = balance::MAGE_LV2_XP;
+        u.mage_branch = Some(MageBranch::BoneCaller);
+    }
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(4), maren);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(4), maren);
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Thrall, TileId(0));
+
+    // Rival Drowned Corsair: Bonekeep + Barrow + Rune-Vault + Wreck-Yard.
+    let e_keep = helpers::safe_vertex_on(&game, 17, 3);
+    let e_barrow = helpers::safe_vertex_on(&game, 14, 1);
+    helpers::place_settlement(&mut game, RIVAL_SEAT, e_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, RIVAL_SEAT, e_barrow, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, RIVAL_SEAT, e_keep, e_barrow);
+    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(17), TileBuildingKind::RuneVault);
+    let e_necro = helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Necromancer, TileId(17));
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(14), e_necro);
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(14), e_necro);
+
+    game.players[HUMAN_SEAT.index()].resources = balance::res_mana(10, 9, 6, 8, 6);
+    game.players[RIVAL_SEAT.index()].resources = balance::res_mana(6, 6, 4, 6, 4);
+
+    let state = base_state(
+        ScenarioId::Episode11,
+        vec![TileId(1), TileId(4), TileId(9), TileId(17)],
+        vec![p_keep, e_keep, e_barrow],
+        ScenarioVictoryRule::Conquest,
+        vec![bot::Style::Balanced, bot::Style::Balanced],
+    );
+    (game, state)
+}
+
+// ============================================================================
+// Chapter 12: Breaking the Anchor (3 Sea-Chain Bastions vs. The Anchor-Warden)
+// ============================================================================
+
+pub(super) fn build_episode_12(player_name: &str) -> (Game, ScenarioState) {
+    let clean = helpers::clean_player_name(player_name);
+    let mut board = Board::hexagon(2);
+    helpers::paint_default_resources(&mut board);
+    helpers::set_tile(&mut board, 1, Resource::Iron, true, false, false);
+    helpers::set_tile(&mut board, 4, Resource::Wood, true, false, false);
+    helpers::set_tile(&mut board, 9, Resource::Stone, false, true, false); // Whirlpool Shrine
+
+    let mut game = helpers::make_scenario_game(
+        board,
+        &[
+            (&clean, TeamId::from_index(0), PlayerColor::Blue, Faction::Undead),
+            ("Anchor-Warden", TeamId::from_index(1), PlayerColor::Purple, Faction::Undead),
+        ],
+    );
+    game.lock_season(Season::Winter); // Abyssal cold — full Undead Winter Surge!
+    helpers::place_structure(&mut game, TileId(9), StructureKind::Shrine, Some(RIVAL_SEAT));
+
+    // Player's rebellion host (west): Bonekeep + Barrow + Rune-Vault + Salt-Crypt + Wreck-Yard.
+    let p_keep = helpers::safe_vertex_on(&game, 1, 0);
+    let p_barrow = helpers::safe_vertex_on(&game, 4, 2);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_barrow, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, HUMAN_SEAT, p_keep, p_barrow);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(1), TileBuildingKind::RuneVault);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(4), TileBuildingKind::WreckYard);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(0), TileBuildingKind::SaltCrypt);
+    let n1 = helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Necromancer, TileId(1));
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(5), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(5), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(5), n1);
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneCatapult, TileId(4));
+
+    // Anchor-Warden's 3 Sea-Chain Bastions (east & north-east & south-east)!
+    let w_b1 = helpers::safe_vertex_on(&game, 11, 1);
+    let w_b2 = helpers::safe_vertex_on(&game, 17, 2);
+    let w_b3 = helpers::safe_vertex_on(&game, 14, 5);
+    helpers::place_settlement(&mut game, RIVAL_SEAT, w_b1, BuildingKind::Town);
+    helpers::place_settlement(&mut game, RIVAL_SEAT, w_b2, BuildingKind::City);
+    helpers::place_settlement(&mut game, RIVAL_SEAT, w_b3, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, RIVAL_SEAT, w_b1, w_b2);
+    helpers::lay_road_path(&mut game, RIVAL_SEAT, w_b2, w_b3);
+    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(17), TileBuildingKind::RuneVault);
+    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(14), TileBuildingKind::WreckYard);
+    let wn = helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Necromancer, TileId(17));
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(13), wn);
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(13), wn);
+    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::BoneCatapult, TileId(14));
+
+    game.players[HUMAN_SEAT.index()].resources = balance::res_mana(10, 10, 6, 10, 7);
+    game.players[RIVAL_SEAT.index()].resources = balance::res_mana(8, 8, 4, 8, 6);
+
+    let state = base_state(
+        ScenarioId::Episode12,
+        vec![TileId(9), TileId(11), TileId(17), TileId(14)],
+        vec![p_keep, w_b1, w_b2, w_b3],
+        ScenarioVictoryRule::Conquest,
+        vec![bot::Style::Balanced, bot::Style::Ruthless],
+    );
+    (game, state)
+}
+
+// ============================================================================
+// Chapter 13: Ghosts on the Jetty (Undead You + Living Halvar vs. Valen in Winter!)
+// ============================================================================
+
+pub(super) fn build_episode_13(player_name: &str) -> (Game, ScenarioState) {
+    let clean = helpers::clean_player_name(player_name);
+    let mut board = Board::hexagon(2);
+    helpers::paint_default_resources(&mut board);
+    helpers::set_tile(&mut board, 1, Resource::Iron, true, false, false);
+    helpers::set_tile(&mut board, 3, Resource::Food, true, false, false);
+    helpers::set_tile(&mut board, 14, Resource::Iron, true, false, false);
+
+    let mut game = helpers::make_scenario_game(
+        board,
+        &[
+            (&clean, TeamId(1), PlayerColor::Blue, Faction::Undead),
+            ("Halvar", TeamId(1), PlayerColor::White, Faction::Human),
+            ("Admiral Valen", TeamId(2), PlayerColor::Red, Faction::Human),
+        ],
+    );
+    game.lock_season(Season::Winter); // Undead Winter Surge vs. freezing Imperial siege!
+
+    // Player's Ghost-Fleet landing (northwest): Bonekeep + Rune-Vault + Salt-Crypt + Necromancer + 4 minions!
+    let p_keep = helpers::safe_vertex_on(&game, 0, 0);
+    let p_barrow = helpers::safe_vertex_on(&game, 4, 1);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_barrow, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, HUMAN_SEAT, p_keep, p_barrow);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(1), TileBuildingKind::RuneVault);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(0), TileBuildingKind::SaltCrypt);
+    let n1 = helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Necromancer, TileId(1));
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(4), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(4), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(4), n1);
+
+    // Living Halvar (southwest rebel jetty, TeamId(1)!): Town + Armory + battered Knights!
+    let h_town = helpers::safe_vertex_on(&game, 3, 5);
+    helpers::place_settlement(&mut game, PlayerId(1), h_town, BuildingKind::Town);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(3), TileBuildingKind::Armory);
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(7));
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Archer, TileId(3));
+
+    // Admiral Valen (east): Twin Castles + Armory + Archery Range + Siegeworks!
+    let v_c1 = helpers::safe_vertex_on(&game, 17, 2);
+    let v_c2 = helpers::safe_vertex_on(&game, 14, 1);
+    helpers::place_settlement(&mut game, PlayerId(2), v_c1, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(2), v_c2, BuildingKind::City);
+    helpers::lay_road_path(&mut game, PlayerId(2), v_c1, v_c2);
+    helpers::place_tile_building(&mut game, PlayerId(2), TileId(17), TileBuildingKind::Armory);
+    helpers::place_tile_building(&mut game, PlayerId(2), TileId(14), TileBuildingKind::ArcheryRange);
+    helpers::place_unit(&mut game, PlayerId(2), UnitKind::Knight, TileId(13));
+    helpers::place_unit(&mut game, PlayerId(2), UnitKind::Knight, TileId(14));
+    helpers::place_unit(&mut game, PlayerId(2), UnitKind::Archer, TileId(17));
+
+    game.players[0].resources = balance::res_mana(10, 10, 6, 10, 7);
+    game.players[1].resources = balance::res_mana(6, 6, 10, 5, 2);
+    game.players[2].resources = balance::res_mana(8, 8, 12, 8, 4);
+
+    let state = base_state(
+        ScenarioId::Episode13,
+        vec![TileId(3), TileId(17)],
+        vec![p_keep, h_town, v_c1],
+        ScenarioVictoryRule::Conquest,
+        vec![bot::Style::Balanced, bot::Style::Ruthless, bot::Style::Ruthless],
+    );
+    (game, state)
+}
+
+// ============================================================================
+// Chapter 14: The Gilded Bastion (Locked Summer / Dried Mist vs. Cassian!)
+// ============================================================================
+
+pub(super) fn build_episode_14(player_name: &str) -> (Game, ScenarioState) {
+    let clean = helpers::clean_player_name(player_name);
+    let mut board = Board::hexagon(2);
+    helpers::paint_default_resources(&mut board);
+    helpers::set_tile(&mut board, 1, Resource::Iron, true, false, false);
+    helpers::set_tile(&mut board, 4, Resource::Wood, true, false, false);
+    helpers::set_tile(&mut board, 14, Resource::Iron, true, false, false);
+    helpers::set_tile(&mut board, 17, Resource::Food, true, false, false);
+
+    let mut game = helpers::make_scenario_game(
+        board,
+        &[
+            (&clean, TeamId::from_index(0), PlayerColor::Blue, Faction::Undead),
+            ("Lord Cassian", TeamId::from_index(1), PlayerColor::Red, Faction::Human),
+        ],
+    );
+    // Locked High Summer: Dried Mist! Tether shrinks to 1 tile & Drowned Ground pauses regen!
+    game.lock_season(Season::Summer);
+
+    // Player beachhead: Bonekeep + Barrow + Rune-Vault + Salt-Crypt + Wreck-Yard + Lv 3 Hex-Weaver Maren!
+    let p_keep = helpers::safe_vertex_on(&game, 1, 0);
+    let p_barrow = helpers::safe_vertex_on(&game, 4, 2);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_barrow, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, HUMAN_SEAT, p_keep, p_barrow);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(1), TileBuildingKind::RuneVault);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(0), TileBuildingKind::SaltCrypt);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(4), TileBuildingKind::WreckYard);
+    let maren = helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Necromancer, TileId(5));
+    if let Some(u) = game.units.iter_mut().find(|u| u.id == maren) {
+        u.level = 3;
+        u.xp = balance::MAGE_LV3_XP;
+        u.mage_branch = Some(MageBranch::HexWeaver);
+    }
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(5), maren);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(5), maren);
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneCatapult, TileId(4));
+
+    // Lord Cassian's Golden Citadel: Twin Castles + Armory + Archery Range + Arcanum + Siegeworks!
+    let c1 = helpers::safe_vertex_on(&game, 17, 3);
+    let c2 = helpers::safe_vertex_on(&game, 14, 1);
+    helpers::place_settlement(&mut game, RIVAL_SEAT, c1, BuildingKind::City);
+    helpers::place_settlement(&mut game, RIVAL_SEAT, c2, BuildingKind::City);
+    helpers::lay_road_path(&mut game, RIVAL_SEAT, c1, c2);
+    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(17), TileBuildingKind::Armory);
+    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(14), TileBuildingKind::ArcheryRange);
+    helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(15), TileBuildingKind::Arcanum);
+    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Knight, TileId(13));
+    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Knight, TileId(13));
+    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Archer, TileId(14));
+    helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Mage, TileId(15));
+
+    game.players[HUMAN_SEAT.index()].resources = balance::res_mana(10, 10, 6, 10, 8);
+    game.players[RIVAL_SEAT.index()].resources = balance::res_mana(10, 10, 10, 8, 6);
+
+    let state = base_state(
+        ScenarioId::Episode14,
+        vec![TileId(5), TileId(14), TileId(17)],
+        vec![p_keep, c1, c2],
+        ScenarioVictoryRule::Conquest,
+        vec![bot::Style::Balanced, bot::Style::Ruthless],
+    );
+    (game, state)
+}
+
+// ============================================================================
+// Chapter 15: King's Cove, Undying (Grand 3-Way Finale!)
+// ============================================================================
+
+pub(super) fn build_episode_15(player_name: &str) -> (Game, ScenarioState) {
+    let clean = helpers::clean_player_name(player_name);
+    let mut board = Board::hexagon(2);
+    helpers::paint_default_resources(&mut board);
+    helpers::set_tile(&mut board, 9, Resource::Iron, true, false, false);
+    helpers::set_tile(&mut board, 8, Resource::Stone, true, false, false);
+    helpers::set_tile(&mut board, 10, Resource::Wood, true, false, false);
+    helpers::set_tile(&mut board, 1, Resource::Iron, true, false, false);
+    helpers::set_tile(&mut board, 17, Resource::Food, true, false, false);
+
+    let mut game = helpers::make_scenario_game(
+        board,
+        &[
+            (&clean, TeamId(1), PlayerColor::Blue, Faction::Undead),
+            ("Lord Cassian", TeamId(2), PlayerColor::Red, Faction::Human),
+            ("Anchor-Warden", TeamId(3), PlayerColor::Purple, Faction::Undead),
+        ],
+    );
+    game.season.current = Season::Winter;
+    game.season.duration = Some(5);
+
+    // Player holds central King's Cove! Bonekeep + Barrow + full 4-building Undead kit!
+    let p_keep = helpers::safe_vertex_on(&game, 9, 0);
+    let p_barrow = helpers::safe_vertex_on(&game, 8, 3);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, HUMAN_SEAT, p_barrow, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, HUMAN_SEAT, p_keep, p_barrow);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(9), TileBuildingKind::RuneVault);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(8), TileBuildingKind::SaltCrypt);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(10), TileBuildingKind::WreckYard);
+    helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(5), TileBuildingKind::Tollhouse);
+    let n1 = helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Necromancer, TileId(9));
+    if let Some(u) = game.units.iter_mut().find(|u| u.id == n1) {
+        u.level = 3;
+        u.xp = balance::MAGE_LV3_XP;
+        u.mage_branch = Some(MageBranch::BoneCaller);
+    }
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(9), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(9), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(8), n1);
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneCatapult, TileId(10));
+
+    // Lord Cassian's Final Golden Armada (south shore, Human).
+    let c_keep = helpers::safe_vertex_on(&game, 17, 4);
+    let c_town = helpers::safe_vertex_on(&game, 14, 5);
+    helpers::place_settlement(&mut game, PlayerId(1), c_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(1), c_town, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, PlayerId(1), c_keep, c_town);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(17), TileBuildingKind::Armory);
+    helpers::place_tile_building(&mut game, PlayerId(1), TileId(14), TileBuildingKind::ArcheryRange);
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(14));
+    helpers::place_unit(&mut game, PlayerId(1), UnitKind::Archer, TileId(17));
+
+    // The Anchor-Warden's Abyssal Fleet (north shore, Undead).
+    let w_keep = helpers::safe_vertex_on(&game, 1, 0);
+    let w_barrow = helpers::safe_vertex_on(&game, 0, 5);
+    helpers::place_settlement(&mut game, PlayerId(2), w_keep, BuildingKind::City);
+    helpers::place_settlement(&mut game, PlayerId(2), w_barrow, BuildingKind::Town);
+    helpers::lay_road_path(&mut game, PlayerId(2), w_keep, w_barrow);
+    helpers::place_tile_building(&mut game, PlayerId(2), TileId(1), TileBuildingKind::RuneVault);
+    let wn = helpers::place_unit(&mut game, PlayerId(2), UnitKind::Necromancer, TileId(1));
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(0), wn);
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Wraith, TileId(1), wn);
+
+    game.players[0].resources = balance::res_mana(12, 12, 8, 12, 9);
+    game.players[1].resources = balance::res_mana(8, 8, 10, 8, 5);
+    game.players[2].resources = balance::res_mana(8, 8, 6, 8, 6);
+
+    let state = base_state(
+        ScenarioId::Episode15,
+        vec![TileId(9), TileId(17), TileId(1)],
+        vec![p_keep, c_keep, w_keep],
+        ScenarioVictoryRule::Conquest,
+        vec![bot::Style::Balanced, bot::Style::Ruthless, bot::Style::Ruthless],
+    );
+    (game, state)
+}
+
+// ============================================================================
+// Shared Guidance & Reactive Story Barks for Acts IV & V (Chapters 10–15)
+// ============================================================================
+
+pub(super) fn act4_5_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
+    let won = matches!(game.phase, Phase::Finished { winner, .. } if winner == HUMAN_SEAT);
+    let speaker = state.id.guide_speaker();
+    let enemies_left = helpers::living_enemy_count(game);
+    let buildings_left = helpers::enemy_building_count(game);
+
+    let title_obj = match state.id {
+        ScenarioId::Episode12 => format!("Shatter the Anchor-Warden's Sea-Chain Bastions ({buildings_left} left)"),
+        ScenarioId::Episode15 => format!("Defeat Cassian & the Anchor-Warden ({enemies_left} rivals left)"),
+        _ => format!("Destroy {}'s Holdings ({buildings_left} left)", state.id.rival_name()),
+    };
+
+    let objectives = vec![ScenarioObjective {
+        id: format!("{}_goal", state.id.slug()),
+        title: title_obj,
+        done: won,
+    }];
+
+    let hint = if won {
+        None
+    } else {
+        helpers::first_enemy_building(game).map(|(v, t)| ScenarioHint {
+            target: ScenarioHintTarget::Vertex(v),
+            tooltip: format!("Assault {}'s settlements", state.id.rival_name()),
+            focus_tile: Some(t),
+        })
+    };
+
+    ScenarioGuidance {
+        step: 1,
+        total_steps: 1,
+        title: if won { format!("{} Complete!", state.id.title()) } else { state.id.title().into() },
+        detail: if won { state.id.epilogue().into() } else { state.id.subtitle().into() },
+        guide_line: if won { state.id.epilogue().into() } else { state.id.briefing().into() },
+        guide_speaker: speaker,
+        hint,
+        objectives,
+        completed: won,
+    }
+}
+
+pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event]) -> Option<ScenarioBark> {
+    let mut bark = None;
+    for ev in events {
+        match ev {
+            Event::TideOfferingPaid { player, .. } if *player == HUMAN_SEAT => {
+                state.mark_milestone("tide_offering");
+                if state.id == ScenarioId::Episode10 {
+                    bark = state.trigger_bark(
+                        "ch10_offering",
+                        ScenarioSpeaker::TorstenUndead,
+                        "Clean trade—three bushels of drowned wheat straight into cold sea-mana!",
+                    ).or(bark);
+                }
+            }
+            Event::SoulTollHarvested { player, .. } if *player == HUMAN_SEAT => {
+                if state.id == ScenarioId::Episode10 {
+                    bark = state.trigger_bark(
+                        "ch10_soul_toll",
+                        ScenarioSpeaker::TorstenUndead,
+                        "Feel that? Every kill feeds Soul Toll right back into our Mana reserves!",
+                    ).or(bark);
+                }
+            }
+            Event::BonePileRaised { player, .. } if *player == HUMAN_SEAT => {
+                bark = state.trigger_bark(
+                    "undead_fallen_bones",
+                    ScenarioSpeaker::TorstenUndead,
+                    "Waste not, want not—our Necromancer just raised those Fallen Bones into a fresh deckhand!",
+                ).or(bark);
+            }
+            Event::TurnStarted { player, round } if *player == HUMAN_SEAT => {
+                if state.id == ScenarioId::Episode12 && *round == 2 {
+                    bark = state.trigger_bark(
+                        "ch12_warden_speaks",
+                        ScenarioSpeaker::AnchorWarden,
+                        "The sea keeps what the sea claims. No drowned keel has ever broken my three chains.",
+                    ).or(bark);
+                }
+                if state.id == ScenarioId::Episode13 && *round == 2 {
+                    bark = state.trigger_bark(
+                        "ch13_halvar_shock",
+                        ScenarioSpeaker::Halvar,
+                        "Wait—is that a SKELETON waving a wet harbor ledger?! Torsten?! You old sea-dog, you came back!",
+                    ).or(bark);
+                }
+                if state.id == ScenarioId::Episode14 && *round == 2 {
+                    bark = state.trigger_bark(
+                        "ch14_dried_mist",
+                        ScenarioSpeaker::MarenUndead,
+                        "Careful in this High Summer glare—our Command Tether shrinks to 1 tile and Drowned Ground won't mend us. Keep Necromancers tight to the line!",
+                    ).or(bark);
+                }
+                if state.id == ScenarioId::Episode15 && *round == 2 {
+                    bark = state.trigger_bark(
+                        "ch15_finale_clash",
+                        ScenarioSpeaker::Cassian,
+                        "First you refuse to pay my tariffs, and now you refuse to stay dead?! Sink them—every last bone!",
+                    ).or(bark);
+                }
+            }
+            Event::PlayerEliminated { player, .. } if *player != HUMAN_SEAT => {
+                bark = match state.id {
+                    ScenarioId::Episode10 => state.trigger_bark(
+                        "ch10_skegg_falls",
+                        ScenarioSpeaker::TorstenUndead,
+                        "Sunken shipyard's ours! Now let's haul anchor and find Maren before she curses the whole ocean.",
+                    ),
+                    ScenarioId::Episode11 => state.trigger_bark(
+                        "ch11_maren_ready",
+                        ScenarioSpeaker::MarenUndead,
+                        "The shoal bows to us. Ahead lies the whirlpool gate—and the Anchor-Warden's three iron chains.",
+                    ),
+                    ScenarioId::Episode12 => state.trigger_bark(
+                        "ch12_chains_broken",
+                        ScenarioSpeaker::AnchorWarden,
+                        "Impossible… the chains snap! Sail upward if you dare, salt-thief—the deep will follow you to shore!",
+                    ),
+                    ScenarioId::Episode13 => state.trigger_bark(
+                        "ch13_valen_sunk",
+                        ScenarioSpeaker::Valen,
+                        "Dead men… fighting beside free raiders?! Sound retreat—warn Lord Cassian the harbor's ghosts have returned!",
+                    ),
+                    ScenarioId::Episode14 => state.trigger_bark(
+                        "ch14_cassian_flees",
+                        ScenarioSpeaker::Cassian,
+                        "My Golden Bastion… broken! Pull the remaining armada back to King's Cove—we end this where it started!",
+                    ),
+                    ScenarioId::Episode15 => {
+                        if *player == PlayerId(1) {
+                            state.trigger_bark(
+                                "ch15_cassian_down",
+                                ScenarioSpeaker::Cassian,
+                                "The Charter… sunk in a northern cove… impossible!",
+                            )
+                        } else {
+                            state.trigger_bark(
+                                "ch15_warden_down",
+                                ScenarioSpeaker::AnchorWarden,
+                                "You have broken the ledger of the deep itself. Hold your undying harbor, Captain.",
+                            )
+                        }
+                    }
+                    _ => None,
+                }.or(bark);
+            }
+            _ => {}
+        }
+    }
+    bark
+}

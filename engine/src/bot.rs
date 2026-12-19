@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, Answer, Blockade, BuildingKind, EdgeId, Event, Game, MageBranch, MageSpellTarget, Phase, PlayerId,
+    Action, Answer, Blockade, BuildingKind, EdgeId, Event, Faction, Game, MageBranch, MageSpellTarget, Phase, PlayerId,
     RepairTarget, Resource, Resources, Rng, RuleError, Season, SetupPlacing, Spell, StarvationWarning, StructureKind,
     Target, TileBuildingKind, TileId, Unit, UnitId, UnitKind, VertexId, balance,
 };
@@ -91,11 +91,14 @@ impl Style {
         }
     }
 
-    fn preferred_branch(self) -> MageBranch {
-        match self {
-            Style::Friendly => MageBranch::Warden,
-            Style::Balanced => MageBranch::Summoner,
-            Style::Ruthless => MageBranch::Battlemage,
+    fn preferred_branch(self, faction: Faction) -> MageBranch {
+        match (faction, self) {
+            (Faction::Human, Style::Friendly) => MageBranch::Warden,
+            (Faction::Human, Style::Balanced) => MageBranch::Summoner,
+            (Faction::Human, Style::Ruthless) => MageBranch::Battlemage,
+            (Faction::Undead, Style::Friendly) => MageBranch::GraveKeeper,
+            (Faction::Undead, Style::Balanced) => MageBranch::BoneCaller,
+            (Faction::Undead, Style::Ruthless) => MageBranch::HexWeaver,
         }
     }
 
@@ -360,12 +363,27 @@ fn turn(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Result<T
         }
     }
     manage_spawners(g, player, rng);
+    maybe_tide_offering(g, player, rng);
     cast_global_spell(g, player, style, rng);
     maybe_propose_recurring_trade(g, player, style, rng);
     if g.winner().is_none() {
         g.apply(player, Action::EndTurn, rng)?;
     }
     Ok(Turn::Over)
+}
+
+/// For Undead bots holding an active Tollhouse, transmute surplus Food into Mana
+/// when Mana is tight or Food reserves are abundant.
+fn maybe_tide_offering(g: &mut Game, player: PlayerId, rng: &mut Rng) {
+    if g.can_tide_offering(player).is_err() {
+        return;
+    }
+    let eco = g.economy_projection(player);
+    let food = g.players[player.index()].resources.food;
+    let mana = g.players[player.index()].resources.mana;
+    if food >= 5 || (eco.net_income.mana < 0 && food >= balance::TIDE_OFFERING_FOOD_COST) || mana < g.mana_capacity(player) {
+        let _ = g.apply(player, Action::TideOffering, rng);
+    }
 }
 
 /// If `player` owns an active Market, has a steady resource surplus and a clear shortage,
@@ -637,7 +655,7 @@ fn best_tile_building_spot(
         let info = g.board.tile(tile);
         let (support_count, has_castle) = supporting_settlements(tile);
         let support_score = i64::from(support_count.saturating_sub(1)) * 12 + if has_castle { 8 } else { 0 };
-        if kind == TileBuildingKind::Market {
+        if kind.is_market_like() {
             let r = info.resource;
             let prod = i64::from(eco.production.total.get(r));
             let net = i64::from(eco.net_income.get(r).max(0));
@@ -802,8 +820,10 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
         .flatten()
         .filter(|tb| tb.owner == player && tb.kind.recruits().is_some())
         .count();
+    let faction = g.faction_of(player);
+    let market_kind = if faction == Faction::Undead { TileBuildingKind::Tollhouse } else { TileBuildingKind::Market };
     let has_market =
-        g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind == TileBuildingKind::Market);
+        g.tile_buildings.iter().flatten().any(|tb| tb.owner == player && tb.kind.is_market_like());
     let under_home_threat = g
         .units
         .iter()
@@ -814,7 +834,7 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
     // only, allow a deep stockpile buffer (>= 3× upkeep) under home threat or Ruthless style.
     let can_sustain_spawner = |kind: TileBuildingKind| {
         let up = g.tile_building_upkeep_effective(kind);
-        Resource::TRADEABLE.iter().all(|&r| {
+        let tradeable_ok = Resource::TRADEABLE.iter().all(|&r| {
             let need = up.get(r) as i32;
             if need == 0 || eco.net_income.get(r) >= need {
                 return true;
@@ -822,7 +842,15 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
             military_spawners == 0
                 && (under_home_threat || style == Style::Ruthless)
                 && eco.projected_stockpile.get(r) >= up.get(r) * 3
-        })
+        });
+        let mana_ok = if up.mana == 0 {
+            true
+        } else {
+            let mana_headroom = g.mana_income_rate(player) as i32 - eco.upkeep.total.mana as i32;
+            mana_headroom >= up.mana as i32
+                || (military_spawners == 0 && g.players[player.index()].resources.mana >= up.mana * 2)
+        };
+        tradeable_ok && mana_ok
     };
 
     let tile_building_plan = |kind: TileBuildingKind| -> Option<(Action, Resources)> {
@@ -891,9 +919,12 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
     };
 
     let first_defender = || -> Option<(Action, Resources)> {
-        let order: &[TileBuildingKind] = match style {
-            Style::Friendly => &[TileBuildingKind::ArcheryRange, TileBuildingKind::Armory],
-            Style::Balanced | Style::Ruthless => &[TileBuildingKind::Armory, TileBuildingKind::ArcheryRange],
+        let order: &[TileBuildingKind] = match (faction, style) {
+            (Faction::Human, Style::Friendly) => &[TileBuildingKind::ArcheryRange, TileBuildingKind::Armory],
+            (Faction::Human, Style::Balanced | Style::Ruthless) => {
+                &[TileBuildingKind::Armory, TileBuildingKind::ArcheryRange]
+            }
+            (Faction::Undead, _) => &[TileBuildingKind::RuneVault],
         };
         order.iter().copied().find_map(|k| can_sustain_spawner(k).then(|| tile_building_plan(k)).flatten())
     };
@@ -937,7 +968,7 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
     let has_surplus = Resource::TRADEABLE
         .iter()
         .any(|&r| eco.production.total.get(r) >= 4 || eco.net_income.get(r) >= 3);
-    if !has_market && settlements >= 2 && has_surplus && let Some((act, cost)) = tile_building_plan(TileBuildingKind::Market) {
+    if !has_market && settlements >= 2 && has_surplus && let Some((act, cost)) = tile_building_plan(market_kind) {
         push_unique(act, cost);
     }
 
@@ -968,38 +999,57 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
     }
 
     // 9. Scale up sustainable military & specialist buildings as the economy grows.
-    let want_kinds: &[TileBuildingKind] = match style {
-        Style::Friendly => &[
+    let want_kinds: &[TileBuildingKind] = match (faction, style) {
+        (Faction::Human, Style::Friendly) => &[
             TileBuildingKind::Market,
             TileBuildingKind::ArcheryRange,
             TileBuildingKind::Armory,
             TileBuildingKind::Siegeworks,
             TileBuildingKind::Arcanum,
         ],
-        Style::Balanced => &[
+        (Faction::Human, Style::Balanced) => &[
             TileBuildingKind::Armory,
             TileBuildingKind::Siegeworks,
             TileBuildingKind::ArcheryRange,
             TileBuildingKind::Market,
             TileBuildingKind::Arcanum,
         ],
-        Style::Ruthless => &[
+        (Faction::Human, Style::Ruthless) => &[
             TileBuildingKind::Siegeworks,
             TileBuildingKind::Armory,
             TileBuildingKind::ArcheryRange,
             TileBuildingKind::Arcanum,
             TileBuildingKind::Market,
+        ],
+        (Faction::Undead, Style::Friendly) => &[
+            TileBuildingKind::Tollhouse,
+            TileBuildingKind::RuneVault,
+            TileBuildingKind::SaltCrypt,
+            TileBuildingKind::WreckYard,
+        ],
+        (Faction::Undead, Style::Balanced) => &[
+            TileBuildingKind::RuneVault,
+            TileBuildingKind::SaltCrypt,
+            TileBuildingKind::WreckYard,
+            TileBuildingKind::Tollhouse,
+        ],
+        (Faction::Undead, Style::Ruthless) => &[
+            TileBuildingKind::RuneVault,
+            TileBuildingKind::WreckYard,
+            TileBuildingKind::SaltCrypt,
+            TileBuildingKind::Tollhouse,
         ],
     };
     let spawner_cap = (settlements / 2).clamp(1, 2);
     for &kind in want_kinds {
         let count = g.tile_buildings.iter().flatten().filter(|tb| tb.owner == player && tb.kind == kind).count();
         let target = match kind {
-            TileBuildingKind::Armory | TileBuildingKind::Siegeworks => spawner_cap,
+            TileBuildingKind::Armory | TileBuildingKind::Siegeworks | TileBuildingKind::WreckYard => spawner_cap,
             TileBuildingKind::ArcheryRange if settlements >= 4 => 2,
+            TileBuildingKind::RuneVault if settlements >= 3 => 2,
             _ => 1,
         };
-        if count < target && (kind == TileBuildingKind::Market || can_sustain_spawner(kind))
+        if count < target && (kind.is_market_like() || can_sustain_spawner(kind))
             && let Some((act, cost)) = tile_building_plan(kind)
         {
             push_unique(act, cost);
@@ -1016,22 +1066,33 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
 }
 
 fn upgrade_mages(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
-    let mages: Vec<crate::UnitId> =
-        g.units.iter().filter(|u| u.owner == player && u.kind == UnitKind::Mage).map(|u| u.id).collect();
-    for id in mages {
+    let mut mages: Vec<crate::UnitId> =
+        g.units.iter().filter(|u| u.owner == player && u.kind.is_caster()).map(|u| u.id).collect();
+    mages.sort();
+    let has_crypt = g.has_active_salt_crypt(player);
+    for (idx, id) in mages.into_iter().enumerate() {
         let Some(u) = g.unit(id) else { continue };
-        let branch = if u.level == 1 { Some(style.preferred_branch()) } else { None };
+        let is_necro = u.kind == UnitKind::Necromancer;
+        let current_spawn = u.effective_necro_spawn();
+        let branch = if u.level == 1 { Some(style.preferred_branch(u.kind.faction())) } else { None };
         let _ = g.apply(player, Action::UpgradeMage { unit: id, branch }, rng);
+        if is_necro && has_crypt {
+            // Keep first Necromancer raising Skeleton swarms; toggle extra Necromancers to Wraiths.
+            let want = if idx % 2 == 1 { UnitKind::Wraith } else { UnitKind::Skeleton };
+            if current_spawn != want {
+                let _ = g.apply(player, Action::SetNecromancerSpawn { unit: id, kind: want }, rng);
+            }
+        }
     }
 }
 
 fn unit_command_priority(kind: UnitKind) -> u8 {
     match kind {
-        UnitKind::Mage => 0,
+        UnitKind::Mage | UnitKind::Necromancer => 0,
         UnitKind::Archer => 1,
-        UnitKind::Knight | UnitKind::Wolf => 2,
-        UnitKind::BatteringRam | UnitKind::Giant => 3,
-        UnitKind::Villager | UnitKind::Scout => 4,
+        UnitKind::Knight | UnitKind::Wolf | UnitKind::Skeleton | UnitKind::RisenCrewman | UnitKind::Wraith => 2,
+        UnitKind::BatteringRam | UnitKind::Giant | UnitKind::BoneCatapult | UnitKind::SeaColossus => 3,
+        UnitKind::Villager | UnitKind::Scout | UnitKind::Thrall | UnitKind::LanternShade => 4,
     }
 }
 
@@ -1068,8 +1129,10 @@ fn threat_to_allies(g: &Game, me: PlayerId, enemy: &Unit) -> i64 {
         return 0;
     }
     let reach = enemy.kind.attack_range().max(1);
-    let siege_bonus = if matches!(enemy.kind, UnitKind::BatteringRam | UnitKind::Giant)
-        || (enemy.kind == UnitKind::Mage && enemy.knows_spell(Spell::Shatter))
+    let siege_bonus = if matches!(
+        enemy.kind,
+        UnitKind::BatteringRam | UnitKind::Giant | UnitKind::BoneCatapult | UnitKind::SeaColossus
+    ) || (enemy.kind.is_caster() && (enemy.knows_spell(Spell::Shatter) || enemy.knows_spell(Spell::RuinTide)))
     {
         24
     } else {
@@ -1222,16 +1285,16 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         None => {}
     }
 
-    // Villager: repair highest-priority adjacent damaged own or allied structure.
-    if unit.kind == UnitKind::Villager {
+    // Civilian: repair highest-priority adjacent damaged own or allied structure.
+    if unit.kind.can_repair() {
         let targets = g.repair_targets(stakes.me, unit.id);
         if let Some(target) = best(&targets, |&t| repair_target_value(g, stakes.me, t)) {
             return Some(Action::Repair { unit: unit.id, target });
         }
     }
 
-    // Mage: try casting a spell first if ready.
-    if unit.kind == UnitKind::Mage
+    // Caster (Mage / Necromancer): try casting a spell first if ready.
+    if unit.kind.is_caster()
         && unit.action_ready
         && !unit.cast_this_turn
         && let Some(action) = best_mage_spell(g, stakes, style, unit)
@@ -1241,10 +1304,14 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
 
     // Hold on an uncaptured/enemy neutral structure for 1 turn to finish capturing it;
     // once owned by this player or an ally, units are free to leave and keep moving.
+    // Under King of the Hill, military units also hold on unowned/enemy Shrines to secure victory!
+    let koth_shrine = matches!(g.win_condition, crate::WinCondition::KingOfTheHill)
+        && g.structure_at(unit.tile) == Some(StructureKind::Shrine);
     if g.structure_at(unit.tile).is_some()
         && !g.structure_owned_by_ally(unit.tile, stakes.me)
-        && (matches!(unit.kind, UnitKind::Villager | UnitKind::Scout)
-            || (unit.kind == UnitKind::Mage && g.structure_at(unit.tile) == Some(StructureKind::Shrine)))
+        && (!unit.kind.is_military()
+            || koth_shrine
+            || (unit.kind.is_caster() && g.structure_at(unit.tile) == Some(StructureKind::Shrine)))
     {
         return None;
     }
@@ -1278,7 +1345,7 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
                 let threat = if enemy.kind.is_military() { 3 } else { 1 };
                 let kill_bonus = if preview.as_ref().is_some_and(|p| p.destroys_target) {
                     style.kill_confirm_bonus()
-                        + i64::from(preview.as_ref().map_or(0, |p| p.heal_on_kill)) * 6
+                        + i64::from(preview.as_ref().map_or(0, |p| p.heal_on_kill + p.soul_toll_on_kill)) * 6
                         + if preview.as_ref().is_some_and(|p| p.promotes_attacker) { 14 } else { 0 }
                 } else {
                     0
@@ -1337,7 +1404,7 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
     // - Critically wounded veterans (Lv 2+) or Mages pull back from enemy melee after acting.
     if !unit.action_ready && unit.ap > 0 {
         let wants_kite = unit.kind.attack_range() > 1;
-        let critically_wounded = (unit.kind == UnitKind::Mage || unit.level >= 2)
+        let critically_wounded = (unit.kind.is_caster() || unit.level >= 2)
             && (unit.hp <= 1 || unit.hp * 3 <= unit.max_hp());
         if (wants_kite || critically_wounded)
             && let Some(retreat) = safe_retreat_tile(g, stakes.me, unit, None)
@@ -1405,11 +1472,19 @@ fn best_mage_spell(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Opti
     for spell in unit.known_spells() {
         for target in g.mage_spell_targets(stakes.me, unit.id, spell) {
             let score = match (spell, target) {
-                (Spell::Frost, MageSpellTarget::Tile(t)) => {
+                (Spell::Frost | Spell::MireCurse, MageSpellTarget::Tile(t)) => {
                     if g.enchantment_at(t).is_some() || g.is_tile_harvest_blocked(t) {
                         0
                     } else {
-                        stakes.harm(g, t)
+                        let living_bonus = if spell == Spell::MireCurse {
+                            g.units_at(t)
+                                .filter(|u| !g.are_allies(u.owner, stakes.me) && !u.kind.is_undead())
+                                .count() as i64
+                                * 10
+                        } else {
+                            0
+                        };
+                        stakes.harm(g, t) + living_bonus
                     }
                 }
                 (Spell::Bounty, MageSpellTarget::Tile(t)) => {
@@ -1439,12 +1514,26 @@ fn best_mage_spell(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Opti
                         if net >= 2 { net * 7 } else { 0 }
                     }
                 }
-                (Spell::Mend, MageSpellTarget::Tile(t)) => {
-                    if let Some(u) = g.units_at(t).find(|u| g.are_allies(u.owner, stakes.me) && u.hp < u.max_hp()) {
-                        let missing = i64::from(u.max_hp().saturating_sub(u.hp));
-                        let value = if u.kind == UnitKind::Mage || u.level >= 2 { 26 } else { 16 };
-                        let ally_scale = if u.owner == stakes.me { 10 } else { 8 };
-                        (value + missing * 6) * ally_scale / 10
+                (Spell::Mend | Spell::KnitBone, MageSpellTarget::Tile(t)) => {
+                    let wounded: Vec<&Unit> =
+                        g.units_at(t).filter(|u| g.are_allies(u.owner, stakes.me) && u.hp < u.max_hp()).collect();
+                    if !wounded.is_empty() {
+                        if spell == Spell::KnitBone {
+                            wounded
+                                .iter()
+                                .map(|u| {
+                                    let value = if u.kind.is_caster() || u.level >= 2 { 22 } else { 14 };
+                                    let ally_scale = if u.owner == stakes.me { 10 } else { 8 };
+                                    (value + 6) * ally_scale / 10
+                                })
+                                .sum()
+                        } else {
+                            let u = wounded[0];
+                            let missing = i64::from(u.max_hp().saturating_sub(u.hp));
+                            let value = if u.kind.is_caster() || u.level >= 2 { 26 } else { 16 };
+                            let ally_scale = if u.owner == stakes.me { 10 } else { 8 };
+                            (value + missing * 6) * ally_scale / 10
+                        }
                     } else if let Some(tb) = g.tile_building(t).filter(|tb| g.are_allies(tb.owner, stakes.me)) {
                         repair_target_value(g, stakes.me, RepairTarget::TileBuilding(t)) / 2
                             + i64::from(tb.kind.max_hp().saturating_sub(tb.hp)) * 3
@@ -1452,50 +1541,91 @@ fn best_mage_spell(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Opti
                         0
                     }
                 }
-                (Spell::Mend, MageSpellTarget::Building(v)) => {
+                (Spell::Mend | Spell::KnitBone, MageSpellTarget::Building(v)) => {
                     repair_target_value(g, stakes.me, RepairTarget::Building(v)) / 2
                 }
-                (Spell::Mend, MageSpellTarget::Road(e)) => {
+                (Spell::Mend | Spell::KnitBone, MageSpellTarget::Road(e)) => {
                     repair_target_value(g, stakes.me, RepairTarget::Road(e)) / 2
                 }
-                (Spell::Ward, MageSpellTarget::Tile(t)) => ward_value(g, stakes, t),
-                (Spell::Bolt | Spell::Shatter, MageSpellTarget::Tile(t)) => {
-                    let dmg = if spell == Spell::Bolt { balance::BOLT_DAMAGE } else { balance::SHATTER_DAMAGE };
+                (Spell::HexWard, MageSpellTarget::Tile(t)) => {
+                    if g.wards_over(t).any(|e| g.are_allies(e.caster, stakes.me)) {
+                        0
+                    } else {
+                        single_tile_ward_value(g, stakes, t)
+                    }
+                }
+                (Spell::Ward | Spell::FogShroud, MageSpellTarget::Tile(t)) => ward_value(g, stakes, t),
+                (Spell::Bolt | Spell::Shatter | Spell::Siphon | Spell::RuinTide, MageSpellTarget::Tile(t)) => {
+                    let dmg = match spell {
+                        Spell::Bolt => balance::BOLT_DAMAGE,
+                        Spell::Siphon => balance::SIPHON_DAMAGE,
+                        Spell::RuinTide => balance::RUIN_TIDE_UNIT_DAMAGE,
+                        _ => balance::SHATTER_DAMAGE,
+                    };
                     let bandit = g.robber_at(t).map_or(0, |r| {
                         let kill = if r.hp <= dmg { 12 } else { 0 };
                         stakes.own(g, t) + structure_bonus(g.structure_at(t)) + kill + 4
                     });
-                    let enemy = g
-                        .units_at(t)
-                        .find(|u| !g.are_allies(u.owner, stakes.me))
-                        .map_or(0, |u| {
-                            let w = stakes.weights[u.owner.index()].max(0);
-                            let kill = if u.hp <= dmg { style.kill_confirm_bonus() } else { 0 };
-                            let threat = threat_to_allies(g, stakes.me, u);
-                            let steal = if capturing_allied_structure(g, stakes.me, u) { 40 } else { 0 };
-                            w * 5 + kill + threat + steal
-                        });
-                    let tb = g
-                        .tile_building(t)
-                        .filter(|tb| !g.are_allies(tb.owner, stakes.me))
-                        .map_or(0, |tb| stakes.weights[tb.owner.index()].max(0) * 4);
+                    let enemy: i64 = if spell == Spell::RuinTide {
+                        g.units_at(t)
+                            .filter(|u| !g.are_allies(u.owner, stakes.me))
+                            .map(|u| {
+                                let w = stakes.weights[u.owner.index()].max(0);
+                                let kill = if u.hp <= dmg { style.kill_confirm_bonus() } else { 0 };
+                                let threat = threat_to_allies(g, stakes.me, u);
+                                let steal = if capturing_allied_structure(g, stakes.me, u) { 40 } else { 0 };
+                                w * 5 + kill + threat + steal
+                            })
+                            .sum()
+                    } else {
+                        g.units_at(t)
+                            .find(|u| !g.are_allies(u.owner, stakes.me))
+                            .map_or(0, |u| {
+                                let w = stakes.weights[u.owner.index()].max(0);
+                                let kill = if u.hp <= dmg {
+                                    style.kill_confirm_bonus() + if spell == Spell::Siphon { 8 } else { 0 }
+                                } else {
+                                    0
+                                };
+                                let threat = threat_to_allies(g, stakes.me, u);
+                                let steal = if capturing_allied_structure(g, stakes.me, u) { 40 } else { 0 };
+                                w * 5 + kill + threat + steal
+                            })
+                    };
+                    let tb = if matches!(spell, Spell::Shatter | Spell::RuinTide) {
+                        g.tile_building(t)
+                            .filter(|tb| !g.are_allies(tb.owner, stakes.me))
+                            .map_or(0, |tb| stakes.weights[tb.owner.index()].max(0) * 4)
+                    } else {
+                        0
+                    };
                     bandit + enemy + tb
                 }
-                (Spell::Shatter, MageSpellTarget::Building(v)) => g.building(v).map_or(0, |b| {
+                (Spell::Shatter | Spell::RuinTide, MageSpellTarget::Building(v)) => g.building(v).map_or(0, |b| {
                     let w = stakes.weights[b.owner.index()];
                     let elim = if g.player_corner_buildings(b.owner) == 1 && b.hp <= balance::SHATTER_DAMAGE { 200 } else { 0 };
                     w * (4 + i64::from(building_tier_weight(b.kind)) * 3) + elim
                 }),
-                (Spell::Shatter, MageSpellTarget::Road(e)) => {
+                (Spell::Shatter | Spell::RuinTide, MageSpellTarget::Road(e)) => {
                     g.road(e).map_or(0, |r| stakes.weights[r.owner.index()] * 2)
                 }
-                (Spell::SummonWolf, MageSpellTarget::Tile(_)) => {
+                (Spell::SummonWolf | Spell::RaiseSkeleton, MageSpellTarget::Tile(_)) => {
                     let already = g.units.iter().any(|u| u.summoner == Some(unit.id));
                     if already { 0 } else { 18 }
                 }
-                (Spell::SummonGiant, MageSpellTarget::Tile(_)) => {
-                    let has_giant = g.units.iter().any(|u| u.summoner == Some(unit.id) && u.kind == UnitKind::Giant);
-                    if has_giant { 0 } else { 32 }
+                (Spell::CallWraith, MageSpellTarget::Tile(_)) => {
+                    let has_better = g
+                        .units
+                        .iter()
+                        .any(|u| u.summoner == Some(unit.id) && matches!(u.kind, UnitKind::Wraith | UnitKind::SeaColossus));
+                    if has_better { 0 } else { 24 }
+                }
+                (Spell::SummonGiant | Spell::RaiseSeaColossus, MageSpellTarget::Tile(_)) => {
+                    let has_apex = g
+                        .units
+                        .iter()
+                        .any(|u| u.summoner == Some(unit.id) && matches!(u.kind, UnitKind::Giant | UnitKind::SeaColossus));
+                    if has_apex { 0 } else { 34 }
                 }
                 _ => 0,
             };
@@ -1512,8 +1642,8 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
             list.push((i.tile, ITEM_BONUS));
         }
     }
-    // Villagers actively walk to damaged own/allied settlements & spawners to repair them.
-    if unit.kind == UnitKind::Villager {
+    // Civilians actively walk to damaged own/allied settlements & spawners to repair them.
+    if unit.kind.can_repair() {
         for (vi, slot) in g.buildings.iter().enumerate() {
             let Some(b) = slot else { continue };
             let v = VertexId(vi as u16);
@@ -1539,18 +1669,31 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
             }
         }
     }
-    // Villagers, Scouts, and Mages seek unowned or unguarded enemy neutral structures (extra bonus to steal!).
-    if matches!(unit.kind, UnitKind::Villager | UnitKind::Scout | UnitKind::Mage) {
-        for s in &g.structures {
-            if !g.occupied(s.tile) && !g.structure_owned_by_ally(s.tile, stakes.me) {
-                let enemy_owned = s.owner.is_some_and(|o| !g.are_allies(o, stakes.me));
-                let steal = if enemy_owned { style.structure_steal_bonus() } else { 0 };
-                list.push((s.tile, structure_bonus(Some(s.kind)) + steal));
-            }
+    // Civilians, Scouts, and Casters seek unowned or unguarded enemy neutral structures (extra bonus to steal!).
+    // Under King of the Hill, ALL units aggressively pursue unowned or enemy Shrines!
+    let is_koth = matches!(g.win_condition, crate::WinCondition::KingOfTheHill);
+    let enemy_koth_threat = g.koth_holder.is_some_and(|h| !g.are_allies(h, stakes.me));
+    for s in &g.structures {
+        let is_shrine = s.kind == StructureKind::Shrine;
+        let eligible = if is_koth && is_shrine {
+            true
+        } else {
+            !unit.kind.is_military() || unit.kind.is_caster()
+        };
+        if eligible && !g.occupied(s.tile) && !g.structure_owned_by_ally(s.tile, stakes.me) {
+            let enemy_owned = s.owner.is_some_and(|o| !g.are_allies(o, stakes.me));
+            let steal = if enemy_owned { style.structure_steal_bonus() } else { 0 };
+            let koth_bonus = if is_koth && is_shrine {
+                if enemy_koth_threat { 260 } else { 160 }
+            } else {
+                0
+            };
+            list.push((s.tile, structure_bonus(Some(s.kind)) + steal + koth_bonus));
         }
     }
-    // Military units and Battlemages march toward enemy corner buildings (Outposts, Towns, Castles) to conquer them!
-    let is_shatter_mage = unit.kind == UnitKind::Mage && unit.knows_spell(Spell::Shatter);
+    // Military units and offensive casters march toward enemy corner buildings to conquer them!
+    let is_shatter_mage =
+        unit.kind.is_caster() && (unit.knows_spell(Spell::Shatter) || unit.knows_spell(Spell::RuinTide));
     for (v_idx, slot) in g.buildings.iter().enumerate() {
         let Some(b) = slot else { continue };
         if g.are_allies(b.owner, stakes.me) {
@@ -1768,6 +1911,7 @@ fn cast_global_spell(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng
         }
     };
 
+    let faction = g.faction_of(player);
     for t in g.board.tile_ids() {
         if g.is_luck_tile(player, t) {
             let yield_here: i64 = g
@@ -1779,31 +1923,44 @@ fn cast_global_spell(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng
                 .filter(|b| b.owner == player)
                 .map(|b| i64::from(g.tile_yield_for(player, t, b.kind) * balance::LUCK_MULTIPLIER))
                 .sum();
-            consider(Spell::Luck, &[t], yield_here * 3);
+            if faction == Faction::Undead {
+                consider(Spell::SeaMist, &[t], yield_here * 3);
+            } else {
+                consider(Spell::Luck, &[t], yield_here * 3);
+            }
+        } else if faction == Faction::Undead && g.is_sea_mist_tile(player, t) && g.enchantment_at(t).is_none() {
+            consider(Spell::SeaMist, &[t], stakes.harm(g, t));
         }
     }
     if !g.robbers.is_empty() {
-        let lure_dest_score = |t: TileId| -> (i64, i64) {
-            let mut harm = stakes.harm(g, t);
-            if let Some(owner) = g.structure_holder(t) {
-                if !g.are_allies(owner, player) {
-                    harm += stakes.weights[owner.index()].max(0) * 4 + style.lure_structure_bonus();
-                } else {
-                    harm -= 40;
-                }
-            }
-            (harm, -stakes.collateral(g, t))
-        };
-        let free: Vec<TileId> = g.board.tile_ids().filter(|&t| !g.occupied(t)).collect();
-        if let Some(to) = best(&free, |&t| lure_dest_score(t)) {
-            let to_score = lure_dest_score(to).0;
+        if faction == Faction::Undead {
             for r in &g.robbers {
-                let from_score = lure_dest_score(r.tile).0;
-                consider(Spell::Lure, &[r.tile, to], 2 * (to_score - from_score));
+                let score = stakes.own(g, r.tile) + structure_bonus(g.structure_at(r.tile)) + 26;
+                consider(Spell::PressGang, &[r.tile], score);
+            }
+        } else {
+            let lure_dest_score = |t: TileId| -> (i64, i64) {
+                let mut harm = stakes.harm(g, t);
+                if let Some(owner) = g.structure_holder(t) {
+                    if !g.are_allies(owner, player) {
+                        harm += stakes.weights[owner.index()].max(0) * 4 + style.lure_structure_bonus();
+                    } else {
+                        harm -= 40;
+                    }
+                }
+                (harm, -stakes.collateral(g, t))
+            };
+            let free: Vec<TileId> = g.board.tile_ids().filter(|&t| !g.occupied(t)).collect();
+            if let Some(to) = best(&free, |&t| lure_dest_score(t)) {
+                let to_score = lure_dest_score(to).0;
+                for r in &g.robbers {
+                    let from_score = lure_dest_score(r.tile).0;
+                    consider(Spell::Lure, &[r.tile, to], 2 * (to_score - from_score));
+                }
             }
         }
     }
-    // Score Windfall by actual resource yield produced across up to WINDFALL_MAX_TILES tiles.
+    // Score Windfall / Tide-Reap by actual resource yield produced across up to WINDFALL_MAX_TILES tiles.
     let eco = g.economy_projection(player);
     let mut tile_yields: Vec<u32> = eco
         .production
@@ -1815,28 +1972,34 @@ fn cast_global_spell(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng
     tile_yields.sort_by(|a, b| b.cmp(a));
     tile_yields.truncate(balance::WINDFALL_MAX_TILES);
     let windfall_total: u32 = tile_yields.into_iter().sum();
-    consider(Spell::Windfall, &[], i64::from(windfall_total) * 3);
+    if faction == Faction::Undead {
+        consider(Spell::TideReap, &[], i64::from(windfall_total) * 3);
+    } else {
+        consider(Spell::Windfall, &[], i64::from(windfall_total) * 3);
+    }
 
     if let Some((spell, buf, len, _)) = chosen {
         let _ = g.apply(player, Action::CastSpell { spell, tiles: buf[..len].to_vec() }, rng);
     }
 }
 
+fn single_tile_ward_value(g: &Game, stakes: &Stakes, z: TileId) -> i64 {
+    let bandit = g.robber_at(z).map_or(0, |_| stakes.own(g, z) + structure_bonus(g.structure_at(z)));
+    let unit = g
+        .units_at(z)
+        .find(|u| !g.are_allies(u.owner, stakes.me))
+        .map_or(0, |u| {
+            let weight = stakes.weights[u.owner.index()].max(0);
+            let holds = i64::from(g.structure_at(z).is_some());
+            weight * WARD_UNIT * (1 + holds)
+        });
+    bandit + unit
+}
+
 fn ward_value(g: &Game, stakes: &Stakes, t: TileId) -> i64 {
     std::iter::once(t)
         .chain(g.board.tile(t).neighbors.iter().copied())
-        .map(|z| {
-            let bandit = g.robber_at(z).map_or(0, |_| stakes.own(g, z) + structure_bonus(g.structure_at(z)));
-            let unit = g
-                .units_at(z)
-                .find(|u| !g.are_allies(u.owner, stakes.me))
-                .map_or(0, |u| {
-                    let weight = stakes.weights[u.owner.index()].max(0);
-                    let holds = i64::from(g.structure_at(z).is_some());
-                    weight * WARD_UNIT * (1 + holds)
-                });
-            bandit + unit
-        })
+        .map(|z| single_tile_ward_value(g, stakes, z))
         .sum()
 }
 

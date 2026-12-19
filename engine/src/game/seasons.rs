@@ -7,7 +7,7 @@ use crate::{
     balance,
     game::{Event, Game},
     rng::Rng,
-    types::{Resource, Resources},
+    types::{Faction, Resource, Resources},
 };
 
 /// The four global seasons in fixed repeating order:
@@ -399,9 +399,51 @@ impl SeasonalModifiers {
         }
     }
 
+    /// Faction-aware movement / AP for a unit under `(season, faction)`:
+    /// - Humans gain Summer `+1 MP` and suffer Winter `-1 MP` (plus active weather events).
+    /// - Undead ignore Winter `-1 MP` slowdowns and do not gain Summer `+1 MP` speedups.
+    pub const fn apply_unit_movement_for(&self, base_ap: u32, season: Season, faction: Faction) -> u32 {
+        let delta = match (faction, season) {
+            (Faction::Human, _) => self.unit_movement_delta,
+            (Faction::Undead, Season::Summer | Season::Winter) => 0,
+            (Faction::Undead, _) => self.unit_movement_delta,
+        };
+        let adjusted = base_ap as i32 + delta;
+        if adjusted < balance::MIN_UNIT_MOVEMENT as i32 {
+            balance::MIN_UNIT_MOVEMENT
+        } else {
+            adjusted as u32
+        }
+    }
+
     /// Effective local recruitment capacity for a building with `base_capacity`.
     pub const fn apply_recruitment_capacity(&self, base_capacity: u32) -> u32 {
         balance::apply_capacity_pct(base_capacity, self.recruitment_capacity_pct)
+    }
+
+    /// Faction-aware local recruitment capacity:
+    /// - Humans receive the Spring `+25%` capacity surge.
+    /// - Undead military spawners receive `+1` capacity during Winter (and no Spring surge).
+    pub const fn apply_recruitment_capacity_for(
+        &self,
+        base_capacity: u32,
+        season: Season,
+        faction: Faction,
+        is_military: bool,
+    ) -> u32 {
+        if base_capacity == 0 {
+            return 0;
+        }
+        match faction {
+            Faction::Human => self.apply_recruitment_capacity(base_capacity),
+            Faction::Undead => {
+                if is_military && matches!(season, Season::Winter) {
+                    base_capacity + balance::UNDEAD_WINTER_CAPACITY_BONUS
+                } else {
+                    base_capacity
+                }
+            }
+        }
     }
 }
 

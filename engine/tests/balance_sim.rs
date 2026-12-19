@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use kings_cove_engine::{
     Action, BuildingKind, Event, Game, MageBranch, Phase, PlayerId, Resource,
     Resources, Rng, Spell, TileBuildingKind, TileId, VictoryReason,
-    balance::{self, Amount, MapSize, Settings},
+    balance::{self, Amount, MapShape, MapSize, Settings},
     bot::{self, Style},
 };
 
@@ -559,7 +559,7 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
                 total_rounds.push(m.rounds);
                 match m.victory_reason {
                     Some(VictoryReason::LastSurvivor) => elim_wins += 1,
-                    None => {}
+                    Some(VictoryReason::Dominion { .. } | VictoryReason::KingOfTheHill) | None => {}
                 }
             }
             t1_total += m.turn1_players_total;
@@ -612,7 +612,11 @@ fn balance_simulation_across_six_archetypes_and_deficit_recovery() {
     let trials = 10u64;
     for seed in 9000..9000 + trials {
         let mut rng = Rng::new(seed);
-        let mut g = Game::new(&["Victim".into(), "Rival".into()], &Settings { map_size: MapSize::Small, ..Settings::default() }, &mut rng);
+        let mut g = Game::new(
+            &["Victim".into(), "Rival".into()],
+            &Settings { map_size: MapSize::Small, map_shape: MapShape::Hex, ..Settings::default() },
+            &mut rng,
+        );
         // Complete setup via balanced bot.
         while matches!(g.phase, Phase::Setup { .. }) {
             let cur = g.current;

@@ -47,6 +47,7 @@ fn bots_of_every_style_play_a_match_to_a_winner_with_trades_units_spells_and_str
                 shrines: Amount::ALL[(seed + players) % Amount::ALL.len()],
                 mines: Amount::ALL[(seed + players + 1) % Amount::ALL.len()],
                 mills: Amount::ALL[(seed + players + 2) % Amount::ALL.len()],
+                ..Settings::default()
             };
             let mut g = Game::new(&names(players), &settings, &mut rng);
             let styles: Vec<Style> = (0..players).map(|i| Style::ALL[(i + seed) % Style::ALL.len()]).collect();
@@ -173,11 +174,11 @@ fn vertex_dist(g: &Game, from: kings_cove_engine::VertexId, to: kings_cove_engin
 #[test]
 fn bot_initial_placement_picks_good_tiles_far_from_player() {
     for (seed, (size, shape, min_sep)) in [
-        (MapSize::ExtraSmall, MapShape::Classic, 4usize),
-        (MapSize::Small, MapShape::Classic, 5),
-        (MapSize::Medium, MapShape::Classic, 6),
+        (MapSize::ExtraSmall, MapShape::Hex, 4usize),
+        (MapSize::Small, MapShape::Hex, 5),
+        (MapSize::Medium, MapShape::Hex, 6),
         (MapSize::Medium, MapShape::Wild, 5),
-        (MapSize::Large, MapShape::Classic, 7),
+        (MapSize::Large, MapShape::Hex, 7),
     ]
     .into_iter()
     .enumerate()
@@ -441,7 +442,7 @@ fn bots_expand_economy_beyond_two_castles_by_midgame() {
 
     for style in Style::ALL {
         let mut rng = Rng::new(777);
-        let settings = Settings { map_size: MapSize::Medium, ..Settings::default() };
+        let settings = Settings { map_size: MapSize::Medium, map_shape: MapShape::Hex, ..Settings::default() };
         let mut g = Game::new(&names(2), &settings, &mut rng);
         while matches!(g.phase, Phase::Setup { .. }) {
             let cur = g.current;

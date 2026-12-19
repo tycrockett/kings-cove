@@ -1,7 +1,7 @@
 //! Economy balance parameters (Lane 2A owned; Mana upkeep wired for Phase 3).
 
 use crate::{
-    balance::{mana, res},
+    balance::{mana, res, res_mana},
     game::{TileBuildingKind, UnitKind},
     types::Resources,
 };
@@ -59,8 +59,25 @@ pub const DISREPAIR_DAMAGE: u32 = 1;
 pub const WOLF_MANA_COLLAPSE_DAMAGE: u32 = 1;
 /// Damage applied per turn to an unfunded summoned Giant (Mana deficit).
 pub const GIANT_MANA_COLLAPSE_DAMAGE: u32 = 2;
+/// Damage applied per turn to an unfunded summoned Risen Crewman / Wraith (Mana deficit).
+pub const UNDEAD_LIGHT_SUMMON_COLLAPSE_DAMAGE: u32 = 1;
+/// Damage applied per turn to an unfunded summoned Sea-Colossus (Mana deficit).
+pub const SEA_COLOSSUS_MANA_COLLAPSE_DAMAGE: u32 = 2;
 
-/// Recurring per-turn upkeep for a unit (mortal units have 0 upkeep; spawner buildings carry upkeep).
+/// Damage applied per turn to an Unbound Undead minion outside Necromancer tether.
+pub const UNBOUND_DECAY_DAMAGE: u32 = 1;
+/// HP regenerated at turn start by Undead units on friendly Drowned Ground (outside Summer).
+pub const DROWNED_GROUND_HEAL: u32 = 1;
+/// Per-turn upkeep for each living Necromancer (covers its auto-spawned skeletal horde).
+pub const NECROMANCER_UPKEEP: Resources = res_mana(0, 0, 0, 1, 1);
+
+/// Undead Tollhouse Tide-Offering conversion: spend `TIDE_OFFERING_FOOD_COST` Food
+/// once per turn to gain `TIDE_OFFERING_MANA_GAIN` Mana.
+pub const TIDE_OFFERING_FOOD_COST: u32 = 3;
+pub const TIDE_OFFERING_MANA_GAIN: u32 = 1;
+
+/// Recurring per-turn upkeep for a unit (spell summons cost Mana; Necromancers cost Iron + Mana;
+/// spawner-backed & Necromancer-raised units have 0 individual upkeep).
 pub const fn unit_upkeep(kind: UnitKind) -> Resources {
     match kind {
         UnitKind::Villager
@@ -68,19 +85,30 @@ pub const fn unit_upkeep(kind: UnitKind) -> Resources {
         | UnitKind::Knight
         | UnitKind::Archer
         | UnitKind::Mage
-        | UnitKind::BatteringRam => Resources::ZERO,
-        UnitKind::Wolf => mana(1),
-        UnitKind::Giant => mana(2),
+        | UnitKind::BatteringRam
+        | UnitKind::Thrall
+        | UnitKind::LanternShade
+        | UnitKind::Skeleton
+        | UnitKind::BoneCatapult => Resources::ZERO,
+        UnitKind::Necromancer => NECROMANCER_UPKEEP,
+        UnitKind::Wolf | UnitKind::RisenCrewman | UnitKind::Wraith => mana(1),
+        UnitKind::Giant | UnitKind::SeaColossus => mana(2),
     }
 }
 
 /// Recurring per-turn upkeep for a special tile building (covers the units it spawns and maintains).
 pub const fn tile_building_upkeep(kind: TileBuildingKind) -> Resources {
     match kind {
+        // Human
         TileBuildingKind::Market => Resources::ZERO,
         TileBuildingKind::Armory => res(0, 0, 2, 2),
         TileBuildingKind::ArcheryRange => res(2, 0, 2, 0),
         TileBuildingKind::Arcanum => res(0, 0, 2, 0),
         TileBuildingKind::Siegeworks => res(3, 0, 0, 1),
+        // Undead (Salt-Bound) — 0 Food upkeep; Necromancers carry their own Iron + Mana upkeep.
+        TileBuildingKind::Tollhouse => Resources::ZERO,
+        TileBuildingKind::RuneVault => res(0, 1, 0, 0),
+        TileBuildingKind::SaltCrypt => res(0, 1, 0, 1),
+        TileBuildingKind::WreckYard => res(2, 0, 0, 2),
     }
 }

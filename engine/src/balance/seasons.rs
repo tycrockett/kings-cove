@@ -37,10 +37,12 @@ pub const SUMMER_MILITARY_FOOD_CONSUMPTION_PCT: i32 = -25;
 pub const AUTUMN_FOOD_PRODUCTION_PCT: i32 = 25;
 pub const AUTUMN_WOOD_PRODUCTION_PCT: i32 = 25;
 
-// Winter — Survival
+// Winter — Survival (Humans) / The Salt Tide (Undead)
 pub const WINTER_FOOD_PRODUCTION_PCT: i32 = -60;
 pub const WINTER_FOOD_CONSUMPTION_PCT: i32 = 50;
 pub const WINTER_UNIT_MOVEMENT_DELTA: i32 = -1;
+/// Extra local recruitment capacity granted to Undead military spawners during Winter.
+pub const UNDEAD_WINTER_CAPACITY_BONUS: u32 = 1;
 /// Maximum NPC Bank/Market trades a player may execute per turn during Winter.
 pub const WINTER_BANK_TRADE_LIMIT: u32 = 2;
 

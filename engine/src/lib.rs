@@ -11,6 +11,7 @@ pub mod scenario;
 pub mod tournament;
 pub mod types;
 
+pub use balance::WinCondition;
 pub use board::{Board, Edge, Tile, Vertex};
 pub use contracts::{
     ActionEconomyImpact, ActionOption, BlockerReason, BuildingCapacity, BuildingUpkeepEntry, CombatPreview,
@@ -20,12 +21,11 @@ pub use contracts::{
     StructureIncomeProjection, TileHarvestProjection, UnitDeficit, UnitUpkeepEntry, UpkeepBreakdown, VictoryReason,
 };
 pub use game::{
-    Action, ActiveSeasonalEvent, Answer, Blockade, Building, BuildingKind, Enchantment, Event, GAME_SCHEMA_VERSION,
-    Game, Item, ItemKind, LoggedEvent, MageBranch, MageSpellTarget, MoveAnchor, Phase, Player, PlayerStats,
-    RecurringTrade,
-    RecurringTradeProposal, RepairTarget, Road, Robber, RuleError, Season, SeasonState, SeasonalEvent,
-    SeasonalModifiers, SetupPlacing, Spell, StarvationWarning, Structure, StructureKind, Target, TileBuilding,
-    TileBuildingKind, TradeOffer, Unit, UnitKind, suggest_offer,
+    Action, ActiveSeasonalEvent, Answer, Blockade, BonePile, Building, BuildingKind, DiseasedTile, Enchantment, Event,
+    GAME_SCHEMA_VERSION, Game, Item, ItemKind, LoggedEvent, MageBranch, MageSpellTarget, MoveAnchor, Phase, Player,
+    PlayerStats, RecurringTrade, RecurringTradeProposal, RepairTarget, Road, Robber, RuleError, Season, SeasonState,
+    SeasonalEvent, SeasonalModifiers, SetupPlacing, Spell, StarvationWarning, Structure, StructureKind, Target,
+    TileBuilding, TileBuildingKind, TradeOffer, Unit, UnitKind, suggest_offer,
 };
 pub use queries::{
     EdgeContext, GlobalSpellOption, MageSpellOption, MageUpgradeContext, PlayerHudSummary, SpawnerStatus, TileContext,
@@ -33,9 +33,10 @@ pub use queries::{
 };
 pub use rng::Rng;
 pub use scenario::{
-    CoveLandmarks, ScenarioBark, ScenarioGuidance, ScenarioHint, ScenarioHintTarget, ScenarioId, ScenarioObjective,
-    ScenarioSpeaker, ScenarioState,
+    CharacterIntro, CoveLandmarks, CutsceneKind, DialogueLine, ScenarioBark, ScenarioGuidance, ScenarioHint,
+    ScenarioHintTarget, ScenarioId, ScenarioObjective, ScenarioSpeaker, ScenarioState, StoryCutscene,
 };
 pub use types::{
-    EdgeId, PlayerColor, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TeamId, TileId, UnitId, VertexId,
+    EdgeId, Faction, PlayerColor, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TeamId, TileId, UnitId,
+    VertexId,
 };

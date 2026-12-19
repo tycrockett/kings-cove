@@ -86,6 +86,43 @@ impl PlayerColor {
     }
 }
 
+/// Playable faction determining a player's settlements, special buildings,
+/// unit roster, spells, combat momentum, and seasonal strengths.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Faction {
+    /// Living coastal kingdoms: Spring growth, Summer speed, Kill-Healing, durable elites.
+    #[default]
+    Human,
+    /// The Salt-Bound: Winter surge & immunity, Soul Toll (+Mana on kill), skeletal swarms & necromancy.
+    Undead,
+}
+
+impl Faction {
+    pub const ALL: [Faction; 2] = [Faction::Human, Faction::Undead];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Faction::Human => "Human",
+            Faction::Undead => "Undead",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Faction::Human => "Free Coves",
+            Faction::Undead => "The Salt-Bound",
+        }
+    }
+
+    pub const fn tagline(self) -> &'static str {
+        match self {
+            Faction::Human => "Kill-Healing · Spring Surge · Durable Elites",
+            Faction::Undead => "Soul Toll (+Mana) · Winter Surge · Swarms & Necromancy",
+        }
+    }
+}
+
 /// Numerical team identifier (`1..=4`), independent of [`PlayerId`] and [`PlayerColor`].
 /// Players sharing a [`TeamId`] are allies and win together.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

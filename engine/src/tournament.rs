@@ -40,6 +40,7 @@ impl TournamentConfig {
                 shrines: rng.pick(&Amount::ALL).expect("amounts"),
                 mines: rng.pick(&Amount::ALL).expect("amounts"),
                 mills: rng.pick(&Amount::ALL).expect("amounts"),
+                win_condition: crate::WinCondition::Conquest,
             }
         } else {
             Settings {
@@ -48,6 +49,7 @@ impl TournamentConfig {
                 shrines: self.shrines,
                 mines: self.mines,
                 mills: self.mills,
+                win_condition: crate::WinCondition::Conquest,
             }
         }
     }

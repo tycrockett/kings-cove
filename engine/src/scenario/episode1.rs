@@ -1,352 +1,21 @@
-//! Reusable scenario / campaign episode engine for guided solo play.
-//!
-//! Currently ships with [`ScenarioId::Episode1`] ("Saltwind Cove"), surfaced as the
-//! standalone **Tutorial** map on the free tier while structured so additional
-//! Story Mode episodes can plug directly into the same [`ScenarioState`] runner.
-
-use serde::{Deserialize, Serialize};
+//! Chapter 1 ("Saltwind Cove"): Guided Tutorial I — teaches the core economy,
+//! combat, exploration, and conquest loop of King's Cove.
 
 use crate::{
-    Action, Building, BuildingKind, EdgeId, Event, Game, ItemKind, Phase, PlayerColor, PlayerId, Resource, Rng,
-    Road, Robber, RobberId, Season, Target, TeamId, TileBuildingKind, TileId, Unit, UnitId,
-    UnitKind, VertexId, balance, board::Board,
+    Action, Building, BuildingKind, EdgeId, Game, Phase, PlayerColor, Resource, Rng, Road,
+    Robber, RobberId, Season, Target, TeamId, TileBuildingKind, TileId, Unit, UnitId, UnitKind, VertexId, balance,
+    board::Board,
 };
 
-/// Identifier for a playable solo scenario / campaign episode.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScenarioId {
-    /// Episode 1 ("Saltwind Cove"): teaches the core loop of King's Cove.
-    Episode1,
-}
-
-impl ScenarioId {
-    /// Display label used in the client UI (intentionally omits "story"/"episode"
-    /// framing until the full campaign launches).
-    pub const fn ui_title(self) -> &'static str {
-        match self {
-            ScenarioId::Episode1 => "Tutorial",
-        }
-    }
-
-    /// Geographic name of the island.
-    pub const fn map_name(self) -> &'static str {
-        match self {
-            ScenarioId::Episode1 => "King's Cove",
-        }
-    }
-
-    /// Display name of the scenario's rival.
-    pub const fn rival_name(self) -> &'static str {
-        match self {
-            ScenarioId::Episode1 => "Halvar",
-        }
-    }
-}
-
-/// Speaker for in-world guide notes and reactive rival barks.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScenarioSpeaker {
-    /// Old Torsten, the dry, practical Norse harbor quartermaster.
-    Torsten,
-    /// Halvar, the boastful low-stakes cove raider camping on the east jetty.
-    Halvar,
-}
-
-impl ScenarioSpeaker {
-    pub const fn name(self) -> &'static str {
-        match self {
-            ScenarioSpeaker::Torsten => "Old Torsten",
-            ScenarioSpeaker::Halvar => "Halvar",
-        }
-    }
-
-    pub const fn role(self) -> &'static str {
-        match self {
-            ScenarioSpeaker::Torsten => "Harbor Quartermaster",
-            ScenarioSpeaker::Halvar => "Cove Raider",
-        }
-    }
-}
-
-/// A short reactive line triggered by a live game event (each fires at most once).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScenarioBark {
-    pub id: &'static str,
-    pub speaker: ScenarioSpeaker,
-    pub line: &'static str,
-}
-
-/// Which board feature or HUD control a non-intrusive tutorial hint points at.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ScenarioHintTarget {
-    /// Highlight a hex tile on the board (with an optional floating tooltip).
-    Tile(TileId),
-    /// Highlight a tile edge on the board (for building a road).
-    Edge(EdgeId),
-    /// Highlight a tile corner on the board (for building or attacking a settlement).
-    Vertex(VertexId),
-    /// Highlight the End Turn button in the dock.
-    EndTurn,
-    /// Highlight the Trade button in the dock.
-    Trade,
-    /// Highlight the Spells button in the dock.
-    Spells,
-}
-
-/// A non-intrusive visual hint (glowing ring + concise tooltip) for the active objective.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScenarioHint {
-    pub target: ScenarioHintTarget,
-    pub tooltip: String,
-    /// Optional tile to pan/focus on when the player taps the objective pill.
-    pub focus_tile: Option<TileId>,
-}
-
-/// One trackable checklist item inside a scenario's live objective list.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScenarioObjective {
-    pub id: String,
-    pub title: String,
-    pub done: bool,
-}
-
-/// Live guidance rendered by the client for the current scenario objective.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScenarioGuidance {
-    /// 1-based index of the current objective.
-    pub step: usize,
-    /// Total number of objectives in this scenario.
-    pub total_steps: usize,
-    /// Concise imperative title (e.g. `"Build an Armory"`).
-    pub title: String,
-    /// Short 1-line explanation of why or how.
-    pub detail: String,
-    /// Old Torsten's flavor note for this objective.
-    pub guide_line: String,
-    /// Non-intrusive board or HUD highlight + tooltip for the suggested next tap.
-    pub hint: Option<ScenarioHint>,
-    /// Full ordered checklist of objectives for this scenario with live completion status.
-    pub objectives: Vec<ScenarioObjective>,
-    /// True once all objectives have been completed (victory).
-    pub completed: bool,
-}
-
-/// Named landmarks on Episode 1 ("Saltwind Cove") so objectives, hints, and rival
-/// AI reference exact topology without magic indices.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CoveLandmarks {
-    pub mill_tile: TileId,
-    pub rich_wood_tile: TileId,
-    pub iron_tile: TileId,
-    pub plains_armory_tile: TileId,
-    pub south_food_tile: TileId,
-    pub rich_stone_tile: TileId,
-    pub bridge_bandit_tile: TileId,
-    pub chest_tile: TileId,
-    pub east_guard_tile: TileId,
-    pub player_town: VertexId,
-    pub expand_road: EdgeId,
-    pub expand_outpost: VertexId,
-    pub halvar_watch: VertexId,
-    pub halvar_camp: VertexId,
-}
-
-/// Persistent runtime progress for an active solo scenario.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScenarioState {
-    pub id: ScenarioId,
-    pub landmarks: CoveLandmarks,
-    /// True once the player has repaired their starting damaged Outpost.
-    pub repaired_outpost: bool,
-    /// True once the player has ended at least one turn and received a turn-start harvest.
-    pub saw_harvest_turn: bool,
-    /// True once the player has completed a Bank or Market trade.
-    pub completed_trade: bool,
-    /// True once the player has defeated at least one bandit.
-    pub cleared_bandit: bool,
-    /// True once the isthmus Mana Crystal chest has been spawned for the mid-game push.
-    pub isthmus_chest_spawned: bool,
-    /// True once the player has collected the isthmus Mana Crystal chest.
-    pub found_chest: bool,
-    /// True once the player has cast any global spell.
-    pub cast_spell: bool,
-    /// IDs of reactive character barks already delivered so each fires once.
-    pub seen_barks: Vec<String>,
-    /// Most recent reactive bark (cleared or replaced as new beats fire).
-    pub latest_bark: Option<(ScenarioSpeaker, String)>,
-}
-
-/// Player seat indices inside solo scenarios.
-pub const HUMAN_SEAT: PlayerId = PlayerId(0);
-pub const RIVAL_SEAT: PlayerId = PlayerId(1);
-
-impl ScenarioState {
-    /// Builds a fresh playable [`Game`] and matching [`ScenarioState`] for `id`.
-    pub fn start(id: ScenarioId, player_name: &str) -> (Game, ScenarioState) {
-        match id {
-            ScenarioId::Episode1 => build_episode_1(player_name),
-        }
-    }
-
-    /// Observes freshly emitted engine `events` after any action (player or rival)
-    /// to update milestone flags and return any newly triggered character bark.
-    pub fn observe_events(&mut self, events: &[Event]) -> Option<ScenarioBark> {
-        let mut new_bark: Option<ScenarioBark> = None;
-        for ev in events {
-            match ev {
-                Event::Repaired { player, .. } if *player == HUMAN_SEAT => {
-                    self.repaired_outpost = true;
-                    if let Some(b) = self.trigger_bark(
-                        "torsten_repair",
-                        ScenarioSpeaker::Torsten,
-                        "Good as new—Villagers can repair damaged buildings and roads for free.",
-                    ) {
-                        new_bark = Some(b);
-                    }
-                }
-                Event::Built { player, kind: BuildingKind::Outpost, .. } if *player == HUMAN_SEAT => {
-                    if let Some(b) = self.trigger_bark(
-                        "torsten_outpost",
-                        ScenarioSpeaker::Torsten,
-                        "Outposts harvest every tile they touch.",
-                    ) {
-                        new_bark = Some(b);
-                    }
-                }
-                Event::Upgraded { player, to: BuildingKind::Town, .. } if *player == HUMAN_SEAT => {
-                    if let Some(b) = self.trigger_bark(
-                        "torsten_town",
-                        ScenarioSpeaker::Torsten,
-                        "Towns double your harvest and let you build on adjacent tiles.",
-                    ) {
-                        new_bark = Some(b);
-                    }
-                }
-                Event::TurnStarted { player, round } if *player == HUMAN_SEAT && *round >= 2 => {
-                    self.saw_harvest_turn = true;
-                    if *round == 2
-                        && let Some(b) = self.trigger_bark(
-                            "torsten_harvest",
-                            ScenarioSpeaker::Torsten,
-                            "Your settlements harvest their adjacent tiles automatically every turn.",
-                        )
-                    {
-                        new_bark = Some(b);
-                    }
-                }
-                Event::BankTraded { player, .. } if *player == HUMAN_SEAT => {
-                    self.completed_trade = true;
-                }
-                Event::TileBuildingBuilt { player, kind: TileBuildingKind::Armory, .. } if *player == HUMAN_SEAT => {
-                    if let Some(b) = self.trigger_bark(
-                        "halvar_armory",
-                        ScenarioSpeaker::Halvar,
-                        "Forging steel? Bit dramatic for a mooring dispute!",
-                    ) {
-                        new_bark = Some(b);
-                    }
-                }
-                Event::RobberKilled { by, .. } if *by == HUMAN_SEAT => {
-                    self.cleared_bandit = true;
-                    if let Some(b) = self.trigger_bark(
-                        "halvar_bandit",
-                        ScenarioSpeaker::Halvar,
-                        "Oi! That was my best bridge guard!",
-                    ) {
-                        new_bark = Some(b);
-                    }
-                }
-                Event::ItemFound { player, .. } if *player == HUMAN_SEAT => {
-                    self.found_chest = true;
-                }
-                Event::SpellCast { player, .. } if *player == HUMAN_SEAT => {
-                    self.cast_spell = true;
-                }
-                Event::UnitPromoted { player, level, .. } if *player == HUMAN_SEAT && *level >= 2 => {
-                    if let Some(b) = self.trigger_bark(
-                        "torsten_veteran",
-                        ScenarioSpeaker::Torsten,
-                        "A veteran star! That blade hits harder now—and heals on every clean kill.",
-                    ) {
-                        new_bark = Some(b);
-                    }
-                }
-                Event::FinalStandActivated { owner, .. } if *owner == RIVAL_SEAT => {
-                    if let Some(b) = self.trigger_bark(
-                        "halvar_final_stand",
-                        ScenarioSpeaker::Halvar,
-                        "I'm nailing the shutters! You're not coming in!",
-                    ) {
-                        new_bark = Some(b);
-                    }
-                }
-                Event::PlayerEliminated { player, .. } if *player == RIVAL_SEAT => {
-                    if let Some(b) = self.trigger_bark(
-                        "halvar_defeated",
-                        ScenarioSpeaker::Halvar,
-                        "Keep your soggy rocks! See you at the next fjord!",
-                    ) {
-                        new_bark = Some(b);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(ref bark) = new_bark {
-            self.latest_bark = Some((bark.speaker, bark.line.to_owned()));
-        }
-        new_bark
-    }
-
-    fn trigger_bark(&mut self, id: &'static str, speaker: ScenarioSpeaker, line: &'static str) -> Option<ScenarioBark> {
-        if self.seen_barks.iter().any(|seen| seen == id) {
-            return None;
-        }
-        self.seen_barks.push(id.to_owned());
-        Some(ScenarioBark { id, speaker, line })
-    }
-
-    /// Computes the current active semi-guided objective and context-aware hint
-    /// from the live [`Game`] state. Already-completed steps automatically skip
-    /// ahead so freeplay never gets stuck.
-    pub fn guidance(&self, game: &Game) -> ScenarioGuidance {
-        match self.id {
-            ScenarioId::Episode1 => episode_1_guidance(self, game),
-        }
-    }
-
-    /// Spawns the isthmus Mana Crystal chest with a real expiry countdown once the
-    /// player reaches Round 3 or clears the bridge bandit (so no chest ever shows `999`).
-    pub fn sync_scripted_items(&mut self, game: &mut Game) {
-        if self.id != ScenarioId::Episode1 || self.isthmus_chest_spawned {
-            return;
-        }
-        if game.round >= 3 || self.cleared_bandit {
-            let expiry = game.round + 4;
-            game.spawn_scripted_item(self.landmarks.chest_tile, ItemKind::ManaCrystal, expiry);
-            self.isthmus_chest_spawned = true;
-        }
-    }
-
-    /// Plays Halvar's gentle, low-stakes tutorial turn so the player gets a fun
-    /// taste of real combat (including Kill-Healing and Final Stand) without
-    /// ever getting rushed or soft-locked while learning.
-    pub fn take_rival_turn(&self, game: &mut Game, rng: &mut Rng) {
-        if !matches!(game.phase, Phase::Playing) || game.current != RIVAL_SEAT {
-            return;
-        }
-        match self.id {
-            ScenarioId::Episode1 => halvar_turn(self, game, rng),
-        }
-    }
-}
+use super::{
+    CoveLandmarks, HUMAN_SEAT, RIVAL_SEAT, ScenarioGuidance, ScenarioHint, ScenarioHintTarget, ScenarioId,
+    ScenarioObjective, ScenarioSpeaker, ScenarioState, ScenarioVictoryRule,
+};
 
 /// Constructs Episode 1 ("Saltwind Cove"): a 13-tile Norse harbor split by a
 /// narrow two-tile isthmus, tuned so every tutorial objective flows cleanly
 /// under genuine, unmodified King's Cove rules.
-fn build_episode_1(player_name: &str) -> (Game, ScenarioState) {
+pub(super) fn build_episode_1(player_name: &str) -> (Game, ScenarioState) {
     let clean_name = if player_name.trim().is_empty() { "Commander".to_owned() } else { player_name.trim().to_owned() };
 
     // 13-tile crescent cove:
@@ -531,6 +200,11 @@ fn build_episode_1(player_name: &str) -> (Game, ScenarioState) {
         cast_spell: false,
         seen_barks: Vec::new(),
         latest_bark: None,
+        chapter_tiles: Vec::new(),
+        chapter_vertices: Vec::new(),
+        milestones: Vec::new(),
+        victory_rule: ScenarioVictoryRule::Conquest,
+        ai_styles: vec![crate::bot::Style::Balanced; 2],
     };
 
     (game, state)
@@ -572,7 +246,7 @@ fn focus_closest_unit(g: &Game, target: TileId) -> Option<TileId> {
         .map(|u| u.tile)
 }
 
-fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
+pub(super) fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
     const TOTAL_STEPS: usize = 10;
     let lm = state.landmarks;
 
@@ -641,6 +315,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
                 .to_owned(),
             hint: None,
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: true,
         };
     }
@@ -673,6 +348,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
             guide_line: "Halvar attacked! Use your Villager to repair the Outpost.".to_owned(),
             hint: Some(hint),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -727,6 +403,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
             guide_line,
             hint: Some(hint),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -745,6 +422,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
                 focus_tile: None,
             }),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -782,6 +460,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
             guide_line: "We need more output—upgrade an Outpost to a Town.".to_owned(),
             hint: Some(hint),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -827,6 +506,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
             guide_line: "Now we need defense—build an Armory on a tile next to your Town.".to_owned(),
             hint: Some(hint),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -841,6 +521,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
                 title: "End Turn to Train a Knight".to_owned(),
                 detail: "End your turn so your Armory spawns a Knight.".to_owned(),
                 guide_line: "Armories auto-train Knights each round. End your turn to forge your first.".to_owned(),
+                guide_speaker: ScenarioSpeaker::Torsten,
                 hint: Some(ScenarioHint {
                     target: ScenarioHintTarget::EndTurn,
                     tooltip: "End your turn to train your first Knight".to_owned(),
@@ -872,6 +553,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
             guide_line: "A bandit wandered onto the wheat! Send your Knight to clear the crossing.".to_owned(),
             hint: Some(hint),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -947,6 +629,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
             guide_line,
             hint: Some(hint),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -1002,6 +685,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
             guide_line,
             hint: Some(hint),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -1016,6 +700,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
                 title: "End Turn to Ready Knights".to_owned(),
                 detail: "Units attack once per turn—end your turn to refresh them.".to_owned(),
                 guide_line: "Units can only attack once per turn. End your turn to ready your Knights.".to_owned(),
+                guide_speaker: ScenarioSpeaker::Torsten,
                 hint: Some(ScenarioHint {
                     target: ScenarioHintTarget::EndTurn,
                     tooltip: "End your turn to ready your Knights".to_owned(),
@@ -1046,6 +731,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
                 focus_tile: focus_acting_unit(game, guard.tile, true).or(Some(guard.tile)),
             }),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -1077,6 +763,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
                 focus_tile: None,
             }),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -1095,6 +782,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
             guide_line: "Path's clear—take out Halvar's first Outpost!".to_owned(),
             hint,
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -1123,6 +811,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
                 focus_tile: Some(stack_tile),
             }),
             objectives,
+            guide_speaker: ScenarioSpeaker::Torsten,
             completed: false,
         };
     }
@@ -1154,6 +843,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
         guide_line,
         hint,
         objectives,
+        guide_speaker: ScenarioSpeaker::Torsten,
         completed: false,
     }
 }
@@ -1164,7 +854,7 @@ fn episode_1_guidance(state: &ScenarioState, game: &Game) -> ScenarioGuidance {
 /// - Never invades the west harbor or steals the player's Lumber Mill / chest.
 /// - When a player unit crosses onto the isthmus / east jetty, his Archer fires a
 ///   cheeky shot (scratching a Knight to prime Kill-Heal!).
-fn halvar_turn(state: &ScenarioState, game: &mut Game, rng: &mut Rng) {
+pub(super) fn halvar_turn(state: &ScenarioState, game: &mut Game, rng: &mut Rng) {
     let lm = state.landmarks;
     let east_zone = [lm.bridge_bandit_tile, lm.chest_tile, lm.east_guard_tile, TileId(10), TileId(11), TileId(12)];
 
@@ -1241,7 +931,7 @@ fn halvar_turn(state: &ScenarioState, game: &mut Game, rng: &mut Rng) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::VictoryReason;
+    use crate::{Event, PlayerId, VictoryReason};
 
     #[test]
     fn episode_1_full_playthrough_hits_every_objective_and_wins() {

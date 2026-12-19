@@ -33,6 +33,8 @@ fn summon_collapse_damage(kind: UnitKind) -> u32 {
     match kind {
         UnitKind::Wolf => balance::WOLF_MANA_COLLAPSE_DAMAGE,
         UnitKind::Giant => balance::GIANT_MANA_COLLAPSE_DAMAGE,
+        UnitKind::RisenCrewman | UnitKind::Wraith => balance::UNDEAD_LIGHT_SUMMON_COLLAPSE_DAMAGE,
+        UnitKind::SeaColossus => balance::SEA_COLOSSUS_MANA_COLLAPSE_DAMAGE,
         _ => 0,
     }
 }
@@ -84,6 +86,16 @@ impl Game {
             BuildingKind::Outpost => Resources::ZERO,
             BuildingKind::Town => balance::WINTER_TOWN_UPKEEP,
             BuildingKind::City => balance::WINTER_CASTLE_UPKEEP,
+        }
+    }
+
+    /// Faction-aware Winter settlement upkeep: Undead settlements (`Barrow`/`Bonekeep`)
+    /// never require Winter heating upkeep and never freeze.
+    pub fn settlement_upkeep_for(&self, player: PlayerId, kind: BuildingKind) -> Resources {
+        if self.is_undead(player) {
+            Resources::ZERO
+        } else {
+            self.settlement_upkeep_effective(kind)
         }
     }
 
@@ -223,13 +235,13 @@ impl Game {
         let mut upkeep_paid = Resources::ZERO;
 
         // Step 0 — Winter-only Settlement Upkeep (sorted by VertexId ascending).
-        if self.season.current == Season::Winter {
+        if self.season.current == Season::Winter && !self.is_undead(player) {
             for idx in 0..self.buildings.len() {
                 let Some(b) = self.buildings[idx] else { continue };
                 if b.owner != player || !b.kind.is_settlement() {
                     continue;
                 }
-                let cost = self.settlement_upkeep_effective(b.kind);
+                let cost = self.settlement_upkeep_for(player, b.kind);
                 if cost.is_empty() {
                     continue;
                 }
@@ -348,13 +360,40 @@ impl Game {
             }
         }
 
-        // Step 2 — Mortal Units have 0 upkeep (spawner buildings carry upkeep).
+        // Step 2 — Living Necromancers (sorted by UnitId ascending; Iron + Mana upkeep).
+        let mut necro_ids: Vec<UnitId> = self
+            .units
+            .iter()
+            .filter(|u| u.owner == player && u.kind == UnitKind::Necromancer)
+            .map(|u| u.id)
+            .collect();
+        necro_ids.sort();
+        for unit_id in necro_ids {
+            let cost = balance::NECROMANCER_UPKEEP;
+            if self.players[player.index()].resources.covers(&cost) {
+                self.players[player.index()].resources.remove(&cost);
+                upkeep_paid.add(&cost);
+                if let Some(u) = self.units.iter_mut().find(|u| u.id == unit_id) {
+                    u.necro_unfunded = false;
+                }
+            } else {
+                if let Some(u) = self.units.iter_mut().find(|u| u.id == unit_id) {
+                    u.necro_unfunded = true;
+                }
+                self.log(Event::UnitUpkeepDeficit {
+                    unit: unit_id,
+                    owner: player,
+                    deficit: UnitDeficit::UnfundedNecromancer,
+                    damage: 0,
+                });
+            }
+        }
 
-        // Step 3 — Summoned Units (sorted by UnitId ascending; Mana upkeep).
+        // Step 3 — Spell-Summoned Units (sorted by UnitId ascending; Mana upkeep).
         let mut summon_ids: Vec<UnitId> = self
             .units
             .iter()
-            .filter(|u| u.owner == player && u.kind.is_summon())
+            .filter(|u| u.owner == player && u.is_spell_summon())
             .map(|u| u.id)
             .collect();
         summon_ids.sort();
@@ -534,13 +573,13 @@ impl Game {
         let mut projected_unit_deficits: Vec<(UnitId, Vec<UnitDeficit>)> = Vec::new();
 
         // Step 0 — Winter-only Settlement Upkeep (`VertexId` ascending).
-        if self.season.current == Season::Winter {
+        if self.season.current == Season::Winter && !self.is_undead(player) {
             for (idx, slot) in self.buildings.iter().enumerate() {
                 let Some(b) = slot else { continue };
                 if b.owner != player || !b.kind.is_settlement() {
                     continue;
                 }
-                let cost = self.settlement_upkeep_effective(b.kind);
+                let cost = self.settlement_upkeep_for(player, b.kind);
                 if cost.is_empty() {
                     continue;
                 }
@@ -608,13 +647,34 @@ impl Game {
             upkeep.buildings.push(BuildingUpkeepEntry { tile, kind: tb.kind, cost, supported: true, funded });
         }
 
-        // Step 2 — Mortal Units have 0 upkeep (spawner buildings carry upkeep).
+        // Step 2 — Living Necromancers (`UnitId` ascending; Iron + Mana upkeep).
+        let mut necros: Vec<UnitId> = self
+            .units
+            .iter()
+            .filter(|u| u.owner == player && u.kind == UnitKind::Necromancer)
+            .map(|u| u.id)
+            .collect();
+        necros.sort();
+        for unit in necros {
+            let cost = balance::NECROMANCER_UPKEEP;
+            upkeep.total.add(&cost);
+            let mut deficits = Vec::new();
+            if sim_stock.covers(&cost) {
+                sim_stock.remove(&cost);
+            } else {
+                deficits.push(UnitDeficit::UnfundedNecromancer);
+            }
+            if !deficits.is_empty() {
+                projected_unit_deficits.push((unit, deficits.clone()));
+            }
+            upkeep.units.push(UnitUpkeepEntry { unit, cost, deficits });
+        }
 
-        // Step 3 — Summoned Units (`UnitId` ascending).
+        // Step 3 — Spell-Summoned Units (`UnitId` ascending).
         let mut summons: Vec<(UnitId, UnitKind)> = self
             .units
             .iter()
-            .filter(|u| u.owner == player && u.kind.is_summon())
+            .filter(|u| u.owner == player && u.is_spell_summon())
             .map(|u| (u.id, u.kind))
             .collect();
         summons.sort_by_key(|(id, _)| *id);
@@ -799,7 +859,9 @@ impl Game {
                 continue;
             }
             let Some(unit) = self.unit(u.unit) else { continue };
-            let (expected_def, damage) = if unit.kind.is_summon() {
+            let (expected_def, damage) = if unit.kind == UnitKind::Necromancer {
+                (UnitDeficit::UnfundedNecromancer, 0)
+            } else if unit.is_spell_summon() {
                 (UnitDeficit::ManaCollapse, summon_collapse_damage(unit.kind))
             } else {
                 mortal_deficit_for(resource)
@@ -1070,8 +1132,24 @@ impl Game {
                     false
                 }
             }
-            Action::CastMageSpell { unit, spell: spell @ (Spell::SummonWolf | Spell::SummonGiant), target } => {
-                let summon_kind = if *spell == Spell::SummonWolf { UnitKind::Wolf } else { UnitKind::Giant };
+            Action::CastMageSpell {
+                unit,
+                spell:
+                    spell @ (Spell::SummonWolf
+                    | Spell::SummonGiant
+                    | Spell::RaiseSkeleton
+                    | Spell::CallWraith
+                    | Spell::RaiseSeaColossus),
+                target,
+            } => {
+                let summon_kind = match *spell {
+                    Spell::SummonWolf => UnitKind::Wolf,
+                    Spell::SummonGiant => UnitKind::Giant,
+                    Spell::RaiseSkeleton => UnitKind::RisenCrewman,
+                    Spell::CallWraith => UnitKind::Wraith,
+                    Spell::RaiseSeaColossus => UnitKind::SeaColossus,
+                    _ => unreachable!(),
+                };
                 sim.units.retain(|u| u.summoner != Some(*unit));
                 let tile = match target {
                     MageSpellTarget::Tile(t) => *t,
@@ -1180,13 +1258,13 @@ impl Game {
             self.buildings
                 .iter()
                 .flatten()
-                .filter(|b| b.owner == player && self.settlement_upkeep_effective(b.kind).food > 0)
+                .filter(|b| b.owner == player && self.settlement_upkeep_for(player, b.kind).food > 0)
                 .count() as u32
         } else {
             0
         };
         let food_obligations = food_buildings + food_settlements;
-        if food_obligations == 0 && !(self.season.current == Season::Autumn && self.season.approaching) {
+        if food_obligations == 0 && !(self.season.current == Season::Autumn && self.season.approaching && !self.is_undead(player)) {
             return None;
         }
 
@@ -1202,7 +1280,7 @@ impl Game {
             }
         }
 
-        if self.season.current == Season::Autumn && self.season.approaching {
+        if self.season.current == Season::Autumn && self.season.approaching && !self.is_undead(player) {
             let mut winter_sim = self.clone();
             winter_sim.set_season(Season::Winter, balance::SEASON_DEFAULT_DURATION);
             let winter_eco = winter_sim.economy_projection(player);

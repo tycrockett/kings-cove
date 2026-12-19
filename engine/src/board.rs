@@ -175,8 +175,8 @@ impl Board {
     /// The tiles of an island of `size` and `shape`, every tile normal Wood.
     pub fn layout(size: MapSize, shape: MapShape, rng: &mut Rng) -> Board {
         match shape {
-            MapShape::Classic => Board::hexagon(size.radius()),
             MapShape::Wild => Board::from_coords(wild_coords(size.tiles(), rng)),
+            MapShape::Hex => Board::hexagon(size.radius()),
         }
     }
 

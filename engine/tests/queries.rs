@@ -86,7 +86,7 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
     // Tile context under Town influence: shows all 5 special buildings; Town-tier (Market, Armory,
     // ArcheryRange) are available while Castle-tier (Arcanum, Siegeworks) are locked with NoLocalInfluence.
     let tc = g.tile_context(P0, center);
-    assert_eq!(tc.build_options.len(), TileBuildingKind::ALL.len());
+    assert_eq!(tc.build_options.len(), TileBuildingKind::HUMAN.len());
     assert_eq!(tc.build_options.iter().filter(|o| o.available && o.blocker.is_none()).count(), 3);
     assert_eq!(
         tc.build_options
@@ -133,7 +133,7 @@ fn tile_vertex_edge_and_unit_contexts_report_exact_options_and_blockers() {
     assert!(uc.mage_spells.iter().all(|s| s.available));
     let mu = uc.mage_upgrade.unwrap();
     assert!(mu.available);
-    assert_eq!(mu.branches, MageBranch::ALL.to_vec());
+    assert_eq!(mu.branches, MageBranch::HUMAN.to_vec());
 
     // Combat preview in unit_context for Knight adjacent to enemy unit.
     let knight_tile = center;

@@ -171,8 +171,10 @@ impl Game {
             .collect();
         owner_tiers.sort_by_key(|&(player, _)| player);
         let viewer_tier = self.local_unlock_tier(viewer, tile);
-        let unlocked_for_viewer = TileBuildingKind::ALL
-            .into_iter()
+        let viewer_faction = self.faction_of(viewer);
+        let unlocked_for_viewer = TileBuildingKind::for_faction(viewer_faction)
+            .iter()
+            .copied()
             .filter(|&kind| viewer_tier.is_some_and(|tier| tier_satisfies(tier, kind.required_tier())))
             .collect();
         InfluenceSummary { tile, owner_tiers, unlocked_for_viewer, ring_owner: self.ring_owner(tile) }
@@ -304,13 +306,16 @@ impl Game {
         tile: TileId,
     ) -> Result<(), RuleError> {
         self.require_turn(player)?;
+        if kind.faction() != self.faction_of(player) {
+            return Err(RuleError::WrongFaction);
+        }
         if tile.index() >= self.board.tiles.len() {
             return Err(RuleError::InvalidTarget);
         }
         if self.board.tile(tile).barren || self.structure_at(tile).is_some() {
             return Err(RuleError::InvalidTileBuildingSpot);
         }
-        if kind == TileBuildingKind::Market && self.board.tile(tile).plains {
+        if kind.is_market_like() && self.board.tile(tile).plains {
             return Err(RuleError::InvalidTileBuildingSpot);
         }
         if self.tile_building(tile).is_some() {

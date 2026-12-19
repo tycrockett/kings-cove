@@ -29,24 +29,36 @@ pub fn suggest_offer(have: &Resources, cost: &Resources) -> (Resources, Resource
 }
 
 impl Game {
-    /// True if `player` owns at least one Active Market special building on a productive tile.
+    /// True if `player` owns at least one Active Market or Tollhouse special building on a productive tile.
     pub fn has_active_market(&self, player: PlayerId) -> bool {
         self.tile_buildings.iter().enumerate().any(|(i, slot)| {
             slot.is_some_and(|tb| {
                 tb.owner == player
-                    && tb.kind == TileBuildingKind::Market
+                    && tb.kind.is_market_like()
                     && tb.inactive.is_none()
                     && self.board.tiles.get(i).is_some_and(|t| t.is_productive())
             })
         })
     }
 
-    /// First active Market tile owned by `player` on a productive tile yielding `give`.
+    /// True if `player` owns at least one Active Undead Tollhouse.
+    pub fn has_active_tollhouse(&self, player: PlayerId) -> bool {
+        self.tile_buildings.iter().enumerate().any(|(i, slot)| {
+            slot.is_some_and(|tb| {
+                tb.owner == player
+                    && tb.kind == TileBuildingKind::Tollhouse
+                    && tb.inactive.is_none()
+                    && self.board.tiles.get(i).is_some_and(|t| t.is_productive())
+            })
+        })
+    }
+
+    /// First active Market or Tollhouse tile owned by `player` on a productive tile yielding `give`.
     pub fn market_tile_for(&self, player: PlayerId, give: Resource) -> Option<TileId> {
         self.tile_buildings.iter().enumerate().find_map(|(i, slot)| {
             slot.filter(|tb| {
                 tb.owner == player
-                    && tb.kind == TileBuildingKind::Market
+                    && tb.kind.is_market_like()
                     && tb.inactive.is_none()
                     && self.board.tiles.get(i).is_some_and(|t| t.is_productive() && t.resource == give)
             })
@@ -185,7 +197,7 @@ impl Game {
         let Some(tb) = self.tile_building(tile) else {
             return Err(RuleError::InvalidTarget);
         };
-        if tb.owner != player || tb.kind != TileBuildingKind::Market || tb.inactive.is_some() || !info.is_productive() {
+        if tb.owner != player || !tb.kind.is_market_like() || tb.inactive.is_some() || !info.is_productive() {
             return Err(RuleError::InvalidTarget);
         }
         let give = info.resource;
@@ -204,6 +216,32 @@ impl Game {
         *r.get_mut(get) += 1;
         self.bank_trades_this_turn += 1;
         self.log(Event::BankTraded { player, give, get, rate });
+        Ok(())
+    }
+
+    /// Validates Undead Tollhouse Tide-Offering (once per turn: spend 3 Food -> gain 1 Mana).
+    pub fn can_tide_offering(&self, player: PlayerId) -> Result<(), RuleError> {
+        self.require_turn(player)?;
+        if !self.is_undead(player) {
+            return Err(RuleError::WrongFaction);
+        }
+        if !self.has_active_tollhouse(player) {
+            return Err(RuleError::RequiresActiveMarket);
+        }
+        if self.tide_offering_used_this_turn {
+            return Err(RuleError::TideOfferingAlreadyUsed);
+        }
+        self.require_funds(player, &balance::res(0, 0, balance::TIDE_OFFERING_FOOD_COST, 0))
+    }
+
+    pub(super) fn tide_offering(&mut self, player: PlayerId) -> Result<(), RuleError> {
+        self.can_tide_offering(player)?;
+        let food = balance::TIDE_OFFERING_FOOD_COST;
+        let mana = balance::TIDE_OFFERING_MANA_GAIN;
+        self.players[player.index()].resources.food -= food;
+        self.players[player.index()].resources.mana += mana;
+        self.tide_offering_used_this_turn = true;
+        self.log(Event::TideOfferingPaid { player, food, mana });
         Ok(())
     }
 

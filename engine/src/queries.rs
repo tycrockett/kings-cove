@@ -13,9 +13,9 @@ use crate::{
         InfluenceSummary, RecruitSource,
     },
     game::{
-        Action, Building, BuildingKind, Enchantment, Game, Item, MageBranch, MageSpellTarget, Phase, RepairTarget, Road,
-        Robber, RuleError, SeasonalModifiers, Spell, StarvationWarning, StructureKind, TileBuilding, TileBuildingKind,
-        Unit, UnitKind,
+        Action, BonePile, Building, BuildingKind, DiseasedTile, Enchantment, Game, Item, MageBranch, MageSpellTarget,
+        Phase, RepairTarget, Road, Robber, RuleError, SeasonalModifiers, Spell, StarvationWarning, StructureKind,
+        TileBuilding, TileBuildingKind, Unit, UnitKind,
     },
     types::{EdgeId, PlayerId, Resource, Resources, TileId, UnitId, VertexId},
 };
@@ -119,9 +119,21 @@ pub struct TileContext {
     pub toggle_pause: Option<ActionOption<Action>>,
     /// Market baseline sell rate for this tile's resource if viewer owns a Market here.
     pub market_rate: Option<u32>,
-    /// Per-target-resource seasonal Market exchange rates `(get, rate)` when viewer owns an active Market here.
+    /// Per-target-resource seasonal Market/Tollhouse exchange rates `(get, rate)` when viewer owns an active Market/Tollhouse here.
     #[serde(default)]
     pub market_rates: Vec<(Resource, u32)>,
+    /// Once-per-turn Undead Tollhouse Tide-Offering action (`3 Food -> 1 Mana`), if applicable.
+    #[serde(default)]
+    pub tide_offering: Option<ActionOption<Action>>,
+    /// Battlefield Fallen Bones pile currently lying on this tile, if any.
+    #[serde(default)]
+    pub bone_pile: Option<BonePile>,
+    /// Temporary disease on this tile caused by uncleared Fallen Bones (`-1 HP/turn` to living units).
+    #[serde(default)]
+    pub diseased: Option<DiseasedTile>,
+    /// True when this tile is Drowned Ground for the viewer (friendly Barrow/Bonekeep influence).
+    #[serde(default)]
+    pub drowned_ground: bool,
 }
 
 /// Authoritative contextual query result for tapping/inspecting a corner vertex.
@@ -174,6 +186,21 @@ pub struct UnitContext {
     pub mage_upgrade: Option<MageUpgradeContext>,
     /// True while this unit still has at least one meaningful legal action this turn.
     pub has_remaining_actions: bool,
+    /// True when this Undead minion is outside every friendly Necromancer's tether and will decay `-1 HP/turn`.
+    #[serde(default)]
+    pub unbound: bool,
+    /// For a Necromancer: current retinue slot usage vs cap (`4`, or `6` in Winter).
+    #[serde(default)]
+    pub necro_retinue: Option<BuildingCapacity>,
+    /// For a Necromancer: active auto-spawn choice (`Skeleton` or `Wraith`).
+    #[serde(default)]
+    pub necro_spawn_kind: Option<UnitKind>,
+    /// For a Necromancer: true when the owner has an active Salt-Crypt unlocking `Wraith` spawning.
+    #[serde(default)]
+    pub necro_can_raise_wraith: bool,
+    /// For a Necromancer: active command tether hex radius (`2` normally, `1` in Summer).
+    #[serde(default)]
+    pub necro_tether_radius: u32,
 }
 
 impl UnitContext {
@@ -281,9 +308,9 @@ impl Game {
             .tile_buildings
             .iter()
             .flatten()
-            .any(|tb| tb.owner == viewer && tb.kind == TileBuildingKind::Arcanum);
+            .any(|tb| tb.owner == viewer && tb.kind.is_arcanum_like());
         let has_arcane_unit =
-            self.units.iter().any(|u| u.owner == viewer && (u.kind == UnitKind::Mage || u.kind.is_summon()));
+            self.units.iter().any(|u| u.owner == viewer && (u.kind.is_caster() || u.kind.is_summon()));
         let show_mana =
             !matches!(self.phase, Phase::Setup { .. }) || has_castle || has_mana || has_arcanum || has_arcane_unit;
 
@@ -344,16 +371,20 @@ impl Game {
             return true;
         }
         // Any build / upgrade / special building.
+        let faction = self.faction_of(player);
         if self.has_road_spot(player)
             || self.has_outpost_spot(player)
             || self.has_upgrade_spot(player, BuildingKind::Town)
             || self.has_upgrade_spot(player, BuildingKind::City)
-            || TileBuildingKind::ALL.iter().any(|&k| self.has_tile_building_spot(player, k))
+            || TileBuildingKind::for_faction(faction).iter().any(|&k| self.has_tile_building_spot(player, k))
         {
             return true;
         }
         // Any global spell castable.
-        if Spell::GLOBAL.iter().any(|&s| self.has_spell_target(player, s)) {
+        if Spell::global_for(faction).iter().any(|&s| self.has_spell_target(player, s)) {
+            return true;
+        }
+        if self.can_tide_offering(player).is_ok() {
             return true;
         }
         // Open trade with an accepted/countered answer ready to confirm.
@@ -372,8 +403,10 @@ impl Game {
     /// Authoritative global spell options for `viewer`.
     pub fn global_spell_options(&self, viewer: PlayerId) -> Vec<GlobalSpellOption> {
         let scrolls = self.player(viewer).map(|p| p.scrolls.as_slice()).unwrap_or(&[]);
-        Spell::GLOBAL
-            .into_iter()
+        let faction = self.faction_of(viewer);
+        Spell::global_for(faction)
+            .iter()
+            .copied()
             .map(|spell| {
                 let has_scroll = scrolls.contains(&spell);
                 let mana_cost = if has_scroll { 0 } else { balance::spell_mana_cost(spell) };
@@ -409,13 +442,14 @@ impl Game {
         let tile_building_upkeep = tb.map(|b| self.tile_building_upkeep_effective(b.kind));
         let tile_building_capacity = self.building_capacity(RecruitSource::TileBuilding(tile));
 
-        // Build options: show all special buildings on any empty tile inside viewer's
+        // Build options: show viewer's faction special buildings on any empty tile inside viewer's
         // territory, surfacing higher-tier buildings as dimmed with a local-influence blocker.
         let mut build_options = Vec::new();
+        let viewer_faction = self.faction_of(viewer);
         if tb.is_none() && !info.barren && self.structure_at(tile).is_none() && !influence.unlocked_for_viewer.is_empty()
         {
-            for kind in TileBuildingKind::ALL {
-                if kind == TileBuildingKind::Market && info.plains {
+            for &kind in TileBuildingKind::for_faction(viewer_faction) {
+                if kind.is_market_like() && info.plains {
                     continue;
                 }
                 let cost = self.tile_building_cost(kind);
@@ -476,7 +510,7 @@ impl Game {
         });
 
         let active_own_market = tb.is_some_and(|b| {
-            b.owner == viewer && b.kind == TileBuildingKind::Market && b.inactive.is_none() && info.is_productive()
+            b.owner == viewer && b.kind.is_market_like() && b.inactive.is_none() && info.is_productive()
         });
         let market_rates: Vec<(Resource, u32)> = if active_own_market {
             Resource::TRADEABLE
@@ -493,6 +527,19 @@ impl Game {
                 self.market_exchange_rate(viewer, info.resource, reference).ok()
             })
             .flatten();
+        let tide_offering = tb
+            .filter(|b| b.owner == viewer && b.kind == TileBuildingKind::Tollhouse && b.inactive.is_none())
+            .map(|_| {
+                let cost = balance::res(0, 0, balance::TIDE_OFFERING_FOOD_COST, 0);
+                let blocker = self.can_tide_offering(viewer).err().map(|e| self.blocker_for(viewer, e, Some(&cost)));
+                ActionOption {
+                    action: Action::TideOffering,
+                    cost,
+                    available: blocker.is_none(),
+                    blocker,
+                    economy_impact: ActionEconomyImpact::default(),
+                }
+            });
 
         TileContext {
             tile,
@@ -517,6 +564,10 @@ impl Game {
             toggle_pause,
             market_rate,
             market_rates,
+            tide_offering,
+            bone_pile: self.bone_pile_at(tile).copied(),
+            diseased: self.diseased_tile_at(tile).copied(),
+            drowned_ground: self.is_drowned_ground(viewer, tile),
         }
     }
 
@@ -553,7 +604,11 @@ impl Game {
             let blocker = res.err().map(|e| self.blocker_for(viewer, e, Some(&cost)));
             let influence_before = self.settlement_influence_tiles(vertex, b.kind).len();
             let influence_after = self.settlement_influence_tiles(vertex, to).len();
-            let mana_capacity_bonus = if to == BuildingKind::City { balance::CASTLE_MANA_CAPACITY } else { 0 };
+            let mana_capacity_bonus = if to == BuildingKind::City {
+                if self.is_undead(viewer) { balance::BONEKEEP_MANA_CAPACITY } else { balance::CASTLE_MANA_CAPACITY }
+            } else {
+                0
+            };
             let economy_impact = self.action_economy_impact(viewer, &action);
             Some(UpgradeContext {
                 to,
@@ -576,7 +631,7 @@ impl Game {
             }
             let capacity = building_capacity?;
             Some(SpawnerStatus {
-                unit_kind: UnitKind::Villager,
+                unit_kind: UnitKind::civilian_for(self.faction_of(b.owner)),
                 capacity,
                 spawn_cooldown: b.spawn_cooldown,
                 paused: false,
@@ -634,7 +689,7 @@ impl Game {
         let can_lift_blockade = own && self.can_lift_blockade(viewer, id).is_ok();
         let blockade_impact = can_lay_blockade.then(|| self.action_economy_impact(viewer, &Action::LayBlockade { unit: id }));
 
-        let mage_spells = if own && unit.kind == UnitKind::Mage {
+        let mage_spells = if own && unit.kind.is_caster() {
             unit.known_spells()
                 .into_iter()
                 .map(|spell| {
@@ -654,7 +709,15 @@ impl Game {
                     } else {
                         Some(BlockerReason::NoValidTarget)
                     };
-                    let economy_impact = matches!(spell, Spell::SummonWolf | Spell::SummonGiant).then(|| {
+                    let economy_impact = matches!(
+                        spell,
+                        Spell::SummonWolf
+                            | Spell::SummonGiant
+                            | Spell::RaiseSkeleton
+                            | Spell::CallWraith
+                            | Spell::RaiseSeaColossus
+                    )
+                    .then(|| {
                         let preview_target =
                             targets.first().copied().unwrap_or(MageSpellTarget::Tile(unit.tile));
                         self.action_economy_impact(
@@ -676,12 +739,12 @@ impl Game {
             Vec::new()
         };
 
-        let mage_upgrade = if own && unit.kind == UnitKind::Mage {
+        let mage_upgrade = if own && unit.kind.is_caster() {
             let unit_xp = unit.xp;
             let xp_cost = unit.next_upgrade_xp();
             let next_level = xp_cost.map(|_| if unit_xp >= balance::MAGE_LV3_XP { 3 } else { 2 });
             let branches = if unit.level == 1 {
-                MageBranch::ALL.to_vec()
+                MageBranch::for_faction(unit.kind.faction()).to_vec()
             } else {
                 unit.mage_branch.into_iter().collect()
             };
@@ -723,11 +786,36 @@ impl Game {
 
         let move_origin = own.then(|| unit.move_anchor.map(|a| a.origin)).flatten();
         let unsupplied = self.is_unit_unsupplied(&unit);
+        let unbound = self.is_unbound_minion(&unit);
         let next_level_xp = unit.next_level_xp();
+        let upkeep = if unit.kind == UnitKind::Necromancer {
+            balance::NECROMANCER_UPKEEP
+        } else if unit.is_spell_summon() {
+            self.unit_upkeep_effective(unit.kind)
+        } else {
+            Resources::ZERO
+        };
+        let (necro_retinue, necro_spawn_kind, necro_can_raise_wraith, necro_tether_radius) =
+            if own && unit.kind == UnitKind::Necromancer {
+                let can_wraith = self.has_active_salt_crypt(viewer);
+                let effective = if unit.effective_necro_spawn() == UnitKind::Wraith && can_wraith {
+                    UnitKind::Wraith
+                } else {
+                    UnitKind::Skeleton
+                };
+                (
+                    self.building_capacity(RecruitSource::Necromancer(id)),
+                    Some(effective),
+                    can_wraith,
+                    self.necro_tether_radius(),
+                )
+            } else {
+                (None, None, false, 0)
+            };
         Some(UnitContext {
             max_hp: unit.max_hp(),
             max_ap: self.unit_max_ap_for(&unit),
-            upkeep: self.unit_upkeep_effective(unit.kind),
+            upkeep,
             unsupplied,
             next_level_xp,
             unit,
@@ -741,6 +829,11 @@ impl Game {
             mage_spells,
             mage_upgrade,
             has_remaining_actions,
+            unbound,
+            necro_retinue,
+            necro_spawn_kind,
+            necro_can_raise_wraith,
+            necro_tether_radius,
         })
     }
 }

@@ -18,7 +18,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    balance::{self, Settings},
+    balance::{self, Settings, WinCondition},
     board::Board,
     contracts::{
         CombatTargetClass, InactiveReason, RecruitOrigin, RecruitSource, RecurringSkipReason, UnitDeficit,
@@ -26,8 +26,8 @@ use crate::{
     },
     rng::Rng,
     types::{
-        EdgeId, PlayerColor, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TeamId, TileId, UnitId,
-        VertexId,
+        EdgeId, Faction, PlayerColor, PlayerId, RecurringTradeId, Resource, Resources, RobberId, TeamId, TileId,
+        UnitId, VertexId,
     },
 };
 
@@ -83,10 +83,17 @@ impl BuildingKind {
     }
 
     pub fn name(self) -> &'static str {
-        match self {
-            BuildingKind::Outpost => "outpost",
-            BuildingKind::Town => "town",
-            BuildingKind::City => "castle",
+        self.name_for(Faction::Human)
+    }
+
+    pub const fn name_for(self, faction: Faction) -> &'static str {
+        match (faction, self) {
+            (Faction::Human, BuildingKind::Outpost) => "outpost",
+            (Faction::Human, BuildingKind::Town) => "town",
+            (Faction::Human, BuildingKind::City) => "castle",
+            (Faction::Undead, BuildingKind::Outpost) => "cairn",
+            (Faction::Undead, BuildingKind::Town) => "barrow",
+            (Faction::Undead, BuildingKind::City) => "bonekeep",
         }
     }
 }
@@ -134,26 +141,84 @@ pub struct Road {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TileBuildingKind {
+    // Human (Free Coves)
     /// Town-tier: grants 2:1 bank exchange for underlying tile resource & unlocks recurring trades.
     Market,
-    /// Town-tier: directly recruits Knights.
+    /// Town-tier: auto-spawns Knights.
     Armory,
-    /// Town-tier: directly recruits Archers.
+    /// Town-tier: auto-spawns Archers.
     ArcheryRange,
-    /// Castle-tier: generates +1 Mana/turn while active and directly recruits Mages.
+    /// Castle-tier: generates +1 Mana/turn while active and auto-spawns Mages.
     Arcanum,
-    /// Castle-tier: directly recruits Battering Rams.
+    /// Castle-tier: auto-spawns Battering Rams.
     Siegeworks,
+    // Undead (The Salt-Bound)
+    /// Barrow-tier: grants 2:1 bank exchange, recurring trades, and once-per-turn Tide-Offering (3 Food -> 1 Mana).
+    Tollhouse,
+    /// Barrow-tier: generates +2 Mana/turn while active and auto-spawns Necromancers (cap 2).
+    RuneVault,
+    /// Barrow-tier: unlocks Wraiths as a per-Necromancer auto-spawn choice.
+    SaltCrypt,
+    /// Bonekeep-tier: auto-spawns Bone Catapults (range-2 siege).
+    WreckYard,
 }
 
 impl TileBuildingKind {
-    pub const ALL: [TileBuildingKind; 5] = [
+    pub const HUMAN: [TileBuildingKind; 5] = [
         TileBuildingKind::Market,
         TileBuildingKind::Armory,
         TileBuildingKind::ArcheryRange,
         TileBuildingKind::Arcanum,
         TileBuildingKind::Siegeworks,
     ];
+
+    pub const UNDEAD: [TileBuildingKind; 4] = [
+        TileBuildingKind::Tollhouse,
+        TileBuildingKind::RuneVault,
+        TileBuildingKind::SaltCrypt,
+        TileBuildingKind::WreckYard,
+    ];
+
+    pub const ALL: [TileBuildingKind; 9] = [
+        TileBuildingKind::Market,
+        TileBuildingKind::Armory,
+        TileBuildingKind::ArcheryRange,
+        TileBuildingKind::Arcanum,
+        TileBuildingKind::Siegeworks,
+        TileBuildingKind::Tollhouse,
+        TileBuildingKind::RuneVault,
+        TileBuildingKind::SaltCrypt,
+        TileBuildingKind::WreckYard,
+    ];
+
+    pub const fn for_faction(faction: Faction) -> &'static [TileBuildingKind] {
+        match faction {
+            Faction::Human => &Self::HUMAN,
+            Faction::Undead => &Self::UNDEAD,
+        }
+    }
+
+    pub const fn faction(self) -> Faction {
+        match self {
+            TileBuildingKind::Market
+            | TileBuildingKind::Armory
+            | TileBuildingKind::ArcheryRange
+            | TileBuildingKind::Arcanum
+            | TileBuildingKind::Siegeworks => Faction::Human,
+            TileBuildingKind::Tollhouse
+            | TileBuildingKind::RuneVault
+            | TileBuildingKind::SaltCrypt
+            | TileBuildingKind::WreckYard => Faction::Undead,
+        }
+    }
+
+    pub const fn is_market_like(self) -> bool {
+        matches!(self, TileBuildingKind::Market | TileBuildingKind::Tollhouse)
+    }
+
+    pub const fn is_arcanum_like(self) -> bool {
+        matches!(self, TileBuildingKind::Arcanum | TileBuildingKind::RuneVault)
+    }
 
     pub fn cost(self) -> Resources {
         match self {
@@ -162,6 +227,10 @@ impl TileBuildingKind {
             TileBuildingKind::ArcheryRange => balance::ARCHERY_RANGE_COST,
             TileBuildingKind::Arcanum => balance::ARCANUM_COST,
             TileBuildingKind::Siegeworks => balance::SIEGEWORKS_COST,
+            TileBuildingKind::Tollhouse => balance::TOLLHOUSE_COST,
+            TileBuildingKind::RuneVault => balance::RUNE_VAULT_COST,
+            TileBuildingKind::SaltCrypt => balance::SALT_CRYPT_COST,
+            TileBuildingKind::WreckYard => balance::WRECK_YARD_COST,
         }
     }
 
@@ -171,8 +240,15 @@ impl TileBuildingKind {
 
     pub fn required_tier(self) -> BuildingKind {
         match self {
-            TileBuildingKind::Market | TileBuildingKind::Armory | TileBuildingKind::ArcheryRange => BuildingKind::Town,
-            TileBuildingKind::Arcanum | TileBuildingKind::Siegeworks => BuildingKind::City,
+            TileBuildingKind::Market
+            | TileBuildingKind::Armory
+            | TileBuildingKind::ArcheryRange
+            | TileBuildingKind::Tollhouse
+            | TileBuildingKind::RuneVault
+            | TileBuildingKind::SaltCrypt => BuildingKind::Town,
+            TileBuildingKind::Arcanum | TileBuildingKind::Siegeworks | TileBuildingKind::WreckYard => {
+                BuildingKind::City
+            }
         }
     }
 
@@ -183,7 +259,9 @@ impl TileBuildingKind {
             TileBuildingKind::ArcheryRange => Some(UnitKind::Archer),
             TileBuildingKind::Arcanum => Some(UnitKind::Mage),
             TileBuildingKind::Siegeworks => Some(UnitKind::BatteringRam),
-            TileBuildingKind::Market => None,
+            TileBuildingKind::RuneVault => Some(UnitKind::Necromancer),
+            TileBuildingKind::WreckYard => Some(UnitKind::BoneCatapult),
+            TileBuildingKind::Market | TileBuildingKind::Tollhouse | TileBuildingKind::SaltCrypt => None,
         }
     }
 
@@ -194,6 +272,10 @@ impl TileBuildingKind {
             TileBuildingKind::ArcheryRange => "archery range",
             TileBuildingKind::Arcanum => "arcanum",
             TileBuildingKind::Siegeworks => "siegeworks",
+            TileBuildingKind::Tollhouse => "tollhouse",
+            TileBuildingKind::RuneVault => "rune-vault",
+            TileBuildingKind::SaltCrypt => "salt-crypt",
+            TileBuildingKind::WreckYard => "wreck-yard",
         }
     }
 }
@@ -235,6 +317,7 @@ impl TileBuilding {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnitKind {
+    // Human (Free Coves)
     /// Independent civilian unit: explores, holds structures, repairs.
     Villager,
     /// Fast exploration unit found via items: 0 upkeep, 4 AP, cannot attack.
@@ -251,9 +334,65 @@ pub enum UnitKind {
     Wolf,
     /// Heavy summoned bruiser/siege creature (Summoner Lv 3).
     Giant,
+    // Undead (The Salt-Bound)
+    /// Undead civilian laborer: explores, holds structures, repairs.
+    Thrall,
+    /// Fast ethereal exploration light found via items: 0 upkeep, 4 AP, cannot attack.
+    LanternShade,
+    /// Weak swarm warrior and tile blockader auto-raised by Necromancers (2 HP, 1 dmg, 5/tile).
+    Skeleton,
+    /// Mobile horde commander & dark caster with XP spell branches (auto-spawns Skeletons/Wraiths; Iron + Mana upkeep).
+    Necromancer,
+    /// Ranged siege engine able to bombard structures from 2 tiles away (auto-spawned from Wreck-Yard).
+    BoneCatapult,
+    /// Reanimated crewman summoned by a Lv 1 Necromancer spell.
+    RisenCrewman,
+    /// Fast spectral flanker auto-raised by Necromancers (with Salt-Crypt) or summoned by Bone-Caller Lv 2.
+    Wraith,
+    /// Towering bone sea-leviathan summoned by a Bone-Caller Lv 3 Necromancer.
+    SeaColossus,
 }
 
 impl UnitKind {
+    pub const fn faction(self) -> Faction {
+        match self {
+            UnitKind::Villager
+            | UnitKind::Scout
+            | UnitKind::Knight
+            | UnitKind::Archer
+            | UnitKind::Mage
+            | UnitKind::BatteringRam
+            | UnitKind::Wolf
+            | UnitKind::Giant => Faction::Human,
+            UnitKind::Thrall
+            | UnitKind::LanternShade
+            | UnitKind::Skeleton
+            | UnitKind::Necromancer
+            | UnitKind::BoneCatapult
+            | UnitKind::RisenCrewman
+            | UnitKind::Wraith
+            | UnitKind::SeaColossus => Faction::Undead,
+        }
+    }
+
+    pub const fn is_undead(self) -> bool {
+        matches!(self.faction(), Faction::Undead)
+    }
+
+    pub const fn civilian_for(faction: Faction) -> UnitKind {
+        match faction {
+            Faction::Human => UnitKind::Villager,
+            Faction::Undead => UnitKind::Thrall,
+        }
+    }
+
+    pub const fn scout_for(faction: Faction) -> UnitKind {
+        match faction {
+            Faction::Human => UnitKind::Scout,
+            Faction::Undead => UnitKind::LanternShade,
+        }
+    }
+
     pub fn max_hp(self) -> u32 {
         match self {
             UnitKind::Villager => balance::VILLAGER_HP,
@@ -264,6 +403,14 @@ impl UnitKind {
             UnitKind::BatteringRam => balance::RAM_HP,
             UnitKind::Wolf => balance::WOLF_HP,
             UnitKind::Giant => balance::GIANT_HP,
+            UnitKind::Thrall => balance::THRALL_HP,
+            UnitKind::LanternShade => balance::LANTERN_SHADE_HP,
+            UnitKind::Skeleton => balance::SKELETON_HP,
+            UnitKind::Necromancer => balance::NECROMANCER_HP,
+            UnitKind::BoneCatapult => balance::BONE_CATAPULT_HP,
+            UnitKind::RisenCrewman => balance::RISEN_CREWMAN_HP,
+            UnitKind::Wraith => balance::WRAITH_HP,
+            UnitKind::SeaColossus => balance::SEA_COLOSSUS_HP,
         }
     }
 
@@ -277,30 +424,71 @@ impl UnitKind {
             UnitKind::BatteringRam => balance::RAM_AP,
             UnitKind::Wolf => balance::WOLF_AP,
             UnitKind::Giant => balance::GIANT_AP,
+            UnitKind::Thrall => balance::THRALL_AP,
+            UnitKind::LanternShade => balance::LANTERN_SHADE_AP,
+            UnitKind::Skeleton => balance::SKELETON_AP,
+            UnitKind::Necromancer => balance::NECROMANCER_AP,
+            UnitKind::BoneCatapult => balance::BONE_CATAPULT_AP,
+            UnitKind::RisenCrewman => balance::RISEN_CREWMAN_AP,
+            UnitKind::Wraith => balance::WRAITH_AP,
+            UnitKind::SeaColossus => balance::SEA_COLOSSUS_AP,
         }
     }
 
-    /// Maximum attack range in hex tiles (`0` for non-attacking units, `1` for melee, `2` for Archers).
+    /// Maximum attack range in hex tiles (`0` for non-attacking units, `1` for melee, `2` for ranged).
     pub fn attack_range(self) -> u32 {
         match self {
-            UnitKind::Villager | UnitKind::Scout | UnitKind::Mage => 0,
+            UnitKind::Villager
+            | UnitKind::Scout
+            | UnitKind::Mage
+            | UnitKind::Thrall
+            | UnitKind::LanternShade
+            | UnitKind::Necromancer => 0,
             UnitKind::Archer => balance::ARCHER_ATTACK_RANGE,
-            UnitKind::Knight | UnitKind::BatteringRam | UnitKind::Wolf | UnitKind::Giant => 1,
+            UnitKind::BoneCatapult => balance::BONE_CATAPULT_ATTACK_RANGE,
+            UnitKind::Knight
+            | UnitKind::BatteringRam
+            | UnitKind::Wolf
+            | UnitKind::Giant
+            | UnitKind::Skeleton
+            | UnitKind::RisenCrewman
+            | UnitKind::Wraith
+            | UnitKind::SeaColossus => 1,
         }
+    }
+
+    /// True for units that can be auto-raised by a Necromancer and are governed by the Command Tether.
+    pub const fn is_tethered_minion(self) -> bool {
+        matches!(self, UnitKind::Skeleton | UnitKind::Wraith)
     }
 
     pub fn is_summon(self) -> bool {
-        matches!(self, UnitKind::Wolf | UnitKind::Giant)
+        matches!(self, UnitKind::Wolf | UnitKind::Giant | UnitKind::RisenCrewman | UnitKind::SeaColossus)
     }
 
-    /// True for combat and arcane military units (distinct from civilian Villagers and Scouts).
+    /// True for arcane casters with branch specializations (`Mage`, `Necromancer`).
+    pub fn is_caster(self) -> bool {
+        matches!(self, UnitKind::Mage | UnitKind::Necromancer)
+    }
+
+    /// True for combat and arcane military units (distinct from civilians and scouts).
     pub fn is_military(self) -> bool {
-        !matches!(self, UnitKind::Villager | UnitKind::Scout)
+        !matches!(self, UnitKind::Villager | UnitKind::Scout | UnitKind::Thrall | UnitKind::LanternShade)
     }
 
     /// True for unit types that accrue per-unit veterancy XP and levels (`Lv 1..=3`).
     pub fn can_level_up(self) -> bool {
-        matches!(self, UnitKind::Knight | UnitKind::Archer | UnitKind::BatteringRam | UnitKind::Mage)
+        matches!(
+            self,
+            UnitKind::Knight
+                | UnitKind::Archer
+                | UnitKind::BatteringRam
+                | UnitKind::Mage
+                | UnitKind::Skeleton
+                | UnitKind::Wraith
+                | UnitKind::BoneCatapult
+                | UnitKind::Necromancer
+        )
     }
 
     pub fn can_collect_items(self) -> bool {
@@ -308,11 +496,11 @@ impl UnitKind {
     }
 
     pub fn can_blockade(self) -> bool {
-        self == UnitKind::Knight
+        matches!(self, UnitKind::Knight | UnitKind::Skeleton)
     }
 
     pub fn can_repair(self) -> bool {
-        self == UnitKind::Villager
+        matches!(self, UnitKind::Villager | UnitKind::Thrall)
     }
 
     pub fn base_damage(self, target: CombatTargetClass) -> u32 {
@@ -346,27 +534,66 @@ impl UnitKind {
             UnitKind::BatteringRam => "battering ram",
             UnitKind::Wolf => "wolf",
             UnitKind::Giant => "giant",
+            UnitKind::Thrall => "thrall",
+            UnitKind::LanternShade => "lantern-shade",
+            UnitKind::Skeleton => "skeleton",
+            UnitKind::Necromancer => "necromancer",
+            UnitKind::BoneCatapult => "bone catapult",
+            UnitKind::RisenCrewman => "risen crewman",
+            UnitKind::Wraith => "wraith",
+            UnitKind::SeaColossus => "sea-colossus",
         }
     }
 }
 
-/// Specialization chosen when a Mage upgrades from Lv 1 to Lv 2.
+/// Specialization chosen when a Mage or Necromancer upgrades from Lv 1 to Lv 2.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MageBranch {
+    // Human Mage branches
     Warden,
     Battlemage,
     Summoner,
+    // Undead Necromancer branches
+    GraveKeeper,
+    HexWeaver,
+    BoneCaller,
 }
 
 impl MageBranch {
-    pub const ALL: [MageBranch; 3] = [MageBranch::Warden, MageBranch::Battlemage, MageBranch::Summoner];
+    pub const HUMAN: [MageBranch; 3] = [MageBranch::Warden, MageBranch::Battlemage, MageBranch::Summoner];
+    pub const UNDEAD: [MageBranch; 3] = [MageBranch::GraveKeeper, MageBranch::HexWeaver, MageBranch::BoneCaller];
+    pub const ALL: [MageBranch; 6] = [
+        MageBranch::Warden,
+        MageBranch::Battlemage,
+        MageBranch::Summoner,
+        MageBranch::GraveKeeper,
+        MageBranch::HexWeaver,
+        MageBranch::BoneCaller,
+    ];
+
+    pub const fn for_faction(faction: Faction) -> &'static [MageBranch] {
+        match faction {
+            Faction::Human => &Self::HUMAN,
+            Faction::Undead => &Self::UNDEAD,
+        }
+    }
+
+    pub const fn faction(self) -> Faction {
+        match self {
+            MageBranch::Warden | MageBranch::Battlemage | MageBranch::Summoner => Faction::Human,
+            MageBranch::GraveKeeper | MageBranch::HexWeaver | MageBranch::BoneCaller => Faction::Undead,
+        }
+    }
 
     pub fn lv2_spell(self) -> Spell {
         match self {
             MageBranch::Warden => Spell::Mend,
             MageBranch::Battlemage => Spell::Bolt,
             MageBranch::Summoner => Spell::SummonWolf,
+            MageBranch::GraveKeeper => Spell::KnitBone,
+            MageBranch::HexWeaver => Spell::Siphon,
+            MageBranch::BoneCaller => Spell::CallWraith,
         }
     }
 
@@ -375,6 +602,9 @@ impl MageBranch {
             MageBranch::Warden => Spell::Ward,
             MageBranch::Battlemage => Spell::Shatter,
             MageBranch::Summoner => Spell::SummonGiant,
+            MageBranch::GraveKeeper => Spell::FogShroud,
+            MageBranch::HexWeaver => Spell::RuinTide,
+            MageBranch::BoneCaller => Spell::RaiseSeaColossus,
         }
     }
 
@@ -383,36 +613,66 @@ impl MageBranch {
             MageBranch::Warden => "Warden",
             MageBranch::Battlemage => "Battlemage",
             MageBranch::Summoner => "Summoner",
+            MageBranch::GraveKeeper => "Grave-Keeper",
+            MageBranch::HexWeaver => "Hex-Weaver",
+            MageBranch::BoneCaller => "Bone-Caller",
         }
     }
 }
 
-/// Spells: Global spells and Mage spells all draw from the player's shared Mana pool.
+/// Spells: Global spells and Mage/Necromancer spells all draw from the player's shared Mana pool.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Spell {
-    // Global spells
+    // Human Global spells
     Windfall,
     Luck,
     Lure,
-    // Mage base spells (Lv 1)
+    // Undead Global spells
+    TideReap,
+    SeaMist,
+    PressGang,
+    // Human Mage base spells (Lv 1)
     Frost,
+    /// Single-tile protective ward (Lv 1 Human Mage): deals `WARD_DAMAGE` to enemy units & bandits on that tile.
+    HexWard,
     Bounty,
-    // Warden branch (Lv 2 / Lv 3)
+    // Human Warden branch (Lv 2 / Lv 3)
     Mend,
     Ward,
-    // Battlemage branch (Lv 2 / Lv 3)
+    // Human Battlemage branch (Lv 2 / Lv 3)
     Bolt,
     Shatter,
-    // Summoner branch (Lv 2 / Lv 3)
+    // Human Summoner branch (Lv 2 / Lv 3)
     SummonWolf,
     SummonGiant,
+    // Undead Necromancer base spells (Lv 1)
+    MireCurse,
+    RaiseSkeleton,
+    // Undead Grave-Keeper branch (Lv 2 / Lv 3)
+    KnitBone,
+    FogShroud,
+    // Undead Hex-Weaver branch (Lv 2 / Lv 3)
+    Siphon,
+    RuinTide,
+    // Undead Bone-Caller branch (Lv 2 / Lv 3)
+    CallWraith,
+    RaiseSeaColossus,
 }
 
 impl Spell {
     pub const GLOBAL: [Spell; 3] = [Spell::Windfall, Spell::Luck, Spell::Lure];
+    pub const GLOBAL_UNDEAD: [Spell; 3] = [Spell::TideReap, Spell::SeaMist, Spell::PressGang];
 
-    pub const MAGE: [Spell; 8] = [
+    pub const fn global_for(faction: Faction) -> &'static [Spell] {
+        match faction {
+            Faction::Human => &Self::GLOBAL,
+            Faction::Undead => &Self::GLOBAL_UNDEAD,
+        }
+    }
+
+    pub const MAGE: [Spell; 17] = [
         Spell::Frost,
+        Spell::HexWard,
         Spell::Bounty,
         Spell::Mend,
         Spell::Ward,
@@ -420,13 +680,25 @@ impl Spell {
         Spell::Shatter,
         Spell::SummonWolf,
         Spell::SummonGiant,
+        Spell::MireCurse,
+        Spell::RaiseSkeleton,
+        Spell::KnitBone,
+        Spell::FogShroud,
+        Spell::Siphon,
+        Spell::RuinTide,
+        Spell::CallWraith,
+        Spell::RaiseSeaColossus,
     ];
 
-    pub const ALL: [Spell; 11] = [
+    pub const ALL: [Spell; 23] = [
         Spell::Windfall,
         Spell::Luck,
         Spell::Lure,
+        Spell::TideReap,
+        Spell::SeaMist,
+        Spell::PressGang,
         Spell::Frost,
+        Spell::HexWard,
         Spell::Bounty,
         Spell::Mend,
         Spell::Ward,
@@ -434,14 +706,62 @@ impl Spell {
         Spell::Shatter,
         Spell::SummonWolf,
         Spell::SummonGiant,
+        Spell::MireCurse,
+        Spell::RaiseSkeleton,
+        Spell::KnitBone,
+        Spell::FogShroud,
+        Spell::Siphon,
+        Spell::RuinTide,
+        Spell::CallWraith,
+        Spell::RaiseSeaColossus,
     ];
 
+    pub const fn faction(self) -> Faction {
+        match self {
+            Spell::Windfall
+            | Spell::Luck
+            | Spell::Lure
+            | Spell::Frost
+            | Spell::HexWard
+            | Spell::Bounty
+            | Spell::Mend
+            | Spell::Ward
+            | Spell::Bolt
+            | Spell::Shatter
+            | Spell::SummonWolf
+            | Spell::SummonGiant => Faction::Human,
+            Spell::TideReap
+            | Spell::SeaMist
+            | Spell::PressGang
+            | Spell::MireCurse
+            | Spell::RaiseSkeleton
+            | Spell::KnitBone
+            | Spell::FogShroud
+            | Spell::Siphon
+            | Spell::RuinTide
+            | Spell::CallWraith
+            | Spell::RaiseSeaColossus => Faction::Undead,
+        }
+    }
+
     pub fn is_global(self) -> bool {
-        matches!(self, Spell::Windfall | Spell::Luck | Spell::Lure)
+        matches!(
+            self,
+            Spell::Windfall | Spell::Luck | Spell::Lure | Spell::TideReap | Spell::SeaMist | Spell::PressGang
+        )
     }
 
     pub fn is_mage(self) -> bool {
         !self.is_global()
+    }
+
+    pub fn is_ward(self) -> bool {
+        matches!(self, Spell::HexWard | Spell::Ward | Spell::FogShroud)
+    }
+
+    /// True for area-of-effect 7-tile wards (`Ward`, `FogShroud`); false for single-tile `HexWard`.
+    pub fn is_area_ward(self) -> bool {
+        matches!(self, Spell::Ward | Spell::FogShroud)
     }
 
     pub fn mana_cost(self) -> u32 {
@@ -455,15 +775,15 @@ impl Spell {
     /// Tiles a Global spell targets.
     pub fn targets(self) -> usize {
         match self {
-            Spell::Windfall => 0,
-            Spell::Luck => 1,
+            Spell::Windfall | Spell::TideReap => 0,
+            Spell::Luck | Spell::SeaMist | Spell::PressGang => 1,
             Spell::Lure => 2,
             _ => 1,
         }
     }
 
     pub fn stops(self) -> bool {
-        self == Spell::Frost
+        matches!(self, Spell::Frost | Spell::MireCurse)
     }
 
     pub fn doubles(self) -> bool {
@@ -472,9 +792,9 @@ impl Spell {
 
     pub fn duration_rounds(self) -> Option<u32> {
         match self {
-            Spell::Frost => Some(balance::FROST_ROUNDS),
+            Spell::Frost | Spell::MireCurse => Some(balance::FROST_ROUNDS),
             Spell::Bounty => Some(balance::BOUNTY_ROUNDS),
-            Spell::Ward => Some(balance::WARD_ROUNDS),
+            Spell::Ward | Spell::HexWard | Spell::FogShroud => Some(balance::WARD_ROUNDS),
             _ => None,
         }
     }
@@ -484,7 +804,11 @@ impl Spell {
             Spell::Windfall => "Windfall",
             Spell::Luck => "Luck",
             Spell::Lure => "Lure",
+            Spell::TideReap => "Tide-Reap",
+            Spell::SeaMist => "Sea-Mist",
+            Spell::PressGang => "Press-Gang",
             Spell::Frost => "Frost",
+            Spell::HexWard => "Hex Ward",
             Spell::Bounty => "Bounty",
             Spell::Mend => "Mend",
             Spell::Ward => "Ward",
@@ -492,6 +816,14 @@ impl Spell {
             Spell::Shatter => "Shatter",
             Spell::SummonWolf => "Summon Wolf",
             Spell::SummonGiant => "Summon Giant",
+            Spell::MireCurse => "Mire-Curse",
+            Spell::RaiseSkeleton => "Raise Crew",
+            Spell::KnitBone => "Knit Bone",
+            Spell::FogShroud => "Fog-Shroud",
+            Spell::Siphon => "Siphon",
+            Spell::RuinTide => "Ruin-Tide",
+            Spell::CallWraith => "Call Wraith",
+            Spell::RaiseSeaColossus => "Sea-Colossus",
         }
     }
 }
@@ -587,6 +919,24 @@ impl ItemKind {
     }
 }
 
+/// A pile of battlefield remains dropped where a combat unit died.
+/// Nearby Undead Necromancers consume it at end of turn to raise a bonus Skeleton;
+/// living units stepping onto the tile clear it. If left uncleared past `last_round`,
+/// it rots into a temporary [`DiseasedTile`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BonePile {
+    pub tile: TileId,
+    pub last_round: u32,
+}
+
+/// A tile temporarily diseased by unburied Fallen Bones: living (Human) units starting
+/// their turn on this tile lose [`balance::DISEASED_TILE_DAMAGE`] HP; Undead are immune.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiseasedTile {
+    pub tile: TileId,
+    pub last_round: u32,
+}
+
 /// An exploration item lying on a tile.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
@@ -644,11 +994,29 @@ pub struct Unit {
     pub summoner: Option<UnitId>,
     #[serde(default)]
     pub recruit_origin: Option<RecruitOrigin>,
+    /// For `UnitKind::Necromancer`: chosen minion to auto-raise at end of turn (`Skeleton` default, or `Wraith` with Salt-Crypt).
+    #[serde(default)]
+    pub necro_spawn: Option<UnitKind>,
+    /// True when a `UnitKind::Necromancer` could not pay its Iron + Mana upkeep this turn (auto-spawning halted).
+    #[serde(default)]
+    pub necro_unfunded: bool,
     #[serde(default)]
     pub move_anchor: Option<MoveAnchor>,
 }
 
 impl Unit {
+    /// True when this unit was conjured by a caster spell (carries spell summon Mana upkeep & dismisses if caster falls).
+    pub fn is_spell_summon(&self) -> bool {
+        self.kind.is_summon() || self.summoner.is_some()
+    }
+
+    /// Chosen auto-spawn unit kind for a Necromancer (`Skeleton` by default).
+    pub fn effective_necro_spawn(&self) -> UnitKind {
+        match self.necro_spawn {
+            Some(UnitKind::Wraith) => UnitKind::Wraith,
+            _ => UnitKind::Skeleton,
+        }
+    }
     pub fn ready(&self) -> bool {
         self.ap > 0 || self.action_ready
     }
@@ -678,15 +1046,18 @@ impl Unit {
             cast_this_turn: false,
             summoner: None,
             recruit_origin: None,
+            necro_spawn: if kind == UnitKind::Necromancer { Some(UnitKind::Skeleton) } else { None },
+            necro_unfunded: false,
             move_anchor: None,
         }
     }
 
     pub fn known_spells(&self) -> Vec<Spell> {
-        if self.kind != UnitKind::Mage {
-            return Vec::new();
-        }
-        let mut spells = vec![Spell::Frost, Spell::Bounty];
+        let mut spells = match self.kind {
+            UnitKind::Mage => vec![Spell::HexWard, Spell::Bounty],
+            UnitKind::Necromancer => vec![Spell::MireCurse, Spell::RaiseSkeleton],
+            _ => return Vec::new(),
+        };
         if let Some(branch) = self.mage_branch {
             if self.level >= 2 {
                 spells.push(branch.lv2_spell());
@@ -714,7 +1085,7 @@ impl Unit {
     }
 
     pub fn next_upgrade_xp(&self) -> Option<u32> {
-        if self.kind != UnitKind::Mage {
+        if !self.kind.is_caster() {
             return None;
         }
         match self.level {
@@ -772,6 +1143,8 @@ pub struct Player {
     pub team_id: TeamId,
     #[serde(default)]
     pub color: PlayerColor,
+    #[serde(default)]
+    pub faction: Faction,
     pub resources: Resources,
     #[serde(default)]
     pub scrolls: Vec<Spell>,
@@ -795,6 +1168,8 @@ fn deserialize_players<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
         team_id: Option<TeamId>,
         #[serde(default)]
         color: Option<PlayerColor>,
+        #[serde(default)]
+        faction: Faction,
         resources: Resources,
         #[serde(default)]
         scrolls: Vec<Spell>,
@@ -834,6 +1209,7 @@ fn deserialize_players<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
             name: raw.name,
             team_id,
             color,
+            faction: raw.faction,
             resources: raw.resources,
             scrolls: raw.scrolls,
             forfeited: raw.forfeited,
@@ -952,8 +1328,10 @@ pub enum Action {
     UpgradeTown(VertexId),
     UpgradeCity(VertexId),
     BuildTileBuilding { kind: TileBuildingKind, tile: TileId },
-    /// Pause or queue-resume an owned spawner tile building (Armory, ArcheryRange, Arcanum, Siegeworks).
+    /// Pause or queue-resume an owned spawner tile building (Armory, ArcheryRange, Arcanum, Siegeworks, RuneVault, WreckYard).
     SetTileBuildingPaused { tile: TileId, paused: bool },
+    /// Choose what minion an owned Necromancer auto-raises at end of turn (`Skeleton`, or `Wraith` when an active Salt-Crypt is owned).
+    SetNecromancerSpawn { unit: UnitId, kind: UnitKind },
     MoveUnit { unit: UnitId, to: TileId },
     MoveUnits { units: Vec<UnitId>, to: TileId },
     Attack { unit: UnitId, target: Target },
@@ -971,6 +1349,8 @@ pub enum Action {
     ConfirmTrade { with: PlayerId },
     TradeWithBank { give: Resource, get: Resource },
     TradeAtMarket { tile: TileId, get: Resource },
+    /// Undead Tollhouse action: once per turn, transmute 3 Food into 1 Mana.
+    TideOffering,
     ProposeRecurringTrade { to: PlayerId, give: Resources, want: Resources },
     AcceptRecurringTrade,
     DeclineRecurringTrade,
@@ -1030,6 +1410,9 @@ pub enum RuleError {
     NoPendingRecurringTrade,
     NoSuchRecurringTrade,
     NonTradeableResource,
+    WrongFaction,
+    TideOfferingAlreadyUsed,
+    RequiresSaltCrypt,
 }
 
 impl fmt::Display for RuleError {
@@ -1096,6 +1479,9 @@ impl fmt::Display for RuleError {
             RuleError::NoPendingRecurringTrade => "No pending recurring trade proposal for you",
             RuleError::NoSuchRecurringTrade => "No such recurring trade agreement",
             RuleError::NonTradeableResource => "Mana cannot be traded",
+            RuleError::WrongFaction => "That belongs to another faction",
+            RuleError::TideOfferingAlreadyUsed => "Tide-Offering has already been used this turn",
+            RuleError::RequiresSaltCrypt => "Requires an active Salt-Crypt to raise Wraiths",
         })
     }
 }
@@ -1171,6 +1557,17 @@ pub enum Event {
     TileBuildingDestroyed { attacker: PlayerId, owner: PlayerId, tile: TileId, kind: TileBuildingKind },
     Repaired { player: PlayerId, target: RepairTarget, hp: u32 },
     UnitHealed { player: PlayerId, unit: UnitId, tile: TileId, hp: u32 },
+    SoulTollHarvested { player: PlayerId, unit: Option<UnitId>, tile: TileId, mana: u32 },
+    TideOfferingPaid { player: PlayerId, food: u32, mana: u32 },
+    MireCurseStruck { caster: PlayerId, tile: TileId, victim: PlayerId, damage: u32 },
+    NecromancerSpawnChanged { player: PlayerId, unit: UnitId, kind: UnitKind },
+    MinionDecayed { player: PlayerId, unit: UnitId, tile: TileId, damage: u32, destroyed: bool },
+    BonePileDropped { tile: TileId },
+    BonePileCleared { player: PlayerId, tile: TileId },
+    BonePileRaised { player: PlayerId, necromancer: UnitId, unit: UnitId, tile: TileId },
+    TileDiseased { tile: TileId, last_round: u32 },
+    DiseaseStruck { player: PlayerId, unit: UnitId, tile: TileId, damage: u32, destroyed: bool },
+    DiseaseCleared { tile: TileId },
     RobberRelocated { player: PlayerId, robber: RobberId, from: TileId, to: TileId },
     RobberWandered { robber: RobberId, from: TileId, to: TileId },
     RobberSpawned { robber: RobberId, tile: TileId },
@@ -1232,17 +1629,19 @@ impl Action {
             | Action::UpgradeCity(_)
             | Action::BuildTileBuilding { .. }
             | Action::SetTileBuildingPaused { .. }
+            | Action::SetNecromancerSpawn { .. }
             | Action::UpgradeMage { .. }
             | Action::Repair { .. }
             | Action::TradeWithBank { .. }
             | Action::TradeAtMarket { .. }
+            | Action::TideOffering
             | Action::LayBlockade { .. }
             | Action::LiftBlockade { .. }
             | Action::MoveUnit { .. }
             | Action::MoveUnits { .. } => true,
-            Action::CastSpell { spell, .. } => *spell != Spell::Lure,
+            Action::CastSpell { spell, .. } => !matches!(spell, Spell::Lure | Spell::PressGang),
             Action::CastMageSpell { spell, .. } => {
-                matches!(spell, Spell::Frost | Spell::Bounty | Spell::Mend)
+                matches!(spell, Spell::Frost | Spell::HexWard | Spell::Bounty | Spell::Mend | Spell::MireCurse | Spell::KnitBone)
             }
             _ => false,
         }
@@ -1274,6 +1673,8 @@ impl Action {
                         | Event::BlockadeLaid { .. }
                         | Event::BlockadeLifting { .. }
                         | Event::BankTraded { .. }
+                        | Event::TideOfferingPaid { .. }
+                        | Event::NecromancerSpawnChanged { .. }
                 )
             })
     }
@@ -1309,6 +1710,13 @@ pub struct Game {
     pub enchantments: Vec<Enchantment>,
     #[serde(default)]
     pub items: Vec<Item>,
+    /// Battlefield remains dropped by fallen combat units (consumed by nearby Undead Necromancers
+    /// or cleared by living units; otherwise rots into a [`DiseasedTile`]).
+    #[serde(default)]
+    pub bone_piles: Vec<BonePile>,
+    /// Tiles temporarily diseased by uncleared Fallen Bones (`-1 HP/turn` to living units).
+    #[serde(default)]
+    pub diseased_tiles: Vec<DiseasedTile>,
     /// When `true` (used by hand-crafted scenarios/tutorials), disables random round-end item spawning.
     #[serde(default)]
     pub fixed_items: bool,
@@ -1319,6 +1727,14 @@ pub struct Game {
     pub scripted_robber_path: Vec<TileId>,
     #[serde(default)]
     pub structures: Vec<Structure>,
+    /// Active match victory condition (`Conquest` by default; Conquest always stays active as fallback).
+    #[serde(default)]
+    pub win_condition: WinCondition,
+    /// Under [`WinCondition::KingOfTheHill`], the player whose team established uncontested
+    /// control of every Shrine on the island; wins if uncontested control holds until the
+    /// start of this player's next turn.
+    #[serde(default)]
+    pub koth_holder: Option<PlayerId>,
     pub trade: Option<TradeOffer>,
     #[serde(default)]
     pub recurring_trades: Vec<RecurringTrade>,
@@ -1329,6 +1745,8 @@ pub struct Game {
     pub next_piece_id: u32,
     #[serde(default)]
     pub bank_trades_this_turn: u32,
+    #[serde(default)]
+    pub tide_offering_used_this_turn: bool,
     pub events: Vec<LoggedEvent>,
     pub event_seq: u64,
 }
@@ -1352,8 +1770,22 @@ impl Game {
         settings: &Settings,
         rng: &mut Rng,
     ) -> Game {
+        let factions = vec![Faction::Human; names.len()];
+        Game::new_with_teams_colors_and_factions(names, teams, colors, &factions, settings, rng)
+    }
+
+    pub fn new_with_teams_colors_and_factions(
+        names: &[String],
+        teams: &[TeamId],
+        colors: &[PlayerColor],
+        factions: &[Faction],
+        settings: &Settings,
+        rng: &mut Rng,
+    ) -> Game {
+        let settings = settings.sanitized();
         let board = Board::layout(settings.map_size, settings.map_shape, rng);
-        let mut game = Game::with_board_teams_and_colors(names, teams, colors, board);
+        let mut game = Game::with_board_teams_colors_and_factions(names, teams, colors, factions, board);
+        game.win_condition = settings.win_condition;
         let tiles = game.board.tiles.len();
         let mut kinds = Vec::new();
         kinds.extend(std::iter::repeat_n(StructureKind::Shrine, settings.shrines.count(tiles)));
@@ -1388,9 +1820,21 @@ impl Game {
         colors: &[PlayerColor],
         board: Board,
     ) -> Game {
+        let factions = vec![Faction::Human; names.len()];
+        Game::with_board_teams_colors_and_factions(names, teams, colors, &factions, board)
+    }
+
+    pub fn with_board_teams_colors_and_factions(
+        names: &[String],
+        teams: &[TeamId],
+        colors: &[PlayerColor],
+        factions: &[Faction],
+        board: Board,
+    ) -> Game {
         assert!((balance::MIN_PLAYERS..=balance::MAX_PLAYERS).contains(&names.len()));
         assert_eq!(names.len(), teams.len());
         assert_eq!(names.len(), colors.len());
+        assert_eq!(names.len(), factions.len());
         let mut used_colors = Vec::with_capacity(colors.len());
         let players = names
             .iter()
@@ -1411,6 +1855,7 @@ impl Game {
                     name: name.clone(),
                     team_id,
                     color,
+                    faction: factions[i],
                     resources: balance::STARTING_RESOURCES,
                     scrolls: Vec::new(),
                     forfeited: false,
@@ -1438,15 +1883,20 @@ impl Game {
             robbers_quiet_until: 0,
             enchantments: Vec::new(),
             items: Vec::new(),
+            bone_piles: Vec::new(),
+            diseased_tiles: Vec::new(),
             fixed_items: false,
             scripted_robber_path: Vec::new(),
             structures: Vec::new(),
+            win_condition: WinCondition::Conquest,
+            koth_holder: None,
             trade: None,
             recurring_trades: Vec::new(),
             pending_recurring_trade: None,
             next_recurring_trade_id: 1,
             next_piece_id: 1,
             bank_trades_this_turn: 0,
+            tide_offering_used_this_turn: false,
             events: Vec::new(),
             event_seq: 0,
         }
@@ -1494,6 +1944,16 @@ impl Game {
     /// Team identifier assigned to `player` (independent of [`Self::color_of`]).
     pub fn team_of(&self, player: PlayerId) -> TeamId {
         self.players.get(player.index()).map_or_else(|| TeamId::from_index(player.index()), |p| p.team_id)
+    }
+
+    /// Playable faction assigned to `player` (`Human` by default).
+    pub fn faction_of(&self, player: PlayerId) -> Faction {
+        self.players.get(player.index()).map_or(Faction::Human, |p| p.faction)
+    }
+
+    /// True if `player` commands the Undead (Salt-Bound) faction.
+    pub fn is_undead(&self, player: PlayerId) -> bool {
+        self.faction_of(player) == Faction::Undead
     }
 
     /// True if `a` and `b` are the same player or share the same [`TeamId`].
@@ -1595,7 +2055,7 @@ impl Game {
 
     /// True if a unit belonging to `player` (optionally excluding `exclude` from the count)
     /// may stand on or pass through `tile`: no robber, no enemy units, and fewer than
-    /// [`balance::MAX_UNITS_PER_TILE`] other friendly/allied units already on `tile`.
+    /// the faction's stacking limit (`3` for Human, `5` for Undead) other friendly/allied units already on `tile`.
     pub fn can_stack_unit_on(&self, player: PlayerId, exclude: Option<UnitId>, tile: TileId) -> bool {
         if tile.index() >= self.board.tiles.len() || self.robber_at(tile).is_some() {
             return false;
@@ -1610,7 +2070,85 @@ impl Game {
             }
             friendly_count += 1;
         }
-        friendly_count < balance::MAX_UNITS_PER_TILE
+        friendly_count < balance::max_units_per_tile(self.faction_of(player))
+    }
+
+    pub fn bone_pile_at(&self, tile: TileId) -> Option<&BonePile> {
+        self.bone_piles.iter().find(|bp| bp.tile == tile)
+    }
+
+    pub fn diseased_tile_at(&self, tile: TileId) -> Option<&DiseasedTile> {
+        self.diseased_tiles.iter().find(|dt| dt.tile == tile)
+    }
+
+    /// True if `player` controls an active Salt-Crypt (unlocking Wraith auto-spawning on Necromancers).
+    pub fn has_active_salt_crypt(&self, player: PlayerId) -> bool {
+        self.tile_buildings.iter().flatten().any(|tb| {
+            tb.owner == player && tb.kind == TileBuildingKind::SaltCrypt && tb.inactive.is_none()
+        })
+    }
+
+    /// True when Summer's High Sun dries out Drowned Ground and shrinks Necromancer command tethers.
+    pub fn is_dried_mist(&self) -> bool {
+        self.season.current == Season::Summer
+    }
+
+    /// Active hex command tether radius around friendly Necromancers (`2` tiles normally, `1` in Summer).
+    pub fn necro_tether_radius(&self) -> u32 {
+        if self.is_dried_mist() {
+            balance::NECROMANCER_SUMMER_TETHER_RADIUS
+        } else {
+            balance::NECROMANCER_TETHER_RADIUS
+        }
+    }
+
+    /// True when `tile` lies within an Undead `player`'s Barrow or Bonekeep influence zone (Drowned Ground).
+    pub fn is_drowned_ground(&self, player: PlayerId, tile: TileId) -> bool {
+        self.is_undead(player) && self.local_unlock_tier(player, tile).is_some()
+    }
+
+    /// Returns the first Undead player whose Barrow/Bonekeep turns `tile` into Drowned Ground.
+    pub fn drowned_ground_owner(&self, tile: TileId) -> Option<PlayerId> {
+        self.players.iter().find(|p| p.faction == Faction::Undead && self.is_drowned_ground(p.id, tile)).map(|p| p.id)
+    }
+
+    /// Maximum retinue slots a Necromancer can maintain (`4` normally, `6` during Winter Surge).
+    pub fn necro_retinue_max(&self) -> u32 {
+        balance::NECROMANCER_RETINUE_BASE
+            + if self.season.current == Season::Winter { balance::NECROMANCER_RETINUE_WINTER_BONUS } else { 0 }
+    }
+
+    /// Retinue slots currently occupied by minions auto-raised by `necro_id`.
+    pub fn necro_retinue_used(&self, necro_id: UnitId) -> u32 {
+        self.units
+            .iter()
+            .filter(|u| u.recruit_origin == Some(RecruitOrigin::Necromancer(necro_id)) && !u.is_spell_summon())
+            .map(|u| balance::necro_retinue_weight(u.kind))
+            .sum()
+    }
+
+    /// True when a tethered Undead minion (`Skeleton` or Necromancer-raised `Wraith`) is unbound and will decay:
+    /// - Minions raised by a specific Necromancer must stay within active tether radius (`2` tiles, `1` in Summer)
+    ///   of **that** Necromancer; if that Necromancer dies, they become `Orphaned` and are never adopted by another.
+    /// - Independent minions (e.g. from `PressGang`) stay bound while within tether radius of any friendly Necromancer.
+    pub fn is_unbound_minion(&self, unit: &Unit) -> bool {
+        if !unit.kind.is_tethered_minion() || unit.is_spell_summon() {
+            return false;
+        }
+        let radius = self.necro_tether_radius();
+        match unit.recruit_origin {
+            Some(RecruitOrigin::Necromancer(master_id)) => !self.unit(master_id).is_some_and(|n| {
+                n.owner == unit.owner
+                    && n.kind == UnitKind::Necromancer
+                    && self.board.tile_hex_distance(unit.tile, n.tile) <= radius
+            }),
+            Some(RecruitOrigin::Orphaned) => true,
+            _ => !self.units.iter().any(|n| {
+                n.owner == unit.owner
+                    && n.kind == UnitKind::Necromancer
+                    && self.board.tile_hex_distance(unit.tile, n.tile) <= radius
+            }),
+        }
     }
 
     pub fn robber(&self, id: RobberId) -> Option<&Robber> {
@@ -1699,9 +2237,10 @@ impl Game {
     }
 
     pub fn wards_over(&self, tile: TileId) -> impl Iterator<Item = &Enchantment> + '_ {
-        self.enchantments
-            .iter()
-            .filter(move |e| e.spell == Spell::Ward && (e.tile == tile || self.board.are_adjacent(e.tile, tile)))
+        self.enchantments.iter().filter(move |e| {
+            e.spell.is_ward()
+                && (e.tile == tile || (e.spell.is_area_ward() && self.board.are_adjacent(e.tile, tile)))
+        })
     }
 
     pub fn warded_against(&self, tile: TileId, player: PlayerId) -> bool {
@@ -1730,12 +2269,13 @@ impl Game {
 
     /// Effective movement / action points per turn for a base unit of `kind` under current seasonal modifiers.
     pub fn unit_max_ap(&self, kind: UnitKind) -> u32 {
-        self.seasonal_modifiers().apply_unit_movement(kind.max_ap())
+        self.seasonal_modifiers().apply_unit_movement_for(kind.max_ap(), self.season.current, kind.faction())
     }
 
     /// Effective movement / action points per turn for a specific `unit` (including veterancy AP bonuses).
     pub fn unit_max_ap_for(&self, unit: &Unit) -> u32 {
-        self.seasonal_modifiers().apply_unit_movement(unit.base_max_ap())
+        self.seasonal_modifiers()
+            .apply_unit_movement_for(unit.base_max_ap(), self.season.current, self.faction_of(unit.owner))
     }
 
     /// Effective per-turn upkeep for a unit of `kind` under current seasonal modifiers.
@@ -1789,7 +2329,11 @@ impl Game {
                     .vertices
                     .iter()
                     .map(|v| v.id)
-                    .filter(|&v| self.building(v).is_none() && !(town && self.settlement_nearby(v)))
+                    .filter(|&v| {
+                        self.building(v).is_none()
+                            && !(town && self.settlement_nearby(v))
+                            && self.board.vertex(v).edges.iter().any(|&e| self.road(e).is_none())
+                    })
                     .collect()
             }
             _ => Vec::new(),
@@ -1834,7 +2378,7 @@ impl Game {
         if player.index() >= self.players.len() {
             return Err(RuleError::NoSuchPlayer);
         }
-        match action {
+        let result = match action {
             Action::SetupBuilding(v) => self.setup_building(player, v),
             Action::SetupRoad(e) => self.setup_road(player, e, rng),
             Action::BuildRoad(e) => {
@@ -1858,6 +2402,7 @@ impl Game {
                 Ok(())
             }
             Action::SetTileBuildingPaused { tile, paused } => self.set_tile_building_paused(player, tile, paused),
+            Action::SetNecromancerSpawn { unit, kind } => self.set_necromancer_spawn(player, unit, kind),
             Action::MoveUnit { unit, to } => self.move_unit(player, unit, to, rng),
             Action::MoveUnits { units, to } => self.move_units(player, &units, to, rng),
             Action::Attack { unit, target } => self.attack(player, unit, target),
@@ -1896,6 +2441,7 @@ impl Game {
             Action::ConfirmTrade { with } => self.confirm_trade(player, with),
             Action::TradeWithBank { give, get } => self.trade_with_bank(player, give, get),
             Action::TradeAtMarket { tile, get } => self.trade_at_market(player, tile, get),
+            Action::TideOffering => self.tide_offering(player),
             Action::ProposeRecurringTrade { to, give, want } => self.propose_recurring_trade(player, to, give, want),
             Action::AcceptRecurringTrade => self.accept_recurring_trade(player),
             Action::DeclineRecurringTrade => self.decline_recurring_trade(player),
@@ -1906,7 +2452,12 @@ impl Game {
                 Ok(())
             }
             Action::Forfeit => self.forfeit(player, rng),
+        };
+        if result.is_ok() && matches!(self.phase, Phase::Playing) {
+            self.sync_koth_hold();
+            self.check_dominion_victory();
         }
+        result
     }
 
     fn move_unit(&mut self, player: PlayerId, unit: UnitId, to: TileId, rng: &mut Rng) -> Result<(), RuleError> {
@@ -1918,7 +2469,9 @@ impl Game {
             let new_anchor = if to == anchor.origin { None } else { Some(anchor) };
             (u.tile, new_anchor, new_ap, u.kind.can_collect_items())
         };
-        let locks_move = self.warded_against(to, player) || (can_collect && self.item_at(to).is_some());
+        let clears_bone_pile = !self.is_undead(player) && self.bone_pile_at(to).is_some();
+        let locks_move =
+            self.warded_against(to, player) || (can_collect && self.item_at(to).is_some()) || clears_bone_pile;
         let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
         u.tile = to;
         u.ap = new_ap;
@@ -1927,6 +2480,10 @@ impl Game {
         self.log(Event::UnitMoved { player, unit, from, to });
         if !self.ward_hits_unit(player, unit, to) {
             return Ok(());
+        }
+        if clears_bone_pile {
+            self.bone_piles.retain(|bp| bp.tile != to);
+            self.log(Event::BonePileCleared { player, tile: to });
         }
         self.pick_up(player, unit, to, rng);
         if self.unit(unit).is_some() {
@@ -1996,6 +2553,211 @@ impl Game {
         Ok(())
     }
 
+    fn finish_match(&mut self, winner: PlayerId, reason: VictoryReason) {
+        self.phase = Phase::Finished { winner, reason };
+        self.trade = None;
+        self.pending_recurring_trade = None;
+        self.log(Event::Won { player: winner, reason });
+    }
+
+    /// Weighted settlement score for [`WinCondition::Dominion`]:
+    /// Outpost/Cairn = 1, Town/Barrow = 2, Castle/Bonekeep = 3.
+    pub const fn building_dominion_points(kind: BuildingKind) -> u32 {
+        match kind {
+            BuildingKind::Outpost => 1,
+            BuildingKind::Town => 2,
+            BuildingKind::City => 3,
+        }
+    }
+
+    /// Weighted Dominion settlement points currently owned by `player`.
+    pub fn player_dominion_points(&self, player: PlayerId) -> u32 {
+        self.buildings
+            .iter()
+            .flatten()
+            .filter(|b| b.owner == player)
+            .map(|b| Self::building_dominion_points(b.kind))
+            .sum()
+    }
+
+    /// Combined Dominion settlement points across all active (non-eliminated, non-forfeited)
+    /// players on `team`.
+    pub fn team_dominion_points(&self, team: TeamId) -> u32 {
+        self.active_players()
+            .into_iter()
+            .filter(|&p| self.team_of(p) == team)
+            .map(|p| self.player_dominion_points(p))
+            .sum()
+    }
+
+    /// Returns `(my_team_pts, best_rival_team_pts, target_lead)` when `WinCondition::Dominion` is active.
+    pub fn dominion_status(&self, player: PlayerId) -> Option<(u32, u32, u32)> {
+        let WinCondition::Dominion { lead } = self.win_condition else {
+            return None;
+        };
+        let my_team = self.team_of(player);
+        let my_pts = self.team_dominion_points(my_team);
+        let best_rival = self
+            .active_teams()
+            .into_iter()
+            .filter(|&t| t != my_team)
+            .map(|t| self.team_dominion_points(t))
+            .max()
+            .unwrap_or(0);
+        Some((my_pts, best_rival, lead))
+    }
+
+    /// Total number of Shrines on the island.
+    pub fn shrine_count(&self) -> usize {
+        self.structures.iter().filter(|s| s.kind == StructureKind::Shrine).count()
+    }
+
+    /// Number of Shrines currently owned by `team`.
+    pub fn team_shrines_owned(&self, team: TeamId) -> usize {
+        self.structures
+            .iter()
+            .filter(|s| {
+                s.kind == StructureKind::Shrine
+                    && s.owner.is_some_and(|owner| !self.is_inactive_player(owner) && self.team_of(owner) == team)
+            })
+            .count()
+    }
+
+    /// True when an opposing unit is standing on or actively capturing the Shrine at `tile`.
+    pub fn shrine_contested_against(&self, tile: TileId, team: TeamId) -> bool {
+        let enemy_unit = self
+            .units
+            .iter()
+            .any(|u| u.tile == tile && !self.is_inactive_player(u.owner) && self.team_of(u.owner) != team);
+        if enemy_unit {
+            return true;
+        }
+        self.structures
+            .iter()
+            .find(|s| s.tile == tile && s.kind == StructureKind::Shrine)
+            .and_then(|s| s.capturing)
+            .is_some_and(|cap| !self.is_inactive_player(cap) && self.team_of(cap) != team)
+    }
+
+    /// Returns `Some(team)` if at least one Shrine exists and `team` owns every Shrine
+    /// on the island with zero opposing units contesting any Shrine.
+    pub fn uncontested_shrine_king_team(&self) -> Option<TeamId> {
+        let mut shrines = self.structures.iter().filter(|s| s.kind == StructureKind::Shrine).peekable();
+        let first_owner = shrines.peek()?.owner?;
+        if self.is_inactive_player(first_owner) {
+            return None;
+        }
+        let team = self.team_of(first_owner);
+        for s in shrines {
+            let owner = s.owner?;
+            if self.is_inactive_player(owner) || self.team_of(owner) != team {
+                return None;
+            }
+            if self.shrine_contested_against(s.tile, team) {
+                return None;
+            }
+        }
+        Some(team)
+    }
+
+    /// Returns `(my_team_shrines, total_shrines, koth_holder, my_shrines_contested)` under King of the Hill.
+    pub fn koth_status(&self, player: PlayerId) -> Option<(usize, usize, Option<PlayerId>, bool)> {
+        if !matches!(self.win_condition, WinCondition::KingOfTheHill) {
+            return None;
+        }
+        let my_team = self.team_of(player);
+        let total = self.shrine_count();
+        let owned = self.team_shrines_owned(my_team);
+        let contested = owned == total
+            && total > 0
+            && self
+                .structures
+                .iter()
+                .filter(|s| s.kind == StructureKind::Shrine)
+                .any(|s| self.shrine_contested_against(s.tile, my_team));
+        Some((owned, total, self.koth_holder, contested))
+    }
+
+    pub(super) fn sync_koth_hold(&mut self) {
+        if !matches!(self.phase, Phase::Playing) || !matches!(self.win_condition, WinCondition::KingOfTheHill) {
+            self.koth_holder = None;
+            return;
+        }
+        let Some(king_team) = self.uncontested_shrine_king_team() else {
+            self.koth_holder = None;
+            return;
+        };
+        if let Some(holder) = self.koth_holder
+            && !self.is_inactive_player(holder)
+            && self.team_of(holder) == king_team
+        {
+            return;
+        }
+        let holder = if !self.is_inactive_player(self.current) && self.team_of(self.current) == king_team {
+            self.current
+        } else {
+            match self.active_players().into_iter().find(|&p| self.team_of(p) == king_team) {
+                Some(p) => p,
+                None => {
+                    self.koth_holder = None;
+                    return;
+                }
+            }
+        };
+        self.koth_holder = Some(holder);
+    }
+
+    pub(super) fn check_koth_turn_start_victory(&mut self, player: PlayerId) -> bool {
+        if !matches!(self.phase, Phase::Playing) || !matches!(self.win_condition, WinCondition::KingOfTheHill) {
+            return false;
+        }
+        let Some(holder) = self.koth_holder else {
+            return false;
+        };
+        if holder != player {
+            return false;
+        }
+        if self.uncontested_shrine_king_team() == Some(self.team_of(player)) {
+            self.finish_match(player, VictoryReason::KingOfTheHill);
+            true
+        } else {
+            self.koth_holder = None;
+            false
+        }
+    }
+
+    pub(super) fn check_dominion_victory(&mut self) -> bool {
+        if !matches!(self.phase, Phase::Playing) {
+            return false;
+        }
+        let WinCondition::Dominion { lead } = self.win_condition else {
+            return false;
+        };
+        let teams = self.active_teams();
+        if teams.len() < 2 {
+            return false;
+        }
+        let mut scores: Vec<(TeamId, u32)> = teams.into_iter().map(|t| (t, self.team_dominion_points(t))).collect();
+        scores.sort_by(|a, b| b.1.cmp(&a.1));
+        let (top_team, top_pts) = scores[0];
+        let second_pts = scores[1].1;
+        if top_pts >= second_pts.saturating_add(lead) {
+            let winner = if !self.is_inactive_player(self.current) && self.team_of(self.current) == top_team {
+                self.current
+            } else {
+                self.active_players()
+                    .into_iter()
+                    .filter(|&p| self.team_of(p) == top_team)
+                    .max_by_key(|&p| self.player_dominion_points(p))
+                    .expect("winning team has an active player")
+            };
+            self.finish_match(winner, VictoryReason::Dominion { lead });
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn check_last_survivor_victory(&mut self) -> bool {
         if matches!(self.phase, Phase::Finished { .. }) {
             return true;
@@ -2008,10 +2770,7 @@ impl Game {
                 .into_iter()
                 .find(|&p| self.team_of(p) == winning_team)
                 .expect("active team has an active player");
-            self.phase = Phase::Finished { winner, reason: VictoryReason::LastSurvivor };
-            self.trade = None;
-            self.pending_recurring_trade = None;
-            self.log(Event::Won { player: winner, reason: VictoryReason::LastSurvivor });
+            self.finish_match(winner, VictoryReason::LastSurvivor);
             true
         } else {
             false
@@ -2037,6 +2796,9 @@ impl Game {
         let kind = self.setup_building_kind(step);
         if kind.is_settlement() && self.settlement_nearby(v) {
             return Err(RuleError::SettlementTooClose);
+        }
+        if !self.board.vertex(v).edges.iter().any(|&e| self.road(e).is_none()) {
+            return Err(RuleError::EdgeTaken);
         }
         self.buildings[v.index()] = Some(Building::new(player, kind));
         self.phase = Phase::Setup { step, placing: SetupPlacing::Road { from: v } };
@@ -2135,7 +2897,8 @@ impl Game {
 
                 if let Some(tile) = pick {
                     let id = UnitId(self.next_id());
-                    let mut unit = Unit::new(id, player, UnitKind::Villager, tile);
+                    let kind = UnitKind::civilian_for(self.faction_of(player));
+                    let mut unit = Unit::new(id, player, kind, tile);
                     unit.recruit_origin = town_v.map(RecruitOrigin::Settlement);
                     self.units.push(unit);
                 }
@@ -2175,11 +2938,14 @@ impl Game {
     pub(super) fn begin_turn(&mut self, player: PlayerId, rng: &mut Rng) {
         self.current = player;
         self.bank_trades_this_turn = 0;
+        self.tide_offering_used_this_turn = false;
         self.trade = None;
         self.pending_recurring_trade = None;
         let mods = self.seasonal_modifiers();
+        let season = self.season.current;
+        let faction = self.faction_of(player);
         for unit in self.units.iter_mut().filter(|u| u.owner == player) {
-            unit.ap = mods.apply_unit_movement(unit.base_max_ap());
+            unit.ap = mods.apply_unit_movement_for(unit.base_max_ap(), season, faction);
             unit.action_ready = true;
             unit.attacked_this_turn = false;
             unit.cast_this_turn = false;
@@ -2187,9 +2953,20 @@ impl Game {
         }
         self.log(Event::TurnStarted { player, round: self.round });
 
+        if self.check_koth_turn_start_victory(player) {
+            return;
+        }
+        self.apply_mire_curse_tick(player);
+        self.apply_disease_tick(player);
         self.complete_structure_captures(player);
         self.harvest_turn(player, rng);
         self.resolve_upkeep(player);
+        if matches!(self.phase, Phase::Finished { .. }) {
+            return;
+        }
+        self.apply_undead_turn_start_effects(player);
+        self.sync_koth_hold();
+        self.check_dominion_victory();
     }
 
     /// Explicit deterministic end-of-round transition (GAME_DESIGN.md §9 Phase D).
@@ -2198,6 +2975,7 @@ impl Game {
         self.settle_recurring_trades();
         self.advance_bandits(rng);
         self.expire_enchantments();
+        self.expire_disease_and_bone_piles(round);
         self.tick_blockades();
         self.expire_and_replenish_items(rng);
         self.advance_season(rng);
@@ -2226,6 +3004,9 @@ impl Game {
             | Event::ManaGenerated { player, amount, .. }
             | Event::StructurePaid { player, amount, .. } => {
                 bump(&mut self.players, player, |s| s.resources_gained += amount);
+            }
+            Event::SoulTollHarvested { player, mana, .. } | Event::TideOfferingPaid { player, mana, .. } => {
+                bump(&mut self.players, player, |s| s.resources_gained += mana);
             }
             Event::WindfallPaid { player, gained } => {
                 bump(&mut self.players, player, |s| s.resources_gained += gained.total());

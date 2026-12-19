@@ -354,7 +354,7 @@ fn mage_xp_upgrades_all_three_branches_and_errors() {
         let u = g.unit(mage).unwrap();
         assert_eq!(u.level, 2);
         assert_eq!(u.mage_branch, Some(branch));
-        assert!(u.knows_spell(Spell::Frost));
+        assert!(u.knows_spell(Spell::HexWard));
         assert!(u.knows_spell(Spell::Bounty));
         assert!(u.knows_spell(lv2_spell));
         assert!(!u.knows_spell(lv3_spell));
@@ -406,12 +406,13 @@ fn mage_xp_upgrades_all_three_branches_and_errors() {
 }
 
 #[test]
-fn mage_frost_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown() {
+fn mage_hex_ward_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown() {
     let mut g = custom_game();
     let mut rng = Rng::new(5);
 
     let center = TileId(9);
     let adj = g.board.tile(center).neighbors[0];
+    let adj_other = g.board.tile(adj).neighbors.iter().copied().find(|&t| t != center && !g.board.are_adjacent(center, t)).unwrap();
     let barren_tile = g.board.tile(center).neighbors[1];
     g.board.tiles[barren_tile.index()].barren = true;
     let far_tile = g
@@ -420,8 +421,7 @@ fn mage_frost_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown(
         .find(|&t| t != center && !g.board.are_adjacent(center, t))
         .unwrap();
 
-    // Give P0 a Town touching `adj` so we can verify Frost/Bounty harvest effects,
-    // plus Food to cover Mage upkeep across rounds.
+    // Give P0 a Town touching `adj` plus Food to cover Mage upkeep across rounds.
     let v_adj = g.board.tile(adj).vertices[0];
     g.buildings[v_adj.index()] = Some(Building::new(P0, BuildingKind::Town));
     g.players[P0.index()].resources.food = 10;
@@ -429,24 +429,30 @@ fn mage_frost_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown(
     let mage2_tile = g.board.tile(center).neighbors[2];
     let mage1 = spawn_unit(&mut g, P0, UnitKind::Mage, center);
     let mage2 = spawn_unit(&mut g, P0, UnitKind::Mage, mage2_tile);
+    let enemy_on_adj = spawn_unit(&mut g, P1, UnitKind::Knight, adj);
+    let enemy_adjacent = spawn_unit(&mut g, P1, UnitKind::Knight, adj_other);
 
     // 0 Mana -> InsufficientMana and empty mage_spell_targets.
     assert_eq!(
-        g.can_cast_mage_spell(P0, mage1, Spell::Frost, MageSpellTarget::Tile(adj)),
+        g.can_cast_mage_spell(P0, mage1, Spell::HexWard, MageSpellTarget::Tile(adj)),
         Err(RuleError::InsufficientMana)
     );
-    assert!(g.mage_spell_targets(P0, mage1, Spell::Frost).is_empty());
+    assert!(g.mage_spell_targets(P0, mage1, Spell::HexWard).is_empty());
 
     // Give plenty of Mana.
     g.players[P0.index()].resources.mana = 20;
 
-    // Barren & out-of-range checks.
+    // HexWard works on barren tiles too (unlike Bounty), and rejects out-of-range tiles.
     assert_eq!(
-        g.can_cast_mage_spell(P0, mage1, Spell::Frost, MageSpellTarget::Tile(barren_tile)),
+        g.can_cast_mage_spell(P0, mage1, Spell::HexWard, MageSpellTarget::Tile(barren_tile)),
+        Ok(())
+    );
+    assert_eq!(
+        g.can_cast_mage_spell(P0, mage1, Spell::Bounty, MageSpellTarget::Tile(barren_tile)),
         Err(RuleError::SpellTarget)
     );
     assert_eq!(
-        g.can_cast_mage_spell(P0, mage1, Spell::Frost, MageSpellTarget::Tile(far_tile)),
+        g.can_cast_mage_spell(P0, mage1, Spell::HexWard, MageSpellTarget::Tile(far_tile)),
         Err(RuleError::NotAdjacent)
     );
     // Global spell rejected in CastMageSpell.
@@ -455,8 +461,8 @@ fn mage_frost_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown(
         Err(RuleError::SpellNotKnown)
     );
 
-    // Mage 1 casts Frost (2M) on `adj`.
-    g.apply(P0, Action::CastMageSpell { unit: mage1, spell: Spell::Frost, target: MageSpellTarget::Tile(adj) }, &mut rng)
+    // Mage 1 casts Hex Ward (2M) on `adj`: strikes ONLY `adj` (not `adj_other`)!
+    g.apply(P0, Action::CastMageSpell { unit: mage1, spell: Spell::HexWard, target: MageSpellTarget::Tile(adj) }, &mut rng)
         .unwrap();
     assert_eq!(g.players[P0.index()].resources.mana, 18);
     assert_eq!(
@@ -466,8 +472,20 @@ fn mage_frost_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown(
     );
     assert!(!g.unit(mage1).unwrap().action_ready);
     assert!(g.unit(mage1).unwrap().cast_this_turn);
-    assert_eq!(g.enchantment_at(adj).unwrap().spell, Spell::Frost);
-    assert_eq!(g.enchantment_at(adj).unwrap().last_round, 1 + balance::FROST_ROUNDS - 1);
+    assert_eq!(g.enchantment_at(adj).unwrap().spell, Spell::HexWard);
+    assert_eq!(g.enchantment_at(adj).unwrap().last_round, 1 + balance::WARD_ROUNDS - 1);
+    assert_eq!(
+        g.unit(enemy_on_adj).unwrap().hp,
+        balance::KNIGHT_HP - balance::WARD_DAMAGE,
+        "Hex Ward must strike enemy standing on target tile"
+    );
+    assert_eq!(
+        g.unit(enemy_adjacent).unwrap().hp,
+        balance::KNIGHT_HP,
+        "single-tile Hex Ward must NOT strike enemies on neighboring tiles"
+    );
+    assert!(g.warded_against(adj, P1));
+    assert!(!g.warded_against(adj_other, P1));
 
     // Mage 1 cannot cast a second spell this turn even with 1 AP and 18 Mana.
     assert_eq!(
@@ -475,7 +493,7 @@ fn mage_frost_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown(
         Err(RuleError::AlreadyCastThisTurn)
     );
 
-    // Mage 2 CAN cast Bounty (3M) on the SAME turn, replacing Frost on `adj` if adjacent or enchanting `center`!
+    // Mage 2 CAN cast Bounty (3M) on the SAME turn on `center`!
     let seq = g.event_seq;
     g.apply(
         P0,
@@ -492,13 +510,13 @@ fn mage_frost_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown(
         target: MageSpellTarget::Tile(center),
     }));
 
-    // Next round (Round 2): Frost is still active at start of Round 2, AND mage1 has NO cross-round cooldown!
+    // Next round (Round 2): Hex Ward is still active at start of Round 2, AND mage1 has NO cross-round cooldown!
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.round, 2);
-    assert_eq!(g.enchantment_at(adj).unwrap().spell, Spell::Frost);
+    assert_eq!(g.enchantment_at(adj).unwrap().spell, Spell::HexWard);
     assert!(!g.unit(mage1).unwrap().cast_this_turn);
 
-    // Mage 1 immediately casts Bounty (3M) on `adj`, replacing Frost (emits SpellFaded for Frost).
+    // Mage 1 immediately casts Bounty (3M) on `adj`, replacing Hex Ward (emits SpellFaded for HexWard).
     let seq = g.event_seq;
     g.apply(
         P0,
@@ -509,7 +527,7 @@ fn mage_frost_bounty_ap_limit_mana_cost_replacement_and_no_cross_round_cooldown(
     assert_eq!(g.players[P0.index()].resources.mana, 12);
     assert_eq!(g.enchantment_at(adj).unwrap().spell, Spell::Bounty);
     assert_eq!(g.enchantment_at(adj).unwrap().last_round, 2 + balance::BOUNTY_ROUNDS - 1);
-    assert!(events_since(&g, seq).contains(&Event::SpellFaded { tile: adj, spell: Spell::Frost }));
+    assert!(events_since(&g, seq).contains(&Event::SpellFaded { tile: adj, spell: Spell::HexWard }));
 
     // After Round 2 ends (moving to Round 3), center's Round-1 Bounty expires while adj's Round-2 Bounty lasts through Round 3.
     full_round_back_to(&mut g, P0, &mut rng);
