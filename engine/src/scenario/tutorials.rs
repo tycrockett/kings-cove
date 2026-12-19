@@ -668,12 +668,12 @@ pub(super) fn observe_tutorial_events(state: &mut ScenarioState, events: &[Event
                     ScenarioId::Episode2 => state.trigger_bark(
                         "ch2_halvar_truth",
                         ScenarioSpeaker::Halvar,
-                        "Alright, truce! I wasn't raiding you—the Gilded Charter seized the outer islands! They're coming north next!",
+                        "Alright, alright—truce! Stop swinging and read my manifest! The Gilded Charter just took the outer islands!",
                     ),
                     ScenarioId::Episode3 => state.trigger_bark(
                         "ch3_orm_defeated",
-                        ScenarioSpeaker::Valen,
-                        "So King's Cove dares burn a Charter banner? Remember this snow when my fleet arrives.",
+                        ScenarioSpeaker::BailiffOrm,
+                        "You burned a Chartered banner?! Swim back south I shall—and when Admiral Valen's squadron hears of this, King's Cove will pay in steel!",
                     ),
                     _ => None,
                 }.or(bark);

@@ -7439,7 +7439,7 @@ mod tests {
         h.press("id:tutorial-bark-banner").unwrap();
         h.wait_for_gone("Keep your soggy rocks! See you at the next fjord!", Duration::from_secs(3)).unwrap();
         h.wait_for("King's Cove Secured!").unwrap();
-        h.wait_for("Clean work, commander. Ledger's balanced, piers are ours, and Halvar's rowing for his life.")
+        h.wait_for("Clean work, Commander. Ledger's balanced, piers are ours, and Halvar's rowing for his life.")
             .unwrap();
         h.settle();
 
@@ -7500,7 +7500,7 @@ mod tests {
         h.press("id:trigger-ch9-win").unwrap();
 
         // Final bark fires first; tapping it transitions cleanly into the Act III Outro Cutscene!
-        h.wait_for("Halvar made it past the sea-wall! Hold my ledger, Commander… the cold tide's taking the pier!")
+        h.wait_for("The last barge just cleared the breakwater! We made it—now get off that pier, Commander!")
             .unwrap();
         h.press("id:tutorial-bark-banner").unwrap();
         h.wait_for("The Fall of King's Cove").unwrap();

@@ -150,7 +150,7 @@ pub(super) fn episode_10_guidance(state: &ScenarioState, game: &Game) -> Scenari
             total_steps: total,
             title: "Build a Tollhouse".into(),
             detail: "Tollhouses give 2:1 bank trade AND convert 3 Food into +1 Mana once per turn.".into(),
-            guide_line: "Good news, Captain: dead men don't eat wheat! Drop a Tollhouse on a tile near your Barrow so we can turn Food straight into Mana.".into(),
+            guide_line: "Good news, Commander: dead men don't eat wheat! Drop a Tollhouse on a tile near your Barrow so we can turn Food straight into Mana.".into(),
             guide_speaker: ScenarioSpeaker::TorstenUndead,
             hint: spot.map(|t| ScenarioHint {
                 target: ScenarioHintTarget::Tile(t),
@@ -639,11 +639,14 @@ pub(super) fn act4_5_guidance(state: &ScenarioState, game: &Game) -> ScenarioGui
     let speaker = state.id.guide_speaker();
     let enemies_left = helpers::living_enemy_count(game);
     let buildings_left = helpers::enemy_building_count(game);
+    let sole_rival = helpers::sole_living_enemy_name(game).unwrap_or_else(|| state.id.rival_name());
 
     let title_obj = match state.id {
         ScenarioId::Episode12 => format!("Shatter the Anchor-Warden's Sea-Chain Bastions ({buildings_left} left)"),
-        ScenarioId::Episode15 => format!("Defeat Cassian & the Anchor-Warden ({enemies_left} rivals left)"),
-        _ => format!("Destroy {}'s Holdings ({buildings_left} left)", state.id.rival_name()),
+        ScenarioId::Episode15 if enemies_left > 1 => {
+            format!("Defeat Cassian & the Anchor-Warden ({enemies_left} rivals left)")
+        }
+        _ => format!("Destroy {} Holdings ({buildings_left} left)", helpers::possessive(sole_rival)),
     };
 
     let objectives = vec![ScenarioObjective {
@@ -655,10 +658,13 @@ pub(super) fn act4_5_guidance(state: &ScenarioState, game: &Game) -> ScenarioGui
     let hint = if won {
         None
     } else {
-        helpers::first_enemy_building(game).map(|(v, t)| ScenarioHint {
-            target: ScenarioHintTarget::Vertex(v),
-            tooltip: format!("Assault {}'s settlements", state.id.rival_name()),
-            focus_tile: Some(t),
+        helpers::first_enemy_building(game).map(|(v, t)| {
+            let owner = helpers::building_owner_name(game, v).unwrap_or(sole_rival);
+            ScenarioHint {
+                target: ScenarioHintTarget::Vertex(v),
+                tooltip: format!("Assault {} settlements", helpers::possessive(owner)),
+                focus_tile: Some(t),
+            }
         })
     };
 
@@ -710,21 +716,21 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                     bark = state.trigger_bark(
                         "ch12_warden_speaks",
                         ScenarioSpeaker::AnchorWarden,
-                        "The sea keeps what the sea claims. No drowned keel has ever broken my three chains.",
+                        "Your bones strain against iron forged before King's Cove had a pier. No drowned keel has ever snapped my three chains.",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode13 && *round == 2 {
                     bark = state.trigger_bark(
                         "ch13_halvar_shock",
                         ScenarioSpeaker::Halvar,
-                        "Wait—is that a SKELETON waving a wet harbor ledger?! Torsten?! You old sea-dog, you came back!",
+                        "Hah! A skeleton waving a wet harbor ledger and Maren's ghosts tearing through Valen's flank—I knew the sea couldn't keep King's Cove down!",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode14 && *round == 2 {
                     bark = state.trigger_bark(
                         "ch14_dried_mist",
                         ScenarioSpeaker::MarenUndead,
-                        "Careful in this High Summer glare—our Command Tether shrinks to 1 tile and Drowned Ground won't mend us. Keep Necromancers tight to the line!",
+                        "Feel that southern glare? Keep your Wraiths and Skeletons tight beside our Necromancers—stray two tiles out in this heat and the tether snaps!",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode15 && *round == 2 {
@@ -752,28 +758,38 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                         ScenarioSpeaker::AnchorWarden,
                         "Impossible… the chains snap! Sail upward if you dare, salt-thief—the deep will follow you to shore!",
                     ),
-                    ScenarioId::Episode13 => state.trigger_bark(
-                        "ch13_valen_sunk",
-                        ScenarioSpeaker::Valen,
-                        "Dead men… fighting beside free raiders?! Sound retreat—warn Lord Cassian the harbor's ghosts have returned!",
-                    ),
+                    ScenarioId::Episode13 => {
+                        if *player == PlayerId(2) {
+                            state.trigger_bark(
+                                "ch13_valen_sunk",
+                                ScenarioSpeaker::Valen,
+                                "Dead men… fighting beside free raiders?! Sound retreat—warn Lord Cassian the harbor's ghosts have returned!",
+                            )
+                        } else {
+                            state.trigger_bark(
+                                "ch13_halvar_down",
+                                ScenarioSpeaker::Halvar,
+                                "My jetty's gone—pulling my crew back into the fog! Don't let Valen slip away, Commander!",
+                            )
+                        }
+                    }
                     ScenarioId::Episode14 => state.trigger_bark(
                         "ch14_cassian_flees",
                         ScenarioSpeaker::Cassian,
-                        "My Golden Bastion… broken! Pull the remaining armada back to King's Cove—we end this where it started!",
+                        "My Gilded Bastion… broken! Pull the remaining armada back north—we burn King's Cove to the waterline!",
                     ),
                     ScenarioId::Episode15 => {
                         if *player == PlayerId(1) {
                             state.trigger_bark(
                                 "ch15_cassian_down",
                                 ScenarioSpeaker::Cassian,
-                                "The Charter… sunk in a northern cove… impossible!",
+                                "No—my flagship is going down! The Gilded Charter's fleet… shattered!",
                             )
                         } else {
                             state.trigger_bark(
                                 "ch15_warden_down",
                                 ScenarioSpeaker::AnchorWarden,
-                                "You have broken the ledger of the deep itself. Hold your undying harbor, Captain.",
+                                "My abyssal chains… broken even here on the surface!",
                             )
                         }
                     }

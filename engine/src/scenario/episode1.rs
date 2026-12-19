@@ -311,8 +311,7 @@ pub(super) fn episode_1_guidance(state: &ScenarioState, game: &Game) -> Scenario
             total_steps: TOTAL_STEPS,
             title: "King's Cove Secured!".to_owned(),
             detail: "Every rival outpost has fallen—the cove is yours.".to_owned(),
-            guide_line: "Clean work, commander. Ledger's balanced, piers are ours, and Halvar's rowing for his life."
-                .to_owned(),
+            guide_line: ScenarioId::Episode1.epilogue().to_owned(),
             hint: None,
             objectives,
             guide_speaker: ScenarioSpeaker::Torsten,

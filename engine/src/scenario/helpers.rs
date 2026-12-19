@@ -226,3 +226,26 @@ pub fn living_enemy_count(game: &Game) -> usize {
         .filter(|&p| !game.are_allies(p, HUMAN_SEAT) && !game.players[p.index()].eliminated)
         .count()
 }
+
+/// Display name of the sole remaining enemy player, if exactly one enemy survives.
+pub fn sole_living_enemy_name(game: &Game) -> Option<&str> {
+    let mut living = (0..game.players.len())
+        .map(|i| PlayerId(i as u8))
+        .filter(|&p| !game.are_allies(p, HUMAN_SEAT) && !game.players[p.index()].eliminated);
+    let first = living.next()?;
+    if living.next().is_some() {
+        return None;
+    }
+    Some(game.players[first.index()].name.as_str())
+}
+
+/// Display name of the player who owns the corner building at `v`, if any.
+pub fn building_owner_name(game: &Game, v: VertexId) -> Option<&str> {
+    let owner = game.building(v)?.owner;
+    game.players.get(owner.index()).map(|p| p.name.as_str())
+}
+
+/// Formats a clean possessive (`"Halvar's"`, `"Hired Corsairs'"`).
+pub fn possessive(name: &str) -> String {
+    if name.ends_with('s') { format!("{name}'") } else { format!("{name}'s") }
+}

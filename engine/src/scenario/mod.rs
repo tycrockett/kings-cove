@@ -195,44 +195,44 @@ impl ScenarioId {
         }
     }
 
-    /// Concise pre-mission story briefing shown on the Campaign Sea-Chart.
+    /// Concise pre-mission story briefing spoken by [`Self::guide_speaker`] on the Campaign Sea-Chart.
     pub const fn briefing(self) -> &'static str {
         match self {
-            Self::Episode1 => "Halvar's crew battered our watch outpost at dawn. Patch the timber, rally your first Knights, and chase the raider off Saltwind Cove.",
-            Self::Episode2 => "We tracked Halvar's iron skiffs into Smuggler's Strait. Raise Archers, seize the neutral Mill and Shrine, open a Market, and cycle mixed unit stacks to break his narrows.",
-            Self::Episode3 => "A Gilded Charter tax-bailiff has seized Frostfall Keep just as Winter closes in. Upgrade a Castle, summon Mages and Battering Rams, and brace your economy for the freeze.",
-            Self::Episode4 => "Charter gold has split the outer fjords—Jarl Soren took their coin while their Factor grabs the central quarry. Outmaneuver both rivals and win coastal mage Maren to our banner.",
-            Self::Episode5 => "Admiral Valen's first Imperial squadron has hit the iron narrows. Halvar swallowed his pride and sailed under our flag—hold the twin tides together and sink Valen's beachhead.",
-            Self::Episode6 => "A brutal Winter locks the straits while Valen's Knights and Frost Mages choke the harbor mills. Keep your Towns warm, crack his blockade, and burn his supply piers.",
-            Self::Episode7 => "Summer melts the ice and opens the road south. Storm Valen's Golden Toll fortress with Castles, veteran Mages, and siege engines—before he can reinforce.",
-            Self::Episode8 => "Valen's fortress was bait! Smoke rises over King's Cove as Cassian's main armada strikes home. Smash through mercenary raiders and Imperial vanguards blocking the straits.",
-            Self::Episode9 => "Cassian's Golden Armada surrounds King's Cove. We cannot break his fleet—hold the Evacuation Pier through Round 6 so Halvar can ferry the townsfolk to safety.",
-            Self::Episode10 => "You wake beneath the waves on a bleached shoal—with skeletal Old Torsten still clutching his wet ledger. Raise a Tollhouse and Rune-Vault, command tethered Skeletons, and claim the drowned yard.",
-            Self::Episode11 => "Maren survived the dive and unlocked the sunken runes. Raise a Salt-Crypt for swift Wraiths, build a Wreck-Yard for Bone-Catapults, and crush the rival drowned captains.",
+            Self::Episode1 => "Halvar's crew battered our watch outpost before sunrise. Patch the timber, raise an Armory, and run the raider off Saltwind Cove.",
+            Self::Episode2 => "We tracked Halvar's iron skiffs into Smuggler's Strait. Claim the neutral Mill and Shrine, raise Archers, open a Market, and cycle mixed stacks to break his narrows.",
+            Self::Episode3 => "A Gilded Charter tax-bailiff has seized Frostfall Keep just as Winter closes in. Upgrade to a Castle, raise Mages and Battering Rams, and brace our hearths for the freeze.",
+            Self::Episode4 => "Charter gold has split the outer fjords—Jarl Soren took their coin while their Factor grabs the central quarry. My wards are yours, Commander; let's outmaneuver both banners.",
+            Self::Episode5 => "Admiral Valen's first Imperial squadron has hit the iron narrows. I promised a truce—and nobody raids northern piers except me! Push from the north while my skiffs hit his southern flank.",
+            Self::Episode6 => "A brutal Winter locks the straits while Valen's Knights and Frost Mages choke our harbor mill and mine. Keep our Towns and Castles warm, crack his blockade, and burn his supply piers.",
+            Self::Episode7 => "Summer thawed the ice and opened the road south. Let's storm Valen's Golden Toll fortress with Castles, veteran Mages, and siege engines before Cassian can reinforce him.",
+            Self::Episode8 => "Valen's fortress was bait—black smoke is rising over King's Cove! Cassian's vanguard and hired corsairs have sealed the middle strait. Smash through both lines so we can reach home!",
+            Self::Episode9 => "Cassian's Golden Armada surrounds King's Cove. We cannot break his whole fleet—hold the Evacuation Pier through Round 6 so Halvar can ferry our townsfolk past the breakwater.",
+            Self::Episode10 => "Easy now, Commander—we woke on a bleached shoal beneath the waves, and yes, I kept the ledger dry. Raise a Tollhouse and Rune-Vault, tether your Skeletons, and take Skegg's drowned yard.",
+            Self::Episode11 => "I survived the dive, Commander—and the sunken runes answer far faster than surface fire. Use our Salt-Crypt for swift Wraiths, build a Wreck-Yard for Bone-Catapults, and break the Drowned Corsair guarding the shoal.",
             Self::Episode12 => "The dead do not leave the deep unchallenged. The Anchor-Warden has locked the whirlpool gate with three Sea-Chain bastions—shatter his citadels to breach the surface.",
-            Self::Episode13 => "Your ghost-fleet bursts through Winter fog outside Halvar's starving rebel jetty just as Valen closes in. Unleash Winter Surge alongside living allies and shatter Valen's siege.",
-            Self::Episode14 => "You bring the Salt-Bound to Cassian's sunlit Gilded Bastion. High Summer dries your mist and shrinks your tether to 1 tile—outsmart the Imperial host with Wraiths, Catapults, and dark magic.",
-            Self::Episode15 => "Full circle back to King's Cove. Cassian's final Golden Armada presses from the south while the Anchor-Warden rises from the northern trench. Defeat both to rule the Undying Harbor.",
+            Self::Episode13 => "Our ghost-fleet just burst through Winter fog right beside Halvar's starving rebel jetty as Valen closes in! Unleash Winter Surge alongside our living allies and shatter Valen's siege.",
+            Self::Episode14 => "We've brought the Salt-Bound to Cassian's sunlit Gilded Bastion, Commander. High Summer dries our mist and shrinks our tether to 1 tile—keep our Necromancers tight behind our Wraiths and Catapults.",
+            Self::Episode15 => "Full circle back on King's Cove's own piers! Cassian's final Golden Armada presses from the south while the Anchor-Warden rises from the northern trench. Defeat both to rule our Undying Harbor.",
         }
     }
 
-    /// Post-victory story epilogue line.
+    /// Post-victory story epilogue line spoken by [`Self::guide_speaker`].
     pub const fn epilogue(self) -> &'static str {
         match self {
-            Self::Episode1 => "Clean work, commander. Ledger's balanced, piers are ours, and Halvar's rowing for his life.",
-            Self::Episode2 => "Halvar dropped his cargo manifest—he wasn't hoarding iron for himself. The Gilded Charter just annexed the outer straits.",
-            Self::Episode3 => "Frostfall Keep is ours, and the Charter's bailiff is swimming south. That banner we just burned means open war with the Empire.",
-            Self::Episode4 => "The quarry belongs to the Free Coves, and Maren's arcane lantern joins our harbor watch. Valen's sails are already on the horizon.",
-            Self::Episode5 => "Valen's vanguard is driftwood! Even Halvar admits we make a decent fleet—though he still owes us two barrels of pitch.",
-            Self::Episode6 => "The supply pier burns bright against the snow. The coves survived the Winter blockade—now Summer belongs to us.",
-            Self::Episode7 => "The Golden Toll has fallen… wait—look north! Black smoke over King's Cove! Valen drew our whole fleet south on purpose!",
+            Self::Episode1 => "Clean work, Commander. Ledger's balanced, piers are ours, and Halvar's rowing for his life.",
+            Self::Episode2 => "Halvar dropped his cargo manifest—he wasn't hoarding iron to raid King's Cove. He was arming against the Gilded Charter, and their ships are already at Frostfall Keep.",
+            Self::Episode3 => "Frostfall Keep is ours, and Bailiff Orm is swimming south. Burning a Charter banner means open war with Lord Cassian's empire.",
+            Self::Episode4 => "The quarry belongs to the Free Coves, and my cliff-beacons now watch your harbor. Keep your wards sharp—Admiral Valen's sails are already on the horizon.",
+            Self::Episode5 => "Valen's vanguard is driftwood! Alright, I'll admit it—we make a decent fleet, Commander. And tell Torsten I'm good for those two barrels of pitch.",
+            Self::Episode6 => "Valen's supply pier burns bright against the snow. The coves survived the Winter blockade—now Summer belongs to us.",
+            Self::Episode7 => "The Golden Toll has fallen… wait—look north across the water! Black smoke is rising over King's Cove!",
             Self::Episode8 => "The strait is clear, though the harbor bells are already ringing alarm. Full sail for King's Cove—every oar in the water!",
             Self::Episode9 => "Halvar's boats cleared the breakwater! The pier is gone beneath us, Commander… hold fast to the ledger. If the sea takes us, we're taking the sea.",
-            Self::Episode10 => "Ha! Good news, Captain: dead men don't eat wheat, and we own the sunken shipyard. Now let's go find Maren in the deep.",
-            Self::Episode11 => "Wraiths, Bone-Catapults, and a century of drowned crews at our back. Only the Anchor-Warden's chains stand between us and the surface.",
+            Self::Episode10 => "Skegg's sunken shipyard is ours, Commander, and the Salt-Bound rally to our flag. Now let's haul anchor and find Maren deeper in the reef.",
+            Self::Episode11 => "The Drowned Corsair is broken, and a century of drowned crews answers our runes. Only the Anchor-Warden's three chains stand between us and the surface.",
             Self::Episode12 => "The third chain snaps! The whirlpool opens upward—set bone-sails for the living sea! King's Cove is about to see its ghosts return.",
-            Self::Episode13 => "Valen's siege is broken! Halvar nearly fainted when I yelled about his unpaid mooring fees—living and dead sail together now.",
-            Self::Episode14 => "Even under blinding Summer sun, the Gilded Bastion cracked. Cassian's running back toward our harbor for one last desperate stand.",
+            Self::Episode13 => "Valen's siege is broken! Halvar nearly dropped his axe when I yelled about his unpaid mooring fees—living and dead sail together now.",
+            Self::Episode14 => "Even under blinding Summer sun, the Gilded Bastion cracked. We beat Cassian back to King's Cove—now he's throwing his last warships at our harbor.",
             Self::Episode15 => "Cassian's armada is sunk, and the Anchor-Warden yields the harbor. Raise the lanterns—living ships and skeletal hulls share King's Cove forever!",
         }
     }
@@ -380,7 +380,7 @@ impl ScenarioSpeaker {
     pub const fn role(self) -> &'static str {
         match self {
             Self::Torsten => "Harbor Quartermaster",
-            Self::Halvar => "Cove Raider",
+            Self::Halvar => "Raider Captain",
             Self::BailiffOrm => "Gilded Charter Tax-Bailiff",
             Self::TorstenUndead => "Drowned Quartermaster",
             Self::Maren => "Coastal Mage",
@@ -388,6 +388,19 @@ impl ScenarioSpeaker {
             Self::Valen => "Gilded Charter Admiral",
             Self::Cassian => "Lord-Governor of the Charter",
             Self::AnchorWarden => "Keeper of the Deep",
+        }
+    }
+
+    /// Context-aware speaker role for `chapter` so evolving characters (such as
+    /// Halvar's arc from Raider Captain to Truce-Bound Raider to Free Coves Captain)
+    /// always display their current standing in the story.
+    pub const fn role_in(self, chapter: ScenarioId) -> &'static str {
+        match (self, chapter.chapter_number()) {
+            (Self::Halvar, 1..=2) => "Raider Captain",
+            (Self::Halvar, 3) => "Truce-Bound Raider",
+            (Self::Halvar, 13) => "Free Coves Rebel",
+            (Self::Halvar, _) => "Free Coves Captain",
+            _ => self.role(),
         }
     }
 }
@@ -928,5 +941,70 @@ mod tests {
         }
         assert!(ScenarioId::Episode9.outro_cutscene().is_some());
         assert!(ScenarioId::Episode15.outro_cutscene().is_some());
+    }
+
+    #[test]
+    fn story_dialogue_continuity_and_speaker_consistency() {
+        // 1. No chapter briefing or epilogue should refer to its own guide_speaker in 3rd person.
+        for id in ScenarioId::ALL {
+            let speaker = id.guide_speaker();
+            let self_name = match speaker {
+                ScenarioSpeaker::Torsten | ScenarioSpeaker::TorstenUndead => "Torsten",
+                ScenarioSpeaker::Halvar => "Halvar",
+                ScenarioSpeaker::Maren | ScenarioSpeaker::MarenUndead => "Maren",
+                _ => continue,
+            };
+            assert!(
+                !id.briefing().contains(self_name),
+                "Ch. {} briefing (spoken by {speaker:?}) refers to {self_name} in 3rd person: {}",
+                id.chapter_number(),
+                id.briefing()
+            );
+            assert!(
+                !id.epilogue().contains(self_name),
+                "Ch. {} epilogue (spoken by {speaker:?}) refers to {self_name} in 3rd person: {}",
+                id.chapter_number(),
+                id.epilogue()
+            );
+        }
+
+        // 2. Halvar's displayed role evolves across the campaign.
+        assert_eq!(ScenarioSpeaker::Halvar.role_in(ScenarioId::Episode1), "Raider Captain");
+        assert_eq!(ScenarioSpeaker::Halvar.role_in(ScenarioId::Episode3), "Truce-Bound Raider");
+        assert_eq!(ScenarioSpeaker::Halvar.role_in(ScenarioId::Episode5), "Free Coves Captain");
+        assert_eq!(ScenarioSpeaker::Halvar.role_in(ScenarioId::Episode13), "Free Coves Rebel");
+
+        // 3. Chapter 3 defeat bark must come from Bailiff Orm (never prematurely from Valen).
+        let (_, mut ch3) = ScenarioState::start(ScenarioId::Episode3, "Astrid");
+        let ch3_bark = ch3
+            .observe_events(&[Event::PlayerEliminated { player: RIVAL_SEAT, by: Some(HUMAN_SEAT) }])
+            .expect("Ch 3 rival elimination bark");
+        assert_eq!(ch3_bark.speaker, ScenarioSpeaker::BailiffOrm);
+
+        // 4. Chapter 5 & 13 allied Halvar fall must NOT fire Valen's defeat bark.
+        for ch in [ScenarioId::Episode5, ScenarioId::Episode13] {
+            let (_, mut st) = ScenarioState::start(ch, "Astrid");
+            let halvar_bark = st
+                .observe_events(&[Event::PlayerEliminated { player: PlayerId(1), by: Some(PlayerId(2)) }])
+                .expect("allied Halvar bark");
+            assert_eq!(halvar_bark.speaker, ScenarioSpeaker::Halvar);
+            let valen_bark = st
+                .observe_events(&[Event::PlayerEliminated { player: PlayerId(2), by: Some(HUMAN_SEAT) }])
+                .expect("Valen defeat bark");
+            assert_eq!(valen_bark.speaker, ScenarioSpeaker::Valen);
+        }
+
+        // 5. Chapter 4 & 8 only trigger their final victory bark once BOTH rivals are eliminated.
+        for (ch, win_id) in [(ScenarioId::Episode4, "ch4_maren_win"), (ScenarioId::Episode8, "ch8_home_bound")] {
+            let (_, mut st) = ScenarioState::start(ch, "Astrid");
+            let first = st
+                .observe_events(&[Event::PlayerEliminated { player: PlayerId(1), by: Some(HUMAN_SEAT) }])
+                .expect("first rival down bark");
+            assert_ne!(first.id, win_id, "must not fire victory bark while second rival lives");
+            let second = st
+                .observe_events(&[Event::PlayerEliminated { player: PlayerId(2), by: Some(HUMAN_SEAT) }])
+                .expect("second rival down bark");
+            assert_eq!(second.id, win_id);
+        }
     }
 }

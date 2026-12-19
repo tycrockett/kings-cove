@@ -264,7 +264,7 @@ pub fn screen(app: AppState) -> View {
                 .border_color(hexa(accent, 0.45))
                 .child(bold(format!("Introduces: {names}"), 10.0, accent))
         });
-        let profile = tutorial::npc_profile(selected.guide_speaker());
+        let profile = tutorial::npc_profile_in(selected.guide_speaker(), Some(selected));
         let portrait_uri = profile.portrait_uri;
         let portrait = view()
             .size(px(56.0))

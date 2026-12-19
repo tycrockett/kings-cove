@@ -4,7 +4,7 @@
 
 use std::f32::consts::TAU;
 
-use kings_cove_engine::{Phase, ScenarioHintTarget, ScenarioSpeaker};
+use kings_cove_engine::{Phase, ScenarioHintTarget, ScenarioId, ScenarioSpeaker};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -32,8 +32,13 @@ pub struct NpcProfile {
     pub occupation: &'static str,
 }
 
-/// Resolves the illustrated portrait and identity metadata for a scenario speaker.
+/// Resolves the illustrated portrait and identity metadata for a scenario speaker,
+/// adapting evolving roles (such as Halvar's arc) to `chapter` when provided.
 pub fn npc_profile(speaker: ScenarioSpeaker) -> NpcProfile {
+    npc_profile_in(speaker, None)
+}
+
+pub fn npc_profile_in(speaker: ScenarioSpeaker, chapter: Option<ScenarioId>) -> NpcProfile {
     let portrait_uri = match speaker {
         ScenarioSpeaker::Torsten => sprites::PORTRAIT_TORSTEN,
         ScenarioSpeaker::Halvar => sprites::PORTRAIT_HALVAR,
@@ -45,7 +50,8 @@ pub fn npc_profile(speaker: ScenarioSpeaker) -> NpcProfile {
         ScenarioSpeaker::Cassian => sprites::PORTRAIT_CASSIAN,
         ScenarioSpeaker::AnchorWarden => sprites::PORTRAIT_ANCHOR_WARDEN,
     };
-    NpcProfile { portrait_uri, name: speaker.name(), occupation: speaker.role() }
+    let occupation = chapter.map_or_else(|| speaker.role(), |c| speaker.role_in(c));
+    NpcProfile { portrait_uri, name: speaker.name(), occupation }
 }
 
 /// Signature `(accent, card_bg)` color pairing for a scenario speaker.
@@ -657,7 +663,7 @@ pub fn objective_overlay(app: AppState) -> impl IntoElement {
         let active_id = app.active_scenario.get();
         let next_chapter = active_id.and_then(|id| id.next());
         let guide_card = show_card.then(|| {
-            let profile = npc_profile(guidance.guide_speaker);
+            let profile = npc_profile_in(guidance.guide_speaker, active_id);
             let controls = view()
                 .flex_row()
                 .items_center()
@@ -960,7 +966,7 @@ pub fn bark_overlay(app: AppState) -> impl IntoElement {
         let left_pad = if side == DockSide::Left { hud.side_w + 16.0 } else { 16.0 };
         let right_pad = if side == DockSide::Right { hud.side_w + 16.0 } else { 16.0 };
 
-        let profile = npc_profile(bark.speaker);
+        let profile = npc_profile_in(bark.speaker, app.active_scenario.get_untracked());
         let (accent, bg) = speaker_theme(bark.speaker);
 
         let continue_arrow = view()

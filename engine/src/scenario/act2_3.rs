@@ -498,12 +498,13 @@ pub(super) fn act2_3_guidance(state: &ScenarioState, game: &Game) -> ScenarioGui
 
     let enemies_left = helpers::living_enemy_count(game);
     let buildings_left = helpers::enemy_building_count(game);
+    let sole_rival = helpers::sole_living_enemy_name(game).unwrap_or_else(|| state.id.rival_name());
     let objectives = vec![ScenarioObjective {
         id: format!("{}_conquest", state.id.slug()),
         title: if enemies_left > 1 {
             format!("Defeat All Rivals ({enemies_left} remaining)")
         } else {
-            format!("Shatter {}'s Settlements ({buildings_left} left)", state.id.rival_name())
+            format!("Shatter {} Settlements ({buildings_left} left)", helpers::possessive(sole_rival))
         },
         done: won,
     }];
@@ -511,10 +512,13 @@ pub(super) fn act2_3_guidance(state: &ScenarioState, game: &Game) -> ScenarioGui
     let hint = if won {
         None
     } else {
-        helpers::first_enemy_building(game).map(|(v, t)| ScenarioHint {
-            target: ScenarioHintTarget::Vertex(v),
-            tooltip: format!("Strike {}'s holdings", state.id.rival_name()),
-            focus_tile: Some(t),
+        helpers::first_enemy_building(game).map(|(v, t)| {
+            let owner = helpers::building_owner_name(game, v).unwrap_or(sole_rival);
+            ScenarioHint {
+                target: ScenarioHintTarget::Vertex(v),
+                tooltip: format!("Strike {} holdings", helpers::possessive(owner)),
+                focus_tile: Some(t),
+            }
         })
     };
 
@@ -551,7 +555,7 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                     bark = state.trigger_bark(
                         "ch9_cassian_wave",
                         ScenarioSpeaker::Cassian,
-                        "Look how prettily your northern timber burns. Surrender the cove and I'll spare the piers.",
+                        "Your outer walls are cracking, Commander. Drop your banners—no barge is making it past my rams!",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode9 && *round == 5 {
@@ -564,38 +568,90 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                 if state.id == ScenarioId::Episode9 && *round >= 6 {
                     bark = state.trigger_bark(
                         "ch9_fall_into_tide",
-                        ScenarioSpeaker::Torsten,
-                        "Halvar made it past the sea-wall! Hold my ledger, Commander… the cold tide's taking the pier!",
+                        ScenarioSpeaker::Halvar,
+                        "The last barge just cleared the breakwater! We made it—now get off that pier, Commander!",
                     ).or(bark);
                 }
             }
             Event::PlayerEliminated { player, .. } if *player != HUMAN_SEAT => {
                 bark = match state.id {
-                    ScenarioId::Episode4 => state.trigger_bark(
-                        "ch4_maren_win",
-                        ScenarioSpeaker::Maren,
-                        "That settles the Charter's gold. Keep your wards sharp—Valen's armada won't be far behind.",
-                    ),
-                    ScenarioId::Episode5 => state.trigger_bark(
-                        "ch5_valen_retreat",
-                        ScenarioSpeaker::Valen,
-                        "Impressive for harbor rats. Let's see how bravely you sail when Winter locks the straits.",
-                    ),
+                    ScenarioId::Episode4 => {
+                        if *player == PlayerId(1) {
+                            state.mark_milestone("ch4_factor_down");
+                        } else if *player == PlayerId(2) {
+                            state.mark_milestone("ch4_soren_down");
+                        }
+                        if state.has_milestone("ch4_factor_down") && state.has_milestone("ch4_soren_down") {
+                            state.trigger_bark(
+                                "ch4_maren_win",
+                                ScenarioSpeaker::Maren,
+                                "Both banners are broken and the quarry is ours! Keep your wards sharp—Admiral Valen's sails won't be far behind.",
+                            )
+                        } else if *player == PlayerId(1) {
+                            state.trigger_bark(
+                                "ch4_factor_out",
+                                ScenarioSpeaker::Maren,
+                                "The Charter Factor's coffers are empty! Now push Jarl Soren off the southern cliffs.",
+                            )
+                        } else {
+                            state.trigger_bark(
+                                "ch4_soren_out",
+                                ScenarioSpeaker::Maren,
+                                "Jarl Soren's out of the fight! Only the Charter Factor stands between us and the quarry.",
+                            )
+                        }
+                    }
+                    ScenarioId::Episode5 => {
+                        if *player == PlayerId(2) {
+                            state.trigger_bark(
+                                "ch5_valen_retreat",
+                                ScenarioSpeaker::Valen,
+                                "Impressive for harbor rats. Let's see how bravely you sail when Winter locks the straits.",
+                            )
+                        } else {
+                            state.trigger_bark(
+                                "ch5_halvar_down",
+                                ScenarioSpeaker::Halvar,
+                                "My planks are splintered—pulling my skiffs clear to patch up! Finish Valen for both of us, Commander!",
+                            )
+                        }
+                    }
                     ScenarioId::Episode6 => state.trigger_bark(
                         "ch6_torsten_thaw",
                         ScenarioSpeaker::Torsten,
-                        "Supply piers are ash! We beat their Winter blockade—now it's our turn to sail south.",
+                        "Supply piers are ash! We beat Valen's Winter blockade—now it's our turn to sail south.",
                     ),
                     ScenarioId::Episode7 => state.trigger_bark(
                         "ch7_smoke_north",
                         ScenarioSpeaker::Maren,
-                        "Wait—look to the northern horizon! That's King's Cove burning! Valen lured us south on purpose!",
+                        "The Golden Toll is ours… wait—look to the northern horizon! Black smoke over King's Cove!",
                     ),
-                    ScenarioId::Episode8 => state.trigger_bark(
-                        "ch8_home_bound",
-                        ScenarioSpeaker::Maren,
-                        "The ambush is broken, but Cassian's armada is already at our piers. Full sail for home!",
-                    ),
+                    ScenarioId::Episode8 => {
+                        if *player == PlayerId(1) {
+                            state.mark_milestone("ch8_vanguard_down");
+                        } else if *player == PlayerId(2) {
+                            state.mark_milestone("ch8_corsairs_down");
+                        }
+                        if state.has_milestone("ch8_vanguard_down") && state.has_milestone("ch8_corsairs_down") {
+                            state.trigger_bark(
+                                "ch8_home_bound",
+                                ScenarioSpeaker::Maren,
+                                "Both shores are clear, but Cassian's armada is already at our piers. Full sail for King's Cove!",
+                            )
+                        } else if *player == PlayerId(1) {
+                            state.trigger_bark(
+                                "ch8_vanguard_out",
+                                ScenarioSpeaker::Maren,
+                                "The Charter Vanguard's line snapped! Sweep those hired corsairs off the southern shore!",
+                            )
+                        } else {
+                            state.trigger_bark(
+                                "ch8_corsairs_out",
+                                ScenarioSpeaker::Maren,
+                                "The hired corsairs scattered! Smash through the Charter Vanguard to open the strait!",
+                            )
+                        }
+                    }
                     _ => None,
                 }.or(bark);
             }

@@ -122,7 +122,7 @@ const CH1_INTRO_LINES: &[DialogueLine] = &[
 const CH2_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::Torsten,
-        "Halvar fled Saltwind Cove in a hurry—so fast he left half his iron crates floating in the shallows.",
+        "Halvar fled Saltwind Cove in a hurry—so fast he abandoned half his iron crates right on the jetty.",
     ),
     say(
         ScenarioSpeaker::Torsten,
@@ -142,11 +142,11 @@ const CH3_INTRO_LINES: &[DialogueLine] = &[
     say_as(
         ScenarioSpeaker::Halvar,
         "Truce-Bound Raider",
-        "Hold your blades—I wasn't arming against you! The Gilded Charter marched north from the southern empires and annexed the outer islands!",
+        "See? I told you I wasn't arming against King's Cove! While we were trading blows in the strait, Lord Cassian's bailiff marched straight into Frostfall Keep.",
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "The Gilded Charter? Lord Cassian's merchant empire never sails this far north unless there's tribute to squeeze.",
+        "The Gilded Charter? Lord Cassian's southern merchant empire never sails this far north unless there's tribute to squeeze.",
     ),
     introduce(
         ScenarioSpeaker::BailiffOrm,
@@ -208,7 +208,7 @@ const CH5_INTRO_LINES: &[DialogueLine] = &[
     say_as(
         ScenarioSpeaker::Halvar,
         "Free Coves Captain",
-        "Room on your flank, Commander? I promised a truce—and nobody sinks northern piers except me! My skiffs sail under your flag today.",
+        "Room on your flank, Commander? I promised a truce—and nobody raids northern piers except me! My skiffs sail under your flag today.",
     ),
     say_as(
         ScenarioSpeaker::Halvar,
@@ -220,15 +220,15 @@ const CH5_INTRO_LINES: &[DialogueLine] = &[
 const CH6_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::Valen,
-        "Well fought at the narrows, northern captain. I underestimated your raider friend—I will not make that mistake twice.",
+        "Well fought at the narrows, Commander. I underestimated your raider friend—I will not make that mistake twice.",
     ),
     say(
         ScenarioSpeaker::Valen,
-        "Why waste Knights on your walls when Winter will fight for me? My Frost Mages hold the harbor mills—let King's Cove freeze.",
+        "Why waste Knights on your walls when Winter will fight for me? My Frost Mages hold the harbor mill and mine—let King's Cove freeze.",
     ),
     say(
         ScenarioSpeaker::Torsten,
-        "He's locked the strait in dead Winter, Commander. Every town burns extra Food and Wood just to stay warm.",
+        "He's locked the strait in dead Winter, Commander. Our Towns and Castles burn extra Food and Wood just to stay warm.",
     ),
     say(
         ScenarioSpeaker::Torsten,
@@ -262,12 +262,8 @@ const CH7_INTRO_LINES: &[DialogueLine] = &[
 
 const CH8_INTRO_LINES: &[DialogueLine] = &[
     say(
-        ScenarioSpeaker::Maren,
-        "The Golden Toll is ours… wait! Commander, look north across the water—that's black smoke rising over King's Cove!",
-    ),
-    say(
         ScenarioSpeaker::Valen,
-        "Did you truly think I held this rock alone? I was only the bait to draw your fleet south. Lord Cassian himself sails into your empty harbor.",
+        "Did you truly think I held the Golden Toll alone, Commander? I was the bait to draw your fleet south—Lord Cassian himself is already sailing into your empty harbor.",
     ),
     introduce(
         ScenarioSpeaker::Cassian,
@@ -280,7 +276,11 @@ const CH8_INTRO_LINES: &[DialogueLine] = &[
     ),
     say(
         ScenarioSpeaker::Maren,
-        "Cassian paid off mercenaries to pinch us from both shores! Smash through both lines—we have to reach King's Cove!",
+        "We raced north as fast as our sails could carry us, and Cassian's trap snapped shut right across the strait! Vanguard to the north, hired corsairs to the south.",
+    ),
+    say(
+        ScenarioSpeaker::Maren,
+        "Smash through both lines, Commander—every round we lose here is another pier burning at King's Cove!",
     ),
 ];
 
@@ -336,7 +336,7 @@ const CH10_INTRO_LINES: &[DialogueLine] = &[
         "Old Torsten",
         "Drowned Quartermaster of the Salt-Bound",
         "The Salt-Bound · Undead Ally",
-        "Easy now, Captain… shake the kelp off your boots. Yes, we're bones—and yes, I still kept the harbor ledger dry. Mostly.",
+        "Easy now, Commander… shake the kelp off your boots. Yes, we're bones—and yes, I still kept the harbor ledger dry. Mostly.",
     ),
     say(
         ScenarioSpeaker::TorstenUndead,
@@ -344,7 +344,7 @@ const CH10_INTRO_LINES: &[DialogueLine] = &[
     ),
     say(
         ScenarioSpeaker::TorstenUndead,
-        "Maren's somewhere deeper in the reef, and some ancient jailer called the Anchor-Warden locks the way back to the surface.",
+        "Maren's somewhere deeper in the reef, and the drowned crews whisper of an ancient jailer—the Anchor-Warden—who locks the way back to the surface.",
     ),
     say(
         ScenarioSpeaker::TorstenUndead,
@@ -355,7 +355,7 @@ const CH10_INTRO_LINES: &[DialogueLine] = &[
 const CH11_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::TorstenUndead,
-        "Skegg's shipyard is ours, and look what washed up on the shoal—blue rune-light! Only one mage paints wards that neat.",
+        "Skegg's shipyard is ours, and look what's shining past the reef—blue rune-light! Only one mage paints wards that neat.",
     ),
     introduce(
         ScenarioSpeaker::MarenUndead,
@@ -447,11 +447,11 @@ const CH14_INTRO_LINES: &[DialogueLine] = &[
 const CH15_INTRO_LINES: &[DialogueLine] = &[
     say(
         ScenarioSpeaker::TorstenUndead,
-        "Full circle, Captain—King's Cove itself! Cassian dragged every last warship back to our home piers for a desperate final stand.",
+        "Full circle, Commander—we're back on King's Cove's own piers! Cassian's bringing every last warship up from the south for a desperate final assault.",
     ),
     say(
         ScenarioSpeaker::Cassian,
-        "If I cannot rule these northern waters, I will burn every stone of King's Cove to the waterline! Forward, Golden Armada!",
+        "If I cannot rule these northern waters, I will burn every pier of King's Cove to the waterline! Forward, Golden Armada!",
     ),
     say(
         ScenarioSpeaker::AnchorWarden,
@@ -470,7 +470,7 @@ const CH15_OUTRO_LINES: &[DialogueLine] = &[
     ),
     say(
         ScenarioSpeaker::AnchorWarden,
-        "Your will outlasts even the iron chains of the deep. Keep your harbor, Captain—the tide yields King's Cove to you.",
+        "Your will outlasts even the iron chains of the deep. Keep your harbor, Commander—the tide yields King's Cove to you.",
     ),
     say_as(
         ScenarioSpeaker::Halvar,
@@ -483,7 +483,7 @@ const CH15_OUTRO_LINES: &[DialogueLine] = &[
     ),
     say(
         ScenarioSpeaker::TorstenUndead,
-        "Ledger's finally balanced, Captain—zero tariffs, one undying harbor, and Halvar's tab still open. Welcome home to King's Cove.",
+        "Ledger's finally balanced, Commander—zero tariffs, one undying harbor, and Halvar's tab still open. Welcome home to King's Cove.",
     ),
 ];
 
