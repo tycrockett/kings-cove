@@ -44,7 +44,7 @@ pub const fn spell_mana_cost(spell: Spell) -> u32 {
         Spell::SummonGiant => 5,
         // Undead Necromancer
         Spell::MireCurse => 2,
-        Spell::RaiseSkeleton => 2,
+        Spell::RaiseSkeleton => 1,
         Spell::CallWraith => 3,
         Spell::RaiseSeaColossus => 5,
         Spell::Siphon => 2,

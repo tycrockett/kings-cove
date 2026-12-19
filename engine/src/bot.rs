@@ -1609,10 +1609,11 @@ fn best_mage_spell(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Opti
                 (Spell::Shatter | Spell::RuinTide, MageSpellTarget::Road(e)) => {
                     g.road(e).map_or(0, |r| stakes.weights[r.owner.index()] * 2)
                 }
-                (Spell::SummonWolf | Spell::RaiseSkeleton, MageSpellTarget::Tile(_)) => {
+                (Spell::SummonWolf, MageSpellTarget::Tile(_)) => {
                     let already = g.units.iter().any(|u| u.summoner == Some(unit.id));
                     if already { 0 } else { 18 }
                 }
+                (Spell::RaiseSkeleton, MageSpellTarget::Tile(_)) => 22,
                 (Spell::CallWraith, MageSpellTarget::Tile(_)) => {
                     let has_better = g
                         .units

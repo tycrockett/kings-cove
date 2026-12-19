@@ -66,8 +66,10 @@ pub const SEA_COLOSSUS_MANA_COLLAPSE_DAMAGE: u32 = 2;
 
 /// Damage applied per turn to an Unbound Undead minion outside Necromancer tether.
 pub const UNBOUND_DECAY_DAMAGE: u32 = 1;
-/// HP regenerated at turn start by Undead units on friendly Drowned Ground (outside Summer).
+/// HP regenerated at turn start by Undead minions on friendly Drowned Ground (outside Summer).
 pub const DROWNED_GROUND_HEAL: u32 = 1;
+/// HP regenerated at turn start by a Necromancer standing on or adjacent to an active friendly Rune-Vault.
+pub const RUNE_VAULT_NECRO_HEAL: u32 = 1;
 /// Per-turn upkeep for each living Necromancer (covers its auto-spawned skeletal horde).
 pub const NECROMANCER_UPKEEP: Resources = res_mana(0, 0, 0, 1, 1);
 

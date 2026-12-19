@@ -817,7 +817,7 @@ impl Spell {
             Spell::SummonWolf => "Summon Wolf",
             Spell::SummonGiant => "Summon Giant",
             Spell::MireCurse => "Mire-Curse",
-            Spell::RaiseSkeleton => "Raise Crew",
+            Spell::RaiseSkeleton => "Raise Skeleton",
             Spell::KnitBone => "Knit Bone",
             Spell::FogShroud => "Fog-Shroud",
             Spell::Siphon => "Siphon",
@@ -2112,19 +2112,43 @@ impl Game {
         self.players.iter().find(|p| p.faction == Faction::Undead && self.is_drowned_ground(p.id, tile)).map(|p| p.id)
     }
 
-    /// Maximum retinue slots a Necromancer can maintain (`4` normally, `6` during Winter Surge).
+    /// True if `tile` or an adjacent tile holds an active `RuneVault` owned by `player`.
+    pub fn is_near_active_rune_vault(&self, player: PlayerId, tile: TileId) -> bool {
+        if tile.index() >= self.board.tiles.len() {
+            return false;
+        }
+        std::iter::once(tile).chain(self.board.tile(tile).neighbors.iter().copied()).any(|t| {
+            self.tile_building(t).is_some_and(|tb| {
+                tb.owner == player && tb.kind == TileBuildingKind::RuneVault && tb.inactive.is_none()
+            })
+        })
+    }
+
+    /// Maximum auto-spawn retinue minions a Necromancer can maintain (`8` total, max `4` Wraiths).
     pub fn necro_retinue_max(&self) -> u32 {
         balance::NECROMANCER_RETINUE_BASE
             + if self.season.current == Season::Winter { balance::NECROMANCER_RETINUE_WINTER_BONUS } else { 0 }
     }
 
-    /// Retinue slots currently occupied by minions auto-raised by `necro_id`.
+    /// Retinue slots currently occupied by minions auto-raised or bone-raised by `necro_id`.
     pub fn necro_retinue_used(&self, necro_id: UnitId) -> u32 {
         self.units
             .iter()
             .filter(|u| u.recruit_origin == Some(RecruitOrigin::Necromancer(necro_id)) && !u.is_spell_summon())
             .map(|u| balance::necro_retinue_weight(u.kind))
             .sum()
+    }
+
+    /// Number of auto-raised Wraiths currently bound to `necro_id` (capped at `NECROMANCER_MAX_WRAITHS`).
+    pub fn necro_wraith_count(&self, necro_id: UnitId) -> u32 {
+        self.units
+            .iter()
+            .filter(|u| {
+                u.recruit_origin == Some(RecruitOrigin::Necromancer(necro_id))
+                    && u.kind == UnitKind::Wraith
+                    && !u.is_spell_summon()
+            })
+            .count() as u32
     }
 
     /// True when a tethered Undead minion (`Skeleton` or Necromancer-raised `Wraith`) is unbound and will decay:

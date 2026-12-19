@@ -121,6 +121,7 @@ impl Game {
                 }
                 let unit_kind = if necro.effective_necro_spawn() == UnitKind::Wraith
                     && self.has_active_salt_crypt(necro.owner)
+                    && self.necro_wraith_count(necro_id) < balance::NECROMANCER_MAX_WRAITHS
                 {
                     UnitKind::Wraith
                 } else {
@@ -379,8 +380,9 @@ impl Game {
             }
         }
 
-        // 3. Existing funded Undead Necromancers: auto-spawn 1 Skeleton (or 1 Wraith with Salt-Crypt)
-        //    per turn after the turn they spawned, plus Fallen Bones re-animation within tether.
+        // 3. Existing funded Undead Necromancers: auto-spawn 2 Skeletons/Wraiths per turn while
+        //    under 4 retinue minions (e.g. 0->2, 2->4, 3->5), then 1 per turn up to 8 total
+        //    (at most 4 Wraiths per Necromancer, requiring an active Salt-Crypt).
         if !self.is_undead(owner) {
             return;
         }
@@ -389,26 +391,38 @@ impl Game {
 
         let has_crypt = self.has_active_salt_crypt(owner);
         let max_retinue = self.necro_retinue_max();
-        let tether_r = self.necro_tether_radius();
 
-        for necro_id in &necro_ids {
-            let Some(spawn_choice) = self.unit(*necro_id).map(Unit::effective_necro_spawn) else {
+        for necro_id in necro_ids {
+            let Some(spawn_choice) = self.unit(necro_id).map(Unit::effective_necro_spawn) else {
                 continue;
             };
-            let spawn_kind = if spawn_choice == UnitKind::Wraith && has_crypt {
-                UnitKind::Wraith
+            let used = self.necro_retinue_used(necro_id);
+            if used >= max_retinue {
+                continue;
+            }
+            let batch = if used < balance::NECROMANCER_FAST_SPAWN_THRESHOLD {
+                balance::NECROMANCER_FAST_SPAWN_COUNT
             } else {
-                UnitKind::Skeleton
-            };
-            let weight = balance::necro_retinue_weight(spawn_kind);
-            let source = RecruitSource::Necromancer(*necro_id);
+                balance::NECROMANCER_SLOW_SPAWN_COUNT
+            }
+            .min(max_retinue - used);
+            let source = RecruitSource::Necromancer(necro_id);
 
-            if self.necro_retinue_used(*necro_id) + weight <= max_retinue
-                && let Some(tile) = self.auto_spawn_tile(owner, source)
-            {
+            for _ in 0..batch {
+                let spawn_kind = if spawn_choice == UnitKind::Wraith
+                    && has_crypt
+                    && self.necro_wraith_count(necro_id) < balance::NECROMANCER_MAX_WRAITHS
+                {
+                    UnitKind::Wraith
+                } else {
+                    UnitKind::Skeleton
+                };
+                let Some(tile) = self.auto_spawn_tile(owner, source) else {
+                    break;
+                };
                 let id = UnitId(self.next_id());
                 let mut unit = Unit::new(id, owner, spawn_kind, tile);
-                unit.recruit_origin = Some(RecruitOrigin::Necromancer(*necro_id));
+                unit.recruit_origin = Some(RecruitOrigin::Necromancer(necro_id));
                 self.units.push(unit);
                 self.log(Event::UnitSpawned { unit: id, owner, kind: spawn_kind, source, tile });
                 if self.ward_hits_unit(owner, id, tile) {
@@ -416,45 +430,12 @@ impl Game {
                 }
             }
         }
-
-        // 4. Fallen Bones: each funded Necromancer consumes up to 1 nearby Bone Pile within tether
-        //    to raise a bonus Skeleton directly on that battlefield tile.
-        for necro_id in necro_ids {
-            let Some(n_tile) = self.unit(necro_id).map(|u| u.tile) else { continue };
-            let mut pile_tiles: Vec<TileId> = self
-                .bone_piles
-                .iter()
-                .map(|bp| bp.tile)
-                .filter(|&t| {
-                    self.board.tile_hex_distance(n_tile, t) <= tether_r
-                        && self.can_stack_unit_on(owner, None, t)
-                        && !self.warded_against(t, owner)
-                })
-                .collect();
-            pile_tiles.sort();
-            let Some(tile) = pile_tiles.into_iter().next() else { continue };
-            self.bone_piles.retain(|bp| bp.tile != tile);
-            let id = UnitId(self.next_id());
-            let mut unit = Unit::new(id, owner, UnitKind::Skeleton, tile);
-            unit.recruit_origin = Some(RecruitOrigin::Necromancer(necro_id));
-            self.units.push(unit);
-            self.log(Event::BonePileRaised { player: owner, necromancer: necro_id, unit: id, tile });
-            self.log(Event::UnitSpawned {
-                unit: id,
-                owner,
-                kind: UnitKind::Skeleton,
-                source: RecruitSource::Necromancer(necro_id),
-                tile,
-            });
-            if self.ward_hits_unit(owner, id, tile) {
-                self.arrived(owner, id, tile);
-            }
-        }
     }
 
     /// Turn-start Undead effects:
     /// 1. Unbound minions outside Necromancer command tether decay `-1 HP` (crumbling at 0 HP without dropping Bone Piles).
-    /// 2. Surviving tethered Undead units standing on friendly Drowned Ground regenerate `+1 HP` outside Summer.
+    /// 2. Wounded Necromancers standing on or adjacent to an active friendly Rune-Vault heal `+1 HP` (all seasons).
+    /// 3. Other surviving tethered Undead units standing on friendly Drowned Ground regenerate `+1 HP` outside Summer.
     pub(super) fn apply_undead_turn_start_effects(&mut self, player: PlayerId) {
         if !self.is_undead(player) {
             return;
@@ -481,12 +462,37 @@ impl Game {
             }
         }
 
+        let mut necro_heal_ids: Vec<UnitId> = self
+            .units
+            .iter()
+            .filter(|u| {
+                u.owner == player
+                    && u.kind == UnitKind::Necromancer
+                    && u.hp < u.max_hp()
+                    && self.is_near_active_rune_vault(player, u.tile)
+            })
+            .map(|u| u.id)
+            .collect();
+        necro_heal_ids.sort();
+        for uid in necro_heal_ids {
+            if let Some(u) = self.units.iter_mut().find(|u| u.id == uid) {
+                let before = u.hp;
+                u.hp = (u.hp + balance::RUNE_VAULT_NECRO_HEAL).min(u.max_hp());
+                if u.hp > before {
+                    let tile = u.tile;
+                    let hp = u.hp;
+                    self.log(Event::UnitHealed { player, unit: uid, tile, hp });
+                }
+            }
+        }
+
         if !self.is_dried_mist() {
             let mut heal_ids: Vec<UnitId> = self
                 .units
                 .iter()
                 .filter(|u| {
                     u.owner == player
+                        && u.kind != UnitKind::Necromancer
                         && !self.is_unbound_minion(u)
                         && self.is_drowned_ground(player, u.tile)
                         && u.hp < u.max_hp()
@@ -1269,6 +1275,10 @@ impl Game {
             let bounty = self.robber_bounty(tile);
             self.players[attacker.index()].resources.add(&bounty);
             self.log(Event::RobberKilled { by: attacker, robber: robber_id, tile, bounty });
+            if self.bone_pile_at(tile).is_none() {
+                self.bone_piles.push(BonePile { tile, last_round: self.round + balance::BONE_PILE_DURATION });
+                self.log(Event::BonePileDropped { tile });
+            }
             if let Some(killer) = attacker_unit {
                 self.award_unit_xp(killer, balance::XP_KILL_LIGHT);
             }
@@ -1575,9 +1585,8 @@ impl Game {
         }
         self.clear_abandoned_capture(unit.tile, unit.owner);
         self.log(Event::UnitDied { player: unit.owner, unit: unit.id, tile: unit.tile, kind: unit.kind });
-        // Combat deaths drop Fallen Bones (Bone Pile) for 2 rounds unless a pile is already present.
-        if drop_bone_pile && unit.kind.is_military() && !unit.is_spell_summon() && self.bone_pile_at(unit.tile).is_none()
-        {
+        // All non-decay/non-disease deaths drop Fallen Bones (Bone Pile) for 2 rounds unless a pile is already present.
+        if drop_bone_pile && self.bone_pile_at(unit.tile).is_none() {
             self.bone_piles.push(BonePile { tile: unit.tile, last_round: self.round + balance::BONE_PILE_DURATION });
             self.log(Event::BonePileDropped { tile: unit.tile });
         }

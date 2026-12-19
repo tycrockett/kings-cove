@@ -189,7 +189,7 @@ pub struct UnitContext {
     /// True when this Undead minion is outside every friendly Necromancer's tether and will decay `-1 HP/turn`.
     #[serde(default)]
     pub unbound: bool,
-    /// For a Necromancer: current retinue slot usage vs cap (`4`, or `6` in Winter).
+    /// For a Necromancer: current retinue count vs auto-spawn cap (`8` total, max `4` Wraiths).
     #[serde(default)]
     pub necro_retinue: Option<BuildingCapacity>,
     /// For a Necromancer: active auto-spawn choice (`Skeleton` or `Wraith`).
@@ -713,7 +713,6 @@ impl Game {
                         spell,
                         Spell::SummonWolf
                             | Spell::SummonGiant
-                            | Spell::RaiseSkeleton
                             | Spell::CallWraith
                             | Spell::RaiseSeaColossus
                     )

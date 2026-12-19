@@ -52,8 +52,13 @@ pub const fn max_units_per_tile(faction: Faction) -> usize {
 }
 
 // Necromancer mobile auto-spawning & command tether constants.
-pub const NECROMANCER_RETINUE_BASE: u32 = 4;
-pub const NECROMANCER_RETINUE_WINTER_BONUS: u32 = 2;
+pub const NECROMANCER_RETINUE_BASE: u32 = 8;
+pub const NECROMANCER_RETINUE_WINTER_BONUS: u32 = 0;
+pub const NECROMANCER_MAX_WRAITHS: u32 = 4;
+/// While a Necromancer has fewer than this many retinue minions, it raises `NECROMANCER_FAST_SPAWN_COUNT` per turn.
+pub const NECROMANCER_FAST_SPAWN_THRESHOLD: u32 = 4;
+pub const NECROMANCER_FAST_SPAWN_COUNT: u32 = 2;
+pub const NECROMANCER_SLOW_SPAWN_COUNT: u32 = 1;
 pub const NECROMANCER_TETHER_RADIUS: u32 = 2;
 pub const NECROMANCER_SUMMER_TETHER_RADIUS: u32 = 1;
 pub const BONE_PILE_DURATION: u32 = 2;
@@ -62,11 +67,10 @@ pub const DISEASED_TILE_DURATION: u32 = 2;
 /// HP lost at turn start by living (Human) units standing on a Diseased tile (Undead are immune).
 pub const DISEASED_TILE_DAMAGE: u32 = 1;
 
-/// Retinue slot cost of a Necromancer-raised minion (`1` for Skeleton, `2` for Wraith).
+/// Retinue slot cost of a Necromancer-raised minion (`1` for Skeleton and Wraith).
 pub const fn necro_retinue_weight(kind: UnitKind) -> u32 {
     match kind {
-        UnitKind::Skeleton => 1,
-        UnitKind::Wraith => 2,
+        UnitKind::Skeleton | UnitKind::Wraith => 1,
         _ => 0,
     }
 }
@@ -98,7 +102,7 @@ pub const LANTERN_SHADE_HP: u32 = 2;
 pub const LANTERN_SHADE_AP: u32 = 4;
 pub const SKELETON_HP: u32 = 2;
 pub const SKELETON_AP: u32 = 2;
-pub const NECROMANCER_HP: u32 = 2;
+pub const NECROMANCER_HP: u32 = 4;
 pub const NECROMANCER_AP: u32 = 2;
 pub const BONE_CATAPULT_HP: u32 = 5;
 pub const BONE_CATAPULT_AP: u32 = 1;
@@ -129,12 +133,12 @@ pub const KILL_HEAL_HEAVY: u32 = 3;
 pub const RAM_RAZE_LIGHT_HEAL: u32 = 2;
 pub const RAM_RAZE_SETTLEMENT_HEAL: u32 = 3;
 
-// Mana harvested by an Undead killer via Soul Toll (replaces Kill-Healing).
-pub const SOUL_TOLL_CIVILIAN: u32 = 0;
+// Mana harvested by an Undead killer via Soul Toll (replaces Kill-Healing): +1 Mana on any kill.
+pub const SOUL_TOLL_CIVILIAN: u32 = 1;
 pub const SOUL_TOLL_LIGHT: u32 = 1;
-pub const SOUL_TOLL_HEAVY: u32 = 2;
+pub const SOUL_TOLL_HEAVY: u32 = 1;
 pub const SOUL_TOLL_LIGHT_STRUCT: u32 = 1;
-pub const SOUL_TOLL_SETTLEMENT: u32 = 2;
+pub const SOUL_TOLL_SETTLEMENT: u32 = 1;
 
 /// Flat HP healed when a Human killer kills an enemy unit of `victim` kind.
 pub const fn kill_heal_amount(victim: UnitKind) -> u32 {

@@ -1137,7 +1137,6 @@ impl Game {
                 spell:
                     spell @ (Spell::SummonWolf
                     | Spell::SummonGiant
-                    | Spell::RaiseSkeleton
                     | Spell::CallWraith
                     | Spell::RaiseSeaColossus),
                 target,
@@ -1145,7 +1144,6 @@ impl Game {
                 let summon_kind = match *spell {
                     Spell::SummonWolf => UnitKind::Wolf,
                     Spell::SummonGiant => UnitKind::Giant,
-                    Spell::RaiseSkeleton => UnitKind::RisenCrewman,
                     Spell::CallWraith => UnitKind::Wraith,
                     Spell::RaiseSeaColossus => UnitKind::SeaColossus,
                     _ => unreachable!(),
