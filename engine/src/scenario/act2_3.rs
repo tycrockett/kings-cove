@@ -564,11 +564,11 @@ pub(super) fn act2_3_guidance(state: &ScenarioState, game: &Game) -> ScenarioGui
             guide_line: if won {
                 ScenarioId::Episode9.epilogue().into()
             } else if evac_done {
-                "Halvar's boats cleared the breakwater! The Cursed Shrine's ward just cracked—strike it down and break Cassian's ritual!".into()
+                "Halvar's boats cleared the breakwater! The Shrine's shield just dropped—shatter it now!".into()
             } else if game.round >= 4 {
-                "Almost there, Commander! Last boats are loading—repair the walls and hold the line!".into()
+                "Almost there—the last boats are loading. Hold the line!".into()
             } else {
-                "Cassian's fleet and dead are everywhere. Keep King's Cove standing while Halvar gets everyone past the breakwater!".into()
+                "Hold King's Cove through Round 5 while Halvar gets the townsfolk past the breakwater.".into()
             },
             guide_speaker: speaker,
             hint,
@@ -629,28 +629,28 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                     bark = state.trigger_bark(
                         "ch5_halvar_ally",
                         ScenarioSpeaker::Halvar,
-                        "Never thought I'd say it, Commander—good to have your sails on my flank! Let's sink Valen!",
+                        "Good to sail on your side, Commander. Let's break Valen's blockade!",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode9 && *round == 3 {
                     bark = state.trigger_bark(
                         "ch9_cassian_wave",
                         ScenarioSpeaker::Cassian,
-                        "Your outer walls are cracking, Commander. Drop your banners—no barge is making it past my rams!",
+                        "Your walls are cracking, Commander. No boat is making it past my fleet.",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode9 && *round == 5 {
                     bark = state.trigger_bark(
                         "ch9_halvar_boats",
                         ScenarioSpeaker::Halvar,
-                        "One more round, Commander! Nearly everyone's aboard—don't you dare go down yet!",
+                        "One more round! Nearly everyone is aboard—hold the line!",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode9 && *round >= 6 {
                     bark = state.trigger_bark(
                         "ch9_shrine_weakened",
                         ScenarioSpeaker::Halvar,
-                        "The last barge just cleared the breakwater! Everyone's safe—now shatter that Cursed Shrine, Commander!",
+                        "The last boat cleared the breakwater! Everyone is safe—shatter the Cursed Shrine now, Commander!",
                     ).or(bark);
                 }
             }
@@ -666,19 +666,19 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                             state.trigger_bark(
                                 "ch4_maren_win",
                                 ScenarioSpeaker::Maren,
-                                "Both banners are broken and the quarry is ours! Whatever Cassian bound into those shrines is waking—and Valen's sails are on the horizon.",
+                                "Both banners are broken. The shrines are pulsing—and Admiral Valen's warships are on the horizon.",
                             )
                         } else if *player == PlayerId(1) {
                             state.trigger_bark(
                                 "ch4_factor_out",
                                 ScenarioSpeaker::Maren,
-                                "The Charter Factor's coffers are empty! Now push Jarl Soren off the southern cliffs.",
+                                "The Charter Factor is out. Now drive Jarl Soren off the southern cliffs.",
                             )
                         } else {
                             state.trigger_bark(
                                 "ch4_soren_out",
                                 ScenarioSpeaker::Maren,
-                                "Jarl Soren's out of the fight! Only the Charter Factor stands between us and the quarry.",
+                                "Jarl Soren is beaten. Only the Charter Factor stands between us and the quarry.",
                             )
                         }
                     }
@@ -687,13 +687,13 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                             state.trigger_bark(
                                 "ch5_valen_retreat",
                                 ScenarioSpeaker::Valen,
-                                "Impressive for harbor rats. Follow me into the Winter strait if you're so eager to see what your iron built.",
+                                "You want to see what your iron built? Follow me into the Winter strait and find out.",
                             )
                         } else {
                             state.trigger_bark(
                                 "ch5_halvar_down",
                                 ScenarioSpeaker::Halvar,
-                                "My planks are splintered—pulling my skiffs clear to patch up! Finish Valen for both of us, Commander!",
+                                "My ships are taking water—pulling back to patch up! Finish Valen for both of us!",
                             )
                         }
                     }
@@ -707,19 +707,19 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                             state.trigger_bark(
                                 "ch6_torsten_thaw",
                                 ScenarioSpeaker::Torsten,
-                                "Valen's blockade and that bone-experiment are both ash! Now we know what Cassian's doing with our iron—he's raising the dead!",
+                                "Valen's blockade and the shrine experiment are destroyed. Now we know Cassian's secret: he's raising an undead army.",
                             )
                         } else if *player == PlayerId(2) {
                             state.trigger_bark(
                                 "ch6_exp_out",
                                 ScenarioSpeaker::Maren,
-                                "The Shrine experiment collapsed! Now crush Admiral Valen's supply piers before he escapes!",
+                                "The shrine experiment collapsed. Now break Admiral Valen's blockade!",
                             )
                         } else {
                             state.trigger_bark(
                                 "ch6_valen_out",
                                 ScenarioSpeaker::Torsten,
-                                "Valen's fleeing south—now smash that cursed bone-shrine before it raises any more dead!",
+                                "Valen is retreating south—now destroy that cursed shrine!",
                             )
                         }
                     }
@@ -733,19 +733,19 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                             state.trigger_bark(
                                 "ch7_smoke_north",
                                 ScenarioSpeaker::Maren,
-                                "The Golden Toll is ours… wait—look to the northern horizon! Black smoke and green fire over King's Cove!",
+                                "The Golden Toll has fallen—wait! Look north! Smoke and green fire over King's Cove!",
                             )
                         } else if *player == PlayerId(1) {
                             state.trigger_bark(
                                 "ch7_valen_out",
                                 ScenarioSpeaker::Maren,
-                                "Valen's living line broke! Clear out Cassian's bound Undead garrison from the Shrine wing!",
+                                "Valen's living line broke. Clear out Cassian's undead garrison next!",
                             )
                         } else {
                             state.trigger_bark(
                                 "ch7_undead_out",
                                 ScenarioSpeaker::Maren,
-                                "The bound Undead garrison is shattered! Finish Admiral Valen's Golden Toll!",
+                                "The undead garrison is shattered. Finish Admiral Valen's fortress!",
                             )
                         }
                     }
@@ -759,19 +759,19 @@ pub(super) fn observe_act2_3_events(state: &mut ScenarioState, events: &[Event])
                             state.trigger_bark(
                                 "ch8_home_bound",
                                 ScenarioSpeaker::Maren,
-                                "Both shores are clear, but Cassian's Master Shrine is already anchored at our piers. Full sail for King's Cove!",
+                                "The strait is open, but Cassian's Master Shrine is already active at our piers. Full sail for King's Cove!",
                             )
                         } else if *player == PlayerId(1) {
                             state.trigger_bark(
                                 "ch8_vanguard_out",
                                 ScenarioSpeaker::Maren,
-                                "Cassian's living Vanguard broke! Now shatter his bound Undead host on the southern shore!",
+                                "Cassian's living vanguard broke. Now shatter his undead army on the south shore!",
                             )
                         } else {
                             state.trigger_bark(
                                 "ch8_undead_out",
                                 ScenarioSpeaker::Maren,
-                                "The bound Undead host collapsed! Smash through the Charter Vanguard to open the strait!",
+                                "The undead army collapsed. Break through the Charter vanguard to open the strait!",
                             )
                         }
                     }

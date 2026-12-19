@@ -198,42 +198,42 @@ impl ScenarioId {
     /// Concise pre-mission story briefing spoken by [`Self::guide_speaker`] on the Campaign Sea-Chart.
     pub const fn briefing(self) -> &'static str {
         match self {
-            Self::Episode1 => "Halvar's crew battered our watch outpost before sunrise, chasing every iron vein in the bay. Patch the timber, raise an Armory, and drive him off Saltwind Cove.",
-            Self::Episode2 => "We tracked Halvar's overloaded iron skiffs into Smuggler's Strait. Claim the neutral Mill and Shrine, raise Archers, open a Market, and break his narrows—let's find out who he's hauling for.",
-            Self::Episode3 => "Halvar swears Lord Cassian is bolting northern iron onto ancient shrines for some kind of dark magic. Bailiff Orm's tax-depot at Frostfall Keep holds the answers—raise a Castle, Mages, and Rams.",
-            Self::Episode4 => "Charter crews have wrapped my cliff-shrines in iron chains—the runes went dead-cold, and Jarl Soren took their gold to guard the quarry. My wards are yours, Commander; let's push both banners out.",
-            Self::Episode5 => "Admiral Valen's squadron is sealing off the iron narrows so nobody sees what Cassian's hiding on the inner islands. I hauled that iron by mistake—now my skiffs sail under your flag to break his line!",
-            Self::Episode6 => "Valen locked the strait in Winter around an iron-chained Shrine, and strange green fire is glowing behind his Knights. Keep our Towns and Castles warm, break his blockade, and uncover what Cassian built.",
-            Self::Episode7 => "Summer opened the road south, but Valen's Golden Toll now swarms with Shrine-bound dead alongside his steel. Bring Castles, veteran Mages, and Rams—we have to learn what Cassian's planning.",
-            Self::Episode8 => "The Golden Toll was a decoy—Cassian has anchored a Master Shrine right at King's Cove! His living Vanguard and bound Undead host are fighting together to seal the strait. Smash through both lines!",
-            Self::Episode9 => "Cassian's Master Shrine is pouring dead onto our piers. Shattering it will kill everyone still on shore—hold out through Round 5 while Halvar evacuates the townsfolk, then strike the weakened Shrine yourself!",
-            Self::Episode10 => "Easy now, Commander—the Shrine's backlash took us, yet breaking it snapped our will free of Cassian's leash! Raise a Tollhouse and Rune-Vault, tether your Skeletons, and take Skegg's yard.",
-            Self::Episode11 => "The backlash pulled me under too, Commander—and broke Cassian's grip on my runes. Use our Salt-Crypt for swift Wraiths, build a Wreck-Yard for Bone-Catapults, and break his bound Corsair.",
-            Self::Episode12 => "The Anchor-Warden holds the iron sea-chains keeping Cassian's whole Undead army obedient. Shatter all three of his Sea-Chain bastions, break Cassian's leash forever, and claim his army as ours.",
-            Self::Episode13 => "Surface air—and Halvar's rebel jetty right ahead in the Winter fog! Careful, Commander: he thinks we died at King's Cove and mistakes our skeletal sails for Cassian's dead. Break his guard so he'll listen!",
-            Self::Episode14 => "Halvar's rallying every surviving ship in the fjords while we hit Cassian's sunlit Gilded Bastion. Cassian knows his own curse—High Summer dries our mist and shrinks our tether to 1 tile. Keep our line tight!",
-            Self::Episode15 => "Full circle back at King's Cove! Living Halvar sails on our flank while we unleash Cassian's own Undead army against his final Golden Armada and Admiral Valen. End the Charter forever!",
+            Self::Episode1 => "Halvar's raiders damaged our watch outpost to strip the bay's iron. Repair the outpost, build an Armory, and drive him out.",
+            Self::Episode2 => "We tracked Halvar's iron boats to Smuggler's Strait. Claim the Mill, build Archers and a Market, and break his blockade to find out who hired him.",
+            Self::Episode3 => "Halvar says Lord Cassian is using northern iron on ancient shrines for dark magic. Storm Bailiff Orm's depot at Frostfall Keep before Winter hits.",
+            Self::Episode4 => "Charter crews wrapped my cliff-shrines in iron chains, and Jarl Soren took their gold to guard the quarry. Push both banners out.",
+            Self::Episode5 => "Admiral Valen is sealing the strait to hide Cassian's inner islands. My ships sail with you now—break his blockade together.",
+            Self::Episode6 => "Valen dug in around an iron-chained shrine in dead Winter, with a strange green glow behind his lines. Break his blockade and expose what Cassian built.",
+            Self::Episode7 => "Valen fell back to the Golden Toll with an undead garrison beside his knights. Bring Castles, Mages, and Rams to break both lines.",
+            Self::Episode8 => "The Golden Toll was a decoy—Cassian anchored a Master Shrine at King's Cove. Break through his living vanguard and undead army to get home.",
+            Self::Episode9 => "Cassian's Master Shrine is flooding King's Cove with undead. Hold out through Round 5 while Halvar evacuates the townsfolk, then shatter the weakened Shrine.",
+            Self::Episode10 => "The Shrine's blast killed us and raised us as undead—free of Cassian's control. Build a Tollhouse and Rune-Vault, raise Skeletons, and take Skegg's yard.",
+            Self::Episode11 => "The blast freed my mind too. Use Wraiths from your Salt-Crypt and Bone-Catapults from a Wreck-Yard to break Cassian's bound Corsair.",
+            Self::Episode12 => "The Anchor-Warden guards the three iron sea-chains binding Cassian's undead army. Shatter all three Sea-Chain bastions to take control of his legion.",
+            Self::Episode13 => "We're back on the surface beside Halvar's rebel jetty. He thinks we died at King's Cove and mistakes us for Cassian's army—break his line so he'll listen.",
+            Self::Episode14 => "Halvar is rallying every living ship to meet us at King's Cove. First, assault Cassian's sunlit southern fortress—watch your 1-tile Summer tether.",
+            Self::Episode15 => "Living Halvar sails on our north flank while we unleash Cassian's own undead army from the south. Defeat Cassian and Valen to free King's Cove.",
         }
     }
 
     /// Post-victory story epilogue line spoken by [`Self::guide_speaker`].
     pub const fn epilogue(self) -> &'static str {
         match self {
-            Self::Episode1 => "Clean work, Commander. Ledger's balanced, piers are ours, and Halvar's rowing for his life—leaving half his iron crates behind.",
-            Self::Episode2 => "Halvar called a truce and handed over his cargo manifest—he wasn't hoarding iron for himself. Lord Cassian's Gilded Charter paid him to haul it straight to ancient northern shrines.",
-            Self::Episode3 => "Frostfall Keep is ours, and Bailiff Orm is swimming south to cry for Admiral Valen. Before the Imperial fleet arrives, Charter agents are already moving in the outer fjords.",
-            Self::Episode4 => "The quarry belongs to the Free Coves, and my cliff-beacons now watch your harbor. Whatever Cassian bound into those shrines is waking up—and Valen's sails are on the horizon.",
-            Self::Episode5 => "Valen's cordon is driftwood! Alright, I'll admit it—we make a decent fleet, Commander. Now let's push past his Winter line and see what Cassian's really hiding.",
-            Self::Episode6 => "We broke Valen's blockade—and now we know the truth. Cassian isn't forging ships with our iron; he's chaining ancient shrines to raise the dead.",
-            Self::Episode7 => "The Golden Toll has fallen… wait—look north across the water! Black smoke and green fire over King's Cove!",
-            Self::Episode8 => "We smashed Cassian's combined trap, though the harbor bells are already ringing alarm. Full sail for King's Cove—every oar in the water!",
-            Self::Episode9 => "Halvar's boats are safe beyond the breakwater, and the Master Shrine is shattered! Hold fast to my ledger, Commander… the backlash is pulling us under.",
-            Self::Episode10 => "Skegg's yard is ours, Commander, and his crew answers to us now. Let's haul anchor and find Maren deeper in the reef.",
-            Self::Episode11 => "Cassian's Corsair is broken, and his bound crews rally to our runes. Only the Anchor-Warden's three chains keep the rest of Cassian's army under his thumb.",
-            Self::Episode12 => "The third chain snaps! Cassian's leash is broken—the entire Undead host answers to you now, Commander. Set bone-sails for the surface!",
-            Self::Episode13 => "The fog lifted just in time! Halvar nearly dropped his axe when he saw my wet harbor ledger—and after hearing how Cassian's been starving the living coves, his fleet sails with us!",
-            Self::Episode14 => "Even under blinding Summer sun, the Gilded Bastion cracked. Cassian's fleeing north to King's Cove—right where Halvar's living fleet is waiting to trap him.",
-            Self::Episode15 => "Cassian's Golden Armada is sunk, and the Charter's tyranny dies with it. Raise the lanterns—living ships and skeletal hulls share King's Cove forever!",
+            Self::Episode1 => "Halvar fled and left half his iron behind. Let's follow him and find out who he's supplying.",
+            Self::Episode2 => "Halvar called a truce and gave up his employer: Lord Cassian is hauling iron to ancient northern shrines.",
+            Self::Episode3 => "Frostfall Keep is ours, and Orm fled south to warn Admiral Valen. Meanwhile, Charter agents are locking down the outer fjords.",
+            Self::Episode4 => "The outer fjords are ours, and my magic is yours. Ahead, Admiral Valen's fleet is sealing the strait.",
+            Self::Episode5 => "Valen's line broke and his ships retreated into the Winter freeze. Whatever Cassian is hiding lies just ahead.",
+            Self::Episode6 => "Valen retreated south, and the truth is out: Cassian is chaining ancient shrines to raise an undead army.",
+            Self::Episode7 => "Valen was a decoy. Black smoke and green fire are rising over King's Cove.",
+            Self::Episode8 => "We broke Cassian's trap in the strait. Now we race home to King's Cove.",
+            Self::Episode9 => "Halvar's boats escaped, and the Master Shrine shattered. The curse took us beneath the tide.",
+            Self::Episode10 => "Skegg's yard is ours. Now we push deeper into the reef to find Maren.",
+            Self::Episode11 => "The channel is clear. Only the Anchor-Warden's three chains still bind Cassian's undead army.",
+            Self::Episode12 => "All three chains are shattered. Cassian's undead army is ours—now we return to the surface.",
+            Self::Episode13 => "The fog cleared and Halvar finally recognized us. Cassian has been starving the living coves, and now Halvar's fleet sails with us.",
+            Self::Episode14 => "The Gilded Bastion has fallen. Cassian is retreating to King's Cove—straight into Halvar's waiting fleet.",
+            Self::Episode15 => "Cassian's Golden Armada is defeated and the Charter is finished. Living and dead share King's Cove in peace.",
         }
     }
 
@@ -691,7 +691,7 @@ impl ScenarioState {
                     if let Some(b) = self.trigger_bark(
                         "halvar_armory",
                         ScenarioSpeaker::Halvar,
-                        "Forging steel? Bit dramatic for a mooring dispute!",
+                        "Raising an armory? You're not keeping this iron from me.",
                     ) {
                         new_bark = Some(b);
                     }
@@ -701,7 +701,7 @@ impl ScenarioState {
                     if let Some(b) = self.trigger_bark(
                         "halvar_bandit",
                         ScenarioSpeaker::Halvar,
-                        "Oi! That was my best bridge guard!",
+                        "You took out my bridge guard! Stay back!",
                     ) {
                         new_bark = Some(b);
                     }
@@ -716,7 +716,7 @@ impl ScenarioState {
                     if let Some(b) = self.trigger_bark(
                         "torsten_veteran",
                         ScenarioSpeaker::Torsten,
-                        "A veteran star! That blade hits harder now—and heals on every clean kill.",
+                        "A veteran star—that unit hits harder and heals on every kill.",
                     ) {
                         new_bark = Some(b);
                     }
@@ -725,7 +725,7 @@ impl ScenarioState {
                     if let Some(b) = self.trigger_bark(
                         "halvar_final_stand",
                         ScenarioSpeaker::Halvar,
-                        "I'm nailing the shutters! You're not coming in!",
+                        "Bar the doors! This outpost isn't falling!",
                     ) {
                         new_bark = Some(b);
                     }
@@ -734,7 +734,7 @@ impl ScenarioState {
                     if let Some(b) = self.trigger_bark(
                         "halvar_defeated",
                         ScenarioSpeaker::Halvar,
-                        "Keep your soggy rocks! See you at the next fjord!",
+                        "Enough—we're pulling out! Take the cove; I still have ships at the strait!",
                     ) {
                         new_bark = Some(b);
                     }

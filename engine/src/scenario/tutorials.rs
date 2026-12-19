@@ -652,7 +652,7 @@ pub(super) fn observe_tutorial_events(state: &mut ScenarioState, events: &[Event
                 bark = state.trigger_bark(
                     "ch3_orm_siege",
                     ScenarioSpeaker::BailiffOrm,
-                    "A battering ram? That's willful damage to Chartered masonry—I'm doubling King's Cove's tariff!",
+                    "A battering ram? Tear down one stone of this keep and King's Cove will pay for it.",
                 ).or(bark);
             }
             Event::SeasonChanged { to: Season::Winter, .. } if state.id == ScenarioId::Episode3 => {
@@ -660,7 +660,7 @@ pub(super) fn observe_tutorial_events(state: &mut ScenarioState, events: &[Event
                 bark = state.trigger_bark(
                     "ch3_winter",
                     ScenarioSpeaker::Torsten,
-                    "Winter's landed! Food yields drop and settlements burn wood & food for heat—pause a spawner if you run short!",
+                    "Winter is here—Food yields drop and settlements burn Food and Wood. Pause a spawner if you run low.",
                 ).or(bark);
             }
             Event::PlayerEliminated { player, .. } if *player == RIVAL_SEAT => {
@@ -668,12 +668,12 @@ pub(super) fn observe_tutorial_events(state: &mut ScenarioState, events: &[Event
                     ScenarioId::Episode2 => state.trigger_bark(
                         "ch2_halvar_truth",
                         ScenarioSpeaker::Halvar,
-                        "Alright, alright—truce! Read my manifest! I wasn't hoarding that iron—Lord Cassian's Charter paid me to haul it to the northern shrines!",
+                        "Stop—truce! I'm not keeping this iron. Lord Cassian hired me to haul it to the northern shrines.",
                     ),
                     ScenarioId::Episode3 => state.trigger_bark(
                         "ch3_orm_defeated",
                         ScenarioSpeaker::BailiffOrm,
-                        "You burned a Chartered depot?! Swim back south I shall—and when Admiral Valen's squadron hears of this, King's Cove will pay in steel!",
+                        "You burned a Charter keep! Wait until Admiral Valen's fleet hears of this.",
                     ),
                     _ => None,
                 }.or(bark);

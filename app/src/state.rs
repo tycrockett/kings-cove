@@ -7412,7 +7412,7 @@ mod tests {
         h.press("id:trigger-finale").unwrap();
 
         // Must NOT auto-open the Victory Stats screen when destroying the last outpost.
-        h.wait_for("Keep your soggy rocks! See you at the next fjord!").unwrap();
+        h.wait_for("Enough—we're pulling out! Take the cove; I still have ships at the strait!").unwrap();
         h.settle();
         let texts_during_bark: Vec<String> = h.screen().texts().into_iter().map(str::to_owned).collect();
         assert!(
@@ -7437,9 +7437,9 @@ mod tests {
 
         // Tapping anywhere on the bark banner closes Halvar's bark and reveals Old Torsten's victory message.
         h.press("id:tutorial-bark-banner").unwrap();
-        h.wait_for_gone("Keep your soggy rocks! See you at the next fjord!", Duration::from_secs(3)).unwrap();
+        h.wait_for_gone("Enough—we're pulling out! Take the cove; I still have ships at the strait!", Duration::from_secs(3)).unwrap();
         h.wait_for("King's Cove Secured!").unwrap();
-        h.wait_for("Clean work, Commander. Ledger's balanced, piers are ours, and Halvar's rowing for his life—leaving half his iron crates behind.")
+        h.wait_for("Halvar fled and left half his iron behind. Let's follow him and find out who he's supplying.")
             .unwrap();
         h.settle();
 
@@ -7539,7 +7539,7 @@ mod tests {
 
         // Stage 1: Round 6 evacuation completes -> Halvar signals the player to shatter the weakened Shrine.
         h.press("id:trigger-ch9-evac").unwrap();
-        h.wait_for("The last barge just cleared the breakwater! Everyone's safe—now shatter that Cursed Shrine, Commander!")
+        h.wait_for("The last boat cleared the breakwater! Everyone is safe—shatter the Cursed Shrine now, Commander!")
             .unwrap();
         h.press("id:tutorial-bark-banner").unwrap();
 
@@ -7739,7 +7739,7 @@ mod tests {
 
         // 1. Unpaid player finishes Play Tutorial -> no Next Chapter button; Continue opens Home + Paywall.
         h.press("id:win-unpaid").unwrap();
-        h.wait_for("Keep your soggy rocks! See you at the next fjord!").unwrap();
+        h.wait_for("Enough—we're pulling out! Take the cove; I still have ships at the strait!").unwrap();
         h.press("id:tutorial-bark-banner").unwrap();
         h.wait_for("King's Cove Secured!").unwrap();
         h.wait_for("Continue →").unwrap();
@@ -7753,7 +7753,7 @@ mod tests {
 
         // 2. Paid player finishes Play Tutorial -> no Next Chapter button; Story Map opens Campaign Chart.
         h.press("id:win-paid").unwrap();
-        h.wait_for("Keep your soggy rocks! See you at the next fjord!").unwrap();
+        h.wait_for("Enough—we're pulling out! Take the cove; I still have ships at the strait!").unwrap();
         h.press("id:tutorial-bark-banner").unwrap();
         h.wait_for("King's Cove Secured!").unwrap();
         h.wait_for("Story Map →").unwrap();

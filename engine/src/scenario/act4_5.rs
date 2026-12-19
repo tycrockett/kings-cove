@@ -698,7 +698,7 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                     bark = state.trigger_bark(
                         "ch10_offering",
                         ScenarioSpeaker::TorstenUndead,
-                        "Clean trade—three bushels of drowned wheat straight into cold sea-mana!",
+                        "Tide-Offering turns 3 Food straight into Mana.",
                     ).or(bark);
                 }
             }
@@ -707,7 +707,7 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                     bark = state.trigger_bark(
                         "ch10_soul_toll",
                         ScenarioSpeaker::TorstenUndead,
-                        "Feel that? Every kill feeds Soul Toll right back into our Mana reserves!",
+                        "Every kill feeds Soul Toll right back into our Mana.",
                     ).or(bark);
                 }
             }
@@ -715,7 +715,7 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                 bark = state.trigger_bark(
                     "undead_fallen_bones",
                     ScenarioSpeaker::TorstenUndead,
-                    "Waste not, want not—our Necromancer just raised those Fallen Bones into a fresh deckhand!",
+                    "Our Necromancer just raised those Fallen Bones into a new Skeleton.",
                 ).or(bark);
             }
             Event::TurnStarted { player, round } if *player == HUMAN_SEAT => {
@@ -723,28 +723,28 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                     bark = state.trigger_bark(
                         "ch12_warden_speaks",
                         ScenarioSpeaker::AnchorWarden,
-                        "Your bones strain against iron forged to bind an army. No unbound dead has ever snapped my three chains.",
+                        "No unbound dead has ever snapped Lord Cassian's three chains.",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode13 && *round == 2 {
                     bark = state.trigger_bark(
                         "ch13_halvar_mistake",
                         ScenarioSpeaker::Halvar,
-                        "Stay back, bone-ships! You took the Commander and King's Cove—I won't let Cassian starve out my jetty too!",
+                        "Stay back! Cassian starved our coves all winter—I won't let his dead take this jetty too!",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode14 && *round == 2 {
                     bark = state.trigger_bark(
                         "ch14_dried_mist",
                         ScenarioSpeaker::MarenUndead,
-                        "Feel that southern glare? Keep your Wraiths and Skeletons tight beside our Necromancers—stray two tiles out in this heat and the tether snaps!",
+                        "Keep your units within 1 tile of our Necromancers—Summer heat shrinks our tether.",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode15 && *round == 2 {
                     bark = state.trigger_bark(
                         "ch15_finale_clash",
                         ScenarioSpeaker::Cassian,
-                        "First you shatter my Master Shrine, then you steal my own Undead army?! Sink them—living and dead alike!",
+                        "You shattered my shrine and stole my army—I'll sink both your fleets right here!",
                     ).or(bark);
                 }
             }
@@ -753,46 +753,46 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                     ScenarioId::Episode10 => state.trigger_bark(
                         "ch10_skegg_falls",
                         ScenarioSpeaker::TorstenUndead,
-                        "Skegg's yard is ours, and his crew answers to us! Now let's haul anchor and find Maren deeper in the reef.",
+                        "Skegg's yard is ours, and his crew follows us now. Let's push deeper into the reef and find Maren.",
                     ),
                     ScenarioId::Episode11 => state.trigger_bark(
                         "ch11_maren_ready",
                         ScenarioSpeaker::MarenUndead,
-                        "Cassian's Corsair is broken. Ahead lies the Whirlpool Gate—and the Anchor-Warden holding Cassian's three master chains.",
+                        "The Corsair is broken. Ahead lies the Whirlpool Gate and the keeper holding Cassian's master chains.",
                     ),
                     ScenarioId::Episode12 => state.trigger_bark(
                         "ch12_chains_broken",
                         ScenarioSpeaker::AnchorWarden,
-                        "Impossible… the master chains snap! The Lord-Governor's leash is broken—the entire legion answers to you now!",
+                        "The chains are broken… Cassian's hold is gone. The entire legion answers to you now.",
                     ),
                     ScenarioId::Episode13 => state.trigger_bark(
                         "ch13_halvar_recognizes",
                         ScenarioSpeaker::Halvar,
-                        "Wait—hold your blades! Is that a SKELETON waving Torsten's wet harbor ledger?! Commander?! Maren?! You survived—and these bone-ships answer to YOU?!",
+                        "Wait—stop! Torsten? Maren? Commander?! You're alive—and these dead ships follow YOU?!",
                     ),
                     ScenarioId::Episode14 => state.trigger_bark(
                         "ch14_cassian_flees",
                         ScenarioSpeaker::Cassian,
-                        "My Gilded Bastion… broken by my own summoned dead! Pull the Golden Armada back to King's Cove—Valen, hold the harbor!",
+                        "My bastion is falling! Pull the Golden Armada back to King's Cove—Valen, defend the harbor!",
                     ),
                     ScenarioId::Episode15 => {
                         if *player == PlayerId(1) {
                             state.trigger_bark(
                                 "ch15_halvar_down",
                                 ScenarioSpeaker::Halvar,
-                                "My flagship's taking water—hauling off to patch the hull! Finish Cassian for King's Cove, Commander!",
+                                "My flagship is taking water—pulling back to patch the hull! Finish Cassian for King's Cove!",
                             )
                         } else if *player == PlayerId(2) {
                             state.trigger_bark(
                                 "ch15_cassian_down",
                                 ScenarioSpeaker::Cassian,
-                                "No—my flagship is going down! Hold the line, Golden Armada!",
+                                "My flagship is going down! Hold the line, Golden Armada!",
                             )
                         } else {
                             state.trigger_bark(
                                 "ch15_valen_down",
                                 ScenarioSpeaker::Valen,
-                                "My squadron is lost… Lord Cassian's dark pact has doomed us all!",
+                                "My squadron is lost… Cassian's dark magic doomed us all.",
                             )
                         }
                     }
