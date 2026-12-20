@@ -306,11 +306,15 @@ impl Resources {
     }
 
     pub fn total(&self) -> u32 {
-        self.wood + self.stone + self.food + self.iron + self.mana
+        self.wood
+            .saturating_add(self.stone)
+            .saturating_add(self.food)
+            .saturating_add(self.iron)
+            .saturating_add(self.mana)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.total() == 0
+        self.wood == 0 && self.stone == 0 && self.food == 0 && self.iron == 0 && self.mana == 0
     }
 
     pub fn is_tradeable_bundle(&self) -> bool {

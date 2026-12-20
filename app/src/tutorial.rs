@@ -119,7 +119,9 @@ pub(crate) fn dialogue_reveal_box(
     medium_weight: bool,
 ) -> View {
     let full_for_reveal = full_text.clone();
-    let visible_text = move || {
+    // Memoize the displayed string so `dynamic` only updates the text node when a
+    // new character or cursor blink actually changes, stopping completely once revealed.
+    let visible_text = computed(move || {
         let now = app.clock.get();
         let (shown, done) = revealed_dialogue(&full_for_reveal, started_ms, now);
         if done {
@@ -128,7 +130,7 @@ pub(crate) fn dialogue_reveal_box(
             let blink = ((now / 260.0) as u64).is_multiple_of(2);
             if blink { format!("{shown}▍") } else { shown.to_owned() }
         }
-    };
+    });
 
     let make_style = move |t: nsh_core::element::Text| {
         let t = t.text_size(px(text_size)).text_color(hex(text_color));
@@ -147,7 +149,7 @@ pub(crate) fn dialogue_reveal_box(
                 .left_0()
                 .right_0()
                 .pointer_events(PointerEvents::None)
-                .child(dynamic(move || Some(make_style(text(visible_text()))))),
+                .child(dynamic(move || Some(make_style(text(visible_text.get()))))),
         )
 }
 
@@ -827,9 +829,16 @@ fn achievement_toast(app: AppState, ach: crate::state::ScenarioAchievement) -> V
     let started_ms = ach.started_ms;
 
     // Animated golden sparkle burst radiating from the trophy medallion for 900ms.
+    // Quantize & halt at `None` once complete so the canvas stops repainting after 900ms.
+    let sparkle_step = computed(move || {
+        let elapsed = (app.clock.get() - started_ms).max(0.0);
+        if elapsed >= 900.0 { None } else { Some((elapsed / 16.0).floor() as u16) }
+    });
     let sparkle_burst = canvas(move || {
-        let elapsed = (app.clock.get() - started_ms).max(0.0) as f32;
-        let t = (elapsed / 900.0).clamp(0.0, 1.0);
+        let Some(step) = sparkle_step.get() else {
+            return Painter::new();
+        };
+        let t = ((step as f32 * 16.0) / 900.0).clamp(0.0, 1.0);
         let mut p = Painter::new();
         let (cx, cy) = (26.0_f32, 26.0_f32);
         if t < 1.0 {

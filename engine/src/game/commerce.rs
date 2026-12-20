@@ -472,7 +472,10 @@ impl Game {
         if self.is_inactive_player(player) {
             return Err(RuleError::NoPendingRecurringTrade);
         }
-        let valid = self.pending_recurring_trade.as_ref().is_some_and(|p| p.to == player);
+        let valid = self
+            .pending_recurring_trade
+            .as_ref()
+            .is_some_and(|p| p.to == player || p.from == player);
         if !valid {
             return Err(RuleError::NoPendingRecurringTrade);
         }

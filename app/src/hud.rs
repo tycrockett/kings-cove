@@ -5400,30 +5400,53 @@ pub fn game_screen(app: AppState) -> impl IntoElement {
         app.play_music(false);
         app.dock_drag.set(None);
     });
-    // Leave a selection only when it no longer has valid targets (or turn ended).
+    // Leave a selection or inspect target when it is out of bounds, no longer has
+    // valid targets, or the turn ended.
     effect(move || {
         let mode = untracked(move || app.mode.get());
-        let (stale, inactive) = app.view.with(|v| {
-            let Some(view_) = v.as_ref() else { return (false, false) };
-            let Some(g) = view_.game.as_ref() else { return (false, false) };
-            let stale = match mode {
+        let inspect = untracked(move || app.inspect.get());
+        let mage_up = untracked(move || app.mage_upgrade.get());
+        let spectating = app.is_spectating();
+        let (stale_mode, stale_inspect, stale_mage, inactive) = app.view.with(|v| {
+            let Some(view_) = v.as_ref() else { return (false, inspect.is_some(), mage_up.is_some(), false) };
+            let Some(g) = view_.game.as_ref() else { return (false, inspect.is_some(), mage_up.is_some(), false) };
+            let stale_mode = match mode {
                 Mode::Unit(u) | Mode::MageSpell(u, _) | Mode::ConfirmAttack(u, _) | Mode::ConfirmWardMove(u, _) => {
                     g.unit_context(view_.seat, u).is_none_or(|ctx| !ctx.can_interact())
                 }
                 Mode::TileUnits(t, filter)
                 | Mode::ConfirmGroupAttack(t, filter, _)
                 | Mode::ConfirmGroupWardMove(t, filter, _) => {
-                    crate::board::tile_group_units_filtered(g, view_.seat, t, filter).is_empty()
+                    t.index() >= g.board.tiles.len()
+                        || crate::board::tile_group_units_filtered(g, view_.seat, t, filter).is_empty()
                 }
                 Mode::Road => !g.is_active(view_.seat) || !g.has_road_spot(view_.seat),
                 Mode::Outpost => !g.is_active(view_.seat) || !g.has_outpost_spot(view_.seat),
                 Mode::Idle => false,
                 _ => !g.is_active(view_.seat),
             };
-            (stale, !g.is_active(view_.seat))
+            let stale_inspect = match inspect {
+                Some(Inspect::Tile(t)) => t.index() >= g.board.tiles.len(),
+                Some(Inspect::Vertex(v)) => v.index() >= g.board.vertices.len(),
+                Some(Inspect::Edge(e)) => e.index() >= g.board.edges.len(),
+                None => false,
+            };
+            let stale_mage = mage_up.is_some_and(|u| {
+                g.unit_context(view_.seat, u).and_then(|ctx| ctx.mage_upgrade).is_none()
+            });
+            (stale_mode, stale_inspect, stale_mage, !g.is_active(view_.seat))
         });
-        if stale {
+        if stale_mode {
             app.mode.set(Mode::Idle);
+        }
+        if stale_inspect {
+            app.inspect.set(None);
+        }
+        if stale_mage {
+            app.mage_upgrade.set(None);
+        }
+        if spectating && app.dock_drag.with_untracked(Option::is_some) {
+            app.dock_drag.set(None);
         }
         if inactive {
             app.mage_upgrade.set(None);

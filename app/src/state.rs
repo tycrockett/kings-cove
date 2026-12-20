@@ -3,8 +3,10 @@
 //! the only authority; the client sends actions and shows what comes back.
 
 use std::{
+    cell::Cell,
     future::Future,
     pin::Pin,
+    rc::Rc,
     task::{Context as TaskContext, Poll},
     time::Duration,
 };
@@ -25,7 +27,7 @@ use kings_cove_protocol::{
     Session, SessionRequest, SetBotStyleRequest, SetFactionRequest, SetTeamRequest, UpdateGiftRequest,
 };
 use nsh_core::{prelude::*, share::ShareRequest, storage::Storage};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     board::{self, Anim, AnimKind, Mood},
@@ -102,6 +104,7 @@ const SPECTATOR_KEY: &str = "spectator";
 const DOCK_SIDE_KEY: &str = "dock-side";
 const CAMPAIGN_COMPLETED_KEY: &str = "campaign-completed";
 const CAMPAIGN_UNLOCK_ALL_KEY: &str = "campaign-unlock-all";
+const SCENARIO_AUTOSAVE_KEY: &str = "scenario-autosave";
 /// The server a fresh install talks to: `KC_SERVER_URL` when the app was
 /// built (the published web build sets it), else this machine.
 pub const DEFAULT_SERVER: &str = match option_env!("KC_SERVER_URL") {
@@ -458,6 +461,32 @@ struct LocalScenarioRuntime {
     undo_snapshot: Option<(Game, ScenarioState)>,
 }
 
+/// Serializable mid-chapter Story Mode autosave snapshot stored in client `Storage`.
+#[derive(Clone, Serialize, Deserialize)]
+struct SavedScenario {
+    state: ScenarioState,
+    game: Game,
+    rng: Rng,
+    #[serde(default)]
+    from_tutorial: bool,
+}
+
+impl SavedScenario {
+    fn is_valid(&self) -> bool {
+        matches!(self.game.phase, Phase::Playing)
+            && !self.game.board.tiles.is_empty()
+            && !self.game.players.is_empty()
+            && !self.state.ai_styles.is_empty()
+            && self.game.current.index() < self.game.players.len()
+    }
+}
+
+fn load_saved_scenario() -> Option<SavedScenario> {
+    let raw = Storage::get_item(SCENARIO_AUTOSAVE_KEY)?;
+    let saved = serde_json::from_str::<SavedScenario>(&raw).ok()?;
+    saved.is_valid().then_some(saved)
+}
+
 /// Active reactive character bark displayed during a scenario.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveScenarioBark {
@@ -709,8 +738,8 @@ pub struct AppState {
     session_generation: Stored<u64>,
     poll_generation: Stored<u64>,
     poll_task: Stored<Option<Spawned<()>>>,
-    /// The interval ticking `clock`, with its period (ms).
-    ticker: Stored<Option<(u64, Spawned<()>)>>,
+    /// The interval ticking `clock`, with its period (ms) and liveness flag.
+    ticker: Stored<Option<(u64, Spawned<()>, Rc<Cell<bool>>)>>,
     /// Active local solo scenario / tutorial runtime (no server session required).
     local_scenario: Stored<Option<LocalScenarioRuntime>>,
     /// Reactive mirror of whether a local solo scenario is active (`Screen` routing & UI).
@@ -726,6 +755,8 @@ pub struct AppState {
     pub campaign_unlock_all: Signal<bool>,
     /// Currently highlighted chapter on the Campaign Sea-Chart.
     pub campaign_selected: Signal<ScenarioId>,
+    /// Autosaved in-progress Story Mode chapter and round `(ScenarioId, round)`, if any.
+    pub scenario_autosave_info: Signal<Option<(ScenarioId, u32)>>,
     /// Live objective & non-intrusive hint state for the active scenario.
     pub scenario_guidance: Signal<Option<ScenarioGuidance>>,
     /// Whether Old Torsten's guide card below the objective chip is expanded.
@@ -774,7 +805,20 @@ pub struct AppState {
 }
 
 pub fn now_ms() -> f64 {
-    nsh_core::time::unix_ms()
+    thread_local! {
+        static ORIGIN: std::cell::Cell<Option<nsh_core::time::Instant>> = const { std::cell::Cell::new(None) };
+    }
+    let now = nsh_core::time::now();
+    let origin = ORIGIN.with(|cell| match cell.get() {
+        Some(o) if now >= o => o,
+        _ => {
+            cell.set(Some(now));
+            now
+        }
+    });
+    // Offset by 1_000_000 ms so positive-timestamp sentinels (`> 0.0`) always hold
+    // while remaining strictly monotonic (immune to OS wall-clock NTP/DST jumps).
+    1_000_000.0 + now.saturating_duration_since(origin).as_secs_f64() * 1000.0
 }
 
 impl AppState {
@@ -785,9 +829,10 @@ impl AppState {
             .map(|raw| raw.split(',').filter_map(ScenarioId::from_slug).collect())
             .unwrap_or_default();
         let campaign_unlock_all = Storage::get_item(CAMPAIGN_UNLOCK_ALL_KEY).as_deref() == Some("on");
-        let default_chapter = ScenarioId::ALL
-            .into_iter()
-            .find(|id| !campaign_completed.contains(id))
+        let saved_scenario_info = load_saved_scenario().map(|s| (s.state.id, s.game.round));
+        let default_chapter = saved_scenario_info
+            .map(|(id, _)| id)
+            .or_else(|| ScenarioId::ALL.into_iter().find(|id| !campaign_completed.contains(id)))
             .unwrap_or(ScenarioId::Episode1);
         let state = AppState {
             server: signal(if cfg!(debug_assertions) {
@@ -907,6 +952,7 @@ impl AppState {
             campaign_completed: signal(campaign_completed),
             campaign_unlock_all: signal(campaign_unlock_all),
             campaign_selected: signal(default_chapter),
+            scenario_autosave_info: signal(saved_scenario_info),
             scenario_guidance: signal(None),
             scenario_guide_expanded: signal(true),
             scenario_guide_started_ms: signal(0.0),
@@ -2171,7 +2217,7 @@ impl AppState {
         let player_name = if saved_name.trim().is_empty() { "Commander".to_owned() } else { saved_name };
         let (game, scen_state) = ScenarioState::start(id, &player_name);
         let guidance = scen_state.guidance(&game);
-        let seed = (now_ms() as u64) ^ 0x5A17_C07E;
+        let seed = (nsh_core::time::unix_ms() as u64) ^ 0x5A17_C07E;
         let rt = LocalScenarioRuntime {
             state: scen_state,
             game,
@@ -2216,9 +2262,105 @@ impl AppState {
         self.shimmer();
     }
 
+    /// Persists the active Story Mode chapter mid-progress so page refreshes or app
+    /// restarts never lose progress, or clears the autosave once the chapter ends.
+    fn persist_scenario_autosave(&self) {
+        let payload = self.local_scenario.with(|slot| {
+            let rt = slot.as_ref()?;
+            if !matches!(rt.game.phase, Phase::Playing) {
+                return Some(None);
+            }
+            let saved = SavedScenario {
+                state: rt.state.clone(),
+                game: rt.game.clone(),
+                rng: rt.rng.clone(),
+                from_tutorial: self.scenario_from_tutorial.get_untracked(),
+            };
+            let info = (saved.state.id, saved.game.round);
+            serde_json::to_string(&saved).ok().map(|json| Some((json, info)))
+        });
+        match payload {
+            Some(Some((json, info))) => {
+                if Storage::set_item(SCENARIO_AUTOSAVE_KEY, json).is_ok() {
+                    self.scenario_autosave_info.set(Some(info));
+                }
+            }
+            Some(None) => self.clear_scenario_autosave(),
+            None => {}
+        }
+    }
+
+    /// Removes any stored mid-chapter Story Mode autosave.
+    pub fn clear_scenario_autosave(&self) {
+        Storage::remove_item(SCENARIO_AUTOSAVE_KEY);
+        if self.scenario_autosave_info.with_untracked(Option::is_some) {
+            self.scenario_autosave_info.set(None);
+        }
+    }
+
+    /// Resumes an autosaved mid-chapter Story Mode run from client storage.
+    pub fn resume_scenario(&self) -> bool {
+        let Some(saved) = load_saved_scenario() else {
+            self.clear_scenario_autosave();
+            return false;
+        };
+        let id = saved.state.id;
+        let from_tutorial = saved.from_tutorial;
+        self.close_home_modal();
+        self.close_account_modal();
+        self.campaign_open.set(false);
+        self.campaign_selected.set(id);
+        self.stop_poll();
+        self.session_generation.with(|g| *g += 1);
+        self.poll_generation.with(|g| *g += 1);
+        self.session.set(None);
+        self.reset_match_state();
+
+        let guidance = saved.state.guidance(&saved.game);
+        let latest_seq = saved.game.event_seq;
+        let rt = LocalScenarioRuntime {
+            state: saved.state,
+            game: saved.game,
+            rng: saved.rng,
+            version: 1,
+            undo_snapshot: None,
+        };
+        let mv = build_local_scenario_view(&rt);
+        self.local_scenario.replace(Some(rt));
+        self.active_scenario.set(Some(id));
+        self.scenario_from_tutorial.set(from_tutorial);
+        let initial_focus = scenario_board_focus(&guidance);
+        self.scenario_guidance.set(Some(guidance));
+        self.scenario_guide_expanded.set(true);
+        self.scenario_guide_started_ms.set(now_ms());
+        self.scenario_checklist_open.set(false);
+        self.scenario_hud_hint_hold.set(false);
+        self.pending_scenario_focus.replace(None);
+        self.scenario_turn_waiting.set(false);
+        self.pending_scenario_deferred.replace(None);
+        self.cancel_scenario_beat();
+        self.scenario_achievement.set(None);
+        self.scenario_achievement_queue.replace(Vec::new());
+        self.scenario_bark.set(None);
+        self.scenario_outro_shown.replace(false);
+        self.scenario_cutscene.set(None);
+        self.last_seq.replace(Some(latest_seq));
+        self.connected.set(true);
+        self.apply_server_view(mv);
+        if let Some(tile) = initial_focus {
+            self.focus.set(Some(tile));
+        }
+        self.tap_focus_armed.replace(true);
+        self.shimmer();
+        true
+    }
+
     /// Restarts the currently active solo scenario directly from Turn 1 (without replaying the intro).
     pub fn restart_scenario(&self) {
         if let Some(id) = self.active_scenario.get_untracked() {
+            if self.scenario_autosave_info.with_untracked(|info| info.is_some_and(|(saved_id, _)| saved_id == id)) {
+                self.clear_scenario_autosave();
+            }
             let from_tutorial = self.scenario_from_tutorial.get_untracked();
             self.start_scenario_with_options(id, false, from_tutorial);
         }
@@ -2235,12 +2377,11 @@ impl AppState {
             self.pending_scenario_focus.replace(None);
             self.look_at(Some(tile));
         }
-        self.scenario_guide_expanded.update(|open| {
-            *open = !*open;
-            if !*open {
-                self.scenario_checklist_open.set(false);
-            }
-        });
+        let next_open = !self.scenario_guide_expanded.get_untracked();
+        self.scenario_guide_expanded.set(next_open);
+        if !next_open {
+            self.scenario_checklist_open.set(false);
+        }
     }
 
     fn cancel_scenario_beat(&self) {
@@ -2527,7 +2668,9 @@ impl AppState {
                 && action.undoable(&player_events)
                 && matches!(rt.game.phase, Phase::Playing)
                 && rt.game.current == HUMAN_SEAT;
-            if matches!(rt.game.phase, Phase::Playing) && rt.game.current != HUMAN_SEAT {
+            if matches!(rt.game.phase, Phase::Playing)
+                && (rt.game.current != HUMAN_SEAT || rt.game.is_inactive_player(HUMAN_SEAT))
+            {
                 rt.state.take_rival_turn(&mut rt.game, &mut rt.rng);
                 rt.undo_snapshot = None;
             } else if undoable {
@@ -2554,11 +2697,22 @@ impl AppState {
                 if let Some(id) = completed_id {
                     self.mark_chapter_completed(id);
                 }
+                self.persist_scenario_autosave();
                 if matches!(action, Action::TradeWithBank { .. } | Action::TradeAtMarket { .. }) {
                     self.trade_open.set(false);
                 }
-                // If a previous breathing beat hasn't landed yet, commit its guidance and
-                // un-popped achievements first so fast play never drops or duplicates anything.
+                // If a previous breathing beat or deferred rival-turn UI hasn't landed yet,
+                // commit its guidance, achievements, and bark first so fast play never drops them.
+                if let Some(prev_deferred) = self.pending_scenario_deferred.replace(None) {
+                    self.scenario_turn_waiting.set(false);
+                    self.scenario_guidance.set(Some(prev_deferred.guidance));
+                    for (title, done, total) in prev_deferred.achievements {
+                        self.enqueue_scenario_achievement(title, done, total);
+                    }
+                    if let Some((speaker, line)) = prev_deferred.bark {
+                        self.show_scenario_bark(speaker, line);
+                    }
+                }
                 if let Some(prev_beat) = self.pending_scenario_beat.replace(None) {
                     self.scenario_beat_seq.with(|n| *n += 1);
                     self.scenario_beat_active.set(false);
@@ -2688,6 +2842,7 @@ impl AppState {
             Some((mv, guidance))
         });
         if let Some((mv, guidance)) = next {
+            self.persist_scenario_autosave();
             self.scenario_turn_waiting.set(false);
             self.pending_scenario_deferred.replace(None);
             self.cancel_scenario_beat();
@@ -3048,7 +3203,7 @@ impl AppState {
         {
             self.root.run(|| {
                 spawn(async move {
-                    let fresh = refresh_url(app_url().await.as_deref(), now_ms() as u64);
+                    let fresh = refresh_url(app_url().await.as_deref(), nsh_core::time::unix_ms() as u64);
                     web::reload_page(fresh.as_deref());
                 })
             });
@@ -3500,7 +3655,15 @@ impl AppState {
         }
         self.economy_preview.set(None);
         self.dismiss_briefing();
+        let now = now_ms();
+        let interrupting_replay = self.is_replaying(now) || self.fx_cursor.get() > now + 200.0;
         self.clear_replay();
+        if interrupting_replay {
+            self.anims.update(|a| a.retain(|x| x.start <= now));
+            self.fx.update(|f| f.retain(|x| x.start <= now));
+            self.fx_cursor.replace(now);
+            self.follow_settled(now);
+        }
         match &action {
             Action::EndTurn => {
                 self.confirm_end_turn.set(false);
@@ -4011,7 +4174,15 @@ impl AppState {
                 self.economy_resource.set(None);
                 self.economy_preview.set(None);
         self.dismiss_briefing();
+        let now = now_ms();
+        let interrupting_replay = self.is_replaying(now) || self.fx_cursor.get() > now + 200.0;
         self.clear_replay();
+        if interrupting_replay {
+            self.anims.update(|a| a.retain(|x| x.start <= now));
+            self.fx.update(|f| f.retain(|x| x.start <= now));
+            self.fx_cursor.replace(now);
+            self.follow_settled(now);
+        }
                 self.build_open.set(false);
                 self.units_open.set(false);
                 self.clear_held_units();
@@ -4484,11 +4655,13 @@ impl AppState {
         let own =
             starts_mine && after.current == seat && !events.iter().any(|e| matches!(e, Event::TurnStarted { .. }));
         // Effects play one after another, after those already queued; when
-        // the queue falls far behind the game, what is stale is dropped.
+        // the queue falls far behind the game or the player acts over a pending
+        // opponent replay, drop future stale animations so `settled` and End Turn
+        // are never left stuck behind a cleared replay.
         let mut cursor = if starts_mine { now } else { now.max(self.fx_cursor.get()) };
         let mut reset_replay = starts_mine;
         let max_backlog = if spectator { MAX_BACKLOG_SPECTATOR_MS } else { MAX_BACKLOG_MS };
-        if cursor - now > max_backlog {
+        if (starts_mine && self.fx_cursor.get() > now) || cursor - now > max_backlog {
             self.anims.update(|a| a.retain(|x| x.start <= now));
             self.fx.update(|f| f.retain(|x| x.start <= now));
             self.mana_until.replace(now);
@@ -4496,6 +4669,7 @@ impl AppState {
             self.clear_replay();
             reset_replay = true;
             cursor = now;
+            self.fx_cursor.replace(now);
         }
         let mut turn_actor = sim.as_ref().map_or(after.current, |b| b.current);
         let advance_cursor = |cursor: &mut f64, dur: f64, slow_bot: bool| {
@@ -5906,7 +6080,7 @@ impl AppState {
 
     /// Ticks `clock` slowly for spells on the board, unless it already ticks.
     fn shimmer(&self) {
-        if self.ticker.with(|t| t.is_none()) {
+        if self.ticker.with(|t| t.as_ref().is_none_or(|(_, _, alive)| !alive.get())) {
             self.tick_every(SHIMMER_MS);
         }
     }
@@ -5915,13 +6089,24 @@ impl AppState {
     /// already ticks at least as often. In step with the screen, so motion
     /// does not judder as a free-running timer drifts against it.
     fn tick_every(&self, ms: u64) {
-        if self.ticker.with(|t| t.as_ref().is_some_and(|(period, _)| *period <= ms)) {
+        if self.ticker.with(|t| t.as_ref().is_some_and(|(period, _, alive)| alive.get() && *period <= ms)) {
             return;
         }
         self.stop_clock();
+        struct TickerGuard(Rc<Cell<bool>>);
+        impl Drop for TickerGuard {
+            fn drop(&mut self) {
+                // Plain `Cell` write: never touches the reactive runtime, so it is safe
+                // during panic unwinds and engine teardown alike.
+                self.0.set(false);
+            }
+        }
+        let alive = Rc::new(Cell::new(true));
+        let guard = TickerGuard(Rc::clone(&alive));
         let this = *self;
         let task = self.root.run(|| {
             spawn(async move {
+                let _guard = guard;
                 let mut last = f64::MIN;
                 loop {
                     // Active animations (`ms <= FRAME_MS`) pace directly to display
@@ -5943,11 +6128,12 @@ impl AppState {
                 }
             })
         });
-        self.ticker.replace(Some((ms, task)));
+        self.ticker.replace(Some((ms, task, alive)));
     }
 
     fn stop_clock(&self) {
-        if let Some((_, task)) = self.ticker.replace(None) {
+        if let Some((_, task, alive)) = self.ticker.replace(None) {
+            alive.set(false);
             task.cancel();
         }
     }
@@ -6526,6 +6712,8 @@ impl ReplayTimeline {
 
         while i < changes.len() {
             let group_at = changes[i].at;
+            apply_change(&mut cur, &mut cur_eor, &changes[i].kind);
+            i += 1;
             while i < changes.len() && changes[i].at <= group_at + 1.0 {
                 apply_change(&mut cur, &mut cur_eor, &changes[i].kind);
                 i += 1;

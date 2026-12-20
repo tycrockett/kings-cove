@@ -486,7 +486,13 @@ pub fn trade_offer(app: AppState) -> impl IntoElement {
                                 .gap(px(14.0))
                                 .child(bold("Recurring trade proposed (every round)", 18.0, palette::INK))
                                 .child(trade_exchange("You give / rd", &give, None, false, "You get / rd", &want, None, true))
-                                .child(label(format!("Waiting for {to_name} to respond…"), 13.5, palette::MUTED).self_center()),
+                                .child(label(format!("Waiting for {to_name} to respond…"), 13.5, palette::MUTED).self_center())
+                                .child(
+                                    quiet_pill("Withdraw proposal", !app.busy.get(), move || {
+                                        app.send(Action::DeclineRecurringTrade)
+                                    })
+                                    .self_center(),
+                                ),
                         ),
                     ),
                 ));

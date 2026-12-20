@@ -797,21 +797,38 @@ impl ScenarioState {
     /// Plays all non-human seats (both allied bots like Halvar and rival enemies) until
     /// control returns to `HUMAN_SEAT` or the match ends.
     pub fn take_rival_turn(&mut self, game: &mut Game, rng: &mut Rng) {
-        if !matches!(game.phase, Phase::Playing) || game.current == HUMAN_SEAT {
+        if !matches!(game.phase, Phase::Playing)
+            || (game.current == HUMAN_SEAT && !game.is_inactive_player(HUMAN_SEAT))
+        {
             return;
         }
         match self.id {
             ScenarioId::Episode1 => episode1::halvar_turn(self, game, rng),
             ScenarioId::Episode2 => tutorials::episode_2_rival_turn(self, game, rng),
             _ => {
-                // Loop across every active non-human seat (handles 2p, 3p FFA, and 2v1 allied matches!).
-                for _ in 0..8 {
-                    if !matches!(game.phase, Phase::Playing) || game.current == HUMAN_SEAT {
+                // Loop across every active non-human seat (handles 2p, 3p FFA, and 2v1/2v2 allied matches).
+                // When the human seat has been eliminated or forfeited in an allied chapter (Ch. 5 / Ch. 15),
+                // play the remaining AI seats out to a decisive conclusion instead of stalling mid-match.
+                let human_out = game.is_inactive_player(HUMAN_SEAT);
+                let max_steps = if human_out { 512 } else { 16 };
+                for _ in 0..max_steps {
+                    if !matches!(game.phase, Phase::Playing)
+                        || (game.current == HUMAN_SEAT && !game.is_inactive_player(HUMAN_SEAT))
+                    {
                         break;
                     }
                     let seat = game.current;
                     let style = self.ai_styles.get(seat.index()).copied().unwrap_or(bot::Style::Balanced);
                     helpers::play_bot_seat(game, seat, style, rng);
+                }
+                if matches!(game.phase, Phase::Playing) && game.is_inactive_player(HUMAN_SEAT) {
+                    let winner = game
+                        .active_players()
+                        .into_iter()
+                        .find(|&p| !game.are_allies(p, HUMAN_SEAT))
+                        .or_else(|| game.active_players().into_iter().next())
+                        .unwrap_or(HUMAN_SEAT);
+                    game.phase = Phase::Finished { winner, reason: VictoryReason::LastSurvivor };
                 }
             }
         }
@@ -1039,5 +1056,32 @@ mod tests {
                 .expect("second rival down bark");
             assert_eq!(second.id, win_id);
         }
+    }
+
+    #[test]
+    fn allied_story_chapter_finishes_cleanly_when_human_forfeits() {
+        let (mut game, mut state) = ScenarioState::start(ScenarioId::Episode5, "Astrid");
+        let mut rng = Rng::new(505);
+        game.apply(HUMAN_SEAT, Action::Forfeit, &mut rng).unwrap();
+        state.take_rival_turn(&mut game, &mut rng);
+        assert!(
+            matches!(game.phase, Phase::Finished { .. }),
+            "allied chapter must finish cleanly after human forfeit instead of softlocking in {:?}",
+            game.phase
+        );
+    }
+
+    #[test]
+    fn chapter_9_reinforcement_waves_respect_occupancy_and_elimination() {
+        let (mut game, mut state) = ScenarioState::start(ScenarioId::Episode9, "Astrid");
+        // Occupy wave-1 spawn tile TileId(17) exclusively with a human unit before Round 3.
+        game.units.retain(|u| u.tile != TileId(17));
+        helpers::place_unit(&mut game, HUMAN_SEAT, crate::UnitKind::Knight, TileId(17));
+        game.round = 3;
+        state.sync_scripted_items(&mut game);
+        assert!(
+            game.units_at(TileId(17)).all(|u| u.owner == HUMAN_SEAT),
+            "wave 1 must not spawn enemy units on top of human units"
+        );
     }
 }

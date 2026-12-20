@@ -68,6 +68,7 @@ impl Style {
     }
 
     fn accepts(self, gain: u32, loss: u32) -> bool {
+        let (gain, loss) = (u64::from(gain), u64::from(loss));
         match self {
             Style::Friendly => gain * 5 >= loss * 4,
             Style::Balanced => gain > loss,
@@ -173,7 +174,7 @@ pub fn answer_trade(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng)
         let have = g.players[player.index()].resources;
         let (got, paid) = (worth(&have, &proposal.give), worth(&have, &proposal.want));
         let ally = g.are_allies(player, proposal.from);
-        let accepts = style.accepts(got, paid) || (ally && got * 5 >= paid * 4);
+        let accepts = style.accepts(got, paid) || (ally && u64::from(got) * 5 >= u64::from(paid) * 4);
         let action = if style.trades_with(g, player, proposal.from) && accepts {
             Action::AcceptRecurringTrade
         } else {
@@ -193,7 +194,7 @@ pub fn answer_trade(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng)
     let ally = g.are_allies(player, from);
     let gain = |give: &Resources, want: &Resources| {
         let (got, paid) = (worth(&have, give), worth(&have, want));
-        let accepts = style.accepts(got, paid) || (ally && got * 5 >= paid * 4);
+        let accepts = style.accepts(got, paid) || (ally && u64::from(got) * 5 >= u64::from(paid) * 4);
         (have.covers(want) && theirs.covers(give) && accepts).then(|| i64::from(got) - i64::from(paid))
     };
     let action = if !style.trades_with(g, player, from) {
@@ -270,7 +271,13 @@ fn settle_offer(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
 }
 
 fn worth(have: &Resources, bundle: &Resources) -> u32 {
-    Resource::TRADEABLE.iter().map(|&r| bundle.get(r) * 12 / (1 + have.get(r))).sum()
+    Resource::TRADEABLE
+        .iter()
+        .map(|&r| {
+            let v = u64::from(bundle.get(r)) * 12 / (1 + u64::from(have.get(r)));
+            v.min(u64::from(u32::MAX)) as u32
+        })
+        .fold(0u32, u32::saturating_add)
 }
 
 fn setup(g: &mut Game, player: PlayerId, rng: &mut Rng) -> Result<Turn, RuleError> {
@@ -760,7 +767,13 @@ fn offer_for(g: &Game, player: PlayerId, style: Style, cost: &Resources) -> Opti
     let to = g
         .players
         .iter()
-        .filter(|p| p.id != player && p.resources.get(get) > 0 && style.trades_with(g, player, p.id))
+        .filter(|p| {
+            p.id != player
+                && !p.eliminated
+                && !p.forfeited
+                && p.resources.get(get) > 0
+                && style.trades_with(g, player, p.id)
+        })
         .max_by_key(|p| (u8::from(g.are_allies(player, p.id)), p.resources.get(get)))?
         .id;
     Some(Action::ProposeTrade { to: Some(to), give: Resources::one(give), want: Resources::one(get) })
@@ -1436,13 +1449,16 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
     let stay = if unit.kind.can_blockade() && unit.action_ready { stakes.harm(g, unit.tile) } else { 0 };
     let walk = if unit.ap > 0 {
         let routes = routes(g, unit.owner, unit.id, unit.tile);
+        let reachable = g.move_distances(unit.owner, unit.id);
         let spent_so_far = unit.move_anchor.map_or(0, |a| a.ap_at_origin.saturating_sub(unit.ap));
+        // Look up step cost in O(log k) from the precomputed `move_distances` map rather
+        // than re-running a full BFS per goal, while preserving exact tie-breaking order.
         goals(g, stakes, style, unit)
             .into_iter()
             .filter_map(|(t, bonus)| {
                 let (dist, step) = routes[t.index()]?;
                 // Ensure each bot move strictly spends MP (never oscillates within an anchor bubble).
-                let step_cost = g.move_distance(unit.owner, unit.id, step).ok()?;
+                let step_cost = reachable.get(&step).copied()?;
                 (step_cost > spent_so_far).then_some((bonus - STEP_COST * i64::from(dist), step))
             })
             .max_by_key(|&(score, _)| score)

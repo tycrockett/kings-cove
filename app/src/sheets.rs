@@ -269,7 +269,18 @@ pub fn spellbook(app: AppState) -> impl IntoElement {
 /// Spend player-wide XP to upgrade a specific mage along Warden, Battlemage
 /// or Summoner branches, powered strictly by `Game::unit_context`.
 pub fn mage_upgrade(app: AppState) -> impl IntoElement {
-    let open = computed(move || app.mage_upgrade.with(Option::is_some));
+    let open = computed(move || {
+        let Some(unit) = app.mage_upgrade.get() else {
+            return false;
+        };
+        app.view.with(|v| {
+            v.as_ref()
+                .and_then(|mv| mv.game.as_ref().map(|g| (mv.seat, g)))
+                .and_then(|(seat, g)| g.unit_context(seat, unit))
+                .and_then(|ctx| ctx.mage_upgrade)
+                .is_some()
+        })
+    });
     let close = move || app.mage_upgrade.set(None);
     sheet(open, close, move || {
         let unit = app.mage_upgrade.get()?;

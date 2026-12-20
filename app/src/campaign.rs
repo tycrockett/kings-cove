@@ -158,11 +158,13 @@ pub fn screen(app: AppState) -> View {
             )
             .child(label(selected.act_summary(), 11.5, 0xe8dfd0));
 
+        let autosave = app.scenario_autosave_info.get();
         let mut chapter_list = view().w_full().gap(px(7.0)).test_id("campaign-chapter-list");
         for ch in ScenarioId::ALL.into_iter().filter(|c| c.act_number() == active_act) {
             let is_sel = ch == selected;
             let is_done = app.is_chapter_completed(ch);
             let is_open = app.is_chapter_unlocked(ch);
+            let saved_round = autosave.and_then(|(sid, rd)| (sid == ch).then_some(rd));
             let ch_undead = ch.faction() == Faction::Undead;
             let ch_accent = if ch_undead { 0x67d8c6 } else { palette::GOLD };
 
@@ -180,12 +182,14 @@ pub fn screen(app: AppState) -> View {
             } else {
                 ch_accent
             };
-            let status_tag = if is_done {
-                "Cleared ✓"
+            let status_tag = if let Some(rd) = saved_round {
+                format!("Rd {rd} · Saved")
+            } else if is_done {
+                "Cleared ✓".to_owned()
             } else if !is_open {
-                "Locked"
+                "Locked".to_owned()
             } else {
-                "Ready"
+                "Ready".to_owned()
             };
 
             chapter_list = chapter_list.child(
@@ -275,27 +279,62 @@ pub fn screen(app: AppState) -> View {
                 .size(px(56.0)),
             );
 
+        let saved_selected_round = autosave.and_then(|(sid, rd)| (sid == selected).then_some(rd));
+        let resume_button = saved_selected_round.map(|rd| {
+            view()
+                .w_full()
+                .min_h(px(42.0))
+                .px(px(14.0))
+                .py(px(10.0))
+                .rounded(px(10.0))
+                .bg(hex(if is_undead_act { 0x2a8f85 } else { palette::GO }))
+                .border_1()
+                .border_color(hexa(0xffffff, 0.34))
+                .items_center()
+                .justify_center()
+                .active(|s| s.opacity(0.82).scale(0.985))
+                .test_id("campaign-resume-button")
+                .on_press(move || {
+                    sound::play(Cue::Tap, 0.3, 1.0);
+                    app.resume_scenario();
+                })
+                .child(bold(
+                    format!("Resume Ch. {} · {} (Round {rd})", selected.chapter_number(), selected.title()),
+                    14.0,
+                    0xffffff,
+                ))
+        });
+
         let play_btn_label = if !sel_open {
             format!("Complete Ch. {} First (or tap Unlock All)", selected.chapter_number().saturating_sub(1))
+        } else if saved_selected_round.is_some() {
+            format!("Restart Ch. {} from Turn 1", selected.chapter_number())
         } else if sel_done {
             format!("Replay Ch. {} · {}", selected.chapter_number(), selected.title())
         } else {
             format!("Play Ch. {} · {}", selected.chapter_number(), selected.title())
         };
 
+        let secondary_restart = saved_selected_round.is_some();
         let play_button = view()
             .w_full()
-            .min_h(px(42.0))
+            .min_h(px(if secondary_restart { 36.0 } else { 42.0 }))
             .px(px(14.0))
-            .py(px(10.0))
+            .py(px(if secondary_restart { 7.0 } else { 10.0 }))
             .rounded(px(10.0))
-            .bg(if sel_open {
-                hex(if is_undead_act { 0x2a8f85 } else { palette::GO })
-            } else {
+            .bg(if !sel_open {
                 hexa(0x4a5258, 0.75)
+            } else if secondary_restart {
+                hexa(0x232629, 0.9)
+            } else {
+                hex(if is_undead_act { 0x2a8f85 } else { palette::GO })
             })
             .border_1()
-            .border_color(if sel_open { hexa(0xffffff, 0.28) } else { hexa(0xffffff, 0.12) })
+            .border_color(if sel_open {
+                hexa(0xffffff, if secondary_restart { 0.22 } else { 0.28 })
+            } else {
+                hexa(0xffffff, 0.12)
+            })
             .items_center()
             .justify_center()
             .active(|s| s.opacity(0.82).scale(0.985))
@@ -303,12 +342,19 @@ pub fn screen(app: AppState) -> View {
             .on_press(move || {
                 if sel_open {
                     sound::play(Cue::Tap, 0.3, 1.0);
+                    if secondary_restart {
+                        app.clear_scenario_autosave();
+                    }
                     app.start_scenario(selected);
                 } else {
                     sound::play(Cue::Tap, 0.15, 0.8);
                 }
             })
-            .child(bold(play_btn_label, 14.0, if sel_open { 0xffffff } else { 0xd0d5d9 }));
+            .child(bold(
+                play_btn_label,
+                if secondary_restart { 12.5 } else { 14.0 },
+                if sel_open { 0xffffff } else { 0xd0d5d9 },
+            ));
 
         let briefing_card = view()
             .w_full()
@@ -349,6 +395,7 @@ pub fn screen(app: AppState) -> View {
                             .text_color(hex(0xf5f1e7)),
                     ),
             )
+            .child(resume_button)
             .child(play_button);
 
         Some(

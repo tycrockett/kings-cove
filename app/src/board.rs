@@ -1982,6 +1982,8 @@ pub struct Scene<'a> {
     pub perimeter: Option<&'a [Vec<(f32, f32)>]>,
     /// Active (or fading-out) board action highlight state.
     pub action_highlight: Option<&'a ActionHighlight>,
+    /// Optional cached group-attack plan so `draw_pieces` never clones `Game` per frame.
+    pub group_attack_plan: Option<&'a GroupAttackPlan>,
 }
 
 impl<'a> Scene<'a> {
@@ -2003,6 +2005,7 @@ impl<'a> Scene<'a> {
             theme,
             perimeter: None,
             action_highlight: None,
+            group_attack_plan: None,
         }
     }
 }
@@ -3847,8 +3850,16 @@ pub fn draw_pieces(s: &Scene) -> Painter {
             }
         }
         Mode::ConfirmGroupAttack(tile, filter, target) => {
-            if let (Some(plan), Some(at)) = (plan_group_attack(g, s.seat, tile, filter, target), target_world_pos(g, target)) {
-                p = group_combat_preview_pill(p, at, &plan, px1);
+            let computed;
+            let plan = match s.group_attack_plan {
+                Some(cached) => Some(cached),
+                None => {
+                    computed = plan_group_attack(g, s.seat, tile, filter, target);
+                    computed.as_ref()
+                }
+            };
+            if let (Some(plan), Some(at)) = (plan, target_world_pos(g, target)) {
+                p = group_combat_preview_pill(p, at, plan, px1);
             }
         }
         Mode::ConfirmWardMove(_, tile) | Mode::ConfirmGroupWardMove(_, _, tile) => {
@@ -4277,6 +4288,9 @@ fn ring_flash_under(
     t: f32,
     px1: f32,
 ) -> Painter {
+    if tile.index() >= g.board.tiles.len() {
+        return p;
+    }
     let verts = g.board.tile(tile).vertices;
     let corners: [(f32, f32); 6] = std::array::from_fn(|i| vertex_pos(g, verts[(castle_corner + i) % 6]));
     let race = ease_in_out(phase(t, 0.0, 0.54));
@@ -4354,7 +4368,7 @@ fn ring_sky_beam(
     px1: f32,
 ) -> Painter {
     let k = phase(t, 0.50, 1.0);
-    if k <= 0.0 {
+    if k <= 0.0 || tile.index() >= g.board.tiles.len() {
         return p;
     }
     let c = tile_pos(g, tile);
@@ -5800,6 +5814,9 @@ fn road_build_anim(
     t: f32,
     _px1: f32,
 ) -> Painter {
+    if edge.index() >= g.board.edges.len() {
+        return p;
+    }
     let [va, vb] = g.board.edge(edge).vertices;
     let (a, b) = (vertex_pos(g, va), vertex_pos(g, vb));
     let reversed = from_vertex == vb;
@@ -5868,7 +5885,7 @@ fn build_drop_anim(
         }
         _ => {}
     }
-    p
+    p.restore()
 }
 
 /// Bandit snatching an item: cheeky shadow smoke puff + stray gold coins spilling out.
@@ -7501,6 +7518,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     .absolute()
     .inset_0()
     .pointer_events(PointerEvents::None);
+    let group_attack_cache = stored(None::<((u64, u64, Mode), Option<GroupAttackPlan>)>);
     let pieces = canvas(move || {
         let size = size.get();
         let mode = app.mode.get();
@@ -7508,7 +7526,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let spectating = app.is_spectating();
         let spectator_on = app.spectator_on.get();
         let now = app.clock.get();
-        app.replay_step.get();
+        let replay_step = app.replay_step.get();
         let eor = app.end_of_round_at(now).is_some();
         let held = app.is_camera_held(now);
         app.anims.with(|anims| {
@@ -7529,6 +7547,18 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                     } else {
                         (mode, inspect, None)
                     };
+                    let plan_key = (v.version, replay_step, draw_mode);
+                    let cached_plan = group_attack_cache.with(|slot| {
+                        if let Mode::ConfirmGroupAttack(tile, filter, target) = draw_mode {
+                            if !slot.as_ref().is_some_and(|(k, _)| *k == plan_key) {
+                                *slot = Some((plan_key, plan_group_attack(g, v.seat, tile, filter, target)));
+                            }
+                            slot.as_ref().and_then(|(_, p)| p.clone())
+                        } else {
+                            *slot = None;
+                            None
+                        }
+                    });
                     Some(draw_pieces(&Scene {
                         mode: draw_mode,
                         inspect: draw_inspect,
@@ -7538,6 +7568,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                         spectator_actor,
                         theme,
                         action_highlight: action_hl.as_ref(),
+                        group_attack_plan: cached_plan.as_ref(),
                         ..base
                     }))
                 })
@@ -7690,9 +7721,12 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         })
         .on_touch(on_touch)
         .on_press(move |e: &PressEvent| {
-            // Recover from any dropped `touchend` (common on iOS Safari edge swipes)
-            // and reset gesture state so a touch pan never swallows subsequent mouse clicks.
-            moving.update(|m| m.touch = false);
+            // Recover from any dropped `touchend` or `PinchPhase::End`
+            // and reset gesture state so a gesture never wedges camera redraws or swallows clicks.
+            moving.update(|m| {
+                m.touch = false;
+                m.pinch = false;
+            });
             let was_gesture = gesture.with(|gs| {
                 let g = gs.travelled > 8.0 || gs.multi;
                 gs.travelled = 0.0;
@@ -7714,6 +7748,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             }
             moving.update(|m| {
                 m.touch = false;
+                m.pinch = false;
                 m.wheel = true;
             });
             land();
@@ -8207,7 +8242,7 @@ fn draw_tutorial_highlight(s: &Scene, target: ScenarioHintTarget, now: f64) -> P
         }
         _ => {}
     }
-    p
+    p.restore()
 }
 
 #[cfg(test)]
@@ -9851,6 +9886,26 @@ mod tests {
                 "[{label}] tooltip top ({ry0:.1}) must clear expanded guide card ({:.1})",
                 rect.1 + guide_clearance
             );
+        }
+    }
+
+    #[test]
+    fn draw_tutorial_highlight_balances_canvas_save_and_restore() {
+        use nsh_core::canvas::CanvasOp;
+        let (g, scen) = kings_cove_engine::ScenarioState::start(kings_cove_engine::ScenarioId::Episode1, "Astrid");
+        let cam = Camera::fit(&g, (0.0, 0.0, 820.0, 820.0));
+        let scene = Scene::bare(&g, PlayerId(0), cam, (820.0, 820.0));
+        let lm = scen.landmarks;
+        for target in [
+            ScenarioHintTarget::Tile(lm.rich_wood_tile),
+            ScenarioHintTarget::Vertex(lm.player_town),
+            ScenarioHintTarget::Edge(EdgeId(0)),
+        ] {
+            let drawing = draw_tutorial_highlight(&scene, target, 1234.0).finish();
+            let saves = drawing.ops.iter().filter(|op| matches!(op, CanvasOp::Save)).count();
+            let restores = drawing.ops.iter().filter(|op| matches!(op, CanvasOp::Restore)).count();
+            assert_eq!(saves, restores, "unbalanced save/restore for {target:?}: saves={saves}, restores={restores}");
+            assert!(saves >= 1, "expected world transform save/restore pair");
         }
     }
 }

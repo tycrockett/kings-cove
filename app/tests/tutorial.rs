@@ -295,3 +295,41 @@ fn desktop_square_cutscene_layout_fits_within_viewport_for_undead_act() {
     assert!(intro.bounds.size.height.0 >= 32.0);
     assert!(dialogue.bounds.size.height.0 >= 90.0);
 }
+
+#[test]
+fn story_mode_autosaves_progress_and_resumes_mid_chapter() {
+    let mut cfg = EngineConfig::new(Root::of::<kings_cove_app::App>());
+    cfg.viewport = Size { width: Points(820.0), height: Points(820.0) };
+    let mut app = Headless::start(cfg).unwrap();
+    app.first_render().unwrap();
+    app.wait_for("Story Mode").unwrap();
+
+    // Start Chapter 1 from Story Mode, skip intro, and end Turn 1 so we reach Round 2.
+    app.press("Story Mode").unwrap();
+    app.wait_for("The Tide That Returns").unwrap();
+    app.press("id:campaign-play-button").unwrap();
+    app.wait_for("Chapter 1 · Saltwind Cove").unwrap();
+    app.press("id:story-cutscene-skip").unwrap();
+    app.wait_for("Repair the Outpost").unwrap();
+    app.press("End turn").unwrap();
+    // Confirm End Turn modal if meaningful actions remain on Turn 1.
+    if app.screen().layout_nodes().iter().any(|n| n.text.as_ref().is_some_and(|t| t.text.text.as_str() == "End turn anyway")) {
+        app.press("End turn anyway").unwrap();
+    }
+    app.wait_for("ROUND 2").unwrap();
+
+    // Exit to Story Map: Chapter 1 should now advertise the autosaved Round 2 resume button.
+    app.press("Menu").unwrap();
+    app.wait_for("Story Map").unwrap();
+    app.press("Story Map").unwrap();
+    app.wait_for("Resume Ch. 1 · Saltwind Cove (Round 2)").unwrap();
+
+    // Resuming restores Round 2 directly on the board without replaying the intro cutscene.
+    app.press("id:campaign-resume-button").unwrap();
+    app.wait_for("ROUND 2").unwrap();
+    let resumed_texts = screen_texts(&app);
+    assert!(
+        !resumed_texts.iter().any(|t| t == "ALLY INTRODUCED"),
+        "resuming mid-chapter must skip intro cutscene: {resumed_texts:?}"
+    );
+}

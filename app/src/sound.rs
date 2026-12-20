@@ -218,7 +218,8 @@ pub fn play_in(delay: f64, cue: Cue, volume: f32, rate: f32) {
         play(cue, volume, rate);
         return;
     }
-    set_timeout(Duration::from_secs_f64(delay / 1000.0), move || {
+    let clamped_ms = delay.min(3_600_000.0);
+    set_timeout(Duration::from_secs_f64(clamped_ms / 1000.0), move || {
         if BANK.with(|b| b.borrow().generation) == generation {
             play(cue, volume, rate);
         }

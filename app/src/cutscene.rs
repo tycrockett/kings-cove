@@ -23,7 +23,10 @@ pub fn overlay(app: AppState) -> impl IntoElement {
     dynamic(move || {
         let active = app.scenario_cutscene.get()?;
         let scene = active.scene;
-        let total = scene.lines.len().max(1);
+        let total = scene.lines.len();
+        if total == 0 {
+            return None;
+        }
         let idx = active.index.min(total - 1);
         let beat = scene.lines[idx];
         let is_last = idx + 1 >= total;

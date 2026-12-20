@@ -362,11 +362,9 @@ impl Game {
         if !matches!(self.phase, Phase::Playing) || self.current != player || self.is_inactive_player(player) {
             return false;
         }
-        // Any non-ignored unit with remaining meaningful actions.
+        // Any non-ignored unit with remaining meaningful actions (fast path without Game::clone).
         if self.units.iter().any(|u| {
-            u.owner == player
-                && !ignored_units.contains(&u.id)
-                && self.unit_context(player, u.id).is_some_and(|ctx| ctx.has_remaining_actions)
+            u.owner == player && !ignored_units.contains(&u.id) && self.unit_has_remaining_actions(player, u)
         }) {
             return true;
         }
@@ -668,6 +666,37 @@ impl Game {
             None
         };
         EdgeContext { edge, road, max_hp: balance::ROAD_HP, build_road }
+    }
+
+    /// Fast check matching `UnitContext::has_remaining_actions` without cloning `Game`
+    /// for economy impact previews or computing full combat previews.
+    fn unit_has_remaining_actions(&self, viewer: PlayerId, unit: &Unit) -> bool {
+        if unit.owner != viewer || !matches!(self.phase, Phase::Playing) || self.current != viewer {
+            return false;
+        }
+        let id = unit.id;
+        if (unit.ap > 0 && !self.move_targets(viewer, id).is_empty())
+            || !self.attack_targets(viewer, id).is_empty()
+            || !self.repair_targets(viewer, id).is_empty()
+            || self.can_lay_blockade(viewer, id).is_ok()
+            || self.can_lift_blockade(viewer, id).is_ok()
+        {
+            return true;
+        }
+        if unit.kind.is_caster() {
+            if let Some(need) = unit.next_upgrade_xp()
+                && unit.xp >= need
+            {
+                return true;
+            }
+            if !unit.cast_this_turn
+                && unit.action_ready
+                && unit.known_spells().into_iter().any(|spell| !self.mage_spell_targets(viewer, id, spell).is_empty())
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Authoritative board-first context for a unit (moves, combat previews, repairs,

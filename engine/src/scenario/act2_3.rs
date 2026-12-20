@@ -496,16 +496,18 @@ pub(super) fn sync_episode_9(state: &mut ScenarioState, game: &mut Game) {
     // Scripted Imperial + Undead reinforcement waves on Rounds 3 & 5 to make the hold-out intense!
     if game.round >= 3 && !state.has_milestone("wave_1") {
         state.mark_milestone("wave_1");
-        if game.units_at(TileId(17)).count() < balance::MAX_UNITS_PER_TILE {
-            helpers::place_unit(game, PlayerId(1), UnitKind::Knight, TileId(17));
-        }
-        if game.units_at(TileId(15)).count() < balance::MAX_UNITS_PER_TILE {
-            helpers::place_unit(game, PlayerId(1), UnitKind::BatteringRam, TileId(15));
+        if !game.is_inactive_player(PlayerId(1)) {
+            if game.can_stack_unit_on(PlayerId(1), None, TileId(17)) {
+                helpers::place_unit(game, PlayerId(1), UnitKind::Knight, TileId(17));
+            }
+            if game.can_stack_unit_on(PlayerId(1), None, TileId(15)) {
+                helpers::place_unit(game, PlayerId(1), UnitKind::BatteringRam, TileId(15));
+            }
         }
     }
     if game.round >= 5 && !state.has_milestone("wave_2") {
         state.mark_milestone("wave_2");
-        if game.units_at(TileId(14)).count() < balance::MAX_UNITS_PER_TILE {
+        if !game.is_inactive_player(PlayerId(1)) && game.can_stack_unit_on(PlayerId(1), None, TileId(14)) {
             helpers::place_unit(game, PlayerId(1), UnitKind::Knight, TileId(14));
         }
     }
