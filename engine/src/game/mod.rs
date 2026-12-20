@@ -2638,7 +2638,7 @@ impl Game {
                 || clears_bone_pile
                 || will_overflow_feral
                 || (*is_necro && !preexisting_ferals.is_empty())
-                || !riding_skels.is_empty();
+                || (*is_necro && !riding_skels.is_empty());
             if let Some(u) = trial.units.iter_mut().find(|u| u.id == *uid) {
                 u.tile = to;
                 u.ap = *new_ap;

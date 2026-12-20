@@ -913,10 +913,10 @@ fn cycle_tile_selection(g: &Game, seat: PlayerId, tile: TileId, current: Mode) -
     }
 }
 
-/// If `tile` holds a Pied Piper warband (exactly 1 friendly Necromancer + 1 or more friendly Skeletons
-/// and no other combat unit kinds, with `filter == None`), returns that Necromancer's `UnitId`.
-/// Tapping such a tile highlights the whole warband on the board while the HUD shows the Necromancer
-/// so it can cast spells directly.
+/// If `tile` holds an active Pied Piper warband (exactly 1 interactive friendly Necromancer +
+/// 1 or more friendly Skeletons and no other interactive combat unit kinds, with `filter == None`),
+/// returns that Necromancer's `UnitId`. Tapping such a tile highlights the whole warband on the
+/// board while the HUD shows the Necromancer so it can cast spells directly.
 pub fn tile_warband_necro(g: &Game, seat: PlayerId, tile: TileId, filter: Option<UnitKind>) -> Option<UnitId> {
     if filter.is_some() {
         return None;
@@ -924,7 +924,8 @@ pub fn tile_warband_necro(g: &Game, seat: PlayerId, tile: TileId, filter: Option
     let mut necro = None;
     let mut necro_count = 0usize;
     let mut skel_count = 0usize;
-    for u in g.units_at(tile).filter(|u| u.owner == seat && !u.kind.can_repair()) {
+    for uid in tile_group_units_filtered(g, seat, tile, None) {
+        let Some(u) = g.unit(uid) else { continue };
         match u.kind {
             UnitKind::Necromancer => {
                 necro = Some(u.id);
@@ -1408,7 +1409,19 @@ pub fn resolve_tap(g: &Game, seat: PlayerId, mode: Mode, p: (f32, f32)) -> Tap {
                     (d <= 0.45 * S).then_some((d, uid))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, id)| id);
+                .map(|(_, id)| id)
+                .or_else(|| {
+                    // On crowded tiles (e.g., 6-7 Undead units where the lone ready Bone Slinger sits
+                    // on the outer rim), tapping the tile body should still select the closest ready
+                    // unit unless the tap targeted a buildable corner or road edge.
+                    matches!(inspect_at(g, Some(seat), p), Some(Inspect::Tile(it)) if it == t).then(|| {
+                        all.iter()
+                            .copied()
+                            .filter_map(|uid| unit_hit_dist(g, uid, p).map(|d| (d, uid)))
+                            .min_by(|a, b| a.0.total_cmp(&b.0))
+                            .map_or(all[0], |(_, id)| id)
+                    })
+                });
             if let Some(uid) = picked {
                 return Tap::Select(Mode::Unit(uid));
             }
@@ -9088,6 +9101,107 @@ mod tests {
         match resolve_tap(&g_two, PlayerId(0), tm3, tap_center) {
             Tap::Inspect(Some(Inspect::Tile(t))) => assert_eq!(t, center),
             other => panic!("2-necro tap 4 expected Inspect(Tile), got {other:?}"),
+        }
+
+        // Mixed warband tile: 1 Bone Slinger + 1 Necromancer + 4 Skeletons:
+        // - Tap 1 selects All 6 (TileUnits); Tap 2 selects Bone Slinger solo; Tap 3 selects Solo Necromancer; Tap 4 Inspects!
+        // - Moving all 6 units 2 tiles via MoveUnits keeps Bone Slinger's move_anchor so it remains selectable
+        //   and cyclable at the destination even after spending both AP!
+        // - If the Necromancer finishes its turn on a 7-unit tile (Necro + 5 Skeletons + ready Bone Slinger),
+        //   tapping the tile center STILL selects the Bone Slinger even though it stands on the outer rim!
+        let far = g
+            .board
+            .tile(nb)
+            .neighbors
+            .iter()
+            .copied()
+            .find(|&t| t != center && !g.board.are_adjacent(center, t))
+            .expect("tile 2 steps from center");
+        let mut g_mix = playing_game();
+        g_mix.players[0].faction = kings_cove_engine::Faction::Undead;
+        g_mix.players[0].resources.mana = 6;
+        g_mix.units.clear();
+        g_mix.robbers.clear();
+        g_mix.items.clear();
+        let mix_necro = UnitId(860);
+        let mix_slinger = UnitId(865);
+        let mut mn = Unit::new(mix_necro, PlayerId(0), UnitKind::Necromancer, center);
+        mn.ap = 2;
+        mn.action_ready = true;
+        g_mix.units.push(mn);
+        for i in 1..=4u32 {
+            let mut ms = Unit::new(UnitId(860 + i), PlayerId(0), UnitKind::Skeleton, center);
+            ms.action_ready = true;
+            g_mix.units.push(ms);
+        }
+        let mut mbs = Unit::new(mix_slinger, PlayerId(0), UnitKind::BoneSlinger, center);
+        mbs.ap = 2;
+        mbs.action_ready = true;
+        g_mix.units.push(mbs);
+
+        let mm1 = match resolve_tap(&g_mix, PlayerId(0), Mode::Idle, tap_center) {
+            Tap::Select(m) => m,
+            other => panic!("mixed warband tap 1 expected Select, got {other:?}"),
+        };
+        assert_eq!(mm1, Mode::TileUnits(center, None));
+        let mm2 = match resolve_tap(&g_mix, PlayerId(0), mm1, tap_center) {
+            Tap::Select(m) => m,
+            other => panic!("mixed warband tap 2 expected Bone Slinger, got {other:?}"),
+        };
+        assert_eq!(mm2, Mode::Unit(mix_slinger));
+        let mm3 = match resolve_tap(&g_mix, PlayerId(0), mm2, tap_center) {
+            Tap::Select(m) => m,
+            other => panic!("mixed warband tap 3 expected Solo Necromancer, got {other:?}"),
+        };
+        assert_eq!(mm3, Mode::Unit(mix_necro));
+        match resolve_tap(&g_mix, PlayerId(0), mm3, tap_center) {
+            Tap::Inspect(Some(Inspect::Tile(t))) => assert_eq!(t, center),
+            other => panic!("mixed warband tap 4 expected Inspect(Tile), got {other:?}"),
+        }
+
+        // Move all 6 units 2 tiles to `far`: Necromancer locks (carrying Skeletons), Bone Slinger keeps move_anchor!
+        let move_act = match resolve_tap(&g_mix, PlayerId(0), mm1, tile_pos(&g_mix, far)) {
+            Tap::Act(act, Mode::Idle) => act,
+            other => panic!("expected MoveUnits for all 6 mixed units to far, got {other:?}"),
+        };
+        let mut rng = kings_cove_engine::Rng::new(77);
+        g_mix.apply(PlayerId(0), move_act, &mut rng).unwrap();
+        assert!(g_mix.unit(mix_necro).unwrap().move_anchor.is_none());
+        assert!(g_mix.unit(mix_slinger).unwrap().move_anchor.is_some());
+        let tap_far = tile_pos(&g_mix, far);
+        let dm1 = match resolve_tap(&g_mix, PlayerId(0), Mode::Idle, tap_far) {
+            Tap::Select(m) => m,
+            other => panic!("post-move tap 1 expected TileUnits, got {other:?}"),
+        };
+        assert_eq!(dm1, Mode::TileUnits(far, None));
+        let dm2 = match resolve_tap(&g_mix, PlayerId(0), dm1, tap_far) {
+            Tap::Select(m) => m,
+            other => panic!("post-move tap 2 expected Bone Slinger, got {other:?}"),
+        };
+        assert_eq!(dm2, Mode::Unit(mix_slinger));
+
+        // Exhausted Necromancer + 5 Skeletons + ready Bone Slinger (7 units): tapping tile center selects Bone Slinger!
+        let mut g_rim = playing_game();
+        g_rim.players[0].faction = kings_cove_engine::Faction::Undead;
+        g_rim.players[0].resources.mana = 0;
+        g_rim.units.clear();
+        g_rim.robbers.clear();
+        g_rim.items.clear();
+        let mut rn = Unit::new(UnitId(870), PlayerId(0), UnitKind::Necromancer, center);
+        rn.ap = 0;
+        rn.action_ready = false;
+        g_rim.units.push(rn);
+        for i in 1..=5u32 {
+            g_rim.units.push(Unit::new(UnitId(870 + i), PlayerId(0), UnitKind::Skeleton, center));
+        }
+        let rim_slinger = UnitId(876);
+        let mut rbs = Unit::new(rim_slinger, PlayerId(0), UnitKind::BoneSlinger, center);
+        rbs.ap = 2;
+        rbs.action_ready = true;
+        g_rim.units.push(rbs);
+        match resolve_tap(&g_rim, PlayerId(0), Mode::Idle, tap_center) {
+            Tap::Select(Mode::Unit(id)) => assert_eq!(id, rim_slinger),
+            other => panic!("tapping crowded 7-unit tile center must select ready rim Bone Slinger, got {other:?}"),
         }
 
         // Single-unit tile with a building also cycles: Unit -> Tile/Building Inspect -> Unit!

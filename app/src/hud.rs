@@ -4431,8 +4431,12 @@ fn contextual_tile_units_actions(app: AppState, tile: TileId, filter: Option<Uni
             }
 
             // Individual unit chips so the player can command any single unit solo (e.g. repair, blockade, mage spells).
+            // Skip non-interactive Skeletons riding with a Necromancer so they don't clutter the tray with dead chips.
             for &uid in &units {
                 if let Some(u) = g.unit(uid) {
+                    if u.kind == UnitKind::Skeleton && !g.unit_context(seat, uid).is_some_and(|ctx| ctx.can_interact()) {
+                        continue;
+                    }
                     let sub = format!("{} AP · Tap for solo", u.ap);
                     cards.push(action_card(
                         Glyph::Unit(u.kind),
