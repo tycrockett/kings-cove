@@ -1074,7 +1074,19 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                         } else {
                             ""
                         };
-                        let unb = if ctx.unbound { " · Unbound (-1 HP/t)" } else { "" };
+                        let unb = if ctx.unbound {
+                            if ctx.unit.unbound_turns < balance::UNBOUND_DECAY_GRACE_TURNS {
+                                " · Unbound (1t grace)"
+                            } else if ctx.unit.hp <= balance::UNBOUND_DECAY_DAMAGE {
+                                " · Unbound (crumbles next turn)"
+                            } else {
+                                " · Unbound (-1 HP/t)"
+                            }
+                        } else if ctx.unit.settlement_anchored {
+                            " · Tomb Guard (stay by Barrow/Bonekeep)"
+                        } else {
+                            ""
+                        };
                         let ret = if let Some(cap) = ctx.necro_retinue {
                             let mist = if g.is_dried_mist() { " · Dried Mist" } else { "" };
                             format!(" · Retinue {}/{} · Tether {}t{mist}", cap.occupied, cap.max, ctx.necro_tether_radius)

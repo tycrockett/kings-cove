@@ -221,7 +221,7 @@ pub(super) fn episode_10_guidance(state: &ScenarioState, game: &Game) -> Scenari
             total_steps: total,
             title: "Build a Rune-Vault".into(),
             detail: "Rune-Vaults generate +2 Mana/turn and raise solo Necromancers who auto-summon Skeletons.".into(),
-            guide_line: "Unlike the living, we don't build barracks—we raise Necromancers from Rune-Vaults! Each Necromancer raises 2 Skeletons per turn (up to 5) and holds them on a 1-tile tether.".into(),
+            guide_line: "Unlike the living, we don't build barracks—we raise Necromancers from Rune-Vaults! Each Necromancer starts with 2 Skeletons, then raises 1 per turn up to 8 on a 1-tile tether.".into(),
             guide_speaker: ScenarioSpeaker::TorstenUndead,
             hint: spot.map(|t| ScenarioHint {
                 target: ScenarioHintTarget::Tile(t),
@@ -244,7 +244,7 @@ pub(super) fn episode_10_guidance(state: &ScenarioState, game: &Game) -> Scenari
                 "End your turn so your Rune-Vault raises a solo Necromancer (costs 1 Iron + 1 Mana/turn upkeep).".into()
             },
             guide_line: if has_necro {
-                "There's your Necromancer! He starts solo, then raises 2 Skeletons every turn up to 5—plus any Fallen Bones within 1 tile rise at turn end. Keep minions within 1 tile of him or they decay!".into()
+                "There's your Necromancer! He raises 2 Skeletons while under 2, then 1 per turn up to 8—plus fallen living bones within 1 tile rise at turn end. Keep minions within 1 tile, or retreat orphaned Skeletons to a Barrow/Bonekeep!".into()
             } else {
                 "End your turn and let the Rune-Vault wake our first Necromancer. We can stack up to 5 Salt-Bound units on a single hex!".into()
             },
@@ -737,7 +737,7 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                     bark = state.trigger_bark(
                         "ch14_dried_mist",
                         ScenarioSpeaker::MarenUndead,
-                        "Summer heat dries our mist and pauses Drowned Ground healing—keep minions within 1 tile of our Necromancers!",
+                        "High Summer slows our dead (-1 MP), adds Barrow/Bonekeep upkeep, and slows spawning to 1/turn—keep tight formations and use Fallen Bones!",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode15 && *round == 2 {

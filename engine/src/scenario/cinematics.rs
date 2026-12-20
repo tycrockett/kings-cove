@@ -438,7 +438,7 @@ const CH14_INTRO_LINES: &[DialogueLine] = &[
     ),
     say(
         ScenarioSpeaker::MarenUndead,
-        "High Summer dries our mist and pauses our Drowned Ground healing. Keep our units within 1 tile of our Necromancers and break his citadel.",
+        "High Summer slows our march, taxes our Barrows, and pauses Drowned Ground healing—keep tight formations around our Necromancers and break his citadel.",
     ),
 ];
 

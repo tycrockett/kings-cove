@@ -380,8 +380,9 @@ impl Game {
             }
         }
 
-        // 3. Existing funded Undead Necromancers: auto-spawn 2 Skeletons/Wraiths per turn up to 5 total
-        //    (at most 4 Wraiths per Necromancer, requiring an active Salt-Crypt).
+        // 3. Existing funded Undead Necromancers: auto-spawn 2 Skeletons/Wraiths per turn while
+        //    under 2 retinue minions (outside Summer), then 1 per turn up to 8 total
+        //    (1 per turn during Summer; at most 2 Wraiths per Necromancer with an active Salt-Crypt).
         if !self.is_undead(owner) {
             return;
         }
@@ -390,6 +391,7 @@ impl Game {
 
         let has_crypt = self.has_active_salt_crypt(owner);
         let max_retinue = self.necro_retinue_max();
+        let summer = self.is_dried_mist();
 
         for &necro_id in &necro_ids {
             let Some(spawn_choice) = self.unit(necro_id).map(Unit::effective_necro_spawn) else {
@@ -399,7 +401,7 @@ impl Game {
             if used >= max_retinue {
                 continue;
             }
-            let batch = if used < balance::NECROMANCER_FAST_SPAWN_THRESHOLD {
+            let batch = if !summer && used < balance::NECROMANCER_FAST_SPAWN_THRESHOLD {
                 balance::NECROMANCER_FAST_SPAWN_COUNT
             } else {
                 balance::NECROMANCER_SLOW_SPAWN_COUNT
@@ -479,6 +481,26 @@ impl Game {
         if !self.is_undead(player) {
             return;
         }
+        // Reset grace counter for tethered / sanctuary minions, and anchor orphaned Skeletons on Barrows/Bonekeeps.
+        let safe_ids: Vec<(UnitId, bool)> = self
+            .units
+            .iter()
+            .filter(|u| u.owner == player && u.kind.is_tethered_minion() && !self.is_unbound_minion(u))
+            .map(|u| {
+                let on_sanc = u.recruit_origin == Some(RecruitOrigin::Orphaned)
+                    && u.kind == UnitKind::Skeleton
+                    && self.is_barrow_or_bonekeep_adjacent(player, u.tile);
+                (u.id, on_sanc)
+            })
+            .collect();
+        for (uid, on_sanc) in safe_ids {
+            if let Some(u) = self.units.iter_mut().find(|u| u.id == uid) {
+                u.unbound_turns = 0;
+                if on_sanc {
+                    u.settlement_anchored = true;
+                }
+            }
+        }
         let mut unbound_ids: Vec<UnitId> = self
             .units
             .iter()
@@ -488,6 +510,10 @@ impl Game {
         unbound_ids.sort();
         for uid in unbound_ids {
             let Some(idx) = self.units.iter().position(|u| u.id == uid) else { continue };
+            if self.units[idx].unbound_turns < balance::UNBOUND_DECAY_GRACE_TURNS {
+                self.units[idx].unbound_turns += 1;
+                continue;
+            }
             let dmg = balance::UNBOUND_DECAY_DAMAGE;
             let tile = self.units[idx].tile;
             let destroyed = self.units[idx].hp <= dmg;
@@ -1602,7 +1628,7 @@ impl Game {
         self.fall_inner(id, true);
     }
 
-    fn fall_inner(&mut self, id: UnitId, drop_bone_pile: bool) {
+    pub(super) fn fall_inner(&mut self, id: UnitId, drop_bone_pile: bool) {
         let Some(i) = self.units.iter().position(|u| u.id == id) else { return };
         let unit = self.units.remove(i);
         // If a unit dies during its own owner's turn (e.g. Ward/Trap), skip the immediate
@@ -1624,8 +1650,19 @@ impl Game {
         }
         self.clear_abandoned_capture(unit.tile, unit.owner);
         self.log(Event::UnitDied { player: unit.owner, unit: unit.id, tile: unit.tile, kind: unit.kind });
-        // All non-decay/non-disease deaths drop Fallen Bones (Bone Pile) for 2 rounds unless a pile is already present.
-        if drop_bone_pile && self.bone_pile_at(unit.tile).is_none() {
+        // Only Human units and Necromancers drop Fallen Bones (plus Bandits in `damage_robber`);
+        // Skeletons, Wraiths, Thralls, Catapults, and spell summons do not drop bones.
+        let drops_bones = matches!(
+            unit.kind,
+            UnitKind::Villager
+                | UnitKind::Scout
+                | UnitKind::Knight
+                | UnitKind::Archer
+                | UnitKind::Mage
+                | UnitKind::BatteringRam
+                | UnitKind::Necromancer
+        );
+        if drop_bone_pile && drops_bones && self.bone_pile_at(unit.tile).is_none() {
             self.bone_piles.push(BonePile { tile: unit.tile, last_round: self.round + balance::BONE_PILE_DURATION });
             self.log(Event::BonePileDropped { tile: unit.tile });
         }

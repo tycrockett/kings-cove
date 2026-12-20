@@ -89,11 +89,20 @@ impl Game {
         }
     }
 
-    /// Faction-aware Winter settlement upkeep: Undead settlements (`Barrow`/`Bonekeep`)
-    /// never require Winter heating upkeep and never freeze.
+    /// Faction-aware seasonal settlement upkeep:
+    /// - Human Towns & Castles require Winter heating upkeep (`WINTER_TOWN_UPKEEP` / `WINTER_CASTLE_UPKEEP`).
+    /// - Undead Barrows & Bonekeeps require Summer shade upkeep (`SUMMER_BARROW_UPKEEP` / `SUMMER_BONEKEEP_UPKEEP`).
     pub fn settlement_upkeep_for(&self, player: PlayerId, kind: BuildingKind) -> Resources {
         if self.is_undead(player) {
-            Resources::ZERO
+            if self.season.current == Season::Summer {
+                match kind {
+                    BuildingKind::Outpost => Resources::ZERO,
+                    BuildingKind::Town => balance::SUMMER_BARROW_UPKEEP,
+                    BuildingKind::City => balance::SUMMER_BONEKEEP_UPKEEP,
+                }
+            } else {
+                Resources::ZERO
+            }
         } else {
             self.settlement_upkeep_effective(kind)
         }
@@ -234,8 +243,10 @@ impl Game {
     pub(super) fn resolve_upkeep(&mut self, player: PlayerId) {
         let mut upkeep_paid = Resources::ZERO;
 
-        // Step 0 — Winter-only Settlement Upkeep (sorted by VertexId ascending).
-        if self.season.current == Season::Winter && !self.is_undead(player) {
+        // Step 0 — Seasonal Settlement Upkeep (Human Winter heating / Undead Summer shade; VertexId ascending).
+        let seasonal_settlement_upkeep = (self.season.current == Season::Winter && !self.is_undead(player))
+            || (self.season.current == Season::Summer && self.is_undead(player));
+        if seasonal_settlement_upkeep {
             for idx in 0..self.buildings.len() {
                 let Some(b) = self.buildings[idx] else { continue };
                 if b.owner != player || !b.kind.is_settlement() {
@@ -572,8 +583,10 @@ impl Game {
         let mut projected_inactive_buildings: Vec<TileId> = Vec::new();
         let mut projected_unit_deficits: Vec<(UnitId, Vec<UnitDeficit>)> = Vec::new();
 
-        // Step 0 — Winter-only Settlement Upkeep (`VertexId` ascending).
-        if self.season.current == Season::Winter && !self.is_undead(player) {
+        // Step 0 — Seasonal Settlement Upkeep (Human Winter heating / Undead Summer shade; `VertexId` ascending).
+        let seasonal_settlement_upkeep = (self.season.current == Season::Winter && !self.is_undead(player))
+            || (self.season.current == Season::Summer && self.is_undead(player));
+        if seasonal_settlement_upkeep {
             for (idx, slot) in self.buildings.iter().enumerate() {
                 let Some(b) = slot else { continue };
                 if b.owner != player || !b.kind.is_settlement() {

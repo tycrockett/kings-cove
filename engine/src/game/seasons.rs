@@ -401,11 +401,12 @@ impl SeasonalModifiers {
 
     /// Faction-aware movement / AP for a unit under `(season, faction)`:
     /// - Humans gain Summer `+1 MP` and suffer Winter `-1 MP` (plus active weather events).
-    /// - Undead ignore Winter `-1 MP` slowdowns and do not gain Summer `+1 MP` speedups.
+    /// - Undead ignore Winter `-1 MP` slowdowns and suffer Summer `-1 MP` under High Sun.
     pub const fn apply_unit_movement_for(&self, base_ap: u32, season: Season, faction: Faction) -> u32 {
         let delta = match (faction, season) {
             (Faction::Human, _) => self.unit_movement_delta,
-            (Faction::Undead, Season::Summer | Season::Winter) => 0,
+            (Faction::Undead, Season::Summer) => balance::SUMMER_UNDEAD_MOVEMENT_DELTA,
+            (Faction::Undead, Season::Winter) => 0,
             (Faction::Undead, _) => self.unit_movement_delta,
         };
         let adjusted = base_ap as i32 + delta;

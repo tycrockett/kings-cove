@@ -52,17 +52,19 @@ pub const fn max_units_per_tile(faction: Faction) -> usize {
 }
 
 // Necromancer mobile auto-spawning & command tether constants.
-pub const NECROMANCER_RETINUE_BASE: u32 = 5;
+pub const NECROMANCER_RETINUE_BASE: u32 = 8;
 pub const NECROMANCER_RETINUE_WINTER_BONUS: u32 = 0;
-pub const NECROMANCER_MAX_WRAITHS: u32 = 4;
-/// While a Necromancer has fewer than this many retinue minions, it raises `NECROMANCER_FAST_SPAWN_COUNT` per turn.
-pub const NECROMANCER_FAST_SPAWN_THRESHOLD: u32 = 5;
+pub const NECROMANCER_MAX_WRAITHS: u32 = 2;
+/// While a Necromancer has fewer than this many retinue minions (outside Summer), it raises `NECROMANCER_FAST_SPAWN_COUNT` per turn.
+pub const NECROMANCER_FAST_SPAWN_THRESHOLD: u32 = 2;
 pub const NECROMANCER_FAST_SPAWN_COUNT: u32 = 2;
 pub const NECROMANCER_SLOW_SPAWN_COUNT: u32 = 1;
 pub const NECROMANCER_TETHER_RADIUS: u32 = 1;
 pub const NECROMANCER_SUMMER_TETHER_RADIUS: u32 = 1;
 /// Hex radius around a friendly Necromancer within which Fallen Bones automatically rise at end of turn.
 pub const NECROMANCER_BONE_RAISE_RADIUS: u32 = 1;
+/// Grace turns an Unbound minion gets before decaying `-1 HP/turn` (gives 1 HP Skeletons 1 turn to retreat).
+pub const UNBOUND_DECAY_GRACE_TURNS: u8 = 1;
 pub const BONE_PILE_DURATION: u32 = 2;
 /// Rounds a tile remains Diseased if Fallen Bones go uncleared past `BONE_PILE_DURATION`.
 pub const DISEASED_TILE_DURATION: u32 = 2;
@@ -102,9 +104,9 @@ pub const THRALL_HP: u32 = 2;
 pub const THRALL_AP: u32 = 3;
 pub const LANTERN_SHADE_HP: u32 = 2;
 pub const LANTERN_SHADE_AP: u32 = 4;
-pub const SKELETON_HP: u32 = 2;
+pub const SKELETON_HP: u32 = 1;
 pub const SKELETON_AP: u32 = 2;
-pub const NECROMANCER_HP: u32 = 4;
+pub const NECROMANCER_HP: u32 = 3;
 pub const NECROMANCER_AP: u32 = 2;
 pub const BONE_CATAPULT_HP: u32 = 5;
 pub const BONE_CATAPULT_AP: u32 = 1;

@@ -602,20 +602,27 @@ fn build_one(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) -> Ste
     }
 }
 
-/// Resources to keep in reserve for upcoming Winter Town/Castle upkeep when Winter
-/// is active or approaching in late Autumn.
+/// Resources to keep in reserve for upcoming seasonal settlement upkeep:
+/// - Humans: Winter Town/Castle heating (late Autumn / Winter).
+/// - Undead: Summer Barrow/Bonekeep shade upkeep (late Spring / Summer).
 fn winter_reserve(g: &Game, player: PlayerId) -> Resources {
-    let winter_soon = g.season.current == Season::Winter
-        || (g.season.current == Season::Autumn && g.season.approaching);
-    if !winter_soon {
+    let undead = g.is_undead(player);
+    let active_soon = if undead {
+        g.season.current == Season::Summer || (g.season.current == Season::Spring && g.season.approaching)
+    } else {
+        g.season.current == Season::Winter || (g.season.current == Season::Autumn && g.season.approaching)
+    };
+    if !active_soon {
         return Resources::ZERO;
     }
     let mut need = Resources::ZERO;
     for b in g.buildings.iter().flatten().filter(|b| b.owner == player) {
-        match b.kind {
-            BuildingKind::Town => need.add(&balance::WINTER_TOWN_UPKEEP),
-            BuildingKind::City => need.add(&balance::WINTER_CASTLE_UPKEEP),
-            BuildingKind::Outpost => {}
+        match (undead, b.kind) {
+            (false, BuildingKind::Town) => need.add(&balance::WINTER_TOWN_UPKEEP),
+            (false, BuildingKind::City) => need.add(&balance::WINTER_CASTLE_UPKEEP),
+            (true, BuildingKind::Town) => need.add(&balance::SUMMER_BARROW_UPKEEP),
+            (true, BuildingKind::City) => need.add(&balance::SUMMER_BONEKEEP_UPKEEP),
+            (_, BuildingKind::Outpost) => {}
         }
     }
     need
@@ -1444,6 +1451,35 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         })
     {
         return None;
+    }
+
+    // Orphaned Skeletons: anchor on Barrow/Bonekeep-adjacent tiles as permanent tomb guards,
+    // or retreat toward the nearest reachable Barrow/Bonekeep during their grace turn.
+    if unit.recruit_origin == Some(crate::RecruitOrigin::Orphaned) && unit.kind == UnitKind::Skeleton {
+        if g.is_barrow_or_bonekeep_adjacent(unit.owner, unit.tile) {
+            return None;
+        }
+        if unit.ap > 0 {
+            let routes = routes(g, unit.owner, unit.id, unit.tile);
+            let reachable = g.move_distances(unit.owner, unit.id);
+            let spent_so_far = unit.move_anchor.map_or(0, |a| a.ap_at_origin.saturating_sub(unit.ap));
+            let refuge = g
+                .board
+                .tile_ids()
+                .filter(|&t| {
+                    g.is_barrow_or_bonekeep_adjacent(unit.owner, t)
+                        && g.can_stack_unit_on(unit.owner, Some(unit.id), t)
+                })
+                .filter_map(|t| {
+                    let (dist, step) = routes[t.index()]?;
+                    let step_cost = reachable.get(&step).copied()?;
+                    (dist <= 4 && step_cost > spent_so_far).then_some((dist, step))
+                })
+                .min_by_key(|&(d, _)| d);
+            if let Some((_, to)) = refuge {
+                return Some(Action::MoveUnit { unit: unit.id, to });
+            }
+        }
     }
 
     let stay = if unit.kind.can_blockade() && unit.action_ready { stakes.harm(g, unit.tile) } else { 0 };

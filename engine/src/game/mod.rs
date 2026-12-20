@@ -997,6 +997,13 @@ pub struct Unit {
     pub necro_unfunded: bool,
     #[serde(default)]
     pub move_anchor: Option<MoveAnchor>,
+    /// Consecutive turn-starts this minion has spent Unbound (1 grace turn before decaying/crumbling).
+    #[serde(default)]
+    pub unbound_turns: u8,
+    /// True once an orphaned Skeleton has anchored to a friendly Barrow/Bonekeep tile as a tomb guard;
+    /// stepping off Barrow/Bonekeep-adjacent tiles immediately crumbles it.
+    #[serde(default)]
+    pub settlement_anchored: bool,
 }
 
 impl Unit {
@@ -1044,6 +1051,8 @@ impl Unit {
             necro_spawn: if kind == UnitKind::Necromancer { Some(UnitKind::Skeleton) } else { None },
             necro_unfunded: false,
             move_anchor: None,
+            unbound_turns: 0,
+            settlement_anchored: false,
         }
     }
 
@@ -2119,7 +2128,15 @@ impl Game {
         })
     }
 
-    /// Maximum auto-spawn retinue minions a Necromancer can maintain (`5` total, max `4` Wraiths).
+    /// True when `tile` touches a friendly Barrow (`Town`) or Bonekeep (`City`).
+    pub fn is_barrow_or_bonekeep_adjacent(&self, player: PlayerId, tile: TileId) -> bool {
+        tile.index() < self.board.tiles.len()
+            && self.board.tile(tile).vertices.iter().any(|&v| {
+                self.building(v).is_some_and(|b| b.owner == player && b.kind.is_settlement())
+            })
+    }
+
+    /// Maximum auto-spawn retinue minions a Necromancer can maintain (`8` total, max `2` Wraiths).
     pub fn necro_retinue_max(&self) -> u32 {
         balance::NECROMANCER_RETINUE_BASE
             + if self.season.current == Season::Winter { balance::NECROMANCER_RETINUE_WINTER_BONUS } else { 0 }
@@ -2149,6 +2166,8 @@ impl Game {
     /// True when a tethered Undead minion (`Skeleton` or Necromancer-raised `Wraith`) is unbound and will decay:
     /// - Minions raised by a specific Necromancer must stay within active tether radius (`1` tile)
     ///   of **that** Necromancer; if that Necromancer dies, they become `Orphaned` and are never adopted by another.
+    /// - Orphaned Skeletons that reach a tile touching a friendly Barrow or Bonekeep anchor there and stop decaying
+    ///   (stepping off a Barrow/Bonekeep-adjacent tile immediately crumbles them).
     /// - Independent minions (e.g. from `PressGang`) stay bound while within tether radius of any friendly Necromancer.
     pub fn is_unbound_minion(&self, unit: &Unit) -> bool {
         if !unit.kind.is_tethered_minion() || unit.is_spell_summon() {
@@ -2161,7 +2180,9 @@ impl Game {
                     && n.kind == UnitKind::Necromancer
                     && self.board.tile_hex_distance(unit.tile, n.tile) <= radius
             }),
-            Some(RecruitOrigin::Orphaned) => true,
+            Some(RecruitOrigin::Orphaned) => {
+                !(unit.kind == UnitKind::Skeleton && self.is_barrow_or_bonekeep_adjacent(unit.owner, unit.tile))
+            }
             _ => !self.units.iter().any(|n| {
                 n.owner == unit.owner
                     && n.kind == UnitKind::Necromancer
@@ -2481,22 +2502,43 @@ impl Game {
 
     fn move_unit(&mut self, player: PlayerId, unit: UnitId, to: TileId, rng: &mut Rng) -> Result<(), RuleError> {
         let dist = self.move_distance(player, unit, to)?;
-        let (from, new_anchor, new_ap, can_collect) = {
+        let (from, new_anchor, new_ap, can_collect, was_anchored_skel, is_orphaned_skel) = {
             let u = self.unit(unit).expect("checked");
             let anchor = u.move_anchor.unwrap_or(MoveAnchor { origin: u.tile, ap_at_origin: u.ap });
             let new_ap = anchor.ap_at_origin - dist;
             let new_anchor = if to == anchor.origin { None } else { Some(anchor) };
-            (u.tile, new_anchor, new_ap, u.kind.can_collect_items())
+            let orphaned_skel = u.recruit_origin == Some(RecruitOrigin::Orphaned) && u.kind == UnitKind::Skeleton;
+            let anchored = orphaned_skel
+                && (u.settlement_anchored || self.is_barrow_or_bonekeep_adjacent(player, u.tile));
+            (u.tile, new_anchor, new_ap, u.kind.can_collect_items(), anchored, orphaned_skel)
         };
+        let to_is_sanctuary = is_orphaned_skel && self.is_barrow_or_bonekeep_adjacent(player, to);
+        let left_sanctuary = was_anchored_skel && !to_is_sanctuary;
         let clears_bone_pile = !self.is_undead(player) && self.bone_pile_at(to).is_some();
         let locks_move =
-            self.warded_against(to, player) || (can_collect && self.item_at(to).is_some()) || clears_bone_pile;
+            self.warded_against(to, player)
+                || (can_collect && self.item_at(to).is_some())
+                || clears_bone_pile
+                || left_sanctuary;
         let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
         u.tile = to;
         u.ap = new_ap;
         u.move_anchor = if locks_move { None } else { new_anchor };
+        if to_is_sanctuary {
+            u.settlement_anchored = true;
+            u.unbound_turns = 0;
+        }
         self.clear_abandoned_capture(from, player);
         self.log(Event::UnitMoved { player, unit, from, to });
+        if left_sanctuary {
+            if let Some(u) = self.units.iter_mut().find(|u| u.id == unit) {
+                let dmg = u.hp;
+                u.hp = 0;
+                self.log(Event::MinionDecayed { player, unit, tile: to, damage: dmg, destroyed: true });
+            }
+            self.fall_inner(unit, false);
+            return Ok(());
+        }
         if !self.ward_hits_unit(player, unit, to) {
             return Ok(());
         }

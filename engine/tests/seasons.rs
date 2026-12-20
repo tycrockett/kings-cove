@@ -428,12 +428,12 @@ fn all_seasonal_events_modify_seasonal_effects_and_expire_cleanly() {
     assert_eq!(heat.military_food_consumption_pct, 0);
 
     let mild = SeasonalModifiers::compute(Season::Winter, Some(SeasonalEvent::MildWinter));
-    assert_eq!(mild.food_production_pct, -35); // -60 + 25
-    assert_eq!(mild.military_food_consumption_pct, 25); // +50 - 25
+    assert_eq!(mild.food_production_pct, -15); // -40 + 25
+    assert_eq!(mild.military_food_consumption_pct, 0); // +25 - 25
     assert_eq!(mild.unit_movement_delta, 0);
 
     let blizzard = SeasonalModifiers::compute(Season::Winter, Some(SeasonalEvent::Blizzard));
-    assert_eq!(blizzard.food_production_pct, -85); // -60 - 25 (clamped to -85)
+    assert_eq!(blizzard.food_production_pct, -65); // -40 - 25
     assert_eq!(blizzard.construction_cost_pct, 20);
 
     // Verify event announcement & deterministic duration expiration.

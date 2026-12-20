@@ -38,9 +38,12 @@ pub const TOWN_STORAGE_CAPACITY: u32 = 2;
 pub const CASTLE_STORAGE_CAPACITY: u32 = 3;
 pub const MAX_STORAGE_CAPACITY: u32 = 18;
 
-/// Winter-only per-turn settlement upkeep (0 in Spring, Summer, and Autumn).
+/// Winter-only per-turn Human settlement upkeep (0 in Spring, Summer, and Autumn).
 pub const WINTER_TOWN_UPKEEP: Resources = res(0, 0, 1, 0);
 pub const WINTER_CASTLE_UPKEEP: Resources = res(1, 0, 1, 0);
+/// Summer-only per-turn Undead settlement shade upkeep (0 in Spring, Autumn, and Winter).
+pub const SUMMER_BARROW_UPKEEP: Resources = res(0, 1, 0, 0);
+pub const SUMMER_BONEKEEP_UPKEEP: Resources = res(0, 1, 0, 1);
 /// Consecutive unfunded Winter turns before a cold Town/Castle loses HP (clamped to min 1 HP).
 pub const SETTLEMENT_WINTER_UNFUNDED_GRACE_TURNS: u32 = 1;
 /// HP decay applied per turn to a cold Town/Castle past the grace turn (never destroys below 1 HP).

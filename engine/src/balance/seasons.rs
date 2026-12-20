@@ -29,8 +29,9 @@ pub const SPRING_FOOD_PRODUCTION_PCT: i32 = 25;
 pub const SPRING_CONSTRUCTION_COST_PCT: i32 = -10;
 pub const SPRING_RECRUITMENT_CAPACITY_PCT: i32 = 25;
 
-// Summer — Conquest
+// Summer — Conquest (Humans) / High Sun (Undead)
 pub const SUMMER_UNIT_MOVEMENT_DELTA: i32 = 1;
+pub const SUMMER_UNDEAD_MOVEMENT_DELTA: i32 = -1;
 pub const SUMMER_MILITARY_FOOD_CONSUMPTION_PCT: i32 = -25;
 
 // Autumn — Harvest
@@ -38,8 +39,8 @@ pub const AUTUMN_FOOD_PRODUCTION_PCT: i32 = 25;
 pub const AUTUMN_WOOD_PRODUCTION_PCT: i32 = 25;
 
 // Winter — Survival (Humans) / The Salt Tide (Undead)
-pub const WINTER_FOOD_PRODUCTION_PCT: i32 = -60;
-pub const WINTER_FOOD_CONSUMPTION_PCT: i32 = 50;
+pub const WINTER_FOOD_PRODUCTION_PCT: i32 = -40;
+pub const WINTER_FOOD_CONSUMPTION_PCT: i32 = 25;
 pub const WINTER_UNIT_MOVEMENT_DELTA: i32 = -1;
 /// Extra local recruitment capacity granted to Undead military spawners during Winter.
 pub const UNDEAD_WINTER_CAPACITY_BONUS: u32 = 1;

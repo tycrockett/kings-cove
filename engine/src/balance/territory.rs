@@ -29,6 +29,6 @@ pub const SIEGEWORKS_COST: Resources = res(4, 3, 0, 2);
 
 // Undead (Salt-Bound) special tile buildings.
 pub const TOLLHOUSE_COST: Resources = res(3, 3, 2, 0);
-pub const RUNE_VAULT_COST: Resources = res(2, 3, 0, 1);
+pub const RUNE_VAULT_COST: Resources = res(3, 3, 0, 2);
 pub const SALT_CRYPT_COST: Resources = res(2, 3, 0, 2);
 pub const WRECK_YARD_COST: Resources = res(4, 3, 0, 2);
