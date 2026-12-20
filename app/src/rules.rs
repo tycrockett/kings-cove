@@ -56,7 +56,7 @@ pub fn unit_title(kind: UnitKind) -> &'static str {
         UnitKind::Necromancer => "Necromancer",
         UnitKind::BoneCatapult => "Bone Catapult",
         UnitKind::RisenCrewman => "Risen Crewman",
-        UnitKind::Wraith => "Wraith",
+        UnitKind::BoneSlinger => "Bone Slinger",
         UnitKind::SeaColossus => "Sea-Colossus",
     }
 }
@@ -77,7 +77,7 @@ pub fn unit_plural(kind: UnitKind) -> &'static str {
         UnitKind::Necromancer => "Necromancers",
         UnitKind::BoneCatapult => "Bone Catapults",
         UnitKind::RisenCrewman => "Risen Crewmen",
-        UnitKind::Wraith => "Wraiths",
+        UnitKind::BoneSlinger => "Bone Slingers",
         UnitKind::SeaColossus => "Sea-Colossi",
     }
 }
@@ -162,11 +162,10 @@ pub fn spell_summary(spell: Spell) -> String {
             balance::RUIN_TIDE_UNIT_DAMAGE,
             balance::RUIN_TIDE_STRUCT_DAMAGE,
         ),
-        Spell::CallWraith => format!(
-            "Summons a Wraith ({} HP, {} MP, {} upkeep).",
-            balance::WRAITH_HP,
-            balance::WRAITH_AP,
-            balance::unit_upkeep(UnitKind::Wraith),
+        Spell::RaiseDead => format!(
+            "Immediately raises up to {} Skeletons onto the Necromancer's tile (up to {} carried).",
+            balance::RAISE_DEAD_COUNT,
+            balance::NECROMANCER_RETINUE_BASE,
         ),
         Spell::RaiseSeaColossus => format!(
             "Summons a Sea-Colossus ({} HP, {} MP, {} upkeep).",
@@ -193,7 +192,6 @@ pub fn spell_rules(spell: Spell) -> Vec<String> {
         spell,
         Spell::SummonWolf
             | Spell::SummonGiant
-            | Spell::CallWraith
             | Spell::RaiseSeaColossus
     ) {
         lines.push(format!(
@@ -217,10 +215,10 @@ pub fn spell_hint(spell: Spell, picked_first: bool) -> String {
         (Spell::Mend | Spell::KnitBone, _) => "Tap a damaged friendly unit, building, or road in range".to_owned(),
         (Spell::Bolt | Spell::Siphon, _) => "Tap an adjacent enemy unit or bandit".to_owned(),
         (Spell::Shatter | Spell::RuinTide, _) => "Tap an adjacent enemy unit, bandit, building, or road".to_owned(),
+        (Spell::RaiseDead, _) => "Tap the Necromancer's tile to raise Skeletons".to_owned(),
         (
             Spell::SummonWolf
             | Spell::SummonGiant
-            | Spell::CallWraith
             | Spell::RaiseSeaColossus,
             _,
         ) => "Tap an adjacent free tile to summon".to_owned(),
@@ -269,10 +267,9 @@ pub fn branch_summary(branch: MageBranch) -> String {
             balance::spell_mana_cost(Spell::RuinTide),
         ),
         MageBranch::BoneCaller => format!(
-            "Lv 2: Wraith ({} HP, {} MP, {}M) → Lv 3: Sea-Colossus ({} HP, {} MP, {}M)",
-            balance::WRAITH_HP,
-            balance::WRAITH_AP,
-            balance::spell_mana_cost(Spell::CallWraith),
+            "Lv 2: Raise Dead (+{} Skels, {}M) → Lv 3: Sea-Colossus ({} HP, {} MP, {}M)",
+            balance::RAISE_DEAD_COUNT,
+            balance::spell_mana_cost(Spell::RaiseDead),
             balance::SEA_COLOSSUS_HP,
             balance::SEA_COLOSSUS_AP,
             balance::spell_mana_cost(Spell::RaiseSeaColossus),
@@ -761,7 +758,15 @@ pub fn rulebook() -> Vec<Section> {
                             balance::RUNE_VAULT_NECROMANCER_CAPACITY,
                             balance::RUNE_VAULT_NECROMANCER_CAPACITY + balance::UNDEAD_WINTER_CAPACITY_BONUS,
                         ),
-                        TileBuildingKind::SaltCrypt => "Undead: unlocks Wraiths (2 HP, 4 MP, 2 dmg) as a per-Necromancer auto-spawn toggle".to_owned(),
+                        TileBuildingKind::SaltCrypt => format!(
+                            "Undead: auto-spawns up to {} Range-{} Bone Slingers ({} HP, {} MP, {} dmg vs units / {} vs structures)",
+                            balance::SALT_CRYPT_BONE_SLINGER_CAPACITY,
+                            balance::BONE_SLINGER_ATTACK_RANGE,
+                            balance::BONE_SLINGER_HP,
+                            balance::BONE_SLINGER_AP,
+                            balance::combat_damage(UnitKind::BoneSlinger, CombatTargetClass::UnitOrRobber),
+                            balance::combat_damage(UnitKind::BoneSlinger, CombatTargetClass::Settlement),
+                        ),
                         TileBuildingKind::WreckYard => format!(
                             "Undead: auto-spawns up to {} Range-2 Bone Catapults ({} in Winter)",
                             balance::WRECK_YARD_CATAPULT_CAPACITY,
@@ -851,23 +856,26 @@ pub fn rulebook() -> Vec<Section> {
                 "Choose your faction in the lobby (for yourself or any bot): Humans (Free Coves) or Undead (The Salt-Bound).".to_owned(),
                 "Humans: Kill-Healing restores HP on every kill, Spring grants +25% recruitment cap & -10% build cost, and Summer grants +1 MP & -25% military Food upkeep.".to_owned(),
                 format!(
-                    "Undead (The Salt-Bound): stack up to {} units per tile! Rune-Vaults raise solo Necromancers ({} HP, {}/turn upkeep) and heal adjacent Necromancers +{} HP/turn. Outside Summer, each Necromancer raises {} Skeletons or Wraiths/turn while under {}, then {} per turn up to {} total (max {} Wraiths with a Salt-Crypt). Skeletons have {} HP so Knights can cleave through stacks; Bone Catapults spawn from Wreck-Yards.",
+                    "Undead (The Salt-Bound): stack up to {} units per tile! Rune-Vaults raise solo Necromancers ({} HP, {}/turn upkeep) and heal adjacent Necromancers +{} HP/turn. Each funded Necromancer auto-raises {} Skeleton/turn directly onto its tile (cap {} carried; wandering Skeletons count toward your {} × Necromancers cap). Salt-Crypts spawn Range-{} Bone Slingers ({} HP, {} MP, {} dmg); Wreck-Yards spawn Bone Catapults.",
                     balance::UNDEAD_MAX_UNITS_PER_TILE,
                     balance::NECROMANCER_HP,
                     balance::NECROMANCER_UPKEEP,
                     balance::RUNE_VAULT_NECRO_HEAL,
-                    balance::NECROMANCER_FAST_SPAWN_COUNT,
-                    balance::NECROMANCER_FAST_SPAWN_THRESHOLD,
-                    balance::NECROMANCER_SLOW_SPAWN_COUNT,
+                    balance::NECROMANCER_AUTO_SPAWN_COUNT,
                     balance::NECROMANCER_RETINUE_BASE,
-                    balance::NECROMANCER_MAX_WRAITHS,
-                    balance::SKELETON_HP,
+                    balance::NECROMANCER_RETINUE_BASE,
+                    balance::BONE_SLINGER_ATTACK_RANGE,
+                    balance::BONE_SLINGER_HP,
+                    balance::BONE_SLINGER_AP,
+                    balance::combat_damage(UnitKind::BoneSlinger, CombatTargetClass::UnitOrRobber),
                 ),
                 format!(
-                    "Command Tether, Tomb Guards & Fallen Bones: Skeletons & Wraiths are safe within {} tile of any friendly Necromancer; outside that range they get {} grace turn before decaying (-{} HP/turn). If their Necromancer falls, orphaned Skeletons that retreat next to a friendly Barrow or Bonekeep anchor as permanent Tomb Guards (leaving without a nearby Necromancer crumbles them immediately). Human, Bandit, and Necromancer deaths leave Bone Piles—at end of turn, all Bone Piles within {} tile of a funded Necromancer rise into tethered Skeletons (no cap). Barrow/Bonekeep territory turns into Drowned Ground (+{} HP regen/turn for minions outside Summer).",
-                    balance::NECROMANCER_TETHER_RADIUS,
-                    balance::UNBOUND_DECAY_GRACE_TURNS,
-                    balance::UNBOUND_DECAY_DAMAGE,
+                    "Pied Piper Herding, Feral Skeletons & Fallen Bones: Skeletons ({} HP) cannot move on their own—when a Necromancer moves, up to {} Skeletons on its tile move with it (tiles reject moves without room). At end of turn, solo Skeletons within {} tile of a Necromancer auto-pull onto its tile; remaining solo Skeletons go Feral (uncontrolled, no decay—they randomly wander {}% of turns and have a {}% chance to bite ANY adjacent enemy or your own buildings!). Human, Bandit, and Necromancer deaths leave Bone Piles that automatically rise within {} tile of a funded Necromancer. Barrow/Bonekeep territory turns into Drowned Ground (+{} HP regen/turn outside Summer).",
+                    balance::SKELETON_HP,
+                    balance::NECROMANCER_RETINUE_BASE,
+                    balance::NECROMANCER_PULL_RADIUS,
+                    balance::FERAL_WANDER_CHANCE_PCT,
+                    balance::FERAL_BITE_CHANCE_PCT,
                     balance::NECROMANCER_BONE_RAISE_RADIUS,
                     balance::DROWNED_GROUND_HEAL,
                 ),

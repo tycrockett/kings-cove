@@ -181,16 +181,16 @@ pub fn piece_pos(g: &Game, t: TileId) -> (f32, f32) {
 pub fn unit_slot(g: &Game, id: UnitId) -> Option<((f32, f32), f32)> {
     let u = g.unit(id)?;
     let tile = u.tile;
-    let mut slot = 0usize;
-    let mut total = 0usize;
-    for other in &g.units {
-        if other.tile == tile {
-            if other.id == id {
-                slot = total;
-            }
-            total += 1;
-        }
+    let mut units_on_tile: Vec<UnitId> = g.units.iter().filter(|other| other.tile == tile).map(|other| other.id).collect();
+    let total = units_on_tile.len();
+    // On crowded 7-unit tiles (e.g. Necromancer + 6 Skeletons), place any Necromancer in slot 0 (center).
+    if total >= 7 {
+        units_on_tile.sort_by_key(|&uid| {
+            let is_necro = g.unit(uid).is_some_and(|x| x.kind == UnitKind::Necromancer);
+            (!is_necro, uid.0)
+        });
     }
+    let slot = units_on_tile.iter().position(|&uid| uid == id).unwrap_or(0);
     let (x, y) = tile_pos(g, tile);
     let (pos, scale) = match total {
         0 | 1 => ((x, y + 0.32 * S * PERSP_Y), 1.0),
@@ -215,7 +215,7 @@ pub fn unit_slot(g: &Game, id: UnitId) -> Option<((f32, f32), f32)> {
             };
             ((x + dx, y + dy), 0.66)
         }
-        _ => {
+        5 => {
             let (dx, dy) = match slot {
                 0 => (-0.26 * S, 0.10 * S * PERSP_Y),
                 1 => (0.26 * S, 0.10 * S * PERSP_Y),
@@ -224,6 +224,30 @@ pub fn unit_slot(g: &Game, id: UnitId) -> Option<((f32, f32), f32)> {
                 _ => (0.42 * S, 0.42 * S * PERSP_Y),
             };
             ((x + dx, y + dy), 0.62)
+        }
+        6 => {
+            let (dx, dy) = match slot {
+                0 => (-0.38 * S, 0.10 * S * PERSP_Y),
+                1 => (0.0, 0.06 * S * PERSP_Y),
+                2 => (0.38 * S, 0.10 * S * PERSP_Y),
+                3 => (-0.38 * S, 0.46 * S * PERSP_Y),
+                4 => (0.0, 0.52 * S * PERSP_Y),
+                _ => (0.38 * S, 0.46 * S * PERSP_Y),
+            };
+            ((x + dx, y + dy), 0.58)
+        }
+        _ => {
+            // Center (Necromancer) surrounded by a 6-unit hexagonal ring of Skeletons!
+            let (dx, dy) = match slot {
+                0 => (0.0, 0.30 * S * PERSP_Y),
+                1 => (-0.44 * S, 0.14 * S * PERSP_Y),
+                2 => (0.0, -0.04 * S * PERSP_Y),
+                3 => (0.44 * S, 0.14 * S * PERSP_Y),
+                4 => (-0.44 * S, 0.48 * S * PERSP_Y),
+                5 => (0.0, 0.60 * S * PERSP_Y),
+                _ => (0.44 * S, 0.48 * S * PERSP_Y),
+            };
+            ((x + dx, y + dy), 0.55)
         }
     };
     Some((pos, scale))
@@ -555,7 +579,24 @@ fn unit_options(
         };
         Some(Opt { spot, then, kind: OptKind::Attack, confirming })
     });
-    moves.chain(repairs).chain(attacks).collect()
+    let warband_attacks: Vec<Opt> = if ctx.unit.kind == UnitKind::Necromancer {
+        let tile = ctx.unit.tile;
+        tile_group_attack_targets(g, seat, tile, Some(UnitKind::Skeleton))
+            .into_iter()
+            .filter_map(|(target, _)| {
+                let spot = target_spot(g, target)?;
+                Some(Opt {
+                    spot,
+                    then: Then::Pick(Mode::ConfirmGroupAttack(tile, Some(UnitKind::Skeleton), target)),
+                    kind: OptKind::Attack,
+                    confirming: false,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    moves.chain(repairs).chain(attacks).chain(warband_attacks).collect()
 }
 
 /// Maps our local `(Mode, Option<Inspect>)` to the wire `ActivityKind`
@@ -685,7 +726,7 @@ fn kind_cycle_rank(kind: UnitKind) -> u8 {
         UnitKind::Knight => 0,
         UnitKind::Skeleton => 1,
         UnitKind::Archer => 2,
-        UnitKind::Wraith => 3,
+        UnitKind::BoneSlinger => 3,
         UnitKind::Mage => 4,
         UnitKind::Necromancer => 5,
         UnitKind::BatteringRam => 6,
@@ -788,9 +829,34 @@ fn cycle_tile_selection(g: &Game, seat: PlayerId, tile: TileId, current: Mode) -
     }
 }
 
-/// All selected interactive units on `from` (matching `filter`) when every one of them can legally
-/// move together to `to` (fitting within the faction's stacking limit: `3` Human, `5` Undead).
-/// Returns empty if any selected unit cannot reach `to` or the destination lacks room for all.
+/// If `tile` holds a Pied Piper warband (exactly 1 friendly Necromancer + 1 or more friendly Skeletons
+/// and no other combat unit kinds, with `filter == None`), returns that Necromancer's `UnitId`.
+/// Tapping such a tile highlights the whole warband on the board while the HUD shows the Necromancer
+/// so it can cast spells directly.
+pub fn tile_warband_necro(g: &Game, seat: PlayerId, tile: TileId, filter: Option<UnitKind>) -> Option<UnitId> {
+    if filter.is_some() {
+        return None;
+    }
+    let mut necro = None;
+    let mut necro_count = 0usize;
+    let mut skel_count = 0usize;
+    for u in g.units_at(tile).filter(|u| u.owner == seat && !u.kind.can_repair()) {
+        match u.kind {
+            UnitKind::Necromancer => {
+                necro = Some(u.id);
+                necro_count += 1;
+            }
+            UnitKind::Skeleton => skel_count += 1,
+            _ => return None,
+        }
+    }
+    if necro_count == 1 && skel_count > 0 { necro } else { None }
+}
+
+/// All selected interactive units on `from` (matching `filter`) that issue explicit move commands to `to`.
+/// When a Necromancer is in the selected group, Skeletons on `from` ride along automatically via the
+/// Necromancer's move (so they are not filtered out by `can_move`, and `can_stack_unit_on` already
+/// validates destination space for the Necromancer + all carried Skeletons).
 pub fn plan_group_move_units(
     g: &Game,
     seat: PlayerId,
@@ -805,13 +871,31 @@ pub fn plan_group_move_units(
     if units.is_empty() {
         return Vec::new();
     }
-    let max_stack = balance::max_units_per_tile(g.faction_of(seat));
-    let open_slots = max_stack.saturating_sub(g.units_at(to).count());
-    if open_slots < units.len() {
+    let has_necro = units.iter().any(|&uid| g.unit(uid).is_some_and(|u| u.kind == UnitKind::Necromancer));
+    let movers: Vec<UnitId> = if has_necro {
+        units
+            .iter()
+            .copied()
+            .filter(|&uid| g.unit(uid).is_none_or(|u| u.kind != UnitKind::Skeleton))
+            .collect()
+    } else {
+        units
+    };
+    if movers.is_empty() {
         return Vec::new();
     }
-    if units.iter().all(|&uid| g.can_move(seat, uid, to).is_ok()) {
-        units
+    let max_stack = balance::max_units_per_tile(g.faction_of(seat));
+    let open_slots = max_stack.saturating_sub(g.units_at(to).count());
+    let carried_count = if has_necro {
+        g.units_at(from).filter(|u| u.owner == seat && u.kind == UnitKind::Skeleton).count()
+    } else {
+        0
+    };
+    if open_slots < movers.len() + carried_count {
+        return Vec::new();
+    }
+    if movers.iter().all(|&uid| g.can_move(seat, uid, to).is_ok()) {
+        movers
     } else {
         Vec::new()
     }
@@ -943,23 +1027,25 @@ fn tile_group_options(
     if units.is_empty() {
         return Vec::new();
     }
-    // Strictly move-all: only tiles reachable by EVERY selected unit (capped by
-    // the shortest remaining movement distance, and empty if any selected unit
-    // has 0 MP left).
+    // Strictly move-all: only tiles reachable by EVERY selected mover (when a Necromancer is selected,
+    // Skeletons on its tile ride along automatically and are skipped from the mover intersection).
+    let has_necro = units.iter().any(|&uid| g.unit(uid).is_some_and(|u| u.kind == UnitKind::Necromancer));
     let mut common_moves: Option<Vec<TileId>> = None;
     let mut repair_opts: Vec<(RepairTarget, UnitId)> = Vec::new();
     for &uid in &units {
         if let Some(ctx) = g.unit_context(seat, uid) {
-            match &mut common_moves {
-                None => common_moves = Some(ctx.move_targets),
-                Some(shared) => shared.retain(|t| ctx.move_targets.contains(t)),
+            if !(has_necro && ctx.unit.kind == UnitKind::Skeleton) {
+                match &mut common_moves {
+                    None => common_moves = Some(ctx.move_targets),
+                    Some(shared) => shared.retain(|t| ctx.move_targets.contains(t)),
+                }
             }
             for rt in ctx.repair_targets {
                 if !repair_opts.iter().any(|(existing, _)| *existing == rt) {
                     repair_opts.push((rt, uid));
                 }
             }
-        } else {
+        } else if !(has_necro && g.unit(uid).is_some_and(|u| u.kind == UnitKind::Skeleton)) {
             common_moves = Some(Vec::new());
         }
     }
@@ -1933,10 +2019,11 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             let at = piece_pos(g, tile);
             vec![a(1200.0, AnimKind::Float { at, color: 0x1e607a, label: format!("Mist -{damage}") })]
         }
-        Event::MinionDecayed { tile, damage, destroyed, .. } => {
-            let at = piece_pos(g, tile);
-            let label = if destroyed { "Crumbled!".to_owned() } else { format!("Unbound -{damage}") };
-            vec![a(1200.0, AnimKind::Float { at, color: 0xb45309, label })]
+        Event::FeralBite { to, friendly_fire, .. } => {
+            let at = piece_pos(g, to);
+            let label = if friendly_fire { "Feral gnaw!" } else { "Feral bite!" };
+            let color = if friendly_fire { 0xd97706 } else { 0xb91c1c };
+            vec![a(1150.0, AnimKind::Float { at, color, label: label.to_owned() })]
         }
         Event::BonePileRaised { tile, .. } => {
             let at = piece_pos(g, tile);
@@ -2910,15 +2997,23 @@ fn draw_ground_highlights(mut p: Painter, s: &Scene, px1: f32) -> Painter {
         p = rising_motes(p, c, disease_t, dt.tile.0 as u32 * 13 + 7, 0xbef264);
     }
 
-    // Selected Necromancer's active Command Tether radius (1 tile).
-    if let Mode::Unit(uid) = s.mode
-        && let Some(necro) = g.unit(uid)
-        && necro.owner == s.seat
-        && necro.kind == UnitKind::Necromancer
-    {
-        let radius = g.necro_tether_radius();
+    // Selected Necromancer's auto-pull & bone-raise aura radius (1 tile).
+    let aura_necro_tile = match s.mode {
+        Mode::Unit(uid) | Mode::MageSpell(uid, _) | Mode::ConfirmWardMove(uid, _) => g
+            .unit(uid)
+            .filter(|n| n.owner == s.seat && n.kind == UnitKind::Necromancer)
+            .map(|n| n.tile),
+        Mode::TileUnits(t, filter)
+        | Mode::ConfirmGroupAttack(t, filter, _)
+        | Mode::ConfirmGroupWardMove(t, filter, _) => {
+            tile_warband_necro(g, s.seat, t, filter).map(|_| t)
+        }
+        _ => None,
+    };
+    if let Some(nt) = aura_necro_tile {
+        let radius = g.necro_pull_radius();
         for t in g.board.tile_ids() {
-            if g.board.tile_hex_distance(necro.tile, t) <= radius {
+            if g.board.tile_hex_distance(nt, t) <= radius {
                 let c = tile_pos(g, t);
                 if !on_screen(s, c, S) {
                     continue;
@@ -3730,9 +3825,22 @@ fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
                     && u.owner == s.seat
                     && !u.kind.can_repair()
                     && filter.is_none_or(|k| u.kind == k)
-                    && g.unit_context(s.seat, u.id).is_some_and(|ctx| ctx.can_interact())
+                    && (g.unit_context(s.seat, u.id).is_some_and(|ctx| ctx.can_interact())
+                        || (u.kind == UnitKind::Skeleton
+                            && filter.is_none()
+                            && g.units_at(t).any(|n| n.owner == s.seat && n.kind == UnitKind::Necromancer)))
         );
+        let selected_with_necro = u.kind == UnitKind::Skeleton
+            && u.owner == s.seat
+            && matches!(
+                s.mode,
+                Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
+                    if g.unit(id).is_some_and(|n| {
+                        n.owner == s.seat && n.kind == UnitKind::Necromancer && n.tile == u.tile
+                    })
+            );
         let is_selected = selected_in_group
+            || selected_with_necro
             || matches!(
                 s.mode,
                 Mode::Unit(id) | Mode::MageSpell(id, _) | Mode::ConfirmAttack(id, _) | Mode::ConfirmWardMove(id, _)
@@ -3747,7 +3855,9 @@ fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
                     .stroke();
             }
             p = draw_selection_corners(p, (at.0, at.1 - 0.05 * ur), 2.65 * ur, 2.75 * ur, 0.96 * ur, s.now);
-            selected_move_badges.push((movement_badge_pos(at, ur), u.ap, ur));
+            if u.kind != UnitKind::Skeleton {
+                selected_move_badges.push((movement_badge_pos(at, ur), u.ap, ur));
+            }
         } else if my_turn && u.owner == s.seat && u.ap > 0 && u.blockade.is_none() {
             ready_boot_badges.push((movement_boot_pos(at, ur), ur));
         }
@@ -3795,8 +3905,8 @@ fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
             let badge = (at.0 - 1.05 * ur, at.1 - 1.15 * ur);
             p = art::veterancy_stars(p, badge, u.level, 0.088 * scale * S, 1.1 * px1);
         }
-        // Unbound decay indicator (-1 HP/turn) when a Skeleton/Wraith is outside every friendly Necromancer's tether.
-        if g.is_unbound_minion(u) {
+        // Feral indicator when a solo Skeleton is not sharing a tile with a friendly Necromancer.
+        if g.is_feral_skeleton(u) {
             let dec = (at.0 + 1.12 * ur, at.1 - 0.45 * ur);
             p = circle(p, dec, 0.105 * scale * S)
                 .fill_color(hex(0xd97706))
@@ -5114,7 +5224,7 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
         }
         Spell::SummonWolf
         | Spell::SummonGiant
-        | Spell::CallWraith
+        | Spell::RaiseDead
         | Spell::RaiseSeaColossus
         | Spell::PressGang => {
             // Arcane conjuring portal: spinning rune circle -> `FX_ARCANE` swirl -> `FX_DUST2` landing cloud!
@@ -8792,15 +8902,15 @@ mod tests {
         let center = g.board.tiles.iter().find(|t| t.neighbors.len() == 6).unwrap().id;
         let nb = g.board.tile(center).neighbors[0];
 
-        // 1 Necromancer + 4 Skeletons = 5 stacked Undead units on `center`.
+        // 1 Necromancer + 4 Bone Slingers = 5 stacked independently movable Undead units on `center`.
         let necro = UnitId(700);
-        let skels = [UnitId(701), UnitId(702), UnitId(703), UnitId(704)];
+        let slingers = [UnitId(701), UnitId(702), UnitId(703), UnitId(704)];
         let mut n = Unit::new(necro, PlayerId(0), UnitKind::Necromancer, center);
         n.ap = 2;
         n.action_ready = true;
         g.units.push(n);
-        for id in skels {
-            let mut s = Unit::new(id, PlayerId(0), UnitKind::Skeleton, center);
+        for id in slingers {
+            let mut s = Unit::new(id, PlayerId(0), UnitKind::BoneSlinger, center);
             s.ap = 2;
             s.action_ready = true;
             g.units.push(s);
@@ -8822,18 +8932,18 @@ mod tests {
             other => panic!("expected 5-unit group move, got {other:?}"),
         }
 
-        // Tap 2: All 4 Skeletons (leaves Necromancer behind!).
+        // Tap 2: All 4 Bone Slingers (leaves Necromancer behind!).
         let m2 = match resolve_tap(&g, PlayerId(0), m1, tap_center) {
             Tap::Select(m) => m,
             other => panic!("tap 2 expected Select, got {other:?}"),
         };
-        assert_eq!(m2, Mode::TileUnits(center, Some(UnitKind::Skeleton)));
+        assert_eq!(m2, Mode::TileUnits(center, Some(UnitKind::BoneSlinger)));
         match resolve_tap(&g, PlayerId(0), m2, tile_pos(&g, nb)) {
             Tap::Act(Action::MoveUnits { units, to }, Mode::Idle) => {
                 assert_eq!(to, nb);
-                assert_eq!(units, skels.to_vec());
+                assert_eq!(units, slingers.to_vec());
             }
-            other => panic!("expected 4-Skeleton move leaving Necromancer, got {other:?}"),
+            other => panic!("expected 4-BoneSlinger move leaving Necromancer, got {other:?}"),
         }
 
         // Tap 3: Solo Necromancer (1 of its type -> full Unit mode).
@@ -8854,6 +8964,36 @@ mod tests {
             other => panic!("tap 5 expected Select, got {other:?}"),
         };
         assert_eq!(m5, Mode::TileUnits(center, None));
+
+        // Pied Piper warband: 1 Necromancer + 6 Skeletons (7 units!) selects Necromancer for HUD spells
+        // while moving all 7 together via MoveUnit(necro) and highlighting the full warband!
+        let mut g_herd = playing_game();
+        g_herd.players[0].faction = kings_cove_engine::Faction::Undead;
+        g_herd.units.clear();
+        g_herd.robbers.clear();
+        g_herd.items.clear();
+        let mut hn = Unit::new(UnitId(800), PlayerId(0), UnitKind::Necromancer, center);
+        hn.ap = 2;
+        hn.action_ready = true;
+        g_herd.units.push(hn);
+        for i in 1..=6u32 {
+            let mut hs = Unit::new(UnitId(800 + i), PlayerId(0), UnitKind::Skeleton, center);
+            hs.action_ready = true;
+            g_herd.units.push(hs);
+        }
+        assert_eq!(tile_warband_necro(&g_herd, PlayerId(0), center, None), Some(UnitId(800)));
+        let hm = match resolve_tap(&g_herd, PlayerId(0), Mode::Idle, tap_center) {
+            Tap::Select(m) => m,
+            other => panic!("warband tap expected Select, got {other:?}"),
+        };
+        assert_eq!(hm, Mode::Unit(UnitId(800)));
+        match resolve_tap(&g_herd, PlayerId(0), hm, tile_pos(&g_herd, nb)) {
+            Tap::Act(Action::MoveUnit { unit, to }, Mode::Idle) => {
+                assert_eq!(unit, UnitId(800));
+                assert_eq!(to, nb);
+            }
+            other => panic!("expected MoveUnit(necro) carrying 6 Skeletons, got {other:?}"),
+        }
 
         // Single-unit tile with a building also cycles: Unit -> Tile/Building Inspect -> Unit!
         let mut g_single = playing_game();

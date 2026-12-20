@@ -290,7 +290,7 @@ pub(super) fn build_episode_7(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_unit(&mut game, PlayerId(1), UnitKind::Knight, TileId(13));
     helpers::place_unit(&mut game, PlayerId(1), UnitKind::Archer, TileId(14));
 
-    // Cassian's Bound Undead Garrison holding the northern Shrine wing (Bonekeep + Salt-Crypt + Wraith + Catapult!).
+    // Cassian's Bound Undead Garrison holding the northern Shrine wing (Bonekeep + Salt-Crypt + Bone Slinger + Catapult!).
     let u_keep = helpers::safe_vertex_on(&game, 11, 1);
     let u_cairn = helpers::safe_vertex_on(&game, 15, 0);
     helpers::place_settlement(&mut game, PlayerId(2), u_keep, BuildingKind::City);
@@ -300,7 +300,7 @@ pub(super) fn build_episode_7(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_tile_building(&mut game, PlayerId(2), TileId(15), TileBuildingKind::SaltCrypt);
     let u_necro = helpers::place_unit(&mut game, PlayerId(2), UnitKind::Necromancer, TileId(11));
     helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(11), u_necro);
-    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Wraith, TileId(11), u_necro);
+    helpers::place_unit(&mut game, PlayerId(2), UnitKind::BoneSlinger, TileId(15));
     helpers::place_unit(&mut game, PlayerId(2), UnitKind::BoneCatapult, TileId(15));
 
     game.players[0].resources = balance::res_mana(10, 10, 10, 8, 6);
@@ -369,8 +369,8 @@ pub(super) fn build_episode_8(player_name: &str) -> (Game, ScenarioState) {
     helpers::lay_road_path(&mut game, PlayerId(2), u_barrow, u_cairn);
     helpers::place_tile_building(&mut game, PlayerId(2), TileId(17), TileBuildingKind::RuneVault);
     let u_necro = helpers::place_unit(&mut game, PlayerId(2), UnitKind::Necromancer, TileId(17));
-    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(14), u_necro);
-    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Wraith, TileId(14), u_necro);
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(17), u_necro);
+    helpers::place_unit(&mut game, PlayerId(2), UnitKind::BoneSlinger, TileId(14));
 
     game.players[0].resources = balance::res_mana(9, 9, 9, 8, 5);
     game.players[1].resources = balance::res_mana(5, 5, 5, 4, 2);

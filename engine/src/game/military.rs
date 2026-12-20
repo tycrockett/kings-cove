@@ -119,16 +119,8 @@ impl Game {
                 if necro.kind != UnitKind::Necromancer {
                     return None;
                 }
-                let unit_kind = if necro.effective_necro_spawn() == UnitKind::Wraith
-                    && self.has_active_salt_crypt(necro.owner)
-                    && self.necro_wraith_count(necro_id) < balance::NECROMANCER_MAX_WRAITHS
-                {
-                    UnitKind::Wraith
-                } else {
-                    UnitKind::Skeleton
-                };
                 Some(BuildingCapacity {
-                    unit_kind,
+                    unit_kind: UnitKind::Skeleton,
                     occupied: self.necro_retinue_used(necro_id),
                     max: self.necro_retinue_max(),
                 })
@@ -202,43 +194,6 @@ impl Game {
         }
     }
 
-    pub fn can_set_necromancer_spawn(
-        &self,
-        player: PlayerId,
-        unit_id: UnitId,
-        kind: UnitKind,
-    ) -> Result<(), RuleError> {
-        let u = self.owned_unit(player, unit_id)?;
-        if u.kind != UnitKind::Necromancer {
-            return Err(RuleError::InvalidTarget);
-        }
-        match kind {
-            UnitKind::Skeleton => Ok(()),
-            UnitKind::Wraith => {
-                if self.has_active_salt_crypt(player) {
-                    Ok(())
-                } else {
-                    Err(RuleError::RequiresSaltCrypt)
-                }
-            }
-            _ => Err(RuleError::InvalidTarget),
-        }
-    }
-
-    pub(super) fn set_necromancer_spawn(
-        &mut self,
-        player: PlayerId,
-        unit_id: UnitId,
-        kind: UnitKind,
-    ) -> Result<(), RuleError> {
-        self.can_set_necromancer_spawn(player, unit_id, kind)?;
-        if let Some(u) = self.units.iter_mut().find(|u| u.id == unit_id) {
-            u.necro_spawn = Some(kind);
-        }
-        self.log(Event::NecromancerSpawnChanged { player, unit: unit_id, kind });
-        Ok(())
-    }
-
     /// Deterministic spawn tile choice for an auto-spawning building.
     ///
     /// Special spawner buildings (`TileBuilding`) always spawn on their own tile
@@ -284,17 +239,10 @@ impl Game {
                 let n_tile = self.unit(necro_id)?.tile;
                 let self_valid = self.can_stack_unit_on(owner, None, n_tile) && self.item_at(n_tile).is_none();
                 if self_valid && !self.warded_against(n_tile, owner) {
-                    return Some(n_tile);
+                    Some(n_tile)
+                } else {
+                    None
                 }
-                let mut nbs = self.board.tile(n_tile).neighbors.clone();
-                nbs.sort();
-                nbs.dedup();
-                nbs.retain(|&t| self.can_stack_unit_on(owner, None, t) && self.item_at(t).is_none());
-                nbs.iter()
-                    .copied()
-                    .find(|&t| !self.warded_against(t, owner))
-                    .or_else(|| self_valid.then_some(n_tile))
-                    .or_else(|| nbs.first().copied())
             }
         }
     }
@@ -380,52 +328,49 @@ impl Game {
             }
         }
 
-        // 3. Existing funded Undead Necromancers: auto-spawn 2 Skeletons/Wraiths per turn while
-        //    under 2 retinue minions (outside Summer), then 1 per turn up to 8 total
-        //    (1 per turn during Summer; at most 2 Wraiths per Necromancer with an active Salt-Crypt).
+        // 3. Existing funded Undead Necromancers: auto-spawn 1 Skeleton per turn onto their own tile
+        //    (up to 6 carried per Necromancer, and wandering Skeletons count toward the player's
+        //    `6 * living_necromancers` cap).
         if !self.is_undead(owner) {
             return;
         }
         // Retain only Necromancers still alive after earlier spawn steps.
         necro_ids.retain(|id| self.unit(*id).is_some());
 
-        let has_crypt = self.has_active_salt_crypt(owner);
         let max_retinue = self.necro_retinue_max();
-        let summer = self.is_dried_mist();
+        let global_cap = self.player_skeleton_cap(owner);
+        let mut total_skels = self.player_skeleton_count(owner);
 
         for &necro_id in &necro_ids {
-            let Some(spawn_choice) = self.unit(necro_id).map(Unit::effective_necro_spawn) else {
+            if total_skels >= global_cap {
+                break;
+            }
+            let Some(n_tile) = self.unit(necro_id).map(|u| u.tile) else {
                 continue;
             };
-            let used = self.necro_retinue_used(necro_id);
-            if used >= max_retinue {
+            let on_tile = self
+                .units
+                .iter()
+                .filter(|u| u.owner == owner && u.kind == UnitKind::Skeleton && u.tile == n_tile)
+                .count() as u32;
+            if on_tile >= max_retinue {
                 continue;
             }
-            let batch = if !summer && used < balance::NECROMANCER_FAST_SPAWN_THRESHOLD {
-                balance::NECROMANCER_FAST_SPAWN_COUNT
-            } else {
-                balance::NECROMANCER_SLOW_SPAWN_COUNT
-            }
-            .min(max_retinue - used);
+            let batch = balance::NECROMANCER_AUTO_SPAWN_COUNT
+                .min(max_retinue - on_tile)
+                .min(global_cap - total_skels);
             let source = RecruitSource::Necromancer(necro_id);
 
             for _ in 0..batch {
-                let spawn_kind = if spawn_choice == UnitKind::Wraith
-                    && has_crypt
-                    && self.necro_wraith_count(necro_id) < balance::NECROMANCER_MAX_WRAITHS
-                {
-                    UnitKind::Wraith
-                } else {
-                    UnitKind::Skeleton
-                };
                 let Some(tile) = self.auto_spawn_tile(owner, source) else {
                     break;
                 };
                 let id = UnitId(self.next_id());
-                let mut unit = Unit::new(id, owner, spawn_kind, tile);
+                let mut unit = Unit::new(id, owner, UnitKind::Skeleton, tile);
                 unit.recruit_origin = Some(RecruitOrigin::Necromancer(necro_id));
                 self.units.push(unit);
-                self.log(Event::UnitSpawned { unit: id, owner, kind: spawn_kind, source, tile });
+                total_skels += 1;
+                self.log(Event::UnitSpawned { unit: id, owner, kind: UnitKind::Skeleton, source, tile });
                 if self.ward_hits_unit(owner, id, tile) {
                     self.arrived(owner, id, tile);
                 }
@@ -473,58 +418,210 @@ impl Game {
         }
     }
 
-    /// Turn-start Undead effects:
-    /// 1. Unbound minions outside Necromancer command tether decay `-1 HP` (crumbling at 0 HP without dropping Bone Piles).
-    /// 2. Wounded Necromancers standing on or adjacent to an active friendly Rune-Vault heal `+1 HP` (all seasons).
-    /// 3. Other surviving tethered Undead units standing on friendly Drowned Ground regenerate `+1 HP` outside Summer.
-    pub(super) fn apply_undead_turn_start_effects(&mut self, player: PlayerId) {
-        if !self.is_undead(player) {
+    /// Auto-pulls solo Skeletons standing 1 tile adjacent to a friendly Necromancer onto
+    /// that Necromancer's tile at end of turn (up to the 6-Skeleton carry cap and tile limit).
+    pub(super) fn pull_adjacent_skeletons(&mut self, owner: PlayerId) {
+        if !self.is_undead(owner) || self.is_inactive_player(owner) {
             return;
         }
-        // Reset grace counter for tethered / sanctuary minions, and anchor orphaned Skeletons on Barrows/Bonekeeps.
-        let safe_ids: Vec<(UnitId, bool)> = self
+        let max_carry = self.necro_retinue_max() as usize;
+        let mut necro_ids: Vec<UnitId> = self
             .units
             .iter()
-            .filter(|u| u.owner == player && u.kind.is_tethered_minion() && !self.is_unbound_minion(u))
-            .map(|u| {
-                let on_sanc = u.recruit_origin == Some(RecruitOrigin::Orphaned)
-                    && u.kind == UnitKind::Skeleton
-                    && self.is_barrow_or_bonekeep_adjacent(player, u.tile);
-                (u.id, on_sanc)
-            })
+            .filter(|u| u.owner == owner && u.kind == UnitKind::Necromancer)
+            .map(|u| u.id)
             .collect();
-        for (uid, on_sanc) in safe_ids {
-            if let Some(u) = self.units.iter_mut().find(|u| u.id == uid) {
-                u.unbound_turns = 0;
-                if on_sanc {
-                    u.settlement_anchored = true;
+        necro_ids.sort();
+
+        for nid in necro_ids {
+            let Some(n_tile) = self.unit(nid).map(|u| u.tile) else { continue };
+            let nbs = self.board.tile(n_tile).neighbors.clone();
+            loop {
+                let on_tile = self
+                    .units_at(n_tile)
+                    .filter(|u| u.owner == owner && u.kind == UnitKind::Skeleton)
+                    .count();
+                if on_tile >= max_carry || !self.can_stack_unit_on(owner, None, n_tile) {
+                    break;
+                }
+                let mut adj_skels: Vec<(UnitId, TileId)> = self
+                    .units
+                    .iter()
+                    .filter(|u| {
+                        u.owner == owner
+                            && u.kind == UnitKind::Skeleton
+                            && nbs.contains(&u.tile)
+                            && !self.units_at(u.tile).any(|n| n.owner == owner && n.kind == UnitKind::Necromancer)
+                    })
+                    .map(|u| (u.id, u.tile))
+                    .collect();
+                adj_skels.sort_by_key(|&(id, _)| id);
+                let Some((sid, from)) = adj_skels.first().copied() else { break };
+                if let Some(s) = self.units.iter_mut().find(|u| u.id == sid) {
+                    s.tile = n_tile;
+                    s.move_anchor = None;
+                }
+                self.clear_abandoned_capture(from, owner);
+                self.log(Event::UnitMoved { player: owner, unit: sid, from, to: n_tile });
+                if self.ward_hits_unit(owner, sid, n_tile) && self.unit(sid).is_some() {
+                    self.arrived(owner, sid, n_tile);
                 }
             }
         }
-        let mut unbound_ids: Vec<UnitId> = self
+    }
+
+    /// Remaining solo (feral) Skeletons randomly wander (`FERAL_WANDER_CHANCE_PCT`) and
+    /// probabilistically (`FERAL_BITE_CHANCE_PCT`) bite a random adjacent enemy or own building.
+    pub(super) fn wander_feral_skeletons(&mut self, owner: PlayerId, rng: &mut crate::rng::Rng) {
+        if !self.is_undead(owner) || self.is_inactive_player(owner) {
+            return;
+        }
+        let mut feral_ids: Vec<UnitId> = self
             .units
             .iter()
-            .filter(|u| u.owner == player && self.is_unbound_minion(u))
+            .filter(|u| u.owner == owner && self.is_feral_skeleton(u))
             .map(|u| u.id)
             .collect();
-        unbound_ids.sort();
-        for uid in unbound_ids {
-            let Some(idx) = self.units.iter().position(|u| u.id == uid) else { continue };
-            if self.units[idx].unbound_turns < balance::UNBOUND_DECAY_GRACE_TURNS {
-                self.units[idx].unbound_turns += 1;
+        feral_ids.sort();
+
+        #[derive(Copy, Clone)]
+        enum FeralTarget {
+            EnemyUnit(UnitId, TileId),
+            Bandit(RobberId, TileId),
+            EnemyBuilding(VertexId),
+            OwnBuilding(VertexId),
+            EnemyTileBuilding(TileId),
+            OwnTileBuilding(TileId),
+            EnemyRoad(EdgeId),
+            OwnRoad(EdgeId),
+        }
+
+        for sid in feral_ids {
+            if matches!(self.phase, crate::Phase::Finished { .. }) {
+                break;
+            }
+            let Some(from) = self.unit(sid).map(|u| u.tile) else { continue };
+            if self.units_at(from).any(|n| n.owner == owner && n.kind == UnitKind::Necromancer) {
                 continue;
             }
-            let dmg = balance::UNBOUND_DECAY_DAMAGE;
-            let tile = self.units[idx].tile;
-            let destroyed = self.units[idx].hp <= dmg;
-            if destroyed {
-                self.units[idx].hp = 0;
-                self.log(Event::MinionDecayed { player, unit: uid, tile, damage: dmg, destroyed: true });
-                self.fall_inner(uid, false);
-            } else {
-                self.units[idx].hp -= dmg;
-                self.log(Event::MinionDecayed { player, unit: uid, tile, damage: dmg, destroyed: false });
+            let mut cur_tile = from;
+            if rng.chance(balance::FERAL_WANDER_CHANCE_PCT, 100) {
+                let mut nbs: Vec<TileId> = self
+                    .board
+                    .tile(from)
+                    .neighbors
+                    .iter()
+                    .copied()
+                    .filter(|&nb| self.can_stack_unit_on(owner, Some(sid), nb))
+                    .collect();
+                nbs.sort();
+                if let Some(dest) = rng.pick(&nbs) {
+                    if let Some(s) = self.units.iter_mut().find(|u| u.id == sid) {
+                        s.tile = dest;
+                        s.move_anchor = None;
+                    }
+                    cur_tile = dest;
+                    self.clear_abandoned_capture(from, owner);
+                    self.log(Event::UnitMoved { player: owner, unit: sid, from, to: dest });
+                    if !self.ward_hits_unit(owner, sid, dest) {
+                        continue;
+                    }
+                    if self.unit(sid).is_some() {
+                        self.arrived(owner, sid, dest);
+                    }
+                }
             }
+            // If it stumbled onto a friendly Necromancer's tile, it is re-herded and won't bite.
+            if self.units_at(cur_tile).any(|n| n.owner == owner && n.kind == UnitKind::Necromancer) {
+                continue;
+            }
+            if !rng.chance(balance::FERAL_BITE_CHANCE_PCT, 100) {
+                continue;
+            }
+            let adj_tiles = self.board.tile(cur_tile).neighbors.clone();
+            let mut targets: Vec<FeralTarget> = Vec::new();
+            for &nt in &adj_tiles {
+                if let Some(r) = self.robber_at(nt) {
+                    targets.push(FeralTarget::Bandit(r.id, nt));
+                }
+                for u in self.units_at(nt) {
+                    if !self.are_allies(u.owner, owner) {
+                        targets.push(FeralTarget::EnemyUnit(u.id, nt));
+                    }
+                }
+            }
+            for &v in &self.board.tile(cur_tile).vertices {
+                if let Some(b) = self.building(v) {
+                    if !self.are_allies(b.owner, owner) {
+                        targets.push(FeralTarget::EnemyBuilding(v));
+                    } else {
+                        targets.push(FeralTarget::OwnBuilding(v));
+                    }
+                }
+            }
+            for t in std::iter::once(cur_tile).chain(adj_tiles.iter().copied()) {
+                if let Some(tb) = self.tile_building(t) {
+                    if !self.are_allies(tb.owner, owner) {
+                        targets.push(FeralTarget::EnemyTileBuilding(t));
+                    } else {
+                        targets.push(FeralTarget::OwnTileBuilding(t));
+                    }
+                }
+            }
+            for &e in &self.board.tile(cur_tile).edges {
+                if let Some(r) = self.road(e) {
+                    if !self.are_allies(r.owner, owner) {
+                        targets.push(FeralTarget::EnemyRoad(e));
+                    } else {
+                        targets.push(FeralTarget::OwnRoad(e));
+                    }
+                }
+            }
+
+            let Some(chosen) = rng.pick(&targets) else { continue };
+            match chosen {
+                FeralTarget::EnemyUnit(uid, to) => {
+                    self.log(Event::FeralBite { player: owner, unit: sid, from: cur_tile, to, friendly_fire: false });
+                    let _ = self.damage_unit(Some(owner), Some(sid), uid, 1);
+                }
+                FeralTarget::Bandit(rid, to) => {
+                    self.log(Event::FeralBite { player: owner, unit: sid, from: cur_tile, to, friendly_fire: false });
+                    self.damage_robber(owner, Some(sid), rid, 1);
+                }
+                FeralTarget::EnemyBuilding(v) => {
+                    self.log(Event::FeralBite { player: owner, unit: sid, from: cur_tile, to: cur_tile, friendly_fire: false });
+                    self.damage_building(owner, Some(sid), v, 1);
+                }
+                FeralTarget::OwnBuilding(v) => {
+                    self.log(Event::FeralBite { player: owner, unit: sid, from: cur_tile, to: cur_tile, friendly_fire: true });
+                    self.damage_building(owner, Some(sid), v, 1);
+                }
+                FeralTarget::EnemyTileBuilding(t) => {
+                    self.log(Event::FeralBite { player: owner, unit: sid, from: cur_tile, to: t, friendly_fire: false });
+                    self.damage_tile_building(owner, Some(sid), t, 1);
+                }
+                FeralTarget::OwnTileBuilding(t) => {
+                    self.log(Event::FeralBite { player: owner, unit: sid, from: cur_tile, to: t, friendly_fire: true });
+                    self.damage_tile_building(owner, Some(sid), t, 1);
+                }
+                FeralTarget::EnemyRoad(e) => {
+                    self.log(Event::FeralBite { player: owner, unit: sid, from: cur_tile, to: cur_tile, friendly_fire: false });
+                    self.damage_road(owner, Some(sid), e, 1);
+                }
+                FeralTarget::OwnRoad(e) => {
+                    self.log(Event::FeralBite { player: owner, unit: sid, from: cur_tile, to: cur_tile, friendly_fire: true });
+                    self.damage_road(owner, Some(sid), e, 1);
+                }
+            }
+        }
+    }
+
+    /// Turn-start Undead effects:
+    /// 1. Wounded Necromancers standing on or adjacent to an active friendly Rune-Vault heal `+1 HP` (all seasons).
+    /// 2. Other surviving non-feral Undead units standing on friendly Drowned Ground regenerate `+1 HP` outside Summer.
+    pub(super) fn apply_undead_turn_start_effects(&mut self, player: PlayerId) {
+        if !self.is_undead(player) {
+            return;
         }
 
         let mut necro_heal_ids: Vec<UnitId> = self
@@ -558,7 +655,7 @@ impl Game {
                 .filter(|u| {
                     u.owner == player
                         && u.kind != UnitKind::Necromancer
-                        && !self.is_unbound_minion(u)
+                        && !self.is_feral_skeleton(u)
                         && self.is_drowned_ground(player, u.tile)
                         && u.hp < u.max_hp()
                 })
@@ -657,6 +754,9 @@ impl Game {
         let unit = self.unit(id).ok_or(RuleError::NoSuchUnit)?;
         if unit.owner != player {
             return Err(RuleError::NotYourUnit);
+        }
+        if unit.kind == UnitKind::Skeleton {
+            return Err(RuleError::InvalidTarget);
         }
         if unit.blockade.is_some() {
             return Err(RuleError::Blockading);
@@ -1106,6 +1206,9 @@ impl Game {
 
     pub fn can_attack(&self, player: PlayerId, id: UnitId, target: Target) -> Result<(), RuleError> {
         let attacker = self.owned_unit(player, id)?;
+        if self.is_feral_skeleton(attacker) {
+            return Err(RuleError::InvalidTarget);
+        }
         if attacker.blockade.is_some() {
             return Err(RuleError::Blockading);
         }
@@ -1166,6 +1269,9 @@ impl Game {
     pub(super) fn attack(&mut self, player: PlayerId, id: UnitId, target: Target) -> Result<(), RuleError> {
         let (attacker_tile, resolved) = {
             let attacker = self.owned_unit(player, id)?;
+            if self.is_feral_skeleton(attacker) {
+                return Err(RuleError::InvalidTarget);
+            }
             if attacker.blockade.is_some() {
                 return Err(RuleError::Blockading);
             }

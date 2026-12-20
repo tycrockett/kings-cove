@@ -62,14 +62,12 @@ pub const DISREPAIR_DAMAGE: u32 = 1;
 pub const WOLF_MANA_COLLAPSE_DAMAGE: u32 = 1;
 /// Damage applied per turn to an unfunded summoned Giant (Mana deficit).
 pub const GIANT_MANA_COLLAPSE_DAMAGE: u32 = 2;
-/// Damage applied per turn to an unfunded summoned Risen Crewman / Wraith (Mana deficit).
+/// Damage applied per turn to an unfunded summoned Risen Crewman (Mana deficit).
 pub const UNDEAD_LIGHT_SUMMON_COLLAPSE_DAMAGE: u32 = 1;
 /// Damage applied per turn to an unfunded summoned Sea-Colossus (Mana deficit).
 pub const SEA_COLOSSUS_MANA_COLLAPSE_DAMAGE: u32 = 2;
 
-/// Damage applied per turn to an Unbound Undead minion outside Necromancer tether.
-pub const UNBOUND_DECAY_DAMAGE: u32 = 1;
-/// HP regenerated at turn start by Undead minions on friendly Drowned Ground (outside Summer).
+/// HP regenerated at turn start by Undead units on friendly Drowned Ground (outside Summer).
 pub const DROWNED_GROUND_HEAL: u32 = 1;
 /// HP regenerated at turn start by a Necromancer standing on or adjacent to an active friendly Rune-Vault.
 pub const RUNE_VAULT_NECRO_HEAL: u32 = 1;
@@ -94,9 +92,10 @@ pub const fn unit_upkeep(kind: UnitKind) -> Resources {
         | UnitKind::Thrall
         | UnitKind::LanternShade
         | UnitKind::Skeleton
+        | UnitKind::BoneSlinger
         | UnitKind::BoneCatapult => Resources::ZERO,
         UnitKind::Necromancer => NECROMANCER_UPKEEP,
-        UnitKind::Wolf | UnitKind::RisenCrewman | UnitKind::Wraith => mana(1),
+        UnitKind::Wolf | UnitKind::RisenCrewman => mana(1),
         UnitKind::Giant | UnitKind::SeaColossus => mana(2),
     }
 }
@@ -113,7 +112,7 @@ pub const fn tile_building_upkeep(kind: TileBuildingKind) -> Resources {
         // Undead (Salt-Bound) — 0 Food upkeep; Necromancers carry their own Iron + Mana upkeep.
         TileBuildingKind::Tollhouse => Resources::ZERO,
         TileBuildingKind::RuneVault => res(0, 1, 0, 0),
-        TileBuildingKind::SaltCrypt => res(0, 1, 0, 1),
+        TileBuildingKind::SaltCrypt => res(1, 1, 0, 1),
         TileBuildingKind::WreckYard => res(2, 0, 0, 2),
     }
 }

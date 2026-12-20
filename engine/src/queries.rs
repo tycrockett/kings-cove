@@ -186,19 +186,13 @@ pub struct UnitContext {
     pub mage_upgrade: Option<MageUpgradeContext>,
     /// True while this unit still has at least one meaningful legal action this turn.
     pub has_remaining_actions: bool,
-    /// True when this Undead minion is outside every friendly Necromancer's tether and will decay `-1 HP/turn`.
+    /// True when this Skeleton is solo/feral (not sharing a tile with a friendly Necromancer) and uncontrolled.
     #[serde(default)]
     pub unbound: bool,
-    /// For a Necromancer: current retinue count vs auto-spawn cap (`8` total, max `2` Wraiths).
+    /// For a Necromancer: carried Skeleton count vs carry cap (`0..=6`).
     #[serde(default)]
     pub necro_retinue: Option<BuildingCapacity>,
-    /// For a Necromancer: active auto-spawn choice (`Skeleton` or `Wraith`).
-    #[serde(default)]
-    pub necro_spawn_kind: Option<UnitKind>,
-    /// For a Necromancer: true when the owner has an active Salt-Crypt unlocking `Wraith` spawning.
-    #[serde(default)]
-    pub necro_can_raise_wraith: bool,
-    /// For a Necromancer: active command tether hex radius (`1` tile).
+    /// For a Necromancer: active auto-pull hex radius (`1` tile).
     #[serde(default)]
     pub necro_tether_radius: u32,
 }
@@ -742,7 +736,6 @@ impl Game {
                         spell,
                         Spell::SummonWolf
                             | Spell::SummonGiant
-                            | Spell::CallWraith
                             | Spell::RaiseSeaColossus
                     )
                     .then(|| {
@@ -814,7 +807,7 @@ impl Game {
 
         let move_origin = own.then(|| unit.move_anchor.map(|a| a.origin)).flatten();
         let unsupplied = self.is_unit_unsupplied(&unit);
-        let unbound = self.is_unbound_minion(&unit);
+        let unbound = self.is_feral_skeleton(&unit);
         let next_level_xp = unit.next_level_xp();
         let upkeep = if unit.kind == UnitKind::Necromancer {
             balance::NECROMANCER_UPKEEP
@@ -823,23 +816,11 @@ impl Game {
         } else {
             Resources::ZERO
         };
-        let (necro_retinue, necro_spawn_kind, necro_can_raise_wraith, necro_tether_radius) =
-            if own && unit.kind == UnitKind::Necromancer {
-                let can_wraith = self.has_active_salt_crypt(viewer);
-                let effective = if unit.effective_necro_spawn() == UnitKind::Wraith && can_wraith {
-                    UnitKind::Wraith
-                } else {
-                    UnitKind::Skeleton
-                };
-                (
-                    self.building_capacity(RecruitSource::Necromancer(id)),
-                    Some(effective),
-                    can_wraith,
-                    self.necro_tether_radius(),
-                )
-            } else {
-                (None, None, false, 0)
-            };
+        let (necro_retinue, necro_tether_radius) = if own && unit.kind == UnitKind::Necromancer {
+            (self.building_capacity(RecruitSource::Necromancer(id)), self.necro_pull_radius())
+        } else {
+            (None, 0)
+        };
         Some(UnitContext {
             max_hp: unit.max_hp(),
             max_ap: self.unit_max_ap_for(&unit),
@@ -859,8 +840,6 @@ impl Game {
             has_remaining_actions,
             unbound,
             necro_retinue,
-            necro_spawn_kind,
-            necro_can_raise_wraith,
             necro_tether_radius,
         })
     }

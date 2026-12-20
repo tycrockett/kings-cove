@@ -45,7 +45,7 @@ pub enum ScenarioId {
     Episode9,
     /// Ch 10 (Act IV · Undead Guide): The Salt-Grave — wake up Undead free of Cassian's leash; seize Skegg's yard.
     Episode10,
-    /// Ch 11 (Act IV): The Bone-Caller's Shoal — free Maren, command Wraiths & Bone-Catapults vs. Cassian's corsair.
+    /// Ch 11 (Act IV): The Bone-Caller's Shoal — free Maren, command Bone Slingers & Bone-Catapults vs. Cassian's corsair.
     Episode11,
     /// Ch 12 (Act IV): Breaking the Anchor — shatter the Anchor-Warden's 3 chains to take Cassian's entire Undead army.
     Episode12,
@@ -159,7 +159,7 @@ impl ScenarioId {
             Self::Episode8 => "Allied Ambush · Vanguard & Undead Host",
             Self::Episode9 => "Evacuate 5 Rounds · Shatter the Shrine",
             Self::Episode10 => "Rise from the Deep · Necromancers & Tether",
-            Self::Episode11 => "Maren Returns · Wraiths & Bone-Catapults",
+            Self::Episode11 => "Maren Returns · Bone Slingers & Bone-Catapults",
             Self::Episode12 => "Break the 3 Chains · Seize the Army",
             Self::Episode13 => "Mistaken Foe · Undead You vs. Halvar",
             Self::Episode14 => "Dried Mist Summer · Assault the Bastion",
@@ -208,7 +208,7 @@ impl ScenarioId {
             Self::Episode8 => "The Golden Toll was a decoy—Cassian anchored a Master Shrine at King's Cove. Break through his living vanguard and undead army to get home.",
             Self::Episode9 => "Cassian's Master Shrine is flooding King's Cove with undead. Hold out through Round 5 while Halvar evacuates the townsfolk, then shatter the weakened Shrine.",
             Self::Episode10 => "The Shrine's blast killed us and raised us as undead—free of Cassian's control. Build a Tollhouse and Rune-Vault, raise Skeletons, and take Skegg's yard.",
-            Self::Episode11 => "The blast freed my mind too. Use Wraiths from your Salt-Crypt and Bone-Catapults from a Wreck-Yard to break Cassian's bound Corsair.",
+            Self::Episode11 => "The blast freed my mind too. Use Bone Slingers from your Salt-Crypt and Bone-Catapults from a Wreck-Yard to break Cassian's bound Corsair.",
             Self::Episode12 => "The Anchor-Warden guards the three iron sea-chains binding Cassian's undead army. Shatter all three Sea-Chain bastions to take control of his legion.",
             Self::Episode13 => "We're back on the surface beside Halvar's rebel jetty. He thinks we died at King's Cove and mistakes us for Cassian's army—break his line so he'll listen.",
             Self::Episode14 => "Halvar is rallying every living ship to meet us at King's Cove. First, assault Cassian's sunlit southern fortress—watch your 1-tile Summer tether.",

@@ -2,7 +2,7 @@
 //! playable **Undead (*The Salt-Bound*)** campaign:
 //! - **Ch 10 (*The Salt-Grave* — Undead Guide)**: Wake up Undead free of Cassian's leash; learn Tollhouse,
 //!   Rune-Vault Necromancers, tethered Skeletons, 5-unit stacking, Fallen Bones & Soul Toll vs. Captain Skegg.
-//! - **Ch 11 (*The Bone-Caller's Shoal*)**: Free Maren, deploy Wraiths & Bone-Catapults vs. Cassian's Drowned Corsair.
+//! - **Ch 11 (*The Bone-Caller's Shoal*)**: Free Maren, deploy Bone Slingers & Bone-Catapults vs. Cassian's Drowned Corsair.
 //! - **Ch 12 (*Breaking the Anchor*)**: Shatter the Anchor-Warden's 3 Sea-Chain Bastions to seize Cassian's entire Undead army.
 //! - **Ch 13 (*Ghosts on the Jetty*)**: Mistaken-identity battle — Undead You vs. Living Halvar in Winter fog before he recognizes you!
 //! - **Ch 14 (*The Gilded Bastion*)**: Locked Summer (*Dried Mist* 1-tile tether) assault on Cassian's sunlit citadel.
@@ -282,7 +282,7 @@ pub(super) fn episode_10_guidance(state: &ScenarioState, game: &Game) -> Scenari
 }
 
 // ============================================================================
-// Chapter 11: The Bone-Caller's Shoal (Salt-Crypt Wraiths & Bone-Catapults)
+// Chapter 11: The Bone-Caller's Shoal (Salt-Crypt Bone Slingers & Bone-Catapults)
 // ============================================================================
 
 pub(super) fn build_episode_11(player_name: &str) -> (Game, ScenarioState) {
@@ -317,8 +317,8 @@ pub(super) fn build_episode_11(player_name: &str) -> (Game, ScenarioState) {
         u.xp = balance::MAGE_LV2_XP;
         u.mage_branch = Some(MageBranch::BoneCaller);
     }
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(4), maren);
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(4), maren);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(1), maren);
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneSlinger, TileId(4));
     helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Thrall, TileId(0));
 
     // Rival Drowned Corsair: Bonekeep + Barrow + Rune-Vault + Wreck-Yard.
@@ -329,8 +329,8 @@ pub(super) fn build_episode_11(player_name: &str) -> (Game, ScenarioState) {
     helpers::lay_road_path(&mut game, RIVAL_SEAT, e_keep, e_barrow);
     helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(17), TileBuildingKind::RuneVault);
     let e_necro = helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Necromancer, TileId(17));
-    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(14), e_necro);
-    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(14), e_necro);
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(17), e_necro);
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(17), e_necro);
 
     game.players[HUMAN_SEAT.index()].resources = balance::res_mana(10, 9, 6, 8, 6);
     game.players[RIVAL_SEAT.index()].resources = balance::res_mana(6, 6, 4, 6, 4);
@@ -377,9 +377,9 @@ pub(super) fn build_episode_12(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(4), TileBuildingKind::WreckYard);
     helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(0), TileBuildingKind::SaltCrypt);
     let n1 = helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Necromancer, TileId(1));
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(5), n1);
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(5), n1);
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(5), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(1), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(1), n1);
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneSlinger, TileId(5));
     helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneCatapult, TileId(4));
 
     // Anchor-Warden's 3 Sea-Chain Bastions (east & north-east & south-east)!
@@ -394,8 +394,8 @@ pub(super) fn build_episode_12(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(17), TileBuildingKind::RuneVault);
     helpers::place_tile_building(&mut game, RIVAL_SEAT, TileId(14), TileBuildingKind::WreckYard);
     let wn = helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Necromancer, TileId(17));
-    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(13), wn);
-    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(13), wn);
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(17), wn);
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(17), wn);
     helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::BoneCatapult, TileId(14));
 
     game.players[HUMAN_SEAT.index()].resources = balance::res_mana(10, 10, 6, 10, 7);
@@ -441,9 +441,9 @@ pub(super) fn build_episode_13(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(1), TileBuildingKind::RuneVault);
     helpers::place_tile_building(&mut game, HUMAN_SEAT, TileId(0), TileBuildingKind::SaltCrypt);
     let n1 = helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::Necromancer, TileId(1));
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(4), n1);
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(4), n1);
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(4), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(1), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(1), n1);
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneSlinger, TileId(4));
 
     // Living Halvar's rebel jetty (east): thinks you're Cassian's dead coming to wipe out the survivors!
     let h_c1 = helpers::safe_vertex_on(&game, 17, 3);
@@ -509,7 +509,7 @@ pub(super) fn build_episode_14(player_name: &str) -> (Game, ScenarioState) {
         u.mage_branch = Some(MageBranch::HexWeaver);
     }
     helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(5), maren);
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(5), maren);
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneSlinger, TileId(5));
     helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneCatapult, TileId(4));
 
     // Lord Cassian's Golden Citadel: Twin Castles + Armory + Archery Range + Arcanum + Siegeworks!
@@ -581,9 +581,9 @@ pub(super) fn build_episode_15(player_name: &str) -> (Game, ScenarioState) {
         u.xp = balance::MAGE_LV3_XP;
         u.mage_branch = Some(MageBranch::BoneCaller);
     }
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(8), n1);
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(8), n1);
-    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Wraith, TileId(8), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(7), n1);
+    helpers::place_tethered_minion(&mut game, HUMAN_SEAT, UnitKind::Skeleton, TileId(7), n1);
+    helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneSlinger, TileId(8));
     helpers::place_unit(&mut game, HUMAN_SEAT, UnitKind::BoneCatapult, TileId(4));
 
     // Allied Living Halvar (northwest flank, Team 1): Castle + Town + Armory + Archery Range + Free Coves fleet!

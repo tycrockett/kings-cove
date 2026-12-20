@@ -14,6 +14,7 @@ pub const ARCHERY_RANGE_ARCHER_CAPACITY: u32 = 2;
 pub const ARCANUM_MAGE_CAPACITY: u32 = 2;
 pub const SIEGEWORKS_RAM_CAPACITY: u32 = 2;
 pub const RUNE_VAULT_NECROMANCER_CAPACITY: u32 = 2;
+pub const SALT_CRYPT_BONE_SLINGER_CAPACITY: u32 = 2;
 pub const WRECK_YARD_CATAPULT_CAPACITY: u32 = 2;
 
 /// Local Villager/Thrall capacity for a corner building (`0` for Outpost/Cairn).
@@ -33,17 +34,18 @@ pub const fn tile_building_recruit_capacity(kind: TileBuildingKind) -> u32 {
         TileBuildingKind::Arcanum => ARCANUM_MAGE_CAPACITY,
         TileBuildingKind::Siegeworks => SIEGEWORKS_RAM_CAPACITY,
         TileBuildingKind::RuneVault => RUNE_VAULT_NECROMANCER_CAPACITY,
+        TileBuildingKind::SaltCrypt => SALT_CRYPT_BONE_SLINGER_CAPACITY,
         TileBuildingKind::WreckYard => WRECK_YARD_CATAPULT_CAPACITY,
-        TileBuildingKind::Market | TileBuildingKind::Tollhouse | TileBuildingKind::SaltCrypt => 0,
+        TileBuildingKind::Market | TileBuildingKind::Tollhouse => 0,
     }
 }
 
 // Maximum number of friendly units allowed to stand on or pass through the same tile.
 pub const MAX_UNITS_PER_TILE: usize = 3;
-/// Undead (Salt-Bound) swarm stacking limit per tile.
-pub const UNDEAD_MAX_UNITS_PER_TILE: usize = 5;
+/// Undead (Salt-Bound) swarm stacking limit per tile (`1` Necromancer + up to `6` Skeletons).
+pub const UNDEAD_MAX_UNITS_PER_TILE: usize = 7;
 
-/// Per-tile stacking limit for `faction` (`3` for Human, `5` for Undead).
+/// Per-tile stacking limit for `faction` (`3` for Human, `7` for Undead).
 pub const fn max_units_per_tile(faction: Faction) -> usize {
     match faction {
         Faction::Human => MAX_UNITS_PER_TILE,
@@ -51,30 +53,29 @@ pub const fn max_units_per_tile(faction: Faction) -> usize {
     }
 }
 
-// Necromancer mobile auto-spawning & command tether constants.
-pub const NECROMANCER_RETINUE_BASE: u32 = 8;
+// Necromancer mobile auto-spawning, Pied Piper herding, and feral Skeleton constants.
+pub const NECROMANCER_RETINUE_BASE: u32 = 6;
 pub const NECROMANCER_RETINUE_WINTER_BONUS: u32 = 0;
-pub const NECROMANCER_MAX_WRAITHS: u32 = 2;
-/// While a Necromancer has fewer than this many retinue minions (outside Summer), it raises `NECROMANCER_FAST_SPAWN_COUNT` per turn.
-pub const NECROMANCER_FAST_SPAWN_THRESHOLD: u32 = 2;
-pub const NECROMANCER_FAST_SPAWN_COUNT: u32 = 2;
-pub const NECROMANCER_SLOW_SPAWN_COUNT: u32 = 1;
-pub const NECROMANCER_TETHER_RADIUS: u32 = 1;
-pub const NECROMANCER_SUMMER_TETHER_RADIUS: u32 = 1;
+/// Skeletons raised automatically onto a funded Necromancer's tile at end of turn (`1/turn` up to `6`).
+pub const NECROMANCER_AUTO_SPAWN_COUNT: u32 = 1;
+/// Hex radius around a friendly Necromancer within which solo Skeletons are auto-pulled onto its tile at end of turn.
+pub const NECROMANCER_PULL_RADIUS: u32 = 1;
 /// Hex radius around a friendly Necromancer within which Fallen Bones automatically rise at end of turn.
 pub const NECROMANCER_BONE_RAISE_RADIUS: u32 = 1;
-/// Grace turns an Unbound minion gets before decaying `-1 HP/turn` (gives 1 HP Skeletons 1 turn to retreat).
-pub const UNBOUND_DECAY_GRACE_TURNS: u8 = 1;
+/// Percentage chance (`35%`) that an uncontrolled solo (feral) Skeleton wanders 1 random tile at end of turn.
+pub const FERAL_WANDER_CHANCE_PCT: u64 = 35;
+/// Percentage chance (`50%`) that an uncontrolled solo (feral) Skeleton bites a random adjacent enemy or own building.
+pub const FERAL_BITE_CHANCE_PCT: u64 = 50;
 pub const BONE_PILE_DURATION: u32 = 2;
 /// Rounds a tile remains Diseased if Fallen Bones go uncleared past `BONE_PILE_DURATION`.
 pub const DISEASED_TILE_DURATION: u32 = 2;
 /// HP lost at turn start by living (Human) units standing on a Diseased tile (Undead are immune).
 pub const DISEASED_TILE_DAMAGE: u32 = 1;
 
-/// Retinue slot cost of a Necromancer-raised minion (`1` for Skeleton and Wraith).
+/// Retinue slot cost of a Necromancer-carried minion (`1` for Skeleton).
 pub const fn necro_retinue_weight(kind: UnitKind) -> u32 {
     match kind {
-        UnitKind::Skeleton | UnitKind::Wraith => 1,
+        UnitKind::Skeleton => 1,
         _ => 0,
     }
 }
@@ -105,16 +106,17 @@ pub const THRALL_AP: u32 = 3;
 pub const LANTERN_SHADE_HP: u32 = 2;
 pub const LANTERN_SHADE_AP: u32 = 4;
 pub const SKELETON_HP: u32 = 1;
-pub const SKELETON_AP: u32 = 2;
+pub const SKELETON_AP: u32 = 0;
 pub const NECROMANCER_HP: u32 = 3;
 pub const NECROMANCER_AP: u32 = 2;
+pub const BONE_SLINGER_HP: u32 = 2;
+pub const BONE_SLINGER_AP: u32 = 2;
+pub const BONE_SLINGER_ATTACK_RANGE: u32 = 2;
 pub const BONE_CATAPULT_HP: u32 = 5;
 pub const BONE_CATAPULT_AP: u32 = 1;
 pub const BONE_CATAPULT_ATTACK_RANGE: u32 = 2;
 pub const RISEN_CREWMAN_HP: u32 = 2;
 pub const RISEN_CREWMAN_AP: u32 = 2;
-pub const WRAITH_HP: u32 = 2;
-pub const WRAITH_AP: u32 = 4;
 pub const SEA_COLOSSUS_HP: u32 = 7;
 pub const SEA_COLOSSUS_AP: u32 = 2;
 
@@ -153,7 +155,7 @@ pub const fn kill_heal_amount(victim: UnitKind) -> u32 {
         | UnitKind::Thrall
         | UnitKind::LanternShade
         | UnitKind::RisenCrewman => KILL_HEAL_CIVILIAN,
-        UnitKind::Archer | UnitKind::Skeleton | UnitKind::Wraith => KILL_HEAL_LIGHT,
+        UnitKind::Archer | UnitKind::Skeleton | UnitKind::BoneSlinger => KILL_HEAL_LIGHT,
         UnitKind::Knight
         | UnitKind::Mage
         | UnitKind::BatteringRam
@@ -173,7 +175,7 @@ pub const fn soul_toll_amount(victim: UnitKind) -> u32 {
         | UnitKind::Thrall
         | UnitKind::LanternShade
         | UnitKind::RisenCrewman => SOUL_TOLL_CIVILIAN,
-        UnitKind::Archer | UnitKind::Skeleton | UnitKind::Wraith => SOUL_TOLL_LIGHT,
+        UnitKind::Archer | UnitKind::Skeleton | UnitKind::BoneSlinger => SOUL_TOLL_LIGHT,
         UnitKind::Knight
         | UnitKind::Mage
         | UnitKind::BatteringRam
@@ -221,7 +223,7 @@ pub const fn kill_xp(victim: UnitKind) -> u32 {
         | UnitKind::Thrall
         | UnitKind::LanternShade
         | UnitKind::RisenCrewman => XP_KILL_CIVILIAN,
-        UnitKind::Archer | UnitKind::Skeleton | UnitKind::Wraith => XP_KILL_LIGHT,
+        UnitKind::Archer | UnitKind::Skeleton | UnitKind::BoneSlinger => XP_KILL_LIGHT,
         UnitKind::Knight
         | UnitKind::Mage
         | UnitKind::BatteringRam
@@ -252,19 +254,19 @@ pub const fn combat_damage(attacker: UnitKind, target: CombatTargetClass) -> u32
         (UnitKind::Giant, CombatTargetClass::UnitOrRobber) => 2,
         (UnitKind::Giant, CombatTargetClass::LightStructure) => 3,
         (UnitKind::Giant, CombatTargetClass::Settlement) => 2,
-        // Undead (Salt-Bound) — Skeletons are weak 2 HP / 1 dmg swarm fodder; Wraiths are fast 2 dmg flankers.
+        // Undead (Salt-Bound) — Skeletons are 1 HP / 1 dmg herded horde; Bone Slingers are range-2 fire support.
         (UnitKind::Skeleton, CombatTargetClass::UnitOrRobber) => 1,
         (UnitKind::Skeleton, CombatTargetClass::LightStructure) => 1,
         (UnitKind::Skeleton, CombatTargetClass::Settlement) => 1,
+        (UnitKind::BoneSlinger, CombatTargetClass::UnitOrRobber) => 2,
+        (UnitKind::BoneSlinger, CombatTargetClass::LightStructure) => 1,
+        (UnitKind::BoneSlinger, CombatTargetClass::Settlement) => 1,
         (UnitKind::BoneCatapult, CombatTargetClass::UnitOrRobber) => 1,
         (UnitKind::BoneCatapult, CombatTargetClass::LightStructure) => 3,
         (UnitKind::BoneCatapult, CombatTargetClass::Settlement) => 3,
         (UnitKind::RisenCrewman, CombatTargetClass::UnitOrRobber) => 1,
         (UnitKind::RisenCrewman, CombatTargetClass::LightStructure) => 1,
         (UnitKind::RisenCrewman, CombatTargetClass::Settlement) => 0,
-        (UnitKind::Wraith, CombatTargetClass::UnitOrRobber) => 2,
-        (UnitKind::Wraith, CombatTargetClass::LightStructure) => 1,
-        (UnitKind::Wraith, CombatTargetClass::Settlement) => 0,
         (UnitKind::SeaColossus, CombatTargetClass::UnitOrRobber) => 3,
         (UnitKind::SeaColossus, CombatTargetClass::LightStructure) => 3,
         (UnitKind::SeaColossus, CombatTargetClass::Settlement) => 2,
@@ -274,9 +276,9 @@ pub const fn combat_damage(attacker: UnitKind, target: CombatTargetClass) -> u32
 /// Bonus attack damage granted by a unit's veterancy level (`1..=3`).
 pub const fn unit_level_damage_bonus(kind: UnitKind, level: u8, target: CombatTargetClass) -> u32 {
     match (kind, level, target) {
-        (UnitKind::Knight | UnitKind::Skeleton | UnitKind::Wraith, 2..=u8::MAX, _) => 1,
-        (UnitKind::Archer, 2, _) => 1,
-        (UnitKind::Archer, 3..=u8::MAX, _) => 2,
+        (UnitKind::Knight | UnitKind::Skeleton, 2..=u8::MAX, _) => 1,
+        (UnitKind::Archer | UnitKind::BoneSlinger, 2, _) => 1,
+        (UnitKind::Archer | UnitKind::BoneSlinger, 3..=u8::MAX, _) => 2,
         (
             UnitKind::BatteringRam | UnitKind::BoneCatapult,
             2..=u8::MAX,
@@ -294,7 +296,7 @@ pub const fn unit_level_hp_bonus(kind: UnitKind, level: u8) -> u32 {
             | UnitKind::Archer
             | UnitKind::BatteringRam
             | UnitKind::Skeleton
-            | UnitKind::Wraith
+            | UnitKind::BoneSlinger
             | UnitKind::BoneCatapult,
             3..=u8::MAX,
         ) => 1,

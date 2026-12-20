@@ -34,7 +34,7 @@ fn summon_collapse_damage(kind: UnitKind) -> u32 {
     match kind {
         UnitKind::Wolf => balance::WOLF_MANA_COLLAPSE_DAMAGE,
         UnitKind::Giant => balance::GIANT_MANA_COLLAPSE_DAMAGE,
-        UnitKind::RisenCrewman | UnitKind::Wraith => balance::UNDEAD_LIGHT_SUMMON_COLLAPSE_DAMAGE,
+        UnitKind::RisenCrewman => balance::UNDEAD_LIGHT_SUMMON_COLLAPSE_DAMAGE,
         UnitKind::SeaColossus => balance::SEA_COLOSSUS_MANA_COLLAPSE_DAMAGE,
         _ => 0,
     }
@@ -1258,14 +1258,12 @@ impl Game {
                 spell:
                     spell @ (Spell::SummonWolf
                     | Spell::SummonGiant
-                    | Spell::CallWraith
                     | Spell::RaiseSeaColossus),
                 target,
             } => {
                 let summon_kind = match *spell {
                     Spell::SummonWolf => UnitKind::Wolf,
                     Spell::SummonGiant => UnitKind::Giant,
-                    Spell::CallWraith => UnitKind::Wraith,
                     Spell::RaiseSeaColossus => UnitKind::SeaColossus,
                     _ => unreachable!(),
                 };

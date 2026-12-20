@@ -1660,7 +1660,7 @@ pub fn spell_colors(spell: Spell) -> (u32, u32, u32) {
         Spell::FogShroud => (0xcce8f0, 0x1c5268, 0x76d6e6),
         Spell::Siphon => (0xe8d9ff, 0x5b2ca8, 0xb88cff),
         Spell::RuinTide => (0xd5d8ff, 0x2f3b96, 0x7d8aff),
-        Spell::CallWraith => (0xc8f4ff, 0x1a5f82, 0x67e8f9),
+        Spell::RaiseDead => (0xc8f4ff, 0x1a5f82, 0x67e8f9),
         Spell::RaiseSeaColossus => (0xebe5d5, 0x334155, 0x94d8c8),
     }
 }
@@ -2109,11 +2109,15 @@ pub fn spell_emblem(p: Painter, spell: Spell, (x, y): (f32, f32), r: f32, line: 
             let p = star(p, (x, y), r * 0.66).fill_color(ink).fill();
             circle(p, (x, y), r * 0.22).fill_color(hex(0x99f6e4)).fill()
         }
-        Spell::CallWraith => {
-            let cowl = [at(0.0, -0.60), at(0.46, 0.04), at(0.32, 0.56), at(0.0, 0.34), at(-0.32, 0.56), at(-0.46, 0.04)];
-            let p = poly(p, &cowl).fill_color(ink).fill();
-            let p = circle(p, at(-0.14, -0.12), r * 0.09).fill_color(hex(0xffffff)).fill();
-            circle(p, at(0.14, -0.12), r * 0.09).fill_color(hex(0xffffff)).fill()
+        Spell::RaiseDead => {
+            // Twin rising bone skulls emerging from teal necromantic mist.
+            let p = ellipse(p, at(0.0, 0.44), r * 0.62, r * 0.20, 0.0).fill_color(hex(0x99f6e4)).fill();
+            let p = circle(p, at(-0.26, -0.06), r * 0.28).fill_color(ink).fill();
+            let p = circle(p, at(0.26, -0.14), r * 0.30).fill_color(ink).fill();
+            let p = circle(p, at(-0.34, -0.08), r * 0.065).fill_color(hex(0xffffff)).fill();
+            let p = circle(p, at(-0.18, -0.08), r * 0.065).fill_color(hex(0xffffff)).fill();
+            let p = circle(p, at(0.18, -0.16), r * 0.07).fill_color(hex(0xffffff)).fill();
+            circle(p, at(0.34, -0.16), r * 0.07).fill_color(hex(0xffffff)).fill()
         }
         Spell::RaiseSeaColossus => {
             let p = circle(p, at(0.0, -0.34), r * 0.28).fill_color(ink).fill();
@@ -3345,32 +3349,71 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 .fill()
                 .stroke()
         }
-        UnitKind::Wraith => {
-            // Fast spectral hooded assassin with sweeping translucent veil & glowing teal claws.
-            let mut p = ground_shadow(p, at(0.0, 0.96), r * 0.90);
+        UnitKind::BoneSlinger => {
+            // Salt-Bound skeletal marksman: tattered faction hood, bone-quiver, curved rib-bow & glowing teal bone-bolt.
+            let mut p = ground_shadow(p, at(0.0, 0.98), r * 0.96);
             p = ink_pen(p, lw);
-            let shroud = [
-                at(0.0, -1.04),
-                at(0.68, -0.24),
-                at(0.76, 0.68),
-                at(0.32, 0.42),
-                at(0.0, 0.92),
-                at(-0.32, 0.42),
-                at(-0.76, 0.68),
-                at(-0.68, -0.24),
-            ];
-            p = poly(p, &shroud).fill_color(hex(0x28475c)).fill();
-            p = poly(p, &[at(0.0, -1.04), at(0.56, -0.26), at(0.46, 0.56), at(0.0, 0.28)])
-                .fill_color(hex(color))
+            // Bone-quiver behind left shoulder.
+            p = poly(p, &[at(-0.78, -0.26), at(-0.50, -0.34), at(-0.34, 0.30), at(-0.62, 0.34)])
+                .fill_color(hex(0x3a4854))
+                .fill()
+                .stroke();
+            p = circle(p, at(-0.68, -0.38), r * 0.10).fill_color(hex(0xf2ede0)).fill().stroke();
+            p = circle(p, at(-0.54, -0.42), r * 0.10).fill_color(hex(0xf2ede0)).fill().stroke();
+            // Tattered faction ranger cloak over dark tunic & exposed ribs.
+            let cloak = [at(-0.64, 0.86), at(-0.46, -0.04), at(0.34, -0.04), at(0.46, 0.86)];
+            p = poly(p, &cloak).fill_color(hex(color)).fill();
+            p = poly(p, &[at(0.0, -0.04), at(0.34, -0.04), at(0.46, 0.86), at(0.06, 0.86)])
+                .fill_color(hex(dark))
                 .fill();
-            p = poly(p, &shroud).stroke();
-            // Spectral hood void & bright eyes.
-            p = circle(p, at(0.0, -0.38), r * 0.36).fill_color(hex(0x132029)).fill().stroke();
-            p = circle(p, at(-0.14, -0.38), r * 0.095).fill_color(hex(0x7efce4)).fill();
-            p = circle(p, at(0.14, -0.38), r * 0.095).fill_color(hex(0x7efce4)).fill();
-            // Glowing spectral scythe-claw.
-            poly(p, &[at(0.48, 0.02), at(1.06, -0.44), at(0.96, 0.04), at(0.54, 0.24)])
-                .fill_color(hex(0x7efce4))
+            p = poly(p, &cloak).stroke();
+            for dy in [0.16, 0.36] {
+                p = rrect(p, at(-0.08, dy), 0.44 * r, 0.09 * r, 0.03 * r).fill_color(hex(0xf2ede0)).fill();
+            }
+            // Skull face inside tattered cowl + sea-teal eyes.
+            p = circle(p, at(-0.06, -0.38), r * 0.43).fill_color(hex(0xf5f1e6)).fill().stroke();
+            p = circle(p, at(-0.02, -0.36), r * 0.095).fill_color(hex(palette::INK)).fill();
+            p = circle(p, at(0.20, -0.36), r * 0.095).fill_color(hex(palette::INK)).fill();
+            p = circle(p, at(-0.02, -0.36), r * 0.05).fill_color(hex(0x5ef2d6)).fill();
+            p = circle(p, at(0.20, -0.36), r * 0.05).fill_color(hex(0x5ef2d6)).fill();
+            let hood = [
+                at(-0.56, -0.16),
+                at(-0.54, -0.74),
+                at(-0.04, -1.08),
+                at(0.36, -0.66),
+                at(0.28, -0.50),
+                at(-0.18, -0.56),
+                at(-0.34, -0.18),
+            ];
+            p = poly(p, &hood).fill_color(hex(color)).fill().stroke();
+            // Curved ivory bone rib-bow on right.
+            let bow = |p: Painter| {
+                p.begin_path()
+                    .move_to(x + 0.36 * r, y - 0.86 * r)
+                    .quadratic_curve_to(point(px(x + 1.12 * r), px(y)), point(px(x + 0.36 * r), px(y + 0.86 * r)))
+            };
+            p = bow(p).stroke_color(hex(palette::INK)).line_width((lw * 2.5).max(3.2)).stroke();
+            p = bow(p).stroke_color(hex(0xf2ede0)).line_width((lw * 1.4).max(1.8)).stroke();
+            // Spectral teal bowstring.
+            p = p
+                .stroke_color(hex(0x7efce4))
+                .line_width((lw * 0.7).max(1.0))
+                .begin_path()
+                .move_to(x + 0.36 * r, y - 0.84 * r)
+                .line_to(x + 0.14 * r, y)
+                .line_to(x + 0.36 * r, y + 0.84 * r)
+                .stroke();
+            // Bone-shaft bolt + glowing teal shard tip.
+            p = p
+                .stroke_color(hex(0xebe5d5))
+                .line_width((lw * 1.1).max(1.4))
+                .begin_path()
+                .move_to(x + 0.08 * r, y)
+                .line_to(x + 0.98 * r, y)
+                .stroke();
+            p = ink_pen(p, lw * 0.85);
+            poly(p, &[at(0.84, -0.20), at(1.22, 0.0), at(0.84, 0.20)])
+                .fill_color(hex(0x5ef2d6))
                 .fill()
                 .stroke()
         }

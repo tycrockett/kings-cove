@@ -552,14 +552,11 @@ pub fn describe_for(names: &[String], factions: &[Faction], e: &Event) -> Option
         Event::MireCurseStruck { caster, victim, damage, .. } => {
             format!("{}'s Sea-Mist withered {}'s unit ({damage} dmg)", n(*caster), n(*victim))
         }
-        Event::NecromancerSpawnChanged { player, kind, .. } => {
-            format!("{} set a necromancer to raise {}s", n(*player), kind.name())
-        }
-        Event::MinionDecayed { player, damage, destroyed, .. } => {
-            if *destroyed {
-                format!("{}'s unbound minion crumbled to dust", n(*player))
+        Event::FeralBite { player, friendly_fire, .. } => {
+            if *friendly_fire {
+                format!("{}'s feral skeleton gnawed its own building!", n(*player))
             } else {
-                format!("{}'s unbound minion decayed (-{damage} HP)", n(*player))
+                format!("{}'s feral skeleton lashed out!", n(*player))
             }
         }
         Event::BonePileDropped { .. } => return None,
@@ -1041,22 +1038,37 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                 )
             }
             Mode::TileUnits(tile, filter) => {
-                let units = crate::board::tile_group_units_filtered(g, seat, tile, filter);
-                let count = units.len();
-                let opts = crate::board::options(g, seat, Mode::TileUnits(tile, filter));
-                let mut hints = Vec::new();
-                if opts.iter().any(|o| o.kind == crate::board::OptKind::Move) {
-                    hints.push("Gold: move all");
+                if let Some(necro_id) = crate::board::tile_warband_necro(g, seat, tile, filter) {
+                    let carried = g.necro_carried_skeletons(seat, necro_id).len();
+                    let max_carry = g.necro_retinue_max();
+                    let opts = crate::board::options(g, seat, Mode::TileUnits(tile, filter));
+                    let mut hints = Vec::new();
+                    if opts.iter().any(|o| o.kind == crate::board::OptKind::Move) {
+                        hints.push("Gold: move warband");
+                    }
+                    if opts.iter().any(|o| o.kind == crate::board::OptKind::Attack) {
+                        hints.push("Red: attack together");
+                    }
+                    hints.push("Spells below");
+                    format!("Necromancer · Herd {carried}/{max_carry} · {}", hints.join(" · "))
+                } else {
+                    let units = crate::board::tile_group_units_filtered(g, seat, tile, filter);
+                    let count = units.len();
+                    let opts = crate::board::options(g, seat, Mode::TileUnits(tile, filter));
+                    let mut hints = Vec::new();
+                    if opts.iter().any(|o| o.kind == crate::board::OptKind::Move) {
+                        hints.push("Gold: move all");
+                    }
+                    if opts.iter().any(|o| o.kind == crate::board::OptKind::Attack) {
+                        hints.push("Red: attack together");
+                    }
+                    hints.push("Tap tile to cycle");
+                    let who = match filter {
+                        Some(k) => format!("{count} {}", if count == 1 { rules::unit_title(k) } else { rules::unit_plural(k) }),
+                        None => format!("{count} units"),
+                    };
+                    format!("{who} selected · {}", hints.join(" · "))
                 }
-                if opts.iter().any(|o| o.kind == crate::board::OptKind::Attack) {
-                    hints.push("Red: attack together");
-                }
-                hints.push("Tap tile to cycle");
-                let who = match filter {
-                    Some(k) => format!("{count} {}", if count == 1 { rules::unit_title(k) } else { rules::unit_plural(k) }),
-                    None => format!("{count} units"),
-                };
-                format!("{who} selected · {}", hints.join(" · "))
             }
             Mode::Unit(u) => match g.unit_context(seat, u) {
                 Some(ctx) => match ctx.unit.blockade {
@@ -1077,21 +1089,13 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                             ""
                         };
                         let unb = if ctx.unbound {
-                            if ctx.unit.unbound_turns < balance::UNBOUND_DECAY_GRACE_TURNS {
-                                " · Unbound (1t grace)"
-                            } else if ctx.unit.hp <= balance::UNBOUND_DECAY_DAMAGE {
-                                " · Unbound (crumbles next turn)"
-                            } else {
-                                " · Unbound (-1 HP/t)"
-                            }
-                        } else if ctx.unit.settlement_anchored {
-                            " · Tomb Guard (stay by Barrow/Bonekeep)"
+                            " · Feral (uncontrolled — wanders & bites)"
                         } else {
                             ""
                         };
                         let ret = if let Some(cap) = ctx.necro_retinue {
                             let mist = if g.is_dried_mist() { " · Dried Mist" } else { "" };
-                            format!(" · Retinue {}/{} · Tether {}t{mist}", cap.occupied, cap.max, ctx.necro_tether_radius)
+                            format!(" · Herd {}/{} · Pull {}t{mist}", cap.occupied, cap.max, ctx.necro_tether_radius)
                         } else {
                             String::new()
                         };
@@ -1183,7 +1187,7 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                     } else {
                         ""
                     };
-                    let unb = if g.is_unbound_minion(u) { " [unbound]" } else { "" };
+                    let unb = if g.is_feral_skeleton(u) { " [feral]" } else { "" };
                     s += &format!(
                         " · {}'s {}{lv} ({}/{} HP){blockade}{deg}{unb}{}",
                         n(u.owner),
@@ -2833,7 +2837,7 @@ fn unit_kind_order(kind: UnitKind) -> u8 {
         UnitKind::Giant => 7,
         UnitKind::SeaColossus => 8,
         UnitKind::Wolf => 9,
-        UnitKind::Wraith => 10,
+        UnitKind::BoneSlinger => 10,
         UnitKind::RisenCrewman => 11,
         UnitKind::Scout => 12,
         UnitKind::LanternShade => 13,
@@ -3484,34 +3488,6 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                         app.send(Action::LiftBlockade { unit: unit_id });
                     },
                 ));
-            }
-
-            // Necromancer mobile auto-spawn toggle (Skeleton vs. Wraith when Salt-Crypt is active).
-            if let (Some(ret), Some(cur_spawn)) = (ctx.necro_retinue, ctx.necro_spawn_kind) {
-                let next_spawn = if cur_spawn == UnitKind::Wraith { UnitKind::Skeleton } else { UnitKind::Wraith };
-                let can_toggle = g.is_active(seat) && !busy && (next_spawn == UnitKind::Skeleton || ctx.necro_can_raise_wraith);
-                let sub_txt = if ctx.necro_can_raise_wraith {
-                    format!("{}/{} slots · Tap for {}", ret.occupied, ret.max, rules::unit_title(next_spawn))
-                } else {
-                    format!("{}/{} slots · Salt-Crypt: Wraith", ret.occupied, ret.max)
-                };
-                cards.push(
-                    action_card(
-                        Glyph::Unit(cur_spawn),
-                        color,
-                        format!("Raise: {}", rules::unit_title(cur_spawn)),
-                        view().child(label(sub_txt, 9.5, if ctx.necro_can_raise_wraith { palette::MANA } else { palette::MUTED })),
-                        cur_spawn == UnitKind::Wraith,
-                        can_toggle,
-                        false,
-                        vertical,
-                        move || {
-                            sound::play(Cue::Tap, 0.3, 1.0);
-                            app.send(Action::SetNecromancerSpawn { unit: unit_id, kind: next_spawn });
-                        },
-                    )
-                    .test_id("necro-spawn-toggle"),
-                );
             }
 
             // Mage spells (driven purely by ctx.mage_spells — mana costs, no cooldowns!).
@@ -4556,6 +4532,31 @@ fn tray(app: AppState, side: DockSide) -> impl IntoElement {
         }
         let mode = app.mode.get();
         if let Mode::TileUnits(tile, filter) = mode {
+            let warband_necro = app.view.with(|v| {
+                let mv = v.as_ref()?;
+                let g = mv.game.as_ref()?;
+                crate::board::tile_warband_necro(g, mv.seat, tile, filter)
+            });
+            if let Some(necro_id) = warband_necro {
+                let title = selected_unit_header(app, necro_id);
+                let back = back_button(title, vertical, move || {
+                    app.mode.set(Mode::Idle);
+                    if app.focus.get_untracked().is_some() {
+                        app.look_at(None);
+                    }
+                });
+                let actions = contextual_unit_actions(app, necro_id, vertical);
+                return Some(if vertical {
+                    view().gap(px(5.0)).child(back).child(actions)
+                } else {
+                    view()
+                        .flex_row()
+                        .items_stretch()
+                        .gap(px(6.0))
+                        .child(back)
+                        .child(scroll().flex_1().min_w(px(0.0)).horizontal().child(actions))
+                });
+            }
             let count = app
                 .view
                 .with(|v| {

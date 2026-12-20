@@ -507,10 +507,22 @@ impl Game {
                 }
                 Ok(())
             }
+            (Spell::RaiseDead, MageSpellTarget::Tile(t)) => {
+                if t != unit.tile {
+                    return Err(RuleError::SpellTarget);
+                }
+                let on_tile = self
+                    .units_at(t)
+                    .filter(|u| u.owner == player && u.kind == UnitKind::Skeleton)
+                    .count() as u32;
+                if on_tile >= self.necro_retinue_max() || !self.can_stack_unit_on(player, None, t) {
+                    return Err(RuleError::TileOccupied);
+                }
+                Ok(())
+            }
             (
                 Spell::SummonWolf
                 | Spell::SummonGiant
-                | Spell::CallWraith
                 | Spell::RaiseSeaColossus,
                 MageSpellTarget::Tile(t),
             ) => {
@@ -704,17 +716,38 @@ impl Game {
                 };
                 self.damage_road(player, Some(unit), e, dmg);
             }
+            (Spell::RaiseDead, MageSpellTarget::Tile(t)) => {
+                let max_carry = self.necro_retinue_max();
+                let on_tile = self
+                    .units_at(t)
+                    .filter(|u| u.owner == player && u.kind == UnitKind::Skeleton)
+                    .count() as u32;
+                let count = balance::RAISE_DEAD_COUNT.min(max_carry.saturating_sub(on_tile));
+                let source = crate::contracts::RecruitSource::Necromancer(unit);
+                for _ in 0..count {
+                    if !self.can_stack_unit_on(player, None, t) {
+                        break;
+                    }
+                    let id = UnitId(self.next_id());
+                    let mut skel = Unit::new(id, player, UnitKind::Skeleton, t);
+                    skel.recruit_origin = Some(crate::contracts::RecruitOrigin::Necromancer(unit));
+                    skel.action_ready = true;
+                    self.units.push(skel);
+                    self.log(Event::UnitSpawned { unit: id, owner: player, kind: UnitKind::Skeleton, source, tile: t });
+                    if self.ward_hits_unit(player, id, t) {
+                        self.arrived(player, id, t);
+                    }
+                }
+            }
             (
                 Spell::SummonWolf
                 | Spell::SummonGiant
-                | Spell::CallWraith
                 | Spell::RaiseSeaColossus,
                 MageSpellTarget::Tile(t),
             ) => {
                 let kind = match spell {
                     Spell::SummonWolf => UnitKind::Wolf,
                     Spell::SummonGiant => UnitKind::Giant,
-                    Spell::CallWraith => UnitKind::Wraith,
                     Spell::RaiseSeaColossus => UnitKind::SeaColossus,
                     _ => unreachable!(),
                 };

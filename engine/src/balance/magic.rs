@@ -44,7 +44,7 @@ pub const fn spell_mana_cost(spell: Spell) -> u32 {
         Spell::SummonGiant => 5,
         // Undead Necromancer
         Spell::GraveHex => 2,
-        Spell::CallWraith => 3,
+        Spell::RaiseDead => 2,
         Spell::RaiseSeaColossus => 5,
         Spell::Siphon => 2,
         Spell::RuinTide => 4,
@@ -85,5 +85,7 @@ pub const SIPHON_DAMAGE: u32 = 2;
 pub const SIPHON_KILL_MANA: u32 = 1;
 /// Damage dealt by Ruin-Tide to every enemy unit on the targeted tile.
 pub const RUIN_TIDE_UNIT_DAMAGE: u32 = 2;
+/// Number of Skeletons raised directly onto the Necromancer's tile by `Raise Dead`.
+pub const RAISE_DEAD_COUNT: u32 = 2;
 /// Damage dealt by Ruin-Tide to a targeted enemy structure.
 pub const RUIN_TIDE_STRUCT_DAMAGE: u32 = 3;

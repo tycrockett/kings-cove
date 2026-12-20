@@ -157,7 +157,7 @@ pub enum TileBuildingKind {
     Tollhouse,
     /// Barrow-tier: generates +2 Mana/turn while active and auto-spawns Necromancers (cap 2).
     RuneVault,
-    /// Barrow-tier: unlocks Wraiths as a per-Necromancer auto-spawn choice.
+    /// Barrow-tier: auto-spawns Bone Slingers (range-2 undead ranged support).
     SaltCrypt,
     /// Bonekeep-tier: auto-spawns Bone Catapults (range-2 siege).
     WreckYard,
@@ -260,8 +260,9 @@ impl TileBuildingKind {
             TileBuildingKind::Arcanum => Some(UnitKind::Mage),
             TileBuildingKind::Siegeworks => Some(UnitKind::BatteringRam),
             TileBuildingKind::RuneVault => Some(UnitKind::Necromancer),
+            TileBuildingKind::SaltCrypt => Some(UnitKind::BoneSlinger),
             TileBuildingKind::WreckYard => Some(UnitKind::BoneCatapult),
-            TileBuildingKind::Market | TileBuildingKind::Tollhouse | TileBuildingKind::SaltCrypt => None,
+            TileBuildingKind::Market | TileBuildingKind::Tollhouse => None,
         }
     }
 
@@ -339,16 +340,17 @@ pub enum UnitKind {
     Thrall,
     /// Fast ethereal exploration light found via items: 0 upkeep, 4 AP, cannot attack.
     LanternShade,
-    /// Weak swarm warrior and tile blockader auto-raised by Necromancers (2 HP, 1 dmg, 5/tile).
+    /// Herded undead swarm warrior raised by Necromancers (1 HP, 0 MP, 1 dmg; rides with Necromancers, wanders & bites when solo).
     Skeleton,
-    /// Mobile horde commander & dark caster with XP spell branches (auto-spawns Skeletons/Wraiths; Iron + Mana upkeep).
+    /// Mobile horde commander & dark caster with XP spell branches (carries up to 6 Skeletons; auto-spawns 1/turn; Iron + Mana upkeep).
     Necromancer,
     /// Ranged siege engine able to bombard structures from 2 tiles away (auto-spawned from Wreck-Yard).
     BoneCatapult,
-    /// Reanimated crewman summoned by a Lv 1 Necromancer spell.
+    /// Reanimated crewman summoned by Press-Gang.
     RisenCrewman,
-    /// Fast spectral flanker auto-raised by Necromancers (with Salt-Crypt) or summoned by Bone-Caller Lv 2.
-    Wraith,
+    /// Range-2 undead bone-hurler auto-spawned from Salt-Crypts (2 HP, 2 AP, 2 unit / 1 struct dmg).
+    #[serde(alias = "Wraith")]
+    BoneSlinger,
     /// Towering bone sea-leviathan summoned by a Bone-Caller Lv 3 Necromancer.
     SeaColossus,
 }
@@ -370,7 +372,7 @@ impl UnitKind {
             | UnitKind::Necromancer
             | UnitKind::BoneCatapult
             | UnitKind::RisenCrewman
-            | UnitKind::Wraith
+            | UnitKind::BoneSlinger
             | UnitKind::SeaColossus => Faction::Undead,
         }
     }
@@ -409,7 +411,7 @@ impl UnitKind {
             UnitKind::Necromancer => balance::NECROMANCER_HP,
             UnitKind::BoneCatapult => balance::BONE_CATAPULT_HP,
             UnitKind::RisenCrewman => balance::RISEN_CREWMAN_HP,
-            UnitKind::Wraith => balance::WRAITH_HP,
+            UnitKind::BoneSlinger => balance::BONE_SLINGER_HP,
             UnitKind::SeaColossus => balance::SEA_COLOSSUS_HP,
         }
     }
@@ -430,7 +432,7 @@ impl UnitKind {
             UnitKind::Necromancer => balance::NECROMANCER_AP,
             UnitKind::BoneCatapult => balance::BONE_CATAPULT_AP,
             UnitKind::RisenCrewman => balance::RISEN_CREWMAN_AP,
-            UnitKind::Wraith => balance::WRAITH_AP,
+            UnitKind::BoneSlinger => balance::BONE_SLINGER_AP,
             UnitKind::SeaColossus => balance::SEA_COLOSSUS_AP,
         }
     }
@@ -445,6 +447,7 @@ impl UnitKind {
             | UnitKind::LanternShade
             | UnitKind::Necromancer => 0,
             UnitKind::Archer => balance::ARCHER_ATTACK_RANGE,
+            UnitKind::BoneSlinger => balance::BONE_SLINGER_ATTACK_RANGE,
             UnitKind::BoneCatapult => balance::BONE_CATAPULT_ATTACK_RANGE,
             UnitKind::Knight
             | UnitKind::BatteringRam
@@ -452,14 +455,13 @@ impl UnitKind {
             | UnitKind::Giant
             | UnitKind::Skeleton
             | UnitKind::RisenCrewman
-            | UnitKind::Wraith
             | UnitKind::SeaColossus => 1,
         }
     }
 
-    /// True for units that can be auto-raised by a Necromancer and are governed by the Command Tether.
+    /// True for Skeletons carried by a Necromancer (wandering feral when solo).
     pub const fn is_tethered_minion(self) -> bool {
-        matches!(self, UnitKind::Skeleton | UnitKind::Wraith)
+        matches!(self, UnitKind::Skeleton)
     }
 
     pub fn is_summon(self) -> bool {
@@ -485,7 +487,7 @@ impl UnitKind {
                 | UnitKind::BatteringRam
                 | UnitKind::Mage
                 | UnitKind::Skeleton
-                | UnitKind::Wraith
+                | UnitKind::BoneSlinger
                 | UnitKind::BoneCatapult
                 | UnitKind::Necromancer
         )
@@ -496,7 +498,7 @@ impl UnitKind {
     }
 
     pub fn can_blockade(self) -> bool {
-        matches!(self, UnitKind::Knight | UnitKind::Skeleton)
+        matches!(self, UnitKind::Knight)
     }
 
     pub fn can_repair(self) -> bool {
@@ -540,7 +542,7 @@ impl UnitKind {
             UnitKind::Necromancer => "necromancer",
             UnitKind::BoneCatapult => "bone catapult",
             UnitKind::RisenCrewman => "risen crewman",
-            UnitKind::Wraith => "wraith",
+            UnitKind::BoneSlinger => "bone slinger",
             UnitKind::SeaColossus => "sea-colossus",
         }
     }
@@ -593,7 +595,7 @@ impl MageBranch {
             MageBranch::Summoner => Spell::SummonWolf,
             MageBranch::GraveKeeper => Spell::KnitBone,
             MageBranch::HexWeaver => Spell::Siphon,
-            MageBranch::BoneCaller => Spell::CallWraith,
+            MageBranch::BoneCaller => Spell::RaiseDead,
         }
     }
 
@@ -656,7 +658,8 @@ pub enum Spell {
     Siphon,
     RuinTide,
     // Undead Bone-Caller branch (Lv 2 / Lv 3)
-    CallWraith,
+    #[serde(alias = "CallWraith")]
+    RaiseDead,
     RaiseSeaColossus,
 }
 
@@ -686,7 +689,7 @@ impl Spell {
         Spell::FogShroud,
         Spell::Siphon,
         Spell::RuinTide,
-        Spell::CallWraith,
+        Spell::RaiseDead,
         Spell::RaiseSeaColossus,
     ];
 
@@ -711,7 +714,7 @@ impl Spell {
         Spell::FogShroud,
         Spell::Siphon,
         Spell::RuinTide,
-        Spell::CallWraith,
+        Spell::RaiseDead,
         Spell::RaiseSeaColossus,
     ];
 
@@ -737,7 +740,7 @@ impl Spell {
             | Spell::FogShroud
             | Spell::Siphon
             | Spell::RuinTide
-            | Spell::CallWraith
+            | Spell::RaiseDead
             | Spell::RaiseSeaColossus => Faction::Undead,
         }
     }
@@ -819,7 +822,7 @@ impl Spell {
             Spell::FogShroud => "Fog-Shroud",
             Spell::Siphon => "Siphon",
             Spell::RuinTide => "Ruin-Tide",
-            Spell::CallWraith => "Call Wraith",
+            Spell::RaiseDead => "Raise Dead",
             Spell::RaiseSeaColossus => "Sea-Colossus",
         }
     }
@@ -991,21 +994,11 @@ pub struct Unit {
     pub summoner: Option<UnitId>,
     #[serde(default)]
     pub recruit_origin: Option<RecruitOrigin>,
-    /// For `UnitKind::Necromancer`: chosen minion to auto-raise at end of turn (`Skeleton` default, or `Wraith` with Salt-Crypt).
-    #[serde(default)]
-    pub necro_spawn: Option<UnitKind>,
     /// True when a `UnitKind::Necromancer` could not pay its Iron + Mana upkeep this turn (auto-spawning halted).
     #[serde(default)]
     pub necro_unfunded: bool,
     #[serde(default)]
     pub move_anchor: Option<MoveAnchor>,
-    /// Consecutive turn-starts this minion has spent Unbound (1 grace turn before decaying/crumbling).
-    #[serde(default)]
-    pub unbound_turns: u8,
-    /// True once an orphaned Skeleton has anchored to a friendly Barrow/Bonekeep tile as a tomb guard;
-    /// stepping off Barrow/Bonekeep-adjacent tiles immediately crumbles it.
-    #[serde(default)]
-    pub settlement_anchored: bool,
 }
 
 impl Unit {
@@ -1014,13 +1007,6 @@ impl Unit {
         self.kind.is_summon() || self.summoner.is_some()
     }
 
-    /// Chosen auto-spawn unit kind for a Necromancer (`Skeleton` by default).
-    pub fn effective_necro_spawn(&self) -> UnitKind {
-        match self.necro_spawn {
-            Some(UnitKind::Wraith) => UnitKind::Wraith,
-            _ => UnitKind::Skeleton,
-        }
-    }
     pub fn ready(&self) -> bool {
         self.ap > 0 || self.action_ready
     }
@@ -1050,11 +1036,8 @@ impl Unit {
             cast_this_turn: false,
             summoner: None,
             recruit_origin: None,
-            necro_spawn: if kind == UnitKind::Necromancer { Some(UnitKind::Skeleton) } else { None },
             necro_unfunded: false,
             move_anchor: None,
-            unbound_turns: 0,
-            settlement_anchored: false,
         }
     }
 
@@ -1334,10 +1317,8 @@ pub enum Action {
     UpgradeTown(VertexId),
     UpgradeCity(VertexId),
     BuildTileBuilding { kind: TileBuildingKind, tile: TileId },
-    /// Pause or queue-resume an owned spawner tile building (Armory, ArcheryRange, Arcanum, Siegeworks, RuneVault, WreckYard).
+    /// Pause or queue-resume an owned spawner tile building (Armory, ArcheryRange, Arcanum, Siegeworks, RuneVault, SaltCrypt, WreckYard).
     SetTileBuildingPaused { tile: TileId, paused: bool },
-    /// Choose what minion an owned Necromancer auto-raises at end of turn (`Skeleton`, or `Wraith` when an active Salt-Crypt is owned).
-    SetNecromancerSpawn { unit: UnitId, kind: UnitKind },
     MoveUnit { unit: UnitId, to: TileId },
     MoveUnits { units: Vec<UnitId>, to: TileId },
     Attack { unit: UnitId, target: Target },
@@ -1418,7 +1399,6 @@ pub enum RuleError {
     NonTradeableResource,
     WrongFaction,
     TideOfferingAlreadyUsed,
-    RequiresSaltCrypt,
 }
 
 impl fmt::Display for RuleError {
@@ -1487,7 +1467,6 @@ impl fmt::Display for RuleError {
             RuleError::NonTradeableResource => "Mana cannot be traded",
             RuleError::WrongFaction => "That belongs to another faction",
             RuleError::TideOfferingAlreadyUsed => "Tide-Offering has already been used this turn",
-            RuleError::RequiresSaltCrypt => "Requires an active Salt-Crypt to raise Wraiths",
         })
     }
 }
@@ -1566,8 +1545,8 @@ pub enum Event {
     SoulTollHarvested { player: PlayerId, unit: Option<UnitId>, tile: TileId, mana: u32 },
     TideOfferingPaid { player: PlayerId, food: u32, mana: u32 },
     MireCurseStruck { caster: PlayerId, tile: TileId, victim: PlayerId, damage: u32 },
-    NecromancerSpawnChanged { player: PlayerId, unit: UnitId, kind: UnitKind },
-    MinionDecayed { player: PlayerId, unit: UnitId, tile: TileId, damage: u32, destroyed: bool },
+    /// An uncontrolled solo (feral) Skeleton bit an adjacent enemy or own building at end of turn.
+    FeralBite { player: PlayerId, unit: UnitId, from: TileId, to: TileId, friendly_fire: bool },
     BonePileDropped { tile: TileId },
     BonePileCleared { player: PlayerId, tile: TileId },
     BonePileRaised { player: PlayerId, necromancer: UnitId, unit: UnitId, tile: TileId },
@@ -1635,7 +1614,6 @@ impl Action {
             | Action::UpgradeCity(_)
             | Action::BuildTileBuilding { .. }
             | Action::SetTileBuildingPaused { .. }
-            | Action::SetNecromancerSpawn { .. }
             | Action::UpgradeMage { .. }
             | Action::Repair { .. }
             | Action::TradeWithBank { .. }
@@ -1647,7 +1625,16 @@ impl Action {
             | Action::MoveUnits { .. } => true,
             Action::CastSpell { spell, .. } => !matches!(spell, Spell::Lure | Spell::PressGang),
             Action::CastMageSpell { spell, .. } => {
-                matches!(spell, Spell::Frost | Spell::HexWard | Spell::GraveHex | Spell::Bounty | Spell::Mend | Spell::KnitBone)
+                matches!(
+                    spell,
+                    Spell::Frost
+                        | Spell::HexWard
+                        | Spell::GraveHex
+                        | Spell::Bounty
+                        | Spell::Mend
+                        | Spell::KnitBone
+                        | Spell::RaiseDead
+                )
             }
             _ => false,
         }
@@ -1680,7 +1667,6 @@ impl Action {
                         | Event::BlockadeLifting { .. }
                         | Event::BankTraded { .. }
                         | Event::TideOfferingPaid { .. }
-                        | Event::NecromancerSpawnChanged { .. }
                 )
             })
     }
@@ -2059,16 +2045,39 @@ impl Game {
         self.units.iter().filter(|u| u.tile == tile).count()
     }
 
+    /// Up to `6` friendly Skeletons currently sharing `necro_id`'s tile (which ride with it when it moves).
+    pub fn necro_carried_skeletons(&self, owner: PlayerId, necro_id: UnitId) -> Vec<UnitId> {
+        let Some(necro) = self.unit(necro_id) else {
+            return Vec::new();
+        };
+        if necro.owner != owner || necro.kind != UnitKind::Necromancer {
+            return Vec::new();
+        }
+        let mut skels: Vec<UnitId> = self
+            .units
+            .iter()
+            .filter(|u| u.owner == owner && u.kind == UnitKind::Skeleton && u.tile == necro.tile)
+            .map(|u| u.id)
+            .collect();
+        skels.sort();
+        skels.truncate(self.necro_retinue_max() as usize);
+        skels
+    }
+
     /// True if a unit belonging to `player` (optionally excluding `exclude` from the count)
-    /// may stand on or pass through `tile`: no robber, no enemy units, and fewer than
-    /// the faction's stacking limit (`3` for Human, `5` for Undead) other friendly/allied units already on `tile`.
+    /// may stand on or pass through `tile`: no robber, no enemy units, and enough room
+    /// for the unit (plus any carried Skeletons when `exclude` is a Necromancer).
     pub fn can_stack_unit_on(&self, player: PlayerId, exclude: Option<UnitId>, tile: TileId) -> bool {
         if tile.index() >= self.board.tiles.len() || self.robber_at(tile).is_some() {
             return false;
         }
+        let carried: Vec<UnitId> = exclude
+            .filter(|&id| self.unit(id).is_some_and(|u| u.owner == player && u.kind == UnitKind::Necromancer))
+            .map(|id| self.necro_carried_skeletons(player, id))
+            .unwrap_or_default();
         let mut friendly_count = 0usize;
         for u in self.units_at(tile) {
-            if Some(u.id) == exclude {
+            if Some(u.id) == exclude || carried.contains(&u.id) {
                 continue;
             }
             if !self.are_allies(u.owner, player) {
@@ -2076,7 +2085,8 @@ impl Game {
             }
             friendly_count += 1;
         }
-        friendly_count < balance::max_units_per_tile(self.faction_of(player))
+        let moving_count = 1 + carried.len();
+        friendly_count + moving_count <= balance::max_units_per_tile(self.faction_of(player))
     }
 
     pub fn bone_pile_at(&self, tile: TileId) -> Option<&BonePile> {
@@ -2099,13 +2109,9 @@ impl Game {
         self.season.current == Season::Summer
     }
 
-    /// Active hex command tether radius around friendly Necromancers (`1` tile).
-    pub fn necro_tether_radius(&self) -> u32 {
-        if self.is_dried_mist() {
-            balance::NECROMANCER_SUMMER_TETHER_RADIUS
-        } else {
-            balance::NECROMANCER_TETHER_RADIUS
-        }
+    /// Active hex pull radius around friendly Necromancers (`1` tile — adjacent solo Skeletons auto-pull in at end of turn).
+    pub fn necro_pull_radius(&self) -> u32 {
+        balance::NECROMANCER_PULL_RADIUS
     }
 
     /// True when `tile` lies within an Undead `player`'s Barrow or Bonekeep influence zone (Drowned Ground).
@@ -2138,57 +2144,48 @@ impl Game {
             })
     }
 
-    /// Maximum auto-spawn retinue minions a Necromancer can maintain (`8` total, max `2` Wraiths).
+    /// Maximum Skeletons a Necromancer can carry & auto-raise onto its tile (`6`).
     pub fn necro_retinue_max(&self) -> u32 {
         balance::NECROMANCER_RETINUE_BASE
             + if self.season.current == Season::Winter { balance::NECROMANCER_RETINUE_WINTER_BONUS } else { 0 }
     }
 
-    /// Retinue slots currently occupied by minions auto-raised or bone-raised by `necro_id`.
+    /// Number of Skeletons currently carried on `necro_id`'s tile (clamped to `necro_retinue_max`).
     pub fn necro_retinue_used(&self, necro_id: UnitId) -> u32 {
-        self.units
-            .iter()
-            .filter(|u| u.recruit_origin == Some(RecruitOrigin::Necromancer(necro_id)) && !u.is_spell_summon())
-            .map(|u| balance::necro_retinue_weight(u.kind))
-            .sum()
+        let Some(necro) = self.unit(necro_id) else {
+            return 0;
+        };
+        if necro.kind != UnitKind::Necromancer {
+            return 0;
+        }
+        self.necro_carried_skeletons(necro.owner, necro_id).len() as u32
     }
 
-    /// Number of auto-raised Wraiths currently bound to `necro_id` (capped at `NECROMANCER_MAX_WRAITHS`).
-    pub fn necro_wraith_count(&self, necro_id: UnitId) -> u32 {
+    /// Total living Skeletons owned by `owner` across the entire map (both herded and feral/wandering).
+    pub fn player_skeleton_count(&self, owner: PlayerId) -> u32 {
         self.units
             .iter()
-            .filter(|u| {
-                u.recruit_origin == Some(RecruitOrigin::Necromancer(necro_id))
-                    && u.kind == UnitKind::Wraith
-                    && !u.is_spell_summon()
-            })
+            .filter(|u| u.owner == owner && u.kind == UnitKind::Skeleton)
             .count() as u32
     }
 
-    /// True when a tethered Undead minion (`Skeleton` or Necromancer-raised `Wraith`) is unbound and will decay:
-    /// - Safe whenever within active tether radius (`1` tile) of **any** friendly Necromancer.
-    /// - Orphaned Skeletons outside Necromancer tether that reach a tile touching a friendly Barrow or Bonekeep
-    ///   anchor there as permanent Tomb Guards (stepping off without a nearby Necromancer immediately crumbles them).
-    pub fn is_unbound_minion(&self, unit: &Unit) -> bool {
-        if !unit.kind.is_tethered_minion() || unit.is_spell_summon() {
+    /// Total Skeleton cap for `owner` (`6 × living Necromancers`); wandering Skeletons count toward this cap.
+    pub fn player_skeleton_cap(&self, owner: PlayerId) -> u32 {
+        let necros = self
+            .units
+            .iter()
+            .filter(|u| u.owner == owner && u.kind == UnitKind::Necromancer)
+            .count() as u32;
+        necros * self.necro_retinue_max()
+    }
+
+    /// True when `unit` is a solo (feral) Skeleton not sharing a tile with any friendly Necromancer.
+    /// Feral Skeletons cannot be commanded by their owner; at end of turn they may wander randomly and bite nearby targets.
+    pub fn is_feral_skeleton(&self, unit: &Unit) -> bool {
+        if unit.kind != UnitKind::Skeleton {
             return false;
         }
-        let radius = self.necro_tether_radius();
-        let near_necro = self.units.iter().any(|n| {
-            n.owner == unit.owner
-                && n.kind == UnitKind::Necromancer
-                && self.board.tile_hex_distance(unit.tile, n.tile) <= radius
-        });
-        if near_necro {
-            return false;
-        }
-        if unit.recruit_origin == Some(RecruitOrigin::Orphaned)
-            && unit.kind == UnitKind::Skeleton
-            && self.is_barrow_or_bonekeep_adjacent(unit.owner, unit.tile)
-        {
-            return false;
-        }
-        true
+        !self.units_at(unit.tile).any(|n| n.owner == unit.owner && n.kind == UnitKind::Necromancer)
     }
 
     pub fn robber(&self, id: RobberId) -> Option<&Robber> {
@@ -2442,7 +2439,6 @@ impl Game {
                 Ok(())
             }
             Action::SetTileBuildingPaused { tile, paused } => self.set_tile_building_paused(player, tile, paused),
-            Action::SetNecromancerSpawn { unit, kind } => self.set_necromancer_spawn(player, unit, kind),
             Action::MoveUnit { unit, to } => self.move_unit(player, unit, to, rng),
             Action::MoveUnits { units, to } => self.move_units(player, &units, to, rng),
             Action::Attack { unit, target } => self.attack(player, unit, target),
@@ -2502,49 +2498,47 @@ impl Game {
 
     fn move_unit(&mut self, player: PlayerId, unit: UnitId, to: TileId, rng: &mut Rng) -> Result<(), RuleError> {
         let dist = self.move_distance(player, unit, to)?;
-        let (from, new_anchor, new_ap, can_collect, was_anchored_skel, is_orphaned_skel) = {
+        let (from, new_anchor, new_ap, can_collect, is_necro) = {
             let u = self.unit(unit).expect("checked");
             let anchor = u.move_anchor.unwrap_or(MoveAnchor { origin: u.tile, ap_at_origin: u.ap });
             let new_ap = anchor.ap_at_origin - dist;
             let new_anchor = if to == anchor.origin { None } else { Some(anchor) };
-            let orphaned_skel = u.recruit_origin == Some(RecruitOrigin::Orphaned) && u.kind == UnitKind::Skeleton;
-            let anchored = orphaned_skel
-                && (u.settlement_anchored || self.is_barrow_or_bonekeep_adjacent(player, u.tile));
-            (u.tile, new_anchor, new_ap, u.kind.can_collect_items(), anchored, orphaned_skel)
+            (u.tile, new_anchor, new_ap, u.kind.can_collect_items(), u.kind == UnitKind::Necromancer)
         };
-        let to_near_necro = self.units.iter().any(|n| {
-            n.owner == player
-                && n.kind == UnitKind::Necromancer
-                && self.board.tile_hex_distance(to, n.tile) <= self.necro_tether_radius()
-        });
-        let to_is_sanctuary = is_orphaned_skel && self.is_barrow_or_bonekeep_adjacent(player, to);
-        let left_sanctuary = was_anchored_skel && !to_is_sanctuary && !to_near_necro;
+        let carried: Vec<UnitId> = if is_necro {
+            self.necro_carried_skeletons(player, unit)
+        } else {
+            Vec::new()
+        };
+        let collects_feral = is_necro
+            && !self.units_at(to).any(|u| u.owner == player && u.kind == UnitKind::Necromancer)
+            && self.units_at(to).any(|u| u.owner == player && u.kind == UnitKind::Skeleton);
         let clears_bone_pile = !self.is_undead(player) && self.bone_pile_at(to).is_some();
         let locks_move =
             self.warded_against(to, player)
                 || (can_collect && self.item_at(to).is_some())
                 || clears_bone_pile
-                || left_sanctuary;
+                || collects_feral;
         let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
         u.tile = to;
         u.ap = new_ap;
         u.move_anchor = if locks_move { None } else { new_anchor };
-        if to_is_sanctuary {
-            u.settlement_anchored = true;
-            u.unbound_turns = 0;
+        for &sid in &carried {
+            if let Some(s) = self.units.iter_mut().find(|u| u.id == sid) {
+                s.tile = to;
+                s.move_anchor = None;
+            }
         }
         self.clear_abandoned_capture(from, player);
         self.log(Event::UnitMoved { player, unit, from, to });
-        if left_sanctuary {
-            if let Some(u) = self.units.iter_mut().find(|u| u.id == unit) {
-                let dmg = u.hp;
-                u.hp = 0;
-                self.log(Event::MinionDecayed { player, unit, tile: to, damage: dmg, destroyed: true });
-            }
-            self.fall_inner(unit, false);
-            return Ok(());
+        for &sid in &carried {
+            self.log(Event::UnitMoved { player, unit: sid, from, to });
         }
-        if !self.ward_hits_unit(player, unit, to) {
+        let necro_survived = self.ward_hits_unit(player, unit, to);
+        for &sid in &carried {
+            let _ = self.ward_hits_unit(player, sid, to);
+        }
+        if !necro_survived {
             return Ok(());
         }
         if clears_bone_pile {
@@ -2977,7 +2971,12 @@ impl Game {
         for unit in self.units.iter_mut().filter(|u| u.owner == ending) {
             unit.move_anchor = None;
         }
-        // End-of-turn automatic unit spawning for the player finishing their turn.
+        // 1. Auto-pull solo Skeletons standing 1 tile adjacent to a friendly Necromancer onto its tile (up to cap 6).
+        self.pull_adjacent_skeletons(ending);
+        // 2. Remaining solo (feral) Skeletons randomly wander (35%) and may bite nearby enemies/own buildings (50%)
+        //    BEFORE new end-of-turn spawns & Fallen Bones raises run.
+        self.wander_feral_skeletons(ending, rng);
+        // 3. End-of-turn automatic unit spawning for the player finishing their turn.
         self.spawn_units_for_player(ending);
         // Mark any unowned or enemy structures occupied by `ending` as capturing (1 full turn).
         self.begin_structure_captures(ending);

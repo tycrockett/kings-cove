@@ -944,7 +944,8 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
             (Faction::Human, Style::Balanced | Style::Ruthless) => {
                 &[TileBuildingKind::Armory, TileBuildingKind::ArcheryRange]
             }
-            (Faction::Undead, _) => &[TileBuildingKind::RuneVault],
+            (Faction::Undead, Style::Friendly) => &[TileBuildingKind::SaltCrypt, TileBuildingKind::RuneVault],
+            (Faction::Undead, _) => &[TileBuildingKind::RuneVault, TileBuildingKind::SaltCrypt],
         };
         order.iter().copied().find_map(|k| can_sustain_spawner(k).then(|| tile_building_plan(k)).flatten())
     };
@@ -1065,7 +1066,7 @@ fn plans(g: &Game, player: PlayerId, style: Style) -> Vec<(Action, Resources)> {
         let count = g.tile_buildings.iter().flatten().filter(|tb| tb.owner == player && tb.kind == kind).count();
         let target = match kind {
             TileBuildingKind::Armory | TileBuildingKind::Siegeworks | TileBuildingKind::WreckYard => spawner_cap,
-            TileBuildingKind::ArcheryRange if settlements >= 4 => 2,
+            TileBuildingKind::ArcheryRange | TileBuildingKind::SaltCrypt if settlements >= 4 => 2,
             TileBuildingKind::RuneVault if settlements >= 3 => 2,
             _ => 1,
         };
@@ -1089,28 +1090,18 @@ fn upgrade_mages(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
     let mut mages: Vec<crate::UnitId> =
         g.units.iter().filter(|u| u.owner == player && u.kind.is_caster()).map(|u| u.id).collect();
     mages.sort();
-    let has_crypt = g.has_active_salt_crypt(player);
-    for (idx, id) in mages.into_iter().enumerate() {
+    for id in mages {
         let Some(u) = g.unit(id) else { continue };
-        let is_necro = u.kind == UnitKind::Necromancer;
-        let current_spawn = u.effective_necro_spawn();
         let branch = if u.level == 1 { Some(style.preferred_branch(u.kind.faction())) } else { None };
         let _ = g.apply(player, Action::UpgradeMage { unit: id, branch }, rng);
-        if is_necro && has_crypt {
-            // Keep first Necromancer raising Skeleton swarms; toggle extra Necromancers to Wraiths.
-            let want = if idx % 2 == 1 { UnitKind::Wraith } else { UnitKind::Skeleton };
-            if current_spawn != want {
-                let _ = g.apply(player, Action::SetNecromancerSpawn { unit: id, kind: want }, rng);
-            }
-        }
     }
 }
 
 fn unit_command_priority(kind: UnitKind) -> u8 {
     match kind {
         UnitKind::Mage | UnitKind::Necromancer => 0,
-        UnitKind::Archer => 1,
-        UnitKind::Knight | UnitKind::Wolf | UnitKind::Skeleton | UnitKind::RisenCrewman | UnitKind::Wraith => 2,
+        UnitKind::Archer | UnitKind::BoneSlinger => 1,
+        UnitKind::Knight | UnitKind::Wolf | UnitKind::Skeleton | UnitKind::RisenCrewman => 2,
         UnitKind::BatteringRam | UnitKind::Giant | UnitKind::BoneCatapult | UnitKind::SeaColossus => 3,
         UnitKind::Villager | UnitKind::Scout | UnitKind::Thrall | UnitKind::LanternShade => 4,
     }
@@ -1322,6 +1313,12 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         return Some(action);
     }
 
+    let carried_skels: Vec<UnitId> = if unit.kind == UnitKind::Necromancer {
+        g.necro_carried_skeletons(stakes.me, unit.id)
+    } else {
+        Vec::new()
+    };
+
     // Hold on an uncaptured/enemy neutral structure for 1 turn to finish capturing it;
     // once owned by this player or an ally, units are free to leave and keep moving.
     // Under King of the Hill, military units also hold on unowned/enemy Shrines to secure victory!
@@ -1331,7 +1328,9 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         && !g.structure_owned_by_ally(unit.tile, stakes.me)
         && (!unit.kind.is_military()
             || koth_shrine
-            || (unit.kind.is_caster() && g.structure_at(unit.tile) == Some(StructureKind::Shrine)))
+            || (unit.kind.is_caster()
+                && carried_skels.len() < 2
+                && g.structure_at(unit.tile) == Some(StructureKind::Shrine)))
     {
         return None;
     }
@@ -1372,6 +1371,12 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
                 };
                 // Focus fire on already-wounded enemies to secure kills cleanly.
                 let wounded_bonus = i64::from(enemy.max_hp().saturating_sub(enemy.hp)) * 6;
+                let necro_snipe_bonus = if enemy.kind == UnitKind::Necromancer {
+                    let herd = g.necro_carried_skeletons(enemy.owner, enemy.id).len() as i64;
+                    20 + herd * 14
+                } else {
+                    0
+                };
                 let steal_bonus = if stealing_mine { 48 } else { 0 };
                 let hunted = enemy.kind.is_military()
                     || holds > 0
@@ -1381,6 +1386,7 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
                 blocks_me
                     + home_threat
                     + steal_bonus
+                    + necro_snipe_bonus
                     + if hunted {
                         weight.max(0) * (threat + holds * 4) + kill_bonus + wounded_bonus
                     } else {
@@ -1419,12 +1425,36 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         return Some(Action::Attack { unit: unit.id, target });
     }
 
+    // Pied Piper Necromancer: if already positioned so its carried ready Skeletons can strike a
+    // valuable enemy target right now, hold position so the Skeletons attack on priority 2!
+    if unit.kind == UnitKind::Necromancer && !carried_skels.is_empty() {
+        let has_ready_strike = carried_skels.iter().any(|&sid| {
+            g.unit(sid).is_some_and(|s| s.action_ready && !s.attacked_this_turn)
+                && g.attack_targets(stakes.me, sid).into_iter().any(|t| match t {
+                    Target::Unit(u) => g.unit(u).is_some_and(|e| !g.are_allies(e.owner, stakes.me)),
+                    Target::Building(v) => g.building(v).is_some_and(|b| {
+                        !g.are_allies(b.owner, stakes.me) && stakes.weights[b.owner.index()] > 0
+                    }),
+                    Target::TileBuilding(tb_t) => g.tile_building(tb_t).is_some_and(|tb| {
+                        !g.are_allies(tb.owner, stakes.me) && stakes.weights[tb.owner.index()] > 0
+                    }),
+                    Target::Robber(r) => g.robber(r).is_some_and(|rb| stakes.own(g, rb.tile) > 0),
+                    Target::Road(_) => false,
+                })
+        });
+        if has_ready_strike {
+            return None;
+        }
+    }
+
     // Tactical kiting & wounded retreat after acting:
-    // - Archers step back to range 2 if an enemy melee unit is adjacent.
-    // - Critically wounded veterans (Lv 2+) or Mages pull back from enemy melee after acting.
+    // - Ranged units (Archers, Bone Slingers) step back to range 2 if an enemy melee unit is adjacent.
+    // - Critically wounded veterans (Lv 2+) or solo Mages pull back from enemy melee after acting.
     if !unit.action_ready && unit.ap > 0 {
         let wants_kite = unit.kind.attack_range() > 1;
-        let critically_wounded = (unit.kind.is_caster() || unit.level >= 2)
+        let carries_horde = unit.kind == UnitKind::Necromancer && !carried_skels.is_empty();
+        let critically_wounded = !carries_horde
+            && (unit.kind.is_caster() || unit.level >= 2)
             && (unit.hp <= 1 || unit.hp * 3 <= unit.max_hp());
         if (wants_kite || critically_wounded)
             && let Some(retreat) = safe_retreat_tile(g, stakes.me, unit, None)
@@ -1451,35 +1481,6 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         })
     {
         return None;
-    }
-
-    // Orphaned Skeletons: anchor on Barrow/Bonekeep-adjacent tiles as permanent tomb guards,
-    // or retreat toward the nearest reachable Barrow/Bonekeep during their grace turn.
-    if unit.recruit_origin == Some(crate::RecruitOrigin::Orphaned) && unit.kind == UnitKind::Skeleton {
-        if g.is_barrow_or_bonekeep_adjacent(unit.owner, unit.tile) {
-            return None;
-        }
-        if unit.ap > 0 {
-            let routes = routes(g, unit.owner, unit.id, unit.tile);
-            let reachable = g.move_distances(unit.owner, unit.id);
-            let spent_so_far = unit.move_anchor.map_or(0, |a| a.ap_at_origin.saturating_sub(unit.ap));
-            let refuge = g
-                .board
-                .tile_ids()
-                .filter(|&t| {
-                    g.is_barrow_or_bonekeep_adjacent(unit.owner, t)
-                        && g.can_stack_unit_on(unit.owner, Some(unit.id), t)
-                })
-                .filter_map(|t| {
-                    let (dist, step) = routes[t.index()]?;
-                    let step_cost = reachable.get(&step).copied()?;
-                    (dist <= 4 && step_cost > spent_so_far).then_some((dist, step))
-                })
-                .min_by_key(|&(d, _)| d);
-            if let Some((_, to)) = refuge {
-                return Some(Action::MoveUnit { unit: unit.id, to });
-            }
-        }
     }
 
     let stay = if unit.kind.can_blockade() && unit.action_ready { stakes.harm(g, unit.tile) } else { 0 };
@@ -1657,12 +1658,10 @@ fn best_mage_spell(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Opti
                     let already = g.units.iter().any(|u| u.summoner == Some(unit.id));
                     if already { 0 } else { 18 }
                 }
-                (Spell::CallWraith, MageSpellTarget::Tile(_)) => {
-                    let has_better = g
-                        .units
-                        .iter()
-                        .any(|u| u.summoner == Some(unit.id) && matches!(u.kind, UnitKind::Wraith | UnitKind::SeaColossus));
-                    if has_better { 0 } else { 24 }
+                (Spell::RaiseDead, MageSpellTarget::Tile(_)) => {
+                    let carried = g.necro_carried_skeletons(stakes.me, unit.id).len() as u32;
+                    let room = g.necro_retinue_max().saturating_sub(carried);
+                    if room >= 2 { 26 } else if room == 1 { 12 } else { 0 }
                 }
                 (Spell::SummonGiant | Spell::RaiseSeaColossus, MageSpellTarget::Tile(_)) => {
                     let has_apex = g
@@ -1735,9 +1734,36 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
             list.push((s.tile, structure_bonus(Some(s.kind)) + steal + koth_bonus));
         }
     }
-    // Military units and offensive casters march toward enemy corner buildings to conquer them!
+    // Pied Piper Necromancer: scoop up nearby loose (feral) Skeletons when carrying < 6.
+    let necro_carried = if unit.kind == UnitKind::Necromancer {
+        g.necro_carried_skeletons(stakes.me, unit.id).len() as u32
+    } else {
+        0
+    };
+    if unit.kind == UnitKind::Necromancer && necro_carried < g.necro_retinue_max() {
+        for t in g.board.tile_ids() {
+            if t == unit.tile {
+                continue;
+            }
+            let has_necro = g.units_at(t).any(|u| u.owner == stakes.me && u.kind == UnitKind::Necromancer);
+            if has_necro {
+                continue;
+            }
+            let solo_skels = g.units_at(t).filter(|u| u.owner == stakes.me && u.kind == UnitKind::Skeleton).count() as i64;
+            if solo_skels > 0 && g.can_stack_unit_on(stakes.me, Some(unit.id), t) {
+                let near_own_bldg = g.board.tile(t).vertices.iter().any(|&v| {
+                    g.building(v).is_some_and(|b| g.are_allies(b.owner, stakes.me))
+                }) || g.tile_building(t).is_some_and(|tb| g.are_allies(tb.owner, stakes.me));
+                let urgency = if near_own_bldg { 34 } else { 0 };
+                list.push((t, 44 + solo_skels * 16 + urgency));
+            }
+        }
+    }
+
+    // Military units, Pied Piper Necromancers carrying Skeletons, and offensive casters march toward enemy corner buildings!
     let is_shatter_mage =
         unit.kind.is_caster() && (unit.knows_spell(Spell::Shatter) || unit.knows_spell(Spell::RuinTide));
+    let horde_siege = unit.kind == UnitKind::Necromancer && necro_carried >= 2;
     for (v_idx, slot) in g.buildings.iter().enumerate() {
         let Some(b) = slot else { continue };
         if g.are_allies(b.owner, stakes.me) {
@@ -1747,7 +1773,13 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
         if w <= 0 {
             continue;
         }
-        let dmg = if is_shatter_mage { balance::SHATTER_DAMAGE } else { unit.kind.building_damage(b.kind) };
+        let dmg = if is_shatter_mage {
+            balance::SHATTER_DAMAGE.max(if horde_siege { necro_carried } else { 0 })
+        } else if horde_siege {
+            necro_carried
+        } else {
+            unit.kind.building_damage(b.kind)
+        };
         if dmg == 0 {
             continue;
         }
@@ -1757,13 +1789,12 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
         let wounded_bonus = i64::from(b.kind.max_hp().saturating_sub(b.hp)) * 8;
         let bonus = 80 + siege_bonus + final_bonus + wounded_bonus + w * 3;
         let mut any_open = false;
-        let unit_range = unit.kind.attack_range();
+        let unit_range = if horde_siege { 1 } else { unit.kind.attack_range() };
         for &t in &g.board.vertex(v).tiles {
             if g.can_stack_unit_on(stakes.me, Some(unit.id), t) {
                 list.push((t, bonus));
                 any_open = true;
             }
-            // Ranged units (Archers) prefer firing from max range (1 step outside adjacent tiles).
             if unit_range > 1 {
                 for &n in &g.board.tile(t).neighbors {
                     if g.can_stack_unit_on(stakes.me, Some(unit.id), n) {
@@ -1773,7 +1804,6 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
                 }
             }
         }
-        // If all adjacent siege tiles are currently occupied, march to staging tiles one ring out.
         if !any_open {
             for &t in &g.board.vertex(v).tiles {
                 for &n in &g.board.tile(t).neighbors {
@@ -1784,9 +1814,18 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
             }
         }
     }
-    // Combat units pursue enemy units — strongly prioritizing home-defense threats and structure thieves!
-    if unit.kind.unit_damage() > 0 {
-        let range = unit.kind.attack_range();
+    let effective_unit_dmg = if unit.kind == UnitKind::Necromancer && necro_carried > 0 {
+        necro_carried
+    } else {
+        unit.kind.unit_damage()
+    };
+    let effective_range = if unit.kind == UnitKind::Necromancer && necro_carried > 0 {
+        1
+    } else {
+        unit.kind.attack_range()
+    };
+    if effective_unit_dmg > 0 {
+        let range = effective_range;
         for enemy in &g.units {
             if g.are_allies(enemy.owner, stakes.me) {
                 continue;
@@ -1795,6 +1834,9 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
             let home_threat = threat_to_allies(g, stakes.me, enemy);
             let stealing = if capturing_allied_structure(g, stakes.me, enemy) { 55 } else { 0 };
             if w <= 0 && home_threat == 0 && stealing == 0 {
+                continue;
+            }
+            if unit.kind == UnitKind::Necromancer && necro_carried < 2 && home_threat == 0 {
                 continue;
             }
             let wounded = i64::from(enemy.max_hp().saturating_sub(enemy.hp)) * 6;
@@ -1807,7 +1849,7 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
             }
         }
     }
-    if unit.kind.tile_building_damage() > 0 {
+    if unit.kind.tile_building_damage() > 0 || horde_siege {
         for (t_idx, slot) in g.tile_buildings.iter().enumerate() {
             let Some(tb) = slot else { continue };
             if g.are_allies(tb.owner, stakes.me) {
@@ -1836,7 +1878,7 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
             }
         }
     }
-    if unit.kind.unit_damage() > 0 && !unit.attacked_this_turn {
+    if effective_unit_dmg > 0 && !unit.attacked_this_turn {
         let winter_raids = g.seasonal_modifiers().bandits_winter_active;
         for r in &g.robbers {
             let own_yield = stakes.own(g, r.tile);
@@ -1847,7 +1889,7 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
             };
             let worth = 2 * own_yield + structure_bonus(g.structure_at(r.tile)) + winter_bonus;
             if worth > 0 {
-                for t in g.board.tiles_in_range(r.tile, unit.kind.attack_range()) {
+                for t in g.board.tiles_in_range(r.tile, effective_range) {
                     list.push((t, worth));
                 }
             }
