@@ -1323,6 +1323,8 @@ pub enum Action {
     MoveUnits { units: Vec<UnitId>, to: TileId },
     Attack { unit: UnitId, target: Target },
     Repair { unit: UnitId, target: RepairTarget },
+    /// Necromancer spends its entire turn (no move, no spell/action, 0 Mana) to heal to full HP.
+    NecromancerHeal { unit: UnitId },
     UpgradeMage { unit: UnitId, branch: Option<MageBranch> },
     LayBlockade { unit: UnitId },
     LiftBlockade { unit: UnitId },
@@ -1616,6 +1618,7 @@ impl Action {
             | Action::SetTileBuildingPaused { .. }
             | Action::UpgradeMage { .. }
             | Action::Repair { .. }
+            | Action::NecromancerHeal { .. }
             | Action::TradeWithBank { .. }
             | Action::TradeAtMarket { .. }
             | Action::TideOffering
@@ -2064,29 +2067,73 @@ impl Game {
         skels
     }
 
-    /// True if a unit belonging to `player` (optionally excluding `exclude` from the count)
-    /// may stand on or pass through `tile`: no robber, no enemy units, and enough room
-    /// for the unit (plus any carried Skeletons when `exclude` is a Necromancer).
-    pub fn can_stack_unit_on(&self, player: PlayerId, exclude: Option<UnitId>, tile: TileId) -> bool {
+    /// True if `moving_count` friendly units belonging to `player` (excluding `exclude` from the count)
+    /// may stand on or pass through `tile`.
+    ///
+    /// When `ignore_feral_skeletons` is true (movement), uncontrolled solo feral Skeletons on `tile`
+    /// do not block entry (excess feral Skeletons are crumbled on landing). When false (spawning),
+    /// all friendly units count strictly against `max_units_per_tile`.
+    pub fn can_stack_count_on(
+        &self,
+        player: PlayerId,
+        exclude: &[UnitId],
+        moving_count: usize,
+        tile: TileId,
+        ignore_feral_skeletons: bool,
+    ) -> bool {
         if tile.index() >= self.board.tiles.len() || self.robber_at(tile).is_some() {
             return false;
         }
-        let carried: Vec<UnitId> = exclude
-            .filter(|&id| self.unit(id).is_some_and(|u| u.owner == player && u.kind == UnitKind::Necromancer))
-            .map(|id| self.necro_carried_skeletons(player, id))
-            .unwrap_or_default();
         let mut friendly_count = 0usize;
         for u in self.units_at(tile) {
-            if Some(u.id) == exclude || carried.contains(&u.id) {
+            if exclude.contains(&u.id) {
                 continue;
             }
             if !self.are_allies(u.owner, player) {
                 return false;
             }
+            if ignore_feral_skeletons && self.is_feral_skeleton(u) {
+                continue;
+            }
             friendly_count += 1;
         }
-        let moving_count = 1 + carried.len();
         friendly_count + moving_count <= balance::max_units_per_tile(self.faction_of(player))
+    }
+
+    /// True if a single unit belonging to `player` (optionally excluding `exclude` from the count)
+    /// may stand on or pass through `tile`: no robber, no enemy units, and room within the faction's
+    /// stacking limit (`3` Human, `7` Undead). When `exclude` is `Some` (movement), feral Skeletons
+    /// do not block entry; when `None` (spawning), all friendly units count strictly.
+    pub fn can_stack_unit_on(&self, player: PlayerId, exclude: Option<UnitId>, tile: TileId) -> bool {
+        match exclude {
+            Some(id) => self.can_stack_count_on(player, &[id], 1, tile, true),
+            None => self.can_stack_count_on(player, &[], 1, tile, false),
+        }
+    }
+
+    /// Crumbles excess previously-standing feral Skeletons on `tile` after friendly unit(s) land there,
+    /// keeping total tile occupancy within `max_units_per_tile` while preserving as many as fit.
+    pub(super) fn crumble_overflow_feral_skeletons(
+        &mut self,
+        player: PlayerId,
+        tile: TileId,
+        preexisting_ferals: &[UnitId],
+    ) {
+        let max_stack = balance::max_units_per_tile(self.faction_of(player));
+        let total = self.units_at(tile).count();
+        if total <= max_stack {
+            return;
+        }
+        let mut excess = total - max_stack;
+        for &fid in preexisting_ferals {
+            if excess == 0 {
+                break;
+            }
+            if self.unit(fid).is_some_and(|u| u.tile == tile && u.kind == UnitKind::Skeleton) {
+                self.fall_inner(fid, false);
+                excess -= 1;
+            }
+        }
     }
 
     pub fn bone_pile_at(&self, tile: TileId) -> Option<&BonePile> {
@@ -2443,6 +2490,7 @@ impl Game {
             Action::MoveUnits { units, to } => self.move_units(player, &units, to, rng),
             Action::Attack { unit, target } => self.attack(player, unit, target),
             Action::Repair { unit, target } => self.repair(player, unit, target),
+            Action::NecromancerHeal { unit } => self.necromancer_heal(player, unit),
             Action::UpgradeMage { unit, branch } => self.upgrade_mage(player, unit, branch),
             Action::LayBlockade { unit } => {
                 self.can_lay_blockade(player, unit)?;
@@ -2496,8 +2544,15 @@ impl Game {
         result
     }
 
+    /// Moves a single unit `unit` to `to` (for a Necromancer, moves ONLY the Necromancer,
+    /// leaving any Skeletons on its tile behind; use `Action::MoveUnits` to carry Skeletons along).
     fn move_unit(&mut self, player: PlayerId, unit: UnitId, to: TileId, rng: &mut Rng) -> Result<(), RuleError> {
         let dist = self.move_distance(player, unit, to)?;
+        let preexisting_ferals: Vec<UnitId> = self
+            .units_at(to)
+            .filter(|u| u.id != unit && self.are_allies(u.owner, player) && self.is_feral_skeleton(u))
+            .map(|u| u.id)
+            .collect();
         let (from, new_anchor, new_ap, can_collect, is_necro) = {
             let u = self.unit(unit).expect("checked");
             let anchor = u.move_anchor.unwrap_or(MoveAnchor { origin: u.tile, ap_at_origin: u.ap });
@@ -2505,40 +2560,22 @@ impl Game {
             let new_anchor = if to == anchor.origin { None } else { Some(anchor) };
             (u.tile, new_anchor, new_ap, u.kind.can_collect_items(), u.kind == UnitKind::Necromancer)
         };
-        let carried: Vec<UnitId> = if is_necro {
-            self.necro_carried_skeletons(player, unit)
-        } else {
-            Vec::new()
-        };
-        let collects_feral = is_necro
-            && !self.units_at(to).any(|u| u.owner == player && u.kind == UnitKind::Necromancer)
-            && self.units_at(to).any(|u| u.owner == player && u.kind == UnitKind::Skeleton);
+        let collects_or_tramples_feral = !preexisting_ferals.is_empty()
+            && (is_necro || self.units_at(to).count() + 1 > balance::max_units_per_tile(self.faction_of(player)));
         let clears_bone_pile = !self.is_undead(player) && self.bone_pile_at(to).is_some();
         let locks_move =
             self.warded_against(to, player)
                 || (can_collect && self.item_at(to).is_some())
                 || clears_bone_pile
-                || collects_feral;
+                || collects_or_tramples_feral;
         let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
         u.tile = to;
         u.ap = new_ap;
         u.move_anchor = if locks_move { None } else { new_anchor };
-        for &sid in &carried {
-            if let Some(s) = self.units.iter_mut().find(|u| u.id == sid) {
-                s.tile = to;
-                s.move_anchor = None;
-            }
-        }
+        self.crumble_overflow_feral_skeletons(player, to, &preexisting_ferals);
         self.clear_abandoned_capture(from, player);
         self.log(Event::UnitMoved { player, unit, from, to });
-        for &sid in &carried {
-            self.log(Event::UnitMoved { player, unit: sid, from, to });
-        }
-        let necro_survived = self.ward_hits_unit(player, unit, to);
-        for &sid in &carried {
-            let _ = self.ward_hits_unit(player, sid, to);
-        }
-        if !necro_survived {
+        if !self.ward_hits_unit(player, unit, to) {
             return Ok(());
         }
         if clears_bone_pile {
@@ -2552,20 +2589,96 @@ impl Game {
         Ok(())
     }
 
+    /// Moves a group of friendly units atomically to `to`.
+    /// When `units` includes friendly Necromancer(s) alongside Skeletons on the same tile
+    /// (up to 6 Skeletons per moving Necromancer), the Skeletons ride with the Necromancer(s)
+    /// and any overflow feral Skeletons on `to` are crumbled out of the way.
     fn move_units(&mut self, player: PlayerId, units: &[UnitId], to: TileId, rng: &mut Rng) -> Result<(), RuleError> {
-        if units.is_empty() {
-            return Err(RuleError::InvalidTarget);
-        }
-        for (i, &u) in units.iter().enumerate() {
-            if units[..i].contains(&u) {
-                return Err(RuleError::InvalidTarget);
-            }
-        }
+        self.can_move_group(player, units, to)?;
         let mut trial = self.clone();
         let mut trial_rng = rng.clone();
-        for &unit in units {
-            trial.move_unit(player, unit, to, &mut trial_rng)?;
+
+        let preexisting_ferals: Vec<UnitId> = trial
+            .units_at(to)
+            .filter(|u| !units.contains(&u.id) && trial.are_allies(u.owner, player) && trial.is_feral_skeleton(u))
+            .map(|u| u.id)
+            .collect();
+        let will_overflow_feral = trial.units_at(to).filter(|u| !units.contains(&u.id)).count() + units.len()
+            > balance::max_units_per_tile(trial.faction_of(player));
+
+        let mut movers: Vec<UnitId> = Vec::new();
+        let mut riding_skels: Vec<(UnitId, TileId)> = Vec::new();
+        for &uid in units {
+            let u = trial.unit(uid).expect("checked");
+            if u.kind == UnitKind::Skeleton {
+                riding_skels.push((uid, u.tile));
+            } else {
+                movers.push(uid);
+            }
         }
+
+        // Compute each mover's distance against the full group footprint before mutating positions.
+        let mut mover_plans: Vec<(UnitId, TileId, Option<MoveAnchor>, u32, bool, bool)> = Vec::new();
+        for &uid in &movers {
+            let dist = trial.move_distance_for_group(player, uid, units, to)?;
+            let u = trial.unit(uid).expect("checked");
+            let anchor = u.move_anchor.unwrap_or(MoveAnchor { origin: u.tile, ap_at_origin: u.ap });
+            let new_ap = anchor.ap_at_origin - dist;
+            let new_anchor = if to == anchor.origin { None } else { Some(anchor) };
+            mover_plans.push((uid, u.tile, new_anchor, new_ap, u.kind.can_collect_items(), u.kind == UnitKind::Necromancer));
+        }
+
+        let clears_bone_pile = !trial.is_undead(player) && trial.bone_pile_at(to).is_some();
+        let warded = trial.warded_against(to, player);
+        let has_item = trial.item_at(to).is_some();
+
+        for (uid, from, new_anchor, new_ap, can_collect, is_necro) in &mover_plans {
+            let locks = warded
+                || (*can_collect && has_item)
+                || clears_bone_pile
+                || will_overflow_feral
+                || (*is_necro && !preexisting_ferals.is_empty())
+                || !riding_skels.is_empty();
+            if let Some(u) = trial.units.iter_mut().find(|u| u.id == *uid) {
+                u.tile = to;
+                u.ap = *new_ap;
+                u.move_anchor = if locks { None } else { *new_anchor };
+            }
+            trial.clear_abandoned_capture(*from, player);
+            trial.log(Event::UnitMoved { player, unit: *uid, from: *from, to });
+        }
+        for &(sid, from) in &riding_skels {
+            if let Some(s) = trial.units.iter_mut().find(|u| u.id == sid) {
+                s.tile = to;
+                s.move_anchor = None;
+            }
+            trial.clear_abandoned_capture(from, player);
+            trial.log(Event::UnitMoved { player, unit: sid, from, to });
+        }
+
+        // Crumble any overflow preexisting feral Skeletons on `to` so total stays <= max_units_per_tile.
+        trial.crumble_overflow_feral_skeletons(player, to, &preexisting_ferals);
+
+        // Apply ward hits, bone pile clearing, item pickups, and structure arrival.
+        let mut bone_cleared = false;
+        for (uid, _, _, _, _, _) in &mover_plans {
+            if !trial.ward_hits_unit(player, *uid, to) {
+                continue;
+            }
+            if clears_bone_pile && !bone_cleared {
+                trial.bone_piles.retain(|bp| bp.tile != to);
+                trial.log(Event::BonePileCleared { player, tile: to });
+                bone_cleared = true;
+            }
+            trial.pick_up(player, *uid, to, &mut trial_rng);
+            if trial.unit(*uid).is_some() {
+                trial.arrived(player, *uid, to);
+            }
+        }
+        for &(sid, _) in &riding_skels {
+            let _ = trial.ward_hits_unit(player, sid, to);
+        }
+
         *self = trial;
         *rng = trial_rng;
         Ok(())

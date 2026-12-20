@@ -1304,6 +1304,15 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         }
     }
 
+    // Necromancer self-heal: if critically wounded (<= half HP) and hasn't moved/acted yet,
+    // spend the full turn to recover to full HP for 0 Mana.
+    if unit.kind == UnitKind::Necromancer
+        && unit.hp * 2 <= unit.max_hp()
+        && g.can_necromancer_heal(stakes.me, unit.id).is_ok()
+    {
+        return Some(Action::NecromancerHeal { unit: unit.id });
+    }
+
     // Caster (Mage / Necromancer): try casting a spell first if ready.
     if unit.kind.is_caster()
         && unit.action_ready
@@ -1484,9 +1493,17 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
     }
 
     let stay = if unit.kind.can_blockade() && unit.action_ready { stakes.harm(g, unit.tile) } else { 0 };
+    let warband: Vec<UnitId> = if unit.kind == UnitKind::Necromancer && !carried_skels.is_empty() {
+        let mut group = Vec::with_capacity(1 + carried_skels.len());
+        group.push(unit.id);
+        group.extend_from_slice(&carried_skels);
+        group
+    } else {
+        vec![unit.id]
+    };
     let walk = if unit.ap > 0 {
-        let routes = routes(g, unit.owner, unit.id, unit.tile);
-        let reachable = g.move_distances(unit.owner, unit.id);
+        let routes = routes_for_group(g, unit.owner, &warband, unit.tile);
+        let reachable = g.move_distances_for_group(unit.owner, unit.id, &warband);
         let spent_so_far = unit.move_anchor.map_or(0, |a| a.ap_at_origin.saturating_sub(unit.ap));
         // Look up step cost in O(log k) from the precomputed `move_distances` map rather
         // than re-running a full BFS per goal, while preserving exact tie-breaking order.
@@ -1510,7 +1527,13 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         None if unit.kind.can_blockade() && unit.action_ready && stay >= BLOCKADE_MIN => {
             Some(Action::LayBlockade { unit: unit.id })
         }
-        Some((_, to)) => Some(Action::MoveUnit { unit: unit.id, to }),
+        Some((_, to)) => {
+            if warband.len() > 1 {
+                Some(Action::MoveUnits { units: warband, to })
+            } else {
+                Some(Action::MoveUnit { unit: unit.id, to })
+            }
+        }
         None => None,
     }
 }
@@ -1898,8 +1921,8 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
     list
 }
 
-fn routes(g: &Game, owner: PlayerId, unit_id: UnitId, from: TileId) -> Vec<Option<(u32, TileId)>> {
-    let open = |t: TileId| g.can_stack_unit_on(owner, Some(unit_id), t) && !g.warded_against(t, owner);
+fn routes_for_group(g: &Game, owner: PlayerId, group: &[UnitId], from: TileId) -> Vec<Option<(u32, TileId)>> {
+    let open = |t: TileId| g.can_stack_count_on(owner, group, group.len(), t, true) && !g.warded_against(t, owner);
     let mut routes = vec![None; g.board.tiles.len()];
     let mut queue = std::collections::VecDeque::new();
     for &n in &g.board.tile(from).neighbors {

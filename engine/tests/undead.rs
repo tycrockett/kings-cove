@@ -152,7 +152,7 @@ fn necromancer_spawns_solo_ramps_two_until_four_then_one_to_eight_and_never_adop
         .find(|u| u.owner == P0 && u.kind == UnitKind::Necromancer)
         .expect("Rune-Vault should spawn a Necromancer")
         .id;
-    assert_eq!(g.unit(necro).unwrap().hp, 3, "Necromancer must start with 3 HP");
+    assert_eq!(g.unit(necro).unwrap().hp, 4, "Necromancer must start with 4 HP");
     assert_eq!(
         g.units.iter().filter(|u| u.owner == P0 && u.kind == UnitKind::Skeleton).count(),
         0,
@@ -850,22 +850,24 @@ fn pied_piper_necro_carries_skeletons_rejects_overflow_and_bone_caller_raises_de
         skels.push(spawn_unit(&mut g, P0, UnitKind::Skeleton, t0));
     }
     assert_eq!(g.necro_carried_skeletons(P0, necro).len(), 4);
+    let mut warband = vec![necro];
+    warband.extend_from_slice(&skels);
 
-    // Put 3 friendly Bone Slingers on t1 -> 3 + (1 Necro + 4 Skels) = 8 > 7 -> t1 MUST reject the move!
+    // Put 3 friendly Bone Slingers on t1 -> 3 + (1 Necro + 4 Skels) = 8 > 7 -> warband move MUST reject t1!
     for _ in 0..3 {
         spawn_unit(&mut g, P0, UnitKind::BoneSlinger, t1);
     }
     assert_eq!(
-        g.apply(P0, Action::MoveUnit { unit: necro, to: t1 }, &mut rng),
+        g.apply(P0, Action::MoveUnits { units: warband.clone(), to: t1 }, &mut rng),
         Err(RuleError::TileOccupied),
-        "Destination tile without room for Necromancer + riding Skeletons must reject the move"
+        "Destination tile without room for Necromancer + riding Skeletons must reject the warband move"
     );
 
-    // Put 2 loose feral Skeletons on t2 -> 2 + (1 + 4) = 7 <= 7 -> t2 accepts and collects all 6!
+    // Put 2 loose feral Skeletons on t2 -> 2 + (1 + 4) = 7 <= 7 -> warband move collects all 6!
     let loose1 = spawn_unit(&mut g, P0, UnitKind::Skeleton, t2);
     let loose2 = spawn_unit(&mut g, P0, UnitKind::Skeleton, t2);
     assert!(g.is_feral_skeleton(g.unit(loose1).unwrap()));
-    g.apply(P0, Action::MoveUnit { unit: necro, to: t2 }, &mut rng).unwrap();
+    g.apply(P0, Action::MoveUnits { units: warband, to: t2 }, &mut rng).unwrap();
     assert_eq!(g.unit(necro).unwrap().tile, t2);
     for &sid in &skels {
         assert_eq!(g.unit(sid).unwrap().tile, t2, "Carried Skeletons must move with their Necromancer");
@@ -873,6 +875,31 @@ fn pied_piper_necro_carries_skeletons_rejects_overflow_and_bone_caller_raises_de
     assert!(!g.is_feral_skeleton(g.unit(loose1).unwrap()), "Loose Skeletons on destination are collected");
     assert!(!g.is_feral_skeleton(g.unit(loose2).unwrap()));
     assert_eq!(g.necro_carried_skeletons(P0, necro).len(), 6);
+
+    // Full 7-unit warband (1 Necro + 6 Skels) moving onto a tile with feral Skeletons MUST NOT be blocked:
+    // excess feral Skeletons crumble out of the way so the tile ends at 7 units!
+    let t3 = g.board.tile(t2).neighbors.iter().copied().find(|&t| t != t0 && t != t1).unwrap();
+    let blocker_feral = spawn_unit(&mut g, P0, UnitKind::Skeleton, t3);
+    assert!(g.is_feral_skeleton(g.unit(blocker_feral).unwrap()));
+    unit_mut(&mut g, necro).ap = 2;
+    let mut full_warband = vec![necro];
+    full_warband.extend_from_slice(&g.necro_carried_skeletons(P0, necro));
+    assert_eq!(full_warband.len(), 7);
+    g.apply(P0, Action::MoveUnits { units: full_warband, to: t3 }, &mut rng).unwrap();
+    assert_eq!(g.unit(necro).unwrap().tile, t3, "Full 7-unit warband must not be blocked by a feral Skeleton");
+    assert!(g.unit(blocker_feral).is_none(), "Excess feral Skeleton on destination must crumble on overflow");
+    assert_eq!(g.units_at(t3).count(), 7);
+
+    // Solo Necromancer move (`Action::MoveUnit`) moves ONLY the Necromancer, leaving all 6 Skeletons behind!
+    let t_solo = g.board.tile(t3).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
+    unit_mut(&mut g, necro).ap = 2;
+    g.apply(P0, Action::MoveUnit { unit: necro, to: t_solo }, &mut rng).unwrap();
+    assert_eq!(g.unit(necro).unwrap().tile, t_solo);
+    assert_eq!(
+        g.units_at(t3).filter(|u| u.owner == P0 && u.kind == UnitKind::Skeleton).count(),
+        6,
+        "Solo MoveUnit(necro) must leave its Skeletons behind"
+    );
 
     // Lv 2 Bone-Caller spell: Raise Dead raises 2 Skeletons onto a fresh Necromancer's tile (2 Mana).
     let t_free = g.board.tile_ids().find(|&t| !g.occupied(t)).unwrap();
@@ -889,6 +916,41 @@ fn pied_piper_necro_carries_skeletons_rejects_overflow_and_bone_caller_raises_de
     .unwrap();
     assert_eq!(g.necro_carried_skeletons(P0, bc).len(), balance::RAISE_DEAD_COUNT as usize);
     assert_eq!(g.players[0].resources.mana, 5 - balance::spell_mana_cost(Spell::RaiseDead));
+}
+
+#[test]
+fn necromancer_four_hp_and_free_full_turn_heal() {
+    let mut g = undead_vs_human_game();
+    let mut rng = Rng::new(107);
+    let t0 = TileId(0);
+    let t1 = g.board.tile(t0).neighbors[0];
+
+    let necro = spawn_unit(&mut g, P0, UnitKind::Necromancer, t0);
+    assert_eq!(g.unit(necro).unwrap().max_hp(), 4);
+    assert_eq!(g.unit(necro).unwrap().hp, 4);
+
+    // At full HP, Heal is rejected.
+    assert_eq!(g.apply(P0, Action::NecromancerHeal { unit: necro }, &mut rng), Err(RuleError::NotDamaged));
+
+    // Wound to 1 HP and move 1 tile: Heal must be rejected after moving!
+    unit_mut(&mut g, necro).hp = 1;
+    g.apply(P0, Action::MoveUnit { unit: necro, to: t1 }, &mut rng).unwrap();
+    assert_eq!(g.apply(P0, Action::NecromancerHeal { unit: necro }, &mut rng), Err(RuleError::UnitExhausted));
+
+    // On a fresh turn with 0 Mana, wounded Necromancer can spend its whole turn to heal to full (4 HP)!
+    let necro2 = spawn_unit(&mut g, P0, UnitKind::Necromancer, t0);
+    unit_mut(&mut g, necro2).hp = 1;
+    unit_mut(&mut g, necro2).ap = g.unit_max_ap_for(g.unit(necro2).unwrap());
+    unit_mut(&mut g, necro2).action_ready = true;
+    g.players[0].resources = Resources::ZERO;
+    assert!(g.unit_context(P0, necro2).unwrap().can_necromancer_heal);
+
+    g.apply(P0, Action::NecromancerHeal { unit: necro2 }, &mut rng).unwrap();
+    let u = g.unit(necro2).unwrap();
+    assert_eq!(u.hp, 4, "NecromancerHeal must restore full 4 HP for 0 Mana");
+    assert_eq!(u.ap, 0, "NecromancerHeal must consume all movement points");
+    assert!(!u.action_ready, "NecromancerHeal must consume the turn's action");
+    assert!(u.cast_this_turn);
 }
 
 #[test]

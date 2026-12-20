@@ -1049,7 +1049,7 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                     if opts.iter().any(|o| o.kind == crate::board::OptKind::Attack) {
                         hints.push("Red: attack together");
                     }
-                    hints.push("Spells below");
+                    hints.push("Tap tile for solo Necromancer");
                     format!("Necromancer · Herd {carried}/{max_carry} · {}", hints.join(" · "))
                 } else {
                     let units = crate::board::tile_group_units_filtered(g, seat, tile, filter);
@@ -3486,6 +3486,25 @@ fn contextual_unit_actions(app: AppState, unit_id: UnitId, vertical: bool) -> Vi
                     move || {
                         app.mode.set(Mode::Idle);
                         app.send(Action::LiftBlockade { unit: unit_id });
+                    },
+                ));
+            }
+
+            // Necromancer full-turn self-heal (0 Mana, consumes all MP + action -> full HP).
+            if ctx.can_necromancer_heal {
+                let missing = ctx.max_hp.saturating_sub(ctx.unit.hp);
+                cards.push(action_card(
+                    Glyph::Unit(UnitKind::Necromancer),
+                    palette::GO,
+                    "Heal (Full)".to_owned(),
+                    view().child(bold(format!("+{missing} HP · Full turn"), 10.0, palette::GO)),
+                    false,
+                    !busy,
+                    true,
+                    vertical,
+                    move || {
+                        app.mode.set(Mode::Idle);
+                        app.send(Action::NecromancerHeal { unit: unit_id });
                     },
                 ));
             }

@@ -178,6 +178,9 @@ pub struct UnitContext {
     pub move_origin: Option<TileId>,
     pub attack_previews: Vec<CombatPreview>,
     pub repair_targets: Vec<RepairTarget>,
+    /// True when this wounded Necromancer has not moved or acted yet this turn and may spend its full turn to heal to max HP (0 Mana).
+    #[serde(default)]
+    pub can_necromancer_heal: bool,
     pub can_lay_blockade: bool,
     pub can_lift_blockade: bool,
     #[serde(default)]
@@ -708,6 +711,7 @@ impl Game {
             Vec::new()
         };
         let repair_targets = if own { self.repair_targets(viewer, id) } else { Vec::new() };
+        let can_necromancer_heal = own && self.can_necromancer_heal(viewer, id).is_ok();
         let can_lay_blockade = own && self.can_lay_blockade(viewer, id).is_ok();
         let can_lift_blockade = own && self.can_lift_blockade(viewer, id).is_ok();
         let blockade_impact = can_lay_blockade.then(|| self.action_economy_impact(viewer, &Action::LayBlockade { unit: id }));
@@ -800,6 +804,7 @@ impl Game {
             && ((unit.ap > 0 && !move_targets.is_empty())
                 || !attack_previews.is_empty()
                 || !repair_targets.is_empty()
+                || can_necromancer_heal
                 || can_lay_blockade
                 || can_lift_blockade
                 || mage_spells.iter().any(|s| s.available)
@@ -832,6 +837,7 @@ impl Game {
             move_origin,
             attack_previews,
             repair_targets,
+            can_necromancer_heal,
             can_lay_blockade,
             can_lift_blockade,
             blockade_impact,

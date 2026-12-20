@@ -776,6 +776,12 @@ impl Game {
     /// collectable items may be landed on (locking in the move), but cannot be skipped
     /// through without stopping.
     pub fn move_distances(&self, player: PlayerId, id: UnitId) -> BTreeMap<TileId, u32> {
+        self.move_distances_for_group(player, id, &[id])
+    }
+
+    /// Shortest valid path distance for mover `id` when moving together with `group`
+    /// (so stacking checks account for `group.len()` units, while ignoring uncontrolled feral Skeletons).
+    pub fn move_distances_for_group(&self, player: PlayerId, id: UnitId, group: &[UnitId]) -> BTreeMap<TileId, u32> {
         let Ok((unit, anchor)) = self.movable_unit(player, id) else {
             return BTreeMap::new();
         };
@@ -793,7 +799,7 @@ impl Game {
                 if seen.contains_key(&nb) {
                     continue;
                 }
-                if !self.can_stack_unit_on(player, Some(id), nb) {
+                if !self.can_stack_count_on(player, group, group.len(), nb, true) {
                     continue;
                 }
                 let next_d = d + 1;
@@ -807,22 +813,36 @@ impl Game {
 
         // Remove the unit's current tile, and only allow returning to origin if origin has room.
         seen.remove(&unit.tile);
-        if anchor.origin != unit.tile && !self.can_stack_unit_on(player, Some(id), anchor.origin) {
+        if anchor.origin != unit.tile && !self.can_stack_count_on(player, group, group.len(), anchor.origin, true) {
             seen.remove(&anchor.origin);
         }
         seen
     }
 
-    /// Valid movement step cost (distance from anchor origin) to move `id` to `to`.
-    pub fn move_distance(&self, player: PlayerId, id: UnitId, to: TileId) -> Result<u32, RuleError> {
+    /// Valid movement step cost for mover `id` traveling as part of `group` to `to`.
+    pub fn move_distance_for_group(
+        &self,
+        player: PlayerId,
+        id: UnitId,
+        group: &[UnitId],
+        to: TileId,
+    ) -> Result<u32, RuleError> {
         let (unit, _) = self.movable_unit(player, id)?;
         if to.index() >= self.board.tiles.len() || to == unit.tile {
             return Err(RuleError::InvalidTarget);
         }
-        if !self.can_stack_unit_on(player, Some(id), to) {
+        if !self.can_stack_count_on(player, group, group.len(), to, true) {
             return Err(RuleError::TileOccupied);
         }
-        self.move_distances(player, id).get(&to).copied().ok_or(RuleError::NotAdjacent)
+        self.move_distances_for_group(player, id, group)
+            .get(&to)
+            .copied()
+            .ok_or(RuleError::NotAdjacent)
+    }
+
+    /// Valid movement step cost (distance from anchor origin) to move `id` solo to `to`.
+    pub fn move_distance(&self, player: PlayerId, id: UnitId, to: TileId) -> Result<u32, RuleError> {
+        self.move_distance_for_group(player, id, &[id], to)
     }
 
     pub fn can_move(&self, player: PlayerId, id: UnitId, to: TileId) -> Result<(), RuleError> {
@@ -831,6 +851,114 @@ impl Game {
 
     pub fn move_targets(&self, player: PlayerId, id: UnitId) -> Vec<TileId> {
         self.move_distances(player, id).into_keys().collect()
+    }
+
+    /// Validates whether `units` may move atomically together to `to`.
+    /// Skeletons in `units` must share their tile with at least one Necromancer also in `units`
+    /// (up to `necro_retinue_max` Skeletons per moving Necromancer on that tile).
+    pub fn can_move_group(&self, player: PlayerId, units: &[UnitId], to: TileId) -> Result<(), RuleError> {
+        self.require_turn(player)?;
+        if units.is_empty() || to.index() >= self.board.tiles.len() {
+            return Err(RuleError::InvalidTarget);
+        }
+        for (i, &u) in units.iter().enumerate() {
+            if units[..i].contains(&u) {
+                return Err(RuleError::InvalidTarget);
+            }
+        }
+        let mut movers = Vec::new();
+        let mut skels_by_tile: BTreeMap<TileId, u32> = BTreeMap::new();
+        let mut necros_by_tile: BTreeMap<TileId, u32> = BTreeMap::new();
+        for &uid in units {
+            let u = self.unit(uid).ok_or(RuleError::NoSuchUnit)?;
+            if u.owner != player {
+                return Err(RuleError::NotYourUnit);
+            }
+            if u.tile == to {
+                return Err(RuleError::InvalidTarget);
+            }
+            if u.kind == UnitKind::Skeleton {
+                *skels_by_tile.entry(u.tile).or_insert(0) += 1;
+            } else {
+                if u.kind == UnitKind::Necromancer {
+                    *necros_by_tile.entry(u.tile).or_insert(0) += 1;
+                }
+                movers.push(uid);
+            }
+        }
+        if movers.is_empty() {
+            return Err(RuleError::InvalidTarget);
+        }
+        let cap_per_necro = self.necro_retinue_max();
+        for (tile, skel_count) in skels_by_tile {
+            let necros = necros_by_tile.get(&tile).copied().unwrap_or(0);
+            if necros == 0 || skel_count > necros * cap_per_necro {
+                return Err(RuleError::InvalidTarget);
+            }
+        }
+        if !self.can_stack_count_on(player, units, units.len(), to, true) {
+            return Err(RuleError::TileOccupied);
+        }
+        for uid in movers {
+            self.move_distance_for_group(player, uid, units, to)?;
+        }
+        Ok(())
+    }
+
+    /// All tiles legally reachable by moving `units` together via `Action::MoveUnits`.
+    pub fn group_move_targets(&self, player: PlayerId, units: &[UnitId]) -> Vec<TileId> {
+        let mut common: Option<Vec<TileId>> = None;
+        for &uid in units {
+            let Some(u) = self.unit(uid) else { return Vec::new() };
+            if u.kind == UnitKind::Skeleton {
+                continue;
+            }
+            let tiles: Vec<TileId> = self.move_distances_for_group(player, uid, units).into_keys().collect();
+            match &mut common {
+                None => common = Some(tiles),
+                Some(shared) => shared.retain(|t| tiles.contains(t)),
+            }
+        }
+        common
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&to| self.can_move_group(player, units, to).is_ok())
+            .collect()
+    }
+
+    /// Validates that `id` is a wounded friendly Necromancer that has not moved or acted
+    /// yet this turn, allowing it to spend its entire turn healing to full HP for 0 Mana.
+    pub fn can_necromancer_heal(&self, player: PlayerId, id: UnitId) -> Result<(), RuleError> {
+        let unit = self.free_unit(player, id)?;
+        if unit.kind != UnitKind::Necromancer {
+            return Err(RuleError::InvalidTarget);
+        }
+        if unit.hp >= unit.max_hp() {
+            return Err(RuleError::NotDamaged);
+        }
+        if unit.cast_this_turn
+            || unit.attacked_this_turn
+            || unit.move_anchor.is_some()
+            || unit.ap < self.unit_max_ap_for(unit)
+        {
+            return Err(RuleError::UnitExhausted);
+        }
+        Ok(())
+    }
+
+    /// Spends the Necromancer's entire turn (all MP + action, 0 Mana) to heal to full HP.
+    pub(super) fn necromancer_heal(&mut self, player: PlayerId, id: UnitId) -> Result<(), RuleError> {
+        self.can_necromancer_heal(player, id)?;
+        let idx = self.units.iter().position(|u| u.id == id).expect("checked");
+        let max_hp = self.units[idx].max_hp();
+        let tile = self.units[idx].tile;
+        self.units[idx].hp = max_hp;
+        self.units[idx].ap = 0;
+        self.units[idx].action_ready = false;
+        self.units[idx].cast_this_turn = true;
+        self.units[idx].move_anchor = None;
+        self.log(Event::UnitHealed { player, unit: id, tile, hp: max_hp });
+        Ok(())
     }
 
     pub fn can_lay_blockade(&self, player: PlayerId, id: UnitId) -> Result<(), RuleError> {

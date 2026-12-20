@@ -856,7 +856,7 @@ pub fn rulebook() -> Vec<Section> {
                 "Choose your faction in the lobby (for yourself or any bot): Humans (Free Coves) or Undead (The Salt-Bound).".to_owned(),
                 "Humans: Kill-Healing restores HP on every kill, Spring grants +25% recruitment cap & -10% build cost, and Summer grants +1 MP & -25% military Food upkeep.".to_owned(),
                 format!(
-                    "Undead (The Salt-Bound): stack up to {} units per tile! Rune-Vaults raise solo Necromancers ({} HP, {}/turn upkeep) and heal adjacent Necromancers +{} HP/turn. Each funded Necromancer auto-raises {} Skeleton/turn directly onto its tile (cap {} carried; wandering Skeletons count toward your {} × Necromancers cap). Salt-Crypts spawn Range-{} Bone Slingers ({} HP, {} MP, {} dmg); Wreck-Yards spawn Bone Catapults.",
+                    "Undead (The Salt-Bound): stack up to {} units per tile! Rune-Vaults raise solo Necromancers ({} HP, {}/turn upkeep; can spend a full turn without moving or casting to Heal to full HP for 0 Mana) and heal adjacent Necromancers +{} HP/turn. Each funded Necromancer auto-raises {} Skeleton/turn directly onto its tile (cap {} carried; wandering Skeletons count toward your {} × Necromancers cap). Salt-Crypts spawn Range-{} Bone Slingers ({} HP, {} MP, {} dmg); Wreck-Yards spawn Bone Catapults.",
                     balance::UNDEAD_MAX_UNITS_PER_TILE,
                     balance::NECROMANCER_HP,
                     balance::NECROMANCER_UPKEEP,
