@@ -151,7 +151,7 @@ fn banner(
     }
 
     p = p.save().translate(x, 0.0);
-    p = art::shadow(p, 0.45, 18.0, 6.0);
+    p = art::shadow(p, 0.40, 6.0, 4.0);
     p = art::ribbon_banner(p, (w / 2.0, cy), bw, bh, color, 3.0);
     p = art::no_shadow(p);
     if mine {
@@ -169,7 +169,7 @@ fn banner(
     p = text_at(p, title, (0.0, -14.0), if mine { 40.0 } else { 32.0 }, ink, 900, 1.0);
     p = text_at(p, subtitle, (0.0, bh * 0.24), 15.0, ink, 700, 1.0);
     p = p.restore().restore();
-    if mine { confetti(p, ms - 320.0, (w / 2.0, cy), 70, 3) } else { p }
+    if mine { confetti(p, ms - 320.0, (w / 2.0, cy), 40, 3) } else { p }
 }
 
 /// `count` paper pieces thrown up from `origin` and falling, `ms` in.
@@ -573,13 +573,21 @@ fn bank_coin(mut p: Painter, ms: f32, dur: f32, layout: FxLayout, resource: Reso
     p.restore()
 }
 
-/// The layer itself: mounted only while an effect is active (freeing its
-/// full-screen canvas backing store on mobile GPUs when idle), redrawing
-/// while the clock ticks.
+/// The layer itself: mounted only while an effect is actually visible on screen
+/// (freeing its full-screen canvas backing store on mobile/iPad GPUs between
+/// effects and while idle), redrawing while the clock ticks.
 pub fn fx_layer(app: AppState) -> impl IntoElement {
-    let has_fx = computed(move || app.fx.with(|list| !list.is_empty()));
+    let size = signal((0.0_f32, 0.0_f32));
+    let has_fx = computed(move || {
+        app.fx.with(|list| {
+            if list.is_empty() {
+                return false;
+            }
+            let now = app.clock.get();
+            list.iter().any(|f| now >= f.start && now < f.end())
+        })
+    });
     when(has_fx, move || {
-        let size = signal((0.0_f32, 0.0_f32));
         canvas(move || {
             let list = app.fx.get();
             if list.is_empty() {
@@ -608,6 +616,11 @@ pub fn fx_layer(app: AppState) -> impl IntoElement {
         .absolute()
         .inset_0()
         .pointer_events(PointerEvents::None)
-        .on_layout(move |frame: &Bounds<Points>| size.set((frame.size.width.0, frame.size.height.0)))
+        .on_layout(move |frame: &Bounds<Points>| {
+            let next = (frame.size.width.0, frame.size.height.0);
+            if size.try_get() != Some(next) {
+                size.try_set(next);
+            }
+        })
     })
 }

@@ -551,18 +551,19 @@ pub fn layer(app: AppState) -> impl IntoElement {
             if w <= 0.0 || h <= 0.0 {
                 return;
             }
-            let same = bubble_size.with_untracked(|cur| {
-                cur.as_ref().is_some_and(|(ca, ct, cs, cm, cw, ch)| {
-                    *ca == anchor
-                        && *ct == text_for_layout
-                        && *cs == side
-                        && *cm == max_bw_key
-                        && (*cw - w).abs() < 0.5
-                        && (*ch - h).abs() < 0.5
-                })
+            let Some(cur) = untracked(|| bubble_size.try_get()) else {
+                return;
+            };
+            let same = cur.as_ref().is_some_and(|(ca, ct, cs, cm, cw, ch)| {
+                *ca == anchor
+                    && *ct == text_for_layout
+                    && *cs == side
+                    && *cm == max_bw_key
+                    && (*cw - w).abs() < 0.5
+                    && (*ch - h).abs() < 0.5
             });
             if !same {
-                bubble_size.set(Some((anchor, text_for_layout.clone(), side, max_bw_key, w, h)));
+                bubble_size.try_set(Some((anchor, text_for_layout.clone(), side, max_bw_key, w, h)));
             }
         };
 

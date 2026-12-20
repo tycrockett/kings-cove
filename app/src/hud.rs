@@ -690,6 +690,9 @@ fn turn_queue(app: AppState) -> impl IntoElement {
         let eor = app.end_of_round_at(now).is_some();
         app.with_display_game(now, |_, g| {
             let n = g.players.len();
+            if n == 0 {
+                return Vec::new();
+            }
             let count = if eor { n } else { n.saturating_sub(1) };
             (1..=count)
                 .map(|k| &g.players[(g.current.index() + k) % n])
@@ -4638,16 +4641,16 @@ fn tray(app: AppState, side: DockSide) -> impl IntoElement {
                     .scrollbar(overflows)
                     .on_layout(move |f: &Bounds<Points>| {
                         let h = f.size.height.0;
-                        if (view_h.get_untracked() - h).abs() >= 0.5 {
-                            view_h.set(h);
+                        if untracked(|| view_h.try_get()).is_some_and(|prev| (prev - h).abs() >= 0.5) {
+                            view_h.try_set(h);
                         }
                     })
                     .child(
                         view()
                             .on_layout(move |f: &Bounds<Points>| {
                                 let h = f.size.height.0;
-                                if (content_h.get_untracked() - h).abs() >= 0.5 {
-                                    content_h.set(h);
+                                if untracked(|| content_h.try_get()).is_some_and(|prev| (prev - h).abs() >= 0.5) {
+                                    content_h.try_set(h);
                                 }
                             })
                             .child(dynamic(content)),
@@ -5379,7 +5382,7 @@ fn turn_glow(app: AppState) -> impl IntoElement {
                 .border(px(5.0))
                 .border_color(hexa(palette::GOLD, 0.9))
                 .pointer_events(PointerEvents::None)
-                .bind_motion(&motion().entering(MotionPreset::Glow))
+                .bind_motion(&motion().entering(MotionPreset::FadeIn))
         })
     })
 }

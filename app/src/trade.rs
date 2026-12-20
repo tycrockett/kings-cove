@@ -1376,8 +1376,8 @@ pub fn trade_composer(app: AppState) -> impl IntoElement {
                         .min_h(px(0.0))
                         .on_layout(move |b: &Bounds<Points>| {
                             let h = b.size.height.0;
-                            if (body_h.get_untracked() - h).abs() > 1.0 {
-                                body_h.set(h);
+                            if untracked(|| body_h.try_get()).is_some_and(|prev| (prev - h).abs() > 1.0) {
+                                body_h.try_set(h);
                             }
                         })
                         .child(

@@ -56,7 +56,7 @@ const DEFAULT_SCALE: f32 = DEFAULT_TILE_PT / S;
 /// draws them again only once they no longer cover the view. Kept modest so
 /// high-DPI mobile GPUs (e.g. iOS Safari 3× Retina) stay well within canvas
 /// backing-store limits.
-const OVERSCAN: f32 = 0.12;
+const OVERSCAN: f32 = 0.06;
 /// The most a pinch stretches the layers as drawn before they are drawn
 /// again, sharp, at the new zoom.
 const MAX_STRETCH: f32 = 1.5;
@@ -2444,10 +2444,15 @@ pub fn draw_ground(s: &Scene, skip: &[TileId], skip_roads: &[EdgeId]) -> Painter
 /// ground highlights/previews, and animated living nature (swaying trees,
 /// grazing sheep, rustling bushes) — strictly above ground/borders/roads and
 /// strictly below buildings & units.
+#[cfg(test)]
 pub fn draw_spells(s: &Scene) -> Painter {
+    draw_spells_onto(Painter::new(), s)
+}
+
+fn draw_spells_onto(p: Painter, s: &Scene) -> Painter {
     let g = s.game;
     let px1 = 1.0 / s.cam.scale;
-    let mut p = world(s, Painter::new());
+    let mut p = world(s, p);
     // Culled drifting ocean clouds, foaming sea rocks, wave glints & medieval caravel.
     p = ocean_ambience(p, s, px1);
     // Windfall cast: a wave of light rippling underneath the board, visible
@@ -3259,10 +3264,15 @@ fn movement_badge_pos(at: (f32, f32), ur: f32) -> (f32, f32) {
 
 /// The top layer: badges, buildings, animated units/bandits/mines, and combat
 /// overlays — lightweight and fast to repaint at ~7 FPS idle / 60 FPS active.
+#[cfg(test)]
 pub fn draw_pieces(s: &Scene) -> Painter {
+    draw_pieces_onto(Painter::new(), s)
+}
+
+fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
     let g = s.game;
     let px1 = 1.0 / s.cam.scale;
-    let mut p = world(s, Painter::new());
+    let mut p = world(s, p);
 
     let skip_scenery = jelly_tiles(s.anims);
     for t in g.board.tile_ids().filter(|&t| !skip_scenery.contains(&t) && on_screen(s, tile_pos(g, t), 1.4 * S)) {
@@ -5885,7 +5895,7 @@ fn build_drop_anim(
         }
         _ => {}
     }
-    p.restore()
+    p
 }
 
 /// Bandit snatching an item: cheeky shadow smoke puff + stray gold coins spilling out.
@@ -7471,62 +7481,34 @@ pub fn board_view(app: AppState) -> impl IntoElement {
     .absolute()
     .inset_0()
     .pointer_events(PointerEvents::None);
-    let spells = canvas(move || {
-        let size = size.get();
-        let mode = app.mode.get();
-        let inspect = app.inspect.get();
-        let spectating = app.is_spectating();
-        let spectator_on = app.spectator_on.get();
+    // Pace the merged dynamic board layer cleanly: full 60 FPS whenever board
+    // animations or replays are actively running, and quantized ~10 FPS during
+    // idle shimmer or screen-wide FX banners (e.g. "Your turn!") so mobile/iPad
+    // Safari never floods JSON or GPU canvas backing stores.
+    let board_tick = computed(move || {
         let now = app.clock.get();
-        app.replay_step.get();
-        let eor = app.end_of_round_at(now).is_some();
-        let held = app.is_camera_held(now);
-        app.anims.with(|anims| {
-            action_hl_live.with(|action_hl| {
-                app.with_display_game(now, |v, g| {
-                    let theme = app.current_season_theme(g.season.current, now);
-                    let cam = drawn.get()?;
-                    let (draw_mode, draw_inspect, spectator_actor) = if !spectating && g.is_active(v.seat) && !eor {
-                        (mode, inspect, None)
-                    } else if inspect.is_none()
-                        && !eor
-                        && !held
-                        && let Some((actor, remote_mode, remote_inspect)) =
-                            spectator_overlay(g, v.seat, spectating, spectator_on, v.activity.as_ref())
-                    {
-                        (remote_mode, remote_inspect, Some(actor))
-                    } else {
-                        (mode, inspect, None)
-                    };
-                    Some(draw_spells(&Scene {
-                        anims,
-                        now,
-                        mode: draw_mode,
-                        inspect: draw_inspect,
-                        spectating,
-                        spectator_actor,
-                        theme,
-                        action_highlight: action_hl.as_ref(),
-                        ..Scene::bare(g, v.seat, cam, size)
-                    }))
-                })
-                .flatten()
-            })
-            .unwrap_or_default()
-        })
-    })
-    .absolute()
-    .inset_0()
-    .pointer_events(PointerEvents::None);
+        let fast = app.is_replaying(now)
+            || app.anims.with_untracked(|a| a.iter().any(|x| now >= x.start && now < x.end()));
+        if fast {
+            (true, now.to_bits())
+        } else {
+            (false, (now / 100.0).floor() as u64)
+        }
+    });
     let group_attack_cache = stored(None::<((u64, u64, Mode), Option<GroupAttackPlan>)>);
-    let pieces = canvas(move || {
+    // Single merged foreground canvas (spells + living nature + action overlay +
+    // buildings/units + combat anims + tutorial highlight) cuts full-screen
+    // high-DPI canvas backing-store VRAM by 60%+ on iPad/iOS Safari.
+    let foreground = canvas(move || {
         let size = size.get();
         let mode = app.mode.get();
         let inspect = app.inspect.get();
         let spectating = app.is_spectating();
         let spectator_on = app.spectator_on.get();
-        let now = app.clock.get();
+        let _ = board_tick.get();
+        let now = app.clock.get_untracked();
         let replay_step = app.replay_step.get();
+        let tutorial_target = crate::tutorial::board_hint(app).map(|(t, _)| t);
         let eor = app.end_of_round_at(now).is_some();
         let held = app.is_camera_held(now);
         app.anims.with(|anims| {
@@ -7559,7 +7541,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                             None
                         }
                     });
-                    Some(draw_pieces(&Scene {
+                    let scene = Scene {
                         mode: draw_mode,
                         inspect: draw_inspect,
                         anims,
@@ -7570,30 +7552,18 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                         action_highlight: action_hl.as_ref(),
                         group_attack_plan: cached_plan.as_ref(),
                         ..base
-                    }))
+                    };
+                    let mut p = draw_spells_onto(Painter::new(), &scene);
+                    p = draw_pieces_onto(p, &scene);
+                    if let Some(target) = tutorial_target {
+                        p = draw_tutorial_highlight_onto(p, &scene, target, now);
+                    }
+                    Some(p)
                 })
                 .flatten()
             })
             .unwrap_or_default()
         })
-    })
-    .absolute()
-    .inset_0()
-    .pointer_events(PointerEvents::None);
-    let tutorial_hl = canvas(move || {
-        let Some((target, _)) = crate::tutorial::board_hint(app) else {
-            return Painter::new();
-        };
-        let size = size.get();
-        let now = app.clock.get();
-        let Some(cam) = drawn.get() else {
-            return Painter::new();
-        };
-        app.with_display_game(now, |v, g| {
-            let s = Scene::bare(g, v.seat, cam, size);
-            draw_tutorial_highlight(&s, target, now)
-        })
-        .unwrap_or_default()
     })
     .absolute()
     .inset_0()
@@ -7651,9 +7621,18 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             pill_box.top(px(placed.box_y))
         };
 
+        // Size the leader canvas tightly to the line/dot bounding box instead of
+        // allocating a full-screen 2× Retina backing store just for a short pointer.
+        let pad = 10.0_f32;
+        let ox = placed.dot_x.min(placed.lead_x) - pad;
+        let oy = placed.dot_y.min(placed.lead_y) - pad;
+        let lw = (placed.dot_x.max(placed.lead_x) - placed.dot_x.min(placed.lead_x) + 2.0 * pad).max(16.0);
+        let lh = (placed.dot_y.max(placed.lead_y) - placed.dot_y.min(placed.lead_y) + 2.0 * pad).max(16.0);
         let leader = canvas(move || {
             let mut p = Painter::new();
-            let dist = ((placed.dot_x - placed.lead_x).powi(2) + (placed.dot_y - placed.lead_y).powi(2)).sqrt();
+            let (lx, ly) = (placed.lead_x - ox, placed.lead_y - oy);
+            let (dx, dy) = (placed.dot_x - ox, placed.dot_y - oy);
+            let dist = ((dx - lx).powi(2) + (dy - ly).powi(2)).sqrt();
             if dist > 4.0 {
                 // Dark halo behind golden leader line so it reads clearly over light or dark terrain.
                 p = p
@@ -7661,25 +7640,28 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                     .line_width(4.0)
                     .line_cap(LineCap::Round)
                     .begin_path()
-                    .move_to(placed.lead_x, placed.lead_y)
-                    .line_to(placed.dot_x, placed.dot_y)
+                    .move_to(lx, ly)
+                    .line_to(dx, dy)
                     .stroke();
                 p = p
                     .stroke_color(hexa(palette::GOLD, 0.92))
                     .line_width(2.0)
                     .line_cap(LineCap::Round)
                     .begin_path()
-                    .move_to(placed.lead_x, placed.lead_y)
-                    .line_to(placed.dot_x, placed.dot_y)
+                    .move_to(lx, ly)
+                    .line_to(dx, dy)
                     .stroke();
             }
             p = p.fill_color(hexa(0x14100b, 0.85));
-            p = art::circle(p, (placed.dot_x, placed.dot_y), 5.0).fill();
+            p = art::circle(p, (dx, dy), 5.0).fill();
             p = p.fill_color(hex(palette::GOLD));
-            art::circle(p, (placed.dot_x, placed.dot_y), 3.4).fill()
+            art::circle(p, (dx, dy), 3.4).fill()
         })
         .absolute()
-        .inset_0()
+        .left(px(ox))
+        .top(px(oy))
+        .w(px(lw))
+        .h(px(lh))
         .pointer_events(PointerEvents::None);
 
         Some(
@@ -7704,9 +7686,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         .bind_translate_y(&shift_y)
         .bind_scale(&stretch)
         .child(ground)
-        .child(spells)
-        .child(pieces)
-        .child(tutorial_hl);
+        .child(foreground);
     view()
         .absolute()
         .inset_0()
@@ -7714,8 +7694,8 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         .test_id("board")
         .on_layout(move |frame: &Bounds<Points>| {
             let next = (frame.size.width.0, frame.size.height.0);
-            if size.get_untracked() != next {
-                size.set(next);
+            if untracked(|| size.try_get()).is_some_and(|prev| prev != next) {
+                size.try_set(next);
                 refit();
             }
         })
@@ -8188,10 +8168,15 @@ fn place_tutorial_tooltip_with_clearance(
 
 /// Draws a gentle pulsing golden highlight around a tutorial/scenario target
 /// (tile hex, road edge, or settlement corner) without obscuring board artwork.
+#[cfg(test)]
 fn draw_tutorial_highlight(s: &Scene, target: ScenarioHintTarget, now: f64) -> Painter {
+    draw_tutorial_highlight_onto(Painter::new(), s, target, now)
+}
+
+fn draw_tutorial_highlight_onto(p: Painter, s: &Scene, target: ScenarioHintTarget, now: f64) -> Painter {
     let g = s.game;
     let px1 = 1.0 / s.cam.scale;
-    let mut p = world(s, Painter::new());
+    let mut p = world(s, p);
     let pulse = 0.5 + 0.5 * ((now / 420.0) as f32).sin();
     let glow_alpha = 0.14 + 0.14 * pulse;
     let ring_alpha = 0.72 + 0.25 * pulse;
@@ -9907,5 +9892,49 @@ mod tests {
             assert_eq!(saves, restores, "unbalanced save/restore for {target:?}: saves={saves}, restores={restores}");
             assert!(saves >= 1, "expected world transform save/restore pair");
         }
+    }
+
+    #[test]
+    fn draw_pieces_with_build_drop_and_spells_balance_canvas_save_and_restore() {
+        use kings_cove_engine::BuildingKind;
+        use nsh_core::canvas::CanvasOp;
+        let (g, scen) = kings_cove_engine::ScenarioState::start(kings_cove_engine::ScenarioId::Episode1, "Astrid");
+        let cam = Camera::fit(&g, (0.0, 0.0, 820.0, 820.0));
+        let lm = scen.landmarks;
+        let v = lm.player_town;
+        for kind in [BuildingKind::Outpost, BuildingKind::Town, BuildingKind::City] {
+            let anim = Anim {
+                start: 100.0,
+                dur: 550.0,
+                kind: AnimKind::BuildDrop { vertex: v, color: palette::player(PlayerId(0)), kind },
+            };
+            let mut scene = Scene::bare(&g, PlayerId(0), cam, (820.0, 820.0));
+            scene.anims = std::slice::from_ref(&anim);
+            scene.now = 250.0;
+            let pieces = draw_pieces(&scene).finish();
+            let saves = pieces.ops.iter().filter(|op| matches!(op, CanvasOp::Save)).count();
+            let restores = pieces.ops.iter().filter(|op| matches!(op, CanvasOp::Restore)).count();
+            assert_eq!(
+                saves, restores,
+                "unbalanced save/restore in draw_pieces during BuildDrop({kind:?}): saves={saves}, restores={restores}"
+            );
+            // Verify world transform was never prematurely popped (depth never drops below 0).
+            let mut depth = 0_i32;
+            for op in &pieces.ops {
+                match op {
+                    CanvasOp::Save => depth += 1,
+                    CanvasOp::Restore => {
+                        depth -= 1;
+                        assert!(depth >= 0, "canvas restore underflow during BuildDrop({kind:?})");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let scene = Scene::bare(&g, PlayerId(0), cam, (820.0, 820.0));
+        let spells = draw_spells(&scene).finish();
+        let s_saves = spells.ops.iter().filter(|op| matches!(op, CanvasOp::Save)).count();
+        let s_restores = spells.ops.iter().filter(|op| matches!(op, CanvasOp::Restore)).count();
+        assert_eq!(s_saves, s_restores, "unbalanced save/restore in draw_spells");
     }
 }

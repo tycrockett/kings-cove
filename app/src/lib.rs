@@ -154,7 +154,9 @@ pub(crate) fn water_backdrop() -> impl IntoElement {
     .absolute()
     .inset_0()
     .pointer_events(PointerEvents::None)
-    .on_layout(move |f: &Bounds<Points>| size.set((f.size.width.0, f.size.height.0)))
+    .on_layout(move |f: &Bounds<Points>| {
+        size.try_set((f.size.width.0, f.size.height.0));
+    })
 }
 
 pub(crate) fn field(placeholder: &str, value: Signal<String>) -> impl IntoElement {
@@ -187,7 +189,9 @@ pub(crate) fn ts_nine_slice_bg(ns: sprites::NineSlice, edge_scale: f32) -> View 
         .absolute()
         .inset_0()
         .pointer_events(PointerEvents::None)
-        .on_layout(move |f: &Bounds<Points>| sz.set((f.size.width.0, f.size.height.0)))
+        .on_layout(move |f: &Bounds<Points>| {
+            sz.try_set((f.size.width.0, f.size.height.0));
+        })
         .child(
             canvas(move || {
                 let (w, h) = sz.get();

@@ -4173,24 +4173,16 @@ impl AppState {
                 self.focus.set(None);
                 self.economy_resource.set(None);
                 self.economy_preview.set(None);
-        self.dismiss_briefing();
-        let now = now_ms();
-        let interrupting_replay = self.is_replaying(now) || self.fx_cursor.get() > now + 200.0;
-        self.clear_replay();
-        if interrupting_replay {
-            self.anims.update(|a| a.retain(|x| x.start <= now));
-            self.fx.update(|f| f.retain(|x| x.start <= now));
-            self.fx_cursor.replace(now);
-            self.follow_settled(now);
-        }
+                self.dismiss_briefing();
+                self.clear_replay();
                 self.build_open.set(false);
                 self.units_open.set(false);
                 self.clear_held_units();
                 self.trade_open.set(false);
                 self.spellbook_open.set(false);
                 self.mage_upgrade.set(None);
-        self.confirm_end_turn.set(false);
-        self.victory_dismissed.set(false);
+                self.confirm_end_turn.set(false);
+                self.victory_dismissed.set(false);
                 self.nudge.set(None);
             }
         }
@@ -5699,17 +5691,18 @@ impl AppState {
                     visual_at = Some(at_t);
                 }
                 Event::RobberSpawned { robber, tile } if pending_hoard_ambush.is_some() => {
-                    let ambush_start = pending_hoard_ambush.take().unwrap();
-                    anims.push(Anim {
-                        start: ambush_start,
-                        dur: board::AMBUSH_MS,
-                        kind: AnimKind::BanditAmbush { robber, tile },
-                    });
-                    cues.push((ambush_start + 220.0, (Cue::Omen, 0.75, 0.92)));
-                    if !own {
-                        cursor = cursor.max(ambush_start + board::AMBUSH_MS * 0.7);
+                    if let Some(ambush_start) = pending_hoard_ambush.take() {
+                        anims.push(Anim {
+                            start: ambush_start,
+                            dur: board::AMBUSH_MS,
+                            kind: AnimKind::BanditAmbush { robber, tile },
+                        });
+                        cues.push((ambush_start + 220.0, (Cue::Omen, 0.75, 0.92)));
+                        if !own {
+                            cursor = cursor.max(ambush_start + board::AMBUSH_MS * 0.7);
+                        }
+                        visual_at = Some(ambush_start);
                     }
-                    visual_at = Some(ambush_start);
                 }
                 Event::WardStruck { caster, tile, .. } => {
                     let ward_start = last_unit_move
@@ -5788,23 +5781,24 @@ impl AppState {
                     visual_at = Some(spell_start + impact_offset);
                 }
                 Event::RobberRelocated { robber, from, to, .. } if pending_lure_reel.is_some() => {
-                    let reel_start = pending_lure_reel.take().unwrap();
-                    let reel_dur = if slow_bot { 720.0 } else { 460.0 };
-                    let reel_end = reel_start + reel_dur;
-                    anims.push(Anim {
-                        start: reel_start,
-                        dur: reel_dur,
-                        kind: AnimKind::Slide {
-                            piece: board::Piece::Robber(robber),
-                            from: board::piece_pos(cur_game, from),
-                            to: board::piece_pos(cur_game, to),
-                        },
-                    });
-                    last_robber_move = Some((to, reel_end));
-                    if !own {
-                        cursor = cursor.max(reel_end + if slow_bot { 200.0 } else { 0.0 });
+                    if let Some(reel_start) = pending_lure_reel.take() {
+                        let reel_dur = if slow_bot { 720.0 } else { 460.0 };
+                        let reel_end = reel_start + reel_dur;
+                        anims.push(Anim {
+                            start: reel_start,
+                            dur: reel_dur,
+                            kind: AnimKind::Slide {
+                                piece: board::Piece::Robber(robber),
+                                from: board::piece_pos(cur_game, from),
+                                to: board::piece_pos(cur_game, to),
+                            },
+                        });
+                        last_robber_move = Some((to, reel_end));
+                        if !own {
+                            cursor = cursor.max(reel_end + if slow_bot { 200.0 } else { 0.0 });
+                        }
+                        visual_at = Some(reel_end);
                     }
-                    visual_at = Some(reel_end);
                 }
                 Event::RobberWandered { to, .. } | Event::RobberRelocated { to, .. } => {
                     let mut shown = board::anims_for(cur_game, event, cursor);
@@ -6054,7 +6048,8 @@ impl AppState {
         if !delay.is_finite() || delay < 1.0 {
             show();
         } else {
-            self.root.run(|| set_timeout(Duration::from_secs_f64(delay / 1000.0), show));
+            let clamped_ms = delay.min(3_600_000.0);
+            self.root.run(|| set_timeout(Duration::from_secs_f64(clamped_ms / 1000.0), show));
         }
     }
 
@@ -6109,19 +6104,17 @@ impl AppState {
                 let _guard = guard;
                 let mut last = f64::MIN;
                 loop {
-                    // Active animations (`ms <= FRAME_MS`) pace directly to display
-                    // vsync (`next_frame`) on every frame (native 60Hz / 120Hz ProMotion)
-                    // with zero frame-skipping gate. On web (`wasm32`), idle shimmer also
-                    // paces to `requestAnimationFrame` (`next_frame`) with the frame-skip
-                    // gate so 30 FPS ambient motion stays locked to display vsync without
-                    // `setTimeout` drift; native idle shimmer sleeps via timer.
+                    // Pace to display vsync (`next_frame`) and cap active animations at ~60 FPS
+                    // (`14.5ms` gate) so 120 Hz ProMotion screens (iPad Pro) never flood WASM/JSON
+                    // serialization and Safari's Canvas2D compositor at 120 FPS.
                     if ms <= FRAME_MS || cfg!(target_arch = "wasm32") {
                         next_frame().await;
                     } else {
                         timer(Duration::from_millis(ms)).await;
                     }
                     let now = now_ms();
-                    if ms <= FRAME_MS || now - last + 2.0 >= ms as f64 {
+                    let gate = if ms <= FRAME_MS { 14.5 } else { (ms as f64 - 2.0).max(0.0) };
+                    if now - last >= gate {
                         last = now;
                         this.tick(ms);
                     }
@@ -6189,10 +6182,21 @@ impl AppState {
             || self.pending_scenario_focus.get().is_some()
             || self.scenario_turn_waiting.get_untracked()
             || now < self.camera_hold_until.get();
+        let anims_active = self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now));
+        let fx_active = self.fx.with_untracked(|f| f.iter().any(|x| x.end() > now));
+        // Clear finished board animations right away (even while a screen-wide turn
+        // banner or camera hold continues) so `jelly_tiles` / `road_build_edges`
+        // return to the cached `ground` layer instead of redrawing every frame.
+        if !replaying && !anims_active && self.anims.with_untracked(|a| !a.is_empty()) {
+            self.anims.set(Vec::new());
+        }
+        if !fx_active && self.fx.with_untracked(|f| !f.is_empty()) {
+            self.fx.set(Vec::new());
+        }
         let busy = replaying
             || camera_pending
-            || self.anims.with_untracked(|a| a.iter().any(|x| x.end() > now))
-            || self.fx.with_untracked(|f| f.iter().any(|x| x.end() > now))
+            || anims_active
+            || fx_active
             || mana_until > now
             || season_fading;
         self.follow_settled(now);
