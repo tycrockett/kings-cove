@@ -224,7 +224,7 @@ fn necromancer_spawns_solo_ramps_two_until_four_then_one_to_eight_and_never_adop
 }
 
 #[test]
-fn necromancer_spawns_two_at_three_to_five_caps_at_four_wraiths_and_eight_total() {
+fn necromancer_spawns_two_per_turn_caps_at_four_wraiths_and_five_total() {
     let mut g = undead_vs_human_game();
     let mut rng = Rng::new(19);
     let t0 = TileId(0);
@@ -269,16 +269,10 @@ fn necromancer_spawns_two_at_three_to_five_caps_at_four_wraiths_and_eight_total(
     assert_eq!(g.necro_wraith_count(necro), 4, "Wraiths must cap at 4");
     assert_eq!(g.necro_retinue_used(necro), 5, "3 minions must spawn 2 next turn to reach 5 (4 Wraiths + 1 Skeleton)");
 
-    // 5 -> 6 -> 7 -> 8 (1 Skeleton per turn), then stops at 8.
+    // Auto-spawning must stop at 5 total minions.
     advance(&mut g);
-    assert_eq!(g.necro_retinue_used(necro), 6);
-    advance(&mut g);
-    assert_eq!(g.necro_retinue_used(necro), 7);
-    advance(&mut g);
-    assert_eq!(g.necro_retinue_used(necro), 8);
+    assert_eq!(g.necro_retinue_used(necro), 5, "Auto-spawning must stop at 5 total minions");
     assert_eq!(g.necro_wraith_count(necro), 4);
-    advance(&mut g);
-    assert_eq!(g.necro_retinue_used(necro), 8, "Auto-spawning must stop at 8 total minions");
 }
 
 #[test]
@@ -319,7 +313,7 @@ fn rune_vault_heals_adjacent_necromancers_one_hp_per_turn_even_in_summer() {
 }
 
 #[test]
-fn command_tether_unbound_decay_and_summer_dried_mist_weakness() {
+fn command_tether_one_tile_unbound_decay_and_summer_dried_mist_weakness() {
     let mut g = undead_vs_human_game();
     let mut rng = Rng::new(17);
     let t0 = TileId(0);
@@ -329,34 +323,29 @@ fn command_tether_unbound_decay_and_summer_dried_mist_weakness() {
         .tile_ids()
         .find(|&t| g.board.tile_hex_distance(t0, t) == 2)
         .unwrap();
-    let t_dist3 = g
-        .board
-        .tile_ids()
-        .find(|&t| g.board.tile_hex_distance(t0, t) == 3)
-        .unwrap();
     let v0 = g.board.tile(t0).vertices[0];
     g.buildings[v0.index()] = Some(Building::new(P0, BuildingKind::Town));
 
     let necro = spawn_unit(&mut g, P0, UnitKind::Necromancer, t0);
-    let skel_near = spawn_unit(&mut g, P0, UnitKind::Skeleton, t_dist2);
-    let skel_far = spawn_unit(&mut g, P0, UnitKind::Skeleton, t_dist3);
-    unit_mut(&mut g, skel_near).hp = 1; // wounded to test Drowned Ground regen vs Summer Dried Mist
+    let skel_near = spawn_unit(&mut g, P0, UnitKind::Skeleton, t_dist1);
+    let skel_far = spawn_unit(&mut g, P0, UnitKind::Skeleton, t_dist2);
     g.players[0].resources = res(10, 10, 10, 10, 5);
 
-    // Autumn: tether is 2 tiles -> skel_near (dist 2) is tethered, skel_far (dist 3) is Unbound!
+    // Autumn: tether is 1 tile -> skel_near (dist 1) is safe, skel_far (dist 2) is Unbound!
     g.season.current = Season::Autumn;
-    assert_eq!(g.necro_tether_radius(), 2);
+    assert_eq!(g.necro_tether_radius(), 1);
     assert!(!g.is_unbound_minion(g.unit(skel_near).unwrap()));
     assert!(g.is_unbound_minion(g.unit(skel_far).unwrap()));
 
-    // First round: skel_far decays 2 -> 1 HP (1 grace turn!).
+    // First round: skel_far decays 2 -> 1 HP (1 grace turn!), skel_near stays healthy.
     full_round_back_to(&mut g, P0, &mut rng);
-    assert_eq!(g.unit(skel_far).unwrap().hp, 1, "Unbound Skeleton decays 2 -> 1 HP on first turn");
+    assert_eq!(g.unit(skel_near).unwrap().hp, 2, "Skeleton within 1 tile stays safe");
+    assert_eq!(g.unit(skel_far).unwrap().hp, 1, "Unbound Skeleton at distance 2 decays 2 -> 1 HP on first turn");
 
     // Second round still Unbound: skel_far crumbles to dust (and does NOT drop a Bone Pile).
     full_round_back_to(&mut g, P0, &mut rng);
     assert!(g.unit(skel_far).is_none(), "Unbound Skeleton crumbles on second turn");
-    assert!(g.bone_pile_at(t_dist3).is_none(), "Decay deaths must not loop into Bone Piles");
+    assert!(g.bone_pile_at(t_dist2).is_none(), "Decay deaths must not loop into Bone Piles");
 
     // Drowned Ground healing works in Autumn on t0.
     let skel_home = spawn_unit(&mut g, P0, UnitKind::Skeleton, t0);
@@ -364,91 +353,86 @@ fn command_tether_unbound_decay_and_summer_dried_mist_weakness() {
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.unit(skel_home).unwrap().hp, 2, "Drowned Ground regenerates +1 HP outside Summer");
 
-    // Summer (High Sun — Dried Mist): tether shrinks to 1 tile, Drowned Ground stops healing & double-spawning!
+    // Summer (High Sun — Dried Mist): tether remains 1 tile and Drowned Ground pauses healing.
     g.season.current = Season::Summer;
     assert_eq!(g.necro_tether_radius(), 1);
-    assert!(g.is_unbound_minion(g.unit(skel_near).unwrap()), "Distance 2 becomes Unbound in Summer");
-    assert!(!g.is_unbound_minion(&Unit::new(UnitId(999), P0, UnitKind::Skeleton, t_dist1)));
+    assert!(!g.is_unbound_minion(g.unit(skel_near).unwrap()), "Distance 1 remains tethered in Summer");
+    assert!(g.is_unbound_minion(&Unit::new(UnitId(999), P0, UnitKind::Skeleton, t_dist2)));
 
     unit_mut(&mut g, skel_home).hp = 1;
     unit_mut(&mut g, necro).necro_unfunded = false;
     g.players[0].resources = res(10, 10, 10, 10, 5);
-    let seq = g.event_seq;
     full_round_back_to(&mut g, P0, &mut rng);
-    let events = events_since(&g, seq);
     assert_eq!(g.unit(skel_home).unwrap().hp, 1, "Summer Dried Mist pauses Drowned Ground regen");
-    assert!(
-        events.iter().any(|e| matches!(e, Event::MinionDecayed { unit, .. } if *unit == skel_near)),
-        "Summer Shrinking Tether causes distance-2 Skeleton to decay"
-    );
 }
 
 #[test]
-fn fallen_bones_drop_on_all_deaths_raised_via_one_mana_spell_and_cleared_by_living() {
+fn fallen_bones_drop_on_all_deaths_auto_rise_at_end_of_turn_within_one_tile_and_cleared_by_living() {
     let mut g = undead_vs_human_game();
     let mut rng = Rng::new(29);
     let t0 = TileId(0);
     let t1 = g.board.tile(t0).neighbors[0];
     let t2 = g.board.tile(t0).neighbors[1];
+    let t_dist2 = g
+        .board
+        .tile_ids()
+        .find(|&t| g.board.tile_hex_distance(t0, t) == 2)
+        .unwrap();
 
     let necro = spawn_unit(&mut g, P0, UnitKind::Necromancer, t0);
+    // Lv 1 Necromancer only knows Mire-Curse (Raise Skeleton spell was removed).
+    assert_eq!(g.unit(necro).unwrap().known_spells(), vec![Spell::MireCurse]);
+
     let killer = spawn_unit(&mut g, P0, UnitKind::Wraith, t0);
     let civilian = spawn_unit(&mut g, P1, UnitKind::Villager, t1);
     unit_mut(&mut g, civilian).hp = 1;
-    g.players[0].resources = res(10, 10, 10, 10, 0);
-    g.season.current = Season::Autumn;
-
-    // 1. Killing ANY unit (including a civilian Villager) grants +1 Mana AND drops Fallen Bones on t1.
-    g.apply(P0, Action::Attack { unit: killer, target: Target::Unit(civilian) }, &mut rng).unwrap();
-    assert_eq!(g.players[0].resources.mana, 1, "Any kill must grant +1 Mana via Soul Toll");
-    assert!(g.bone_pile_at(t1).is_some(), "Even civilian deaths must drop a Bone Pile on that tile");
-
-    // 2. Without a Bone Pile on t2, RaiseSkeleton is rejected.
-    assert_eq!(
-        g.can_cast_mage_spell(P0, necro, Spell::RaiseSkeleton, MageSpellTarget::Tile(t2)),
-        Err(RuleError::SpellTarget)
-    );
-
-    // 3. Necromancer spends that 1 Mana to cast Raise Skeleton on the adjacent Bone Pile!
-    let seq = g.event_seq;
-    g.apply(
-        P0,
-        Action::CastMageSpell { unit: necro, spell: Spell::RaiseSkeleton, target: MageSpellTarget::Tile(t1) },
-        &mut rng,
-    )
-    .unwrap();
-    let events = events_since(&g, seq);
-    assert_eq!(g.players[0].resources.mana, 0, "Raise Skeleton costs 1 Mana");
-    assert!(g.bone_pile_at(t1).is_none(), "Raise Skeleton must consume the Bone Pile");
-    assert!(
-        events.iter().any(|e| matches!(e, Event::BonePileRaised { necromancer, tile, .. } if *necromancer == necro && *tile == t1)),
-        "Raise Skeleton should emit BonePileRaised"
-    );
-    assert!(g.units.iter().any(|u| {
-        u.owner == P0
-            && u.kind == UnitKind::Skeleton
-            && u.tile == t1
-            && u.recruit_origin == Some(kings_cove_engine::RecruitOrigin::Necromancer(necro))
-            && u.summoner.is_none()
-    }));
-
-    // 4. Bone Piles are NOT auto-consumed at end of turn without casting the spell; Bandits also drop Bone Piles.
     let robber = spawn_robber(&mut g, t2);
     let killer2 = spawn_unit(&mut g, P0, UnitKind::Wraith, t0);
     g.robbers.iter_mut().find(|r| r.id == robber).unwrap().hp = 1;
-    g.apply(P0, Action::Attack { unit: killer2, target: Target::Robber(robber) }, &mut rng).unwrap();
-    assert_eq!(g.players[0].resources.mana, 1, "Bandit kill grants +1 Mana");
-    assert!(g.bone_pile_at(t2).is_some(), "Bandit death must drop a Bone Pile");
-    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
-    assert!(g.bone_pile_at(t2).is_some(), "End of turn must not auto-consume Bone Piles for free");
 
-    // 5. A living Human unit stepping onto a Bone Pile clears it!
-    let t2_nb = g.board.tile(t2).neighbors.iter().copied().find(|&t| !g.occupied(t) && t != t0 && t != t1).unwrap();
-    let knight = spawn_unit(&mut g, P1, UnitKind::Knight, t2_nb);
+    g.players[0].resources = res(10, 10, 10, 10, 0);
+    g.season.current = Season::Autumn;
+
+    // 1. Killing ANY unit (including a civilian Villager or bandit) grants +1 Mana AND drops Fallen Bones.
+    g.apply(P0, Action::Attack { unit: killer, target: Target::Unit(civilian) }, &mut rng).unwrap();
+    g.apply(P0, Action::Attack { unit: killer2, target: Target::Robber(robber) }, &mut rng).unwrap();
+    assert_eq!(g.players[0].resources.mana, 2, "Each kill must grant +1 Mana via Soul Toll");
+    assert!(g.bone_pile_at(t1).is_some(), "Even civilian deaths must drop a Bone Pile on that tile");
+    assert!(g.bone_pile_at(t2).is_some(), "Bandit death must drop a Bone Pile");
+    // Place an additional Bone Pile at distance 2 (out of 1-tile range) to verify it does NOT auto-rise.
+    g.bone_piles.push(kings_cove_engine::BonePile { tile: t_dist2, last_round: g.round + 2 });
+
+    // 2. End turn: BOTH Bone Piles within 1 tile (t1 and t2) rise automatically for 0 Mana, IN ADDITION to 2 auto-spawns!
+    let seq = g.event_seq;
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+    let events = events_since(&g, seq);
+    assert_eq!(g.players[0].resources.mana, 2, "Passive bone raising costs 0 Mana");
+    assert!(g.bone_pile_at(t1).is_none(), "Adjacent Bone Pile on t1 must rise at end of turn");
+    assert!(g.bone_pile_at(t2).is_none(), "Adjacent Bone Pile on t2 must rise at end of turn");
+    assert!(g.bone_pile_at(t_dist2).is_some(), "Bone Pile at distance 2 must NOT auto-rise");
+    let raised_events: Vec<TileId> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::BonePileRaised { necromancer, tile, .. } if *necromancer == necro => Some(*tile),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(raised_events.len(), 2, "Both adjacent Bone Piles must emit BonePileRaised");
+    assert!(raised_events.contains(&t1) && raised_events.contains(&t2));
+    // 2 auto-spawned Skeletons + 2 Bone-raised Skeletons = 4 tethered Skeletons in one turn!
+    assert_eq!(
+        g.necro_retinue_used(necro),
+        4,
+        "Bone raising runs in addition to normal 2/turn auto-spawning"
+    );
+
+    // 3. A living Human unit stepping onto the remaining Bone Pile at t_dist2 clears it!
+    let nb = g.board.tile(t_dist2).neighbors.iter().copied().find(|&t| !g.occupied(t)).unwrap();
+    let knight = spawn_unit(&mut g, P1, UnitKind::Knight, nb);
     let seq2 = g.event_seq;
-    g.apply(P1, Action::MoveUnit { unit: knight, to: t2 }, &mut rng).unwrap();
-    assert!(g.bone_pile_at(t2).is_none(), "Living unit stepping onto Bone Pile must clear it");
-    assert!(events_since(&g, seq2).iter().any(|e| matches!(e, Event::BonePileCleared { player, tile } if *player == P1 && *tile == t2)));
+    g.apply(P1, Action::MoveUnit { unit: knight, to: t_dist2 }, &mut rng).unwrap();
+    assert!(g.bone_pile_at(t_dist2).is_none(), "Living unit stepping onto Bone Pile must clear it");
+    assert!(events_since(&g, seq2).iter().any(|e| matches!(e, Event::BonePileCleared { player, tile } if *player == P1 && *tile == t_dist2)));
 }
 
 #[test]
@@ -813,7 +797,7 @@ fn uncleared_fallen_bones_turn_tile_diseased_and_hurt_only_living_units() {
 }
 
 #[test]
-fn raise_skeleton_exceeds_eight_cap_and_preserves_bone_caller_summon() {
+fn passive_bone_raising_exceeds_five_cap_raises_all_within_one_tile_and_preserves_bone_caller_summon() {
     let mut g = undead_vs_human_game();
     let mut rng = Rng::new(79);
     let t0 = TileId(0);
@@ -826,13 +810,13 @@ fn raise_skeleton_exceeds_eight_cap_and_preserves_bone_caller_summon() {
     unit_mut(&mut g, necro).level = 3;
     g.players[0].resources = res(10, 10, 10, 10, 10);
 
-    // Give the Necromancer a full 8-minion auto-spawn retinue spread across nearby tiles.
-    for i in 0..8 {
-        let tile = if i < 4 { t1 } else { t2 };
+    // Give the Necromancer a full 5-minion auto-spawn retinue spread across nearby tiles.
+    for i in 0..5 {
+        let tile = if i < 3 { t1 } else { t2 };
         let id = spawn_unit(&mut g, P0, UnitKind::Skeleton, tile);
         unit_mut(&mut g, id).recruit_origin = Some(kings_cove_engine::RecruitOrigin::Necromancer(necro));
     }
-    assert_eq!(g.necro_retinue_used(necro), 8);
+    assert_eq!(g.necro_retinue_used(necro), 5);
 
     // Summon a Sea-Colossus on t3.
     g.apply(
@@ -848,17 +832,13 @@ fn raise_skeleton_exceeds_eight_cap_and_preserves_bone_caller_summon() {
         .expect("Sea-Colossus must be summoned")
         .id;
 
-    // Next turn: cast Raise Skeleton (1 Mana) on a Bone Pile at t1 -> exceeds 8 cap (9!) AND keeps Sea-Colossus alive!
+    // Place 3 Bone Piles within 1 tile (t0, t1, t2) -> at end of turn ALL 3 rise with NO cap (5 -> 8!) AND keep Sea-Colossus alive!
+    g.bone_piles.push(kings_cove_engine::BonePile { tile: t0, last_round: g.round + 2 });
     g.bone_piles.push(kings_cove_engine::BonePile { tile: t1, last_round: g.round + 2 });
-    unit_mut(&mut g, necro).action_ready = true;
-    unit_mut(&mut g, necro).cast_this_turn = false;
-    g.apply(
-        P0,
-        Action::CastMageSpell { unit: necro, spell: Spell::RaiseSkeleton, target: MageSpellTarget::Tile(t1) },
-        &mut rng,
-    )
-    .unwrap();
+    g.bone_piles.push(kings_cove_engine::BonePile { tile: t2, last_round: g.round + 2 });
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
 
-    assert_eq!(g.necro_retinue_used(necro), 9, "Raise Skeleton may exceed the 8-minion auto-spawn cap");
-    assert!(g.unit(colossus).is_some(), "Raise Skeleton must not dismiss an active Bone-Caller summon");
+    assert_eq!(g.necro_retinue_used(necro), 8, "All 3 Bone Piles within 1 tile must rise beyond the 5-minion auto-spawn cap");
+    assert!(g.bone_piles.is_empty(), "All 3 adjacent Bone Piles must be consumed");
+    assert!(g.unit(colossus).is_some(), "Passive bone raising must not dismiss an active Bone-Caller summon");
 }

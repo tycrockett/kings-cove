@@ -1629,7 +1629,6 @@ fn best_mage_spell(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Opti
                     let already = g.units.iter().any(|u| u.summoner == Some(unit.id));
                     if already { 0 } else { 18 }
                 }
-                (Spell::RaiseSkeleton, MageSpellTarget::Tile(_)) => 22,
                 (Spell::CallWraith, MageSpellTarget::Tile(_)) => {
                     let has_better = g
                         .units

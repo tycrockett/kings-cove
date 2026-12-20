@@ -2910,7 +2910,7 @@ fn draw_ground_highlights(mut p: Painter, s: &Scene, px1: f32) -> Painter {
         p = rising_motes(p, c, disease_t, dt.tile.0 as u32 * 13 + 7, 0xbef264);
     }
 
-    // Selected Necromancer's active Command Tether radius (2 tiles normally, 1 tile in Summer).
+    // Selected Necromancer's active Command Tether radius (1 tile).
     if let Mode::Unit(uid) = s.mode
         && let Some(necro) = g.unit(uid)
         && necro.owner == s.seat
@@ -5101,7 +5101,6 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
         }
         Spell::SummonWolf
         | Spell::SummonGiant
-        | Spell::RaiseSkeleton
         | Spell::CallWraith
         | Spell::RaiseSeaColossus
         | Spell::PressGang => {

@@ -142,12 +142,6 @@ pub fn spell_summary(spell: Spell) -> String {
             balance::FROST_ROUNDS,
             balance::MIRE_CURSE_DAMAGE,
         ),
-        Spell::RaiseSkeleton => format!(
-            "Consumes a Bone Pile on your tile or an adjacent tile to raise a tethered Skeleton ({} HP, {} MP, 0 upkeep; may exceed the {} auto-spawn cap).",
-            balance::SKELETON_HP,
-            balance::SKELETON_AP,
-            balance::NECROMANCER_RETINUE_BASE,
-        ),
         Spell::KnitBone => format!(
             "Heals +{} HP to every allied unit on a tile, or repairs +{} HP to a structure.",
             balance::KNIT_BONE_STACK_HEAL,
@@ -223,7 +217,6 @@ pub fn spell_hint(spell: Spell, picked_first: bool) -> String {
         (Spell::Mend | Spell::KnitBone, _) => "Tap a damaged friendly unit, building, or road in range".to_owned(),
         (Spell::Bolt | Spell::Siphon, _) => "Tap an adjacent enemy unit or bandit".to_owned(),
         (Spell::Shatter | Spell::RuinTide, _) => "Tap an adjacent enemy unit, bandit, building, or road".to_owned(),
-        (Spell::RaiseSkeleton, _) => "Tap a Bone Pile on your tile or an adjacent tile to raise a Skeleton".to_owned(),
         (
             Spell::SummonWolf
             | Spell::SummonGiant
@@ -857,28 +850,25 @@ pub fn rulebook() -> Vec<Section> {
                 "Choose your faction in the lobby (for yourself or any bot): Humans (Free Coves) or Undead (The Salt-Bound).".to_owned(),
                 "Humans: Kill-Healing restores HP on every kill, Spring grants +25% recruitment cap & -10% build cost, and Summer grants +1 MP & -25% military Food upkeep.".to_owned(),
                 format!(
-                    "Undead (The Salt-Bound): stack up to {} units per tile! Rune-Vaults raise solo Necromancers ({} HP, {}/turn upkeep) and heal adjacent Necromancers +{} HP/turn. Each Necromancer raises {} Skeletons or Wraiths/turn while under {}, then {} Skeleton/turn up to {} total (max {} Wraiths with a Salt-Crypt). Bone Catapults spawn from Wreck-Yards.",
+                    "Undead (The Salt-Bound): stack up to {} units per tile! Rune-Vaults raise solo Necromancers ({} HP, {}/turn upkeep) and heal adjacent Necromancers +{} HP/turn. Each Necromancer raises {} Skeletons or Wraiths/turn up to {} total (max {} Wraiths with a Salt-Crypt). Bone Catapults spawn from Wreck-Yards.",
                     balance::UNDEAD_MAX_UNITS_PER_TILE,
                     balance::NECROMANCER_HP,
                     balance::NECROMANCER_UPKEEP,
                     balance::RUNE_VAULT_NECRO_HEAL,
                     balance::NECROMANCER_FAST_SPAWN_COUNT,
-                    balance::NECROMANCER_FAST_SPAWN_THRESHOLD,
-                    balance::NECROMANCER_SLOW_SPAWN_COUNT,
                     balance::NECROMANCER_RETINUE_BASE,
                     balance::NECROMANCER_MAX_WRAITHS,
                 ),
                 format!(
-                    "Command Tether & Drowned Ground: Skeletons & Wraiths must stay within {} tiles of their own Necromancer or suffer Unbound decay (-{} HP/turn); orphaned minions are never adopted by another Necromancer. Barrow/Bonekeep territory turns into Drowned Ground (+{} HP regen/turn for minions outside Summer). All deaths leave Bone Piles that Necromancers can raise into bonus Skeletons via Raise Skeleton ({} Mana).",
+                    "Command Tether, Fallen Bones & Drowned Ground: Skeletons & Wraiths are safe within {} tile of their own Necromancer; outside that range they suffer Unbound decay (-{} HP/turn), and orphaned minions are never adopted by another Necromancer. At the end of your turn, every Bone Pile within {} tile of a funded Necromancer rises into a tethered Skeleton (in addition to auto-spawning, with no cap). Barrow/Bonekeep territory turns into Drowned Ground (+{} HP regen/turn for minions outside Summer).",
                     balance::NECROMANCER_TETHER_RADIUS,
                     balance::UNBOUND_DECAY_DAMAGE,
+                    balance::NECROMANCER_BONE_RAISE_RADIUS,
                     balance::DROWNED_GROUND_HEAL,
-                    balance::spell_mana_cost(Spell::RaiseSkeleton),
                 ),
                 format!(
-                    "Opposite Seasons & Soul Toll: Undead surge in Winter (0 heating, full MP, +{} Rune-Vault & Wreck-Yard cap) but weaken in Summer (Dried Mist pauses Drowned Ground regen & shrinks tether to {} tile). Any kill harvests +{} Mana via Soul Toll instead of healing; Tollhouses trade 2:1 & transmute {} Food → {} Mana.",
+                    "Opposite Seasons & Soul Toll: Undead surge in Winter (0 heating, full MP, +{} Rune-Vault & Wreck-Yard cap) but weaken in Summer (Dried Mist pauses Drowned Ground regen). Any kill harvests +{} Mana via Soul Toll instead of healing; Tollhouses trade 2:1 & transmute {} Food → {} Mana.",
                     balance::UNDEAD_WINTER_CAPACITY_BONUS,
-                    balance::NECROMANCER_SUMMER_TETHER_RADIUS,
                     balance::SOUL_TOLL_LIGHT,
                     balance::TIDE_OFFERING_FOOD_COST,
                     balance::TIDE_OFFERING_MANA_GAIN,

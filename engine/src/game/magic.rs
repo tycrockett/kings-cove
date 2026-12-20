@@ -4,7 +4,6 @@
 
 use crate::{
     balance,
-    contracts::{RecruitOrigin, RecruitSource},
     game::{
         BuildingKind, Enchantment, Event, Game, MageBranch, MageSpellTarget, RepairTarget, RuleError, Spell,
         TileBuildingKind, Unit, UnitKind,
@@ -484,18 +483,6 @@ impl Game {
                 }
                 Ok(())
             }
-            (Spell::RaiseSkeleton, MageSpellTarget::Tile(t)) => {
-                if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
-                    return Err(RuleError::NotAdjacent);
-                }
-                if self.bone_pile_at(t).is_none() {
-                    return Err(RuleError::SpellTarget);
-                }
-                if !self.can_stack_unit_on(player, None, t) {
-                    return Err(RuleError::TileOccupied);
-                }
-                Ok(())
-            }
             (
                 Spell::SummonWolf
                 | Spell::SummonGiant
@@ -692,24 +679,6 @@ impl Game {
                     balance::SHATTER_DAMAGE
                 };
                 self.damage_road(player, Some(unit), e, dmg);
-            }
-            (Spell::RaiseSkeleton, MageSpellTarget::Tile(t)) => {
-                self.bone_piles.retain(|bp| bp.tile != t);
-                let id = UnitId(self.next_id());
-                let mut raised = Unit::new(id, player, UnitKind::Skeleton, t);
-                raised.recruit_origin = Some(RecruitOrigin::Necromancer(unit));
-                self.units.push(raised);
-                self.log(Event::BonePileRaised { player, necromancer: unit, unit: id, tile: t });
-                self.log(Event::UnitSpawned {
-                    unit: id,
-                    owner: player,
-                    kind: UnitKind::Skeleton,
-                    source: RecruitSource::Necromancer(unit),
-                    tile: t,
-                });
-                if self.ward_hits_unit(player, id, t) {
-                    self.arrived(player, id, t);
-                }
             }
             (
                 Spell::SummonWolf

@@ -647,7 +647,6 @@ pub enum Spell {
     SummonGiant,
     // Undead Necromancer base spells (Lv 1)
     MireCurse,
-    RaiseSkeleton,
     // Undead Grave-Keeper branch (Lv 2 / Lv 3)
     KnitBone,
     FogShroud,
@@ -670,7 +669,7 @@ impl Spell {
         }
     }
 
-    pub const MAGE: [Spell; 17] = [
+    pub const MAGE: [Spell; 16] = [
         Spell::Frost,
         Spell::HexWard,
         Spell::Bounty,
@@ -681,7 +680,6 @@ impl Spell {
         Spell::SummonWolf,
         Spell::SummonGiant,
         Spell::MireCurse,
-        Spell::RaiseSkeleton,
         Spell::KnitBone,
         Spell::FogShroud,
         Spell::Siphon,
@@ -690,7 +688,7 @@ impl Spell {
         Spell::RaiseSeaColossus,
     ];
 
-    pub const ALL: [Spell; 23] = [
+    pub const ALL: [Spell; 22] = [
         Spell::Windfall,
         Spell::Luck,
         Spell::Lure,
@@ -707,7 +705,6 @@ impl Spell {
         Spell::SummonWolf,
         Spell::SummonGiant,
         Spell::MireCurse,
-        Spell::RaiseSkeleton,
         Spell::KnitBone,
         Spell::FogShroud,
         Spell::Siphon,
@@ -734,7 +731,6 @@ impl Spell {
             | Spell::SeaMist
             | Spell::PressGang
             | Spell::MireCurse
-            | Spell::RaiseSkeleton
             | Spell::KnitBone
             | Spell::FogShroud
             | Spell::Siphon
@@ -817,7 +813,6 @@ impl Spell {
             Spell::SummonWolf => "Summon Wolf",
             Spell::SummonGiant => "Summon Giant",
             Spell::MireCurse => "Mire-Curse",
-            Spell::RaiseSkeleton => "Raise Skeleton",
             Spell::KnitBone => "Knit Bone",
             Spell::FogShroud => "Fog-Shroud",
             Spell::Siphon => "Siphon",
@@ -1055,7 +1050,7 @@ impl Unit {
     pub fn known_spells(&self) -> Vec<Spell> {
         let mut spells = match self.kind {
             UnitKind::Mage => vec![Spell::HexWard, Spell::Bounty],
-            UnitKind::Necromancer => vec![Spell::MireCurse, Spell::RaiseSkeleton],
+            UnitKind::Necromancer => vec![Spell::MireCurse],
             _ => return Vec::new(),
         };
         if let Some(branch) = self.mage_branch {
@@ -2088,12 +2083,12 @@ impl Game {
         })
     }
 
-    /// True when Summer's High Sun dries out Drowned Ground and shrinks Necromancer command tethers.
+    /// True when Summer's High Sun dries out Drowned Ground healing.
     pub fn is_dried_mist(&self) -> bool {
         self.season.current == Season::Summer
     }
 
-    /// Active hex command tether radius around friendly Necromancers (`2` tiles normally, `1` in Summer).
+    /// Active hex command tether radius around friendly Necromancers (`1` tile).
     pub fn necro_tether_radius(&self) -> u32 {
         if self.is_dried_mist() {
             balance::NECROMANCER_SUMMER_TETHER_RADIUS
@@ -2124,7 +2119,7 @@ impl Game {
         })
     }
 
-    /// Maximum auto-spawn retinue minions a Necromancer can maintain (`8` total, max `4` Wraiths).
+    /// Maximum auto-spawn retinue minions a Necromancer can maintain (`5` total, max `4` Wraiths).
     pub fn necro_retinue_max(&self) -> u32 {
         balance::NECROMANCER_RETINUE_BASE
             + if self.season.current == Season::Winter { balance::NECROMANCER_RETINUE_WINTER_BONUS } else { 0 }
@@ -2152,7 +2147,7 @@ impl Game {
     }
 
     /// True when a tethered Undead minion (`Skeleton` or Necromancer-raised `Wraith`) is unbound and will decay:
-    /// - Minions raised by a specific Necromancer must stay within active tether radius (`2` tiles, `1` in Summer)
+    /// - Minions raised by a specific Necromancer must stay within active tether radius (`1` tile)
     ///   of **that** Necromancer; if that Necromancer dies, they become `Orphaned` and are never adopted by another.
     /// - Independent minions (e.g. from `PressGang`) stay bound while within tether radius of any friendly Necromancer.
     pub fn is_unbound_minion(&self, unit: &Unit) -> bool {

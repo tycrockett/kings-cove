@@ -1656,7 +1656,6 @@ pub fn spell_colors(spell: Spell) -> (u32, u32, u32) {
         Spell::SeaMist => (0xd2f1f8, 0x1e607a, 0x7dd3fc),
         Spell::PressGang => (0xe7e1d3, 0x4b3f35, 0xcabca0),
         Spell::MireCurse => (0xcdf5dc, 0x1c6b48, 0x52d68a),
-        Spell::RaiseSkeleton => (0xf0ece0, 0x3b4d59, 0x99e6d8),
         Spell::KnitBone => (0xd8faee, 0x16806c, 0x64f0cc),
         Spell::FogShroud => (0xcce8f0, 0x1c5268, 0x76d6e6),
         Spell::Siphon => (0xe8d9ff, 0x5b2ca8, 0xb88cff),
@@ -2069,7 +2068,7 @@ pub fn spell_emblem(p: Painter, spell: Spell, (x, y): (f32, f32), r: f32, line: 
             }
             p
         }
-        Spell::PressGang | Spell::RaiseSkeleton => {
+        Spell::PressGang => {
             // Crisp chibi skull sign.
             let p = circle(p, at(0.0, -0.14), r * 0.44).fill_color(ink).fill();
             let p = rrect(p, at(0.0, 0.34), r * 0.52, r * 0.32, r * 0.08).fill_color(ink).fill();

@@ -438,7 +438,7 @@ const CH14_INTRO_LINES: &[DialogueLine] = &[
     ),
     say(
         ScenarioSpeaker::MarenUndead,
-        "High Summer weakens our mist and shrinks our tether to 1 tile. Keep our units tight around our Necromancers and break his citadel.",
+        "High Summer dries our mist and pauses our Drowned Ground healing. Keep our units within 1 tile of our Necromancers and break his citadel.",
     ),
 ];
 

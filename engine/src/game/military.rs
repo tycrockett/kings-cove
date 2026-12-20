@@ -380,8 +380,7 @@ impl Game {
             }
         }
 
-        // 3. Existing funded Undead Necromancers: auto-spawn 2 Skeletons/Wraiths per turn while
-        //    under 4 retinue minions (e.g. 0->2, 2->4, 3->5), then 1 per turn up to 8 total
+        // 3. Existing funded Undead Necromancers: auto-spawn 2 Skeletons/Wraiths per turn up to 5 total
         //    (at most 4 Wraiths per Necromancer, requiring an active Salt-Crypt).
         if !self.is_undead(owner) {
             return;
@@ -392,7 +391,7 @@ impl Game {
         let has_crypt = self.has_active_salt_crypt(owner);
         let max_retinue = self.necro_retinue_max();
 
-        for necro_id in necro_ids {
+        for &necro_id in &necro_ids {
             let Some(spawn_choice) = self.unit(necro_id).map(Unit::effective_necro_spawn) else {
                 continue;
             };
@@ -425,6 +424,46 @@ impl Game {
                 unit.recruit_origin = Some(RecruitOrigin::Necromancer(necro_id));
                 self.units.push(unit);
                 self.log(Event::UnitSpawned { unit: id, owner, kind: spawn_kind, source, tile });
+                if self.ward_hits_unit(owner, id, tile) {
+                    self.arrived(owner, id, tile);
+                }
+            }
+        }
+
+        // 4. Fallen Bones: every Bone Pile within 1 tile of a funded Necromancer rises as a
+        //    tethered Skeleton at end of turn (in addition to auto-spawning, with no retinue cap).
+        let bone_r = balance::NECROMANCER_BONE_RAISE_RADIUS;
+        for necro_id in necro_ids {
+            let Some(n_tile) = self.unit(necro_id).map(|u| u.tile) else { continue };
+            let mut pile_tiles: Vec<TileId> = self
+                .bone_piles
+                .iter()
+                .map(|bp| bp.tile)
+                .filter(|&t| {
+                    self.board.tile_hex_distance(n_tile, t) <= bone_r
+                        && self.can_stack_unit_on(owner, None, t)
+                        && !self.warded_against(t, owner)
+                })
+                .collect();
+            pile_tiles.sort();
+            pile_tiles.dedup();
+            for tile in pile_tiles {
+                if !self.can_stack_unit_on(owner, None, tile) {
+                    continue;
+                }
+                self.bone_piles.retain(|bp| bp.tile != tile);
+                let id = UnitId(self.next_id());
+                let mut unit = Unit::new(id, owner, UnitKind::Skeleton, tile);
+                unit.recruit_origin = Some(RecruitOrigin::Necromancer(necro_id));
+                self.units.push(unit);
+                self.log(Event::BonePileRaised { player: owner, necromancer: necro_id, unit: id, tile });
+                self.log(Event::UnitSpawned {
+                    unit: id,
+                    owner,
+                    kind: UnitKind::Skeleton,
+                    source: RecruitSource::Necromancer(necro_id),
+                    tile,
+                });
                 if self.ward_hits_unit(owner, id, tile) {
                     self.arrived(owner, id, tile);
                 }
