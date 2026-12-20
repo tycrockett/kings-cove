@@ -137,10 +137,10 @@ pub fn spell_summary(spell: Spell) -> String {
         Spell::Shatter => format!("Deals {} dmg to an adjacent enemy unit, bandit, building, road, or special building.", balance::SHATTER_DAMAGE),
         Spell::SummonWolf => format!("Summons a Wolf ({} HP, {} MP, {} upkeep).", balance::WOLF_HP, balance::WOLF_AP, balance::unit_upkeep(UnitKind::Wolf)),
         Spell::SummonGiant => format!("Summons a Giant ({} HP, {} MP, {} upkeep).", balance::GIANT_HP, balance::GIANT_AP, balance::unit_upkeep(UnitKind::Giant)),
-        Spell::MireCurse => format!(
-            "Blocks a tile's harvest for {} rounds and deals {} dmg to living enemies starting their turn there.",
-            balance::FROST_ROUNDS,
-            balance::MIRE_CURSE_DAMAGE,
+        Spell::GraveHex => format!(
+            "Places a single-tile necrotic hex dealing {} dmg to enemy units & bandits on or entering that tile for {} rounds.",
+            balance::WARD_DAMAGE,
+            balance::WARD_ROUNDS,
         ),
         Spell::KnitBone => format!(
             "Heals +{} HP to every allied unit on a tile, or repairs +{} HP to a structure.",
@@ -211,7 +211,7 @@ pub fn spell_hint(spell: Spell, picked_first: bool) -> String {
         (Spell::Lure, false) => "Tap the bandit to lure".to_owned(),
         (Spell::Lure, true) => "Tap a free tile to lure it to".to_owned(),
         (Spell::Windfall | Spell::TideReap, _) => String::new(),
-        (Spell::Frost | Spell::HexWard | Spell::Bounty | Spell::Ward | Spell::MireCurse | Spell::FogShroud, _) => {
+        (Spell::Frost | Spell::HexWard | Spell::GraveHex | Spell::Bounty | Spell::Ward | Spell::FogShroud, _) => {
             format!("Tap your tile or an adjacent tile for {}", spell.name())
         }
         (Spell::Mend | Spell::KnitBone, _) => "Tap a damaged friendly unit, building, or road in range".to_owned(),
@@ -331,7 +331,7 @@ pub fn deficit_label(deficit: UnitDeficit) -> String {
         UnitDeficit::EquipmentDegraded => format!("Unsupplied (-{} dmg)", balance::UNSUPPLIED_DAMAGE_PENALTY),
         UnitDeficit::Disrepair => format!("Disrepair (-{} HP)", balance::DISREPAIR_DAMAGE),
         UnitDeficit::ManaCollapse => "Mana collapse".to_owned(),
-        UnitDeficit::UnfundedNecromancer => "Unfunded (spawning halted)".to_owned(),
+        UnitDeficit::UnfundedNecromancer => "Drained (spawning halted)".to_owned(),
     }
 }
 
@@ -370,7 +370,7 @@ pub fn deficit_consequence_text(c: &DeficitConsequence) -> (String, bool) {
                 }
                 UnitDeficit::Disrepair => format!("Disrepair (-{damage} HP/turn)"),
                 UnitDeficit::ManaCollapse => format!("Mana collapse (-{damage} HP/turn)"),
-                UnitDeficit::UnfundedNecromancer => "Necromancer spawning halted".to_owned(),
+                UnitDeficit::UnfundedNecromancer => "Necromancer drained (spawning halted)".to_owned(),
             };
             let noun = if count == 1 { "unit" } else { "units" };
             if next_turn_count > 0 {
@@ -864,7 +864,7 @@ pub fn rulebook() -> Vec<Section> {
                     balance::SKELETON_HP,
                 ),
                 format!(
-                    "Command Tether, Tomb Guards & Fallen Bones: Skeletons & Wraiths are safe within {} tile of their own Necromancer; outside that range they get {} grace turn before decaying (-{} HP/turn). If their Necromancer falls, orphaned Skeletons that retreat next to a friendly Barrow or Bonekeep anchor as permanent Tomb Guards (leaving crumbles them immediately). Human, Bandit, and Necromancer deaths leave Bone Piles—at end of turn, all Bone Piles within {} tile of a funded Necromancer rise into tethered Skeletons (no cap). Barrow/Bonekeep territory turns into Drowned Ground (+{} HP regen/turn for minions outside Summer).",
+                    "Command Tether, Tomb Guards & Fallen Bones: Skeletons & Wraiths are safe within {} tile of any friendly Necromancer; outside that range they get {} grace turn before decaying (-{} HP/turn). If their Necromancer falls, orphaned Skeletons that retreat next to a friendly Barrow or Bonekeep anchor as permanent Tomb Guards (leaving without a nearby Necromancer crumbles them immediately). Human, Bandit, and Necromancer deaths leave Bone Piles—at end of turn, all Bone Piles within {} tile of a funded Necromancer rise into tethered Skeletons (no cap). Barrow/Bonekeep territory turns into Drowned Ground (+{} HP regen/turn for minions outside Summer).",
                     balance::NECROMANCER_TETHER_RADIUS,
                     balance::UNBOUND_DECAY_GRACE_TURNS,
                     balance::UNBOUND_DECAY_DAMAGE,

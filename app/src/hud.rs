@@ -493,7 +493,9 @@ pub fn describe_for(names: &[String], factions: &[Faction], e: &Event) -> Option
             }
         }
         Event::UnitUpkeepDeficit { owner, deficit, damage, .. } => {
-            if *damage > 0 {
+            if matches!(deficit, kings_cove_engine::UnitDeficit::UnfundedNecromancer) {
+                format!("{}'s necromancer is drained (spawning halted)", n(*owner))
+            } else if *damage > 0 {
                 format!("{}'s unit suffered {} (-{damage} HP)", n(*owner), rules::deficit_label(*deficit))
             } else {
                 format!("{}'s unit suffered {}", n(*owner), rules::deficit_label(*deficit))
@@ -548,7 +550,7 @@ pub fn describe_for(names: &[String], factions: &[Faction], e: &Event) -> Option
             format!("{} offered {food} Food for +{mana} Mana", n(*player))
         }
         Event::MireCurseStruck { caster, victim, damage, .. } => {
-            format!("{}'s Mire-Curse withered {}'s unit ({damage} dmg)", n(*caster), n(*victim))
+            format!("{}'s Sea-Mist withered {}'s unit ({damage} dmg)", n(*caster), n(*victim))
         }
         Event::NecromancerSpawnChanged { player, kind, .. } => {
             format!("{} set a necromancer to raise {}s", n(*player), kind.name())
@@ -1067,7 +1069,7 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                     None => {
                         let deg = if ctx.unsupplied {
                             if ctx.unit.kind == UnitKind::Necromancer {
-                                " · Unfunded (spawning halted)"
+                                " · Drained (spawning halted)"
                             } else {
                                 " · Unsupplied (-1 dmg)"
                             }
@@ -1176,7 +1178,11 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                         }
                     };
                     let lv = if u.level > 0 { format!(" Lv {}", u.level) } else { String::new() };
-                    let deg = if g.is_unit_unsupplied(u) { " [unsupplied]" } else { "" };
+                    let deg = if g.is_unit_unsupplied(u) {
+                        if u.kind == UnitKind::Necromancer { " [drained]" } else { " [unsupplied]" }
+                    } else {
+                        ""
+                    };
                     let unb = if g.is_unbound_minion(u) { " [unbound]" } else { "" };
                     s += &format!(
                         " · {}'s {}{lv} ({}/{} HP){blockade}{deg}{unb}{}",
@@ -2245,8 +2251,9 @@ fn resource_breakdown_popover(app: AppState) -> impl IntoElement {
         for src in &bd.consumption_sources {
             match *src {
                 ResourceConsumptionSource::Settlement { kind, amount, funded, .. } => {
+                    let season_lbl = if seat_faction == Faction::Undead { "Summer" } else { "Winter" };
                     let (status_txt, status_col) = if funded {
-                        ("Winter upkeep · Funded".to_owned(), palette::GO)
+                        (format!("{season_lbl} upkeep · Funded"), palette::GO)
                     } else {
                         ("Unfunded → Cold".to_owned(), palette::DANGER)
                     };

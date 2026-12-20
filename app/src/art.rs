@@ -1655,7 +1655,7 @@ pub fn spell_colors(spell: Spell) -> (u32, u32, u32) {
         Spell::TideReap => (0xc4f8ec, 0x0f766e, 0x5eead4),
         Spell::SeaMist => (0xd2f1f8, 0x1e607a, 0x7dd3fc),
         Spell::PressGang => (0xe7e1d3, 0x4b3f35, 0xcabca0),
-        Spell::MireCurse => (0xcdf5dc, 0x1c6b48, 0x52d68a),
+        Spell::GraveHex => (0xd8f5ec, 0x1e5c58, 0x4ae0b5),
         Spell::KnitBone => (0xd8faee, 0x16806c, 0x64f0cc),
         Spell::FogShroud => (0xcce8f0, 0x1c5268, 0x76d6e6),
         Spell::Siphon => (0xe8d9ff, 0x5b2ca8, 0xb88cff),
@@ -2075,10 +2075,20 @@ pub fn spell_emblem(p: Painter, spell: Spell, (x, y): (f32, f32), r: f32, line: 
             let p = circle(p, at(-0.16, -0.14), r * 0.11).fill_color(hex(0xffffff)).fill();
             circle(p, at(0.16, -0.14), r * 0.11).fill_color(hex(0xffffff)).fill()
         }
-        Spell::MireCurse => {
-            let p = circle(p, at(0.0, 0.14), r * 0.42).fill_color(ink).fill();
-            let p = circle(p, at(-0.34, -0.28), r * 0.14).fill_color(ink).fill();
-            circle(p, at(0.26, -0.38), r * 0.18).fill_color(ink).fill()
+        Spell::GraveHex => {
+            // Hexagonal necrotic ward sigil with spectral skull eyes inside.
+            let hex_pts = [
+                at(0.0, -0.56),
+                at(0.48, -0.28),
+                at(0.48, 0.28),
+                at(0.0, 0.56),
+                at(-0.48, 0.28),
+                at(-0.48, -0.28),
+            ];
+            let p = poly(p, &hex_pts).fill_color(ink).fill();
+            let p = circle(p, at(-0.16, -0.06), r * 0.11).fill_color(hex(0x99f6e4)).fill();
+            let p = circle(p, at(0.16, -0.06), r * 0.11).fill_color(hex(0x99f6e4)).fill();
+            rrect(p, at(0.0, 0.24), r * 0.28, r * 0.12, r * 0.04).fill_color(hex(0x99f6e4)).fill()
         }
         Spell::KnitBone => {
             let p = segment(p.stroke_color(ink).line_width(stroke * 1.4), at(-0.42, -0.42), at(0.42, 0.42));

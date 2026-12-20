@@ -106,7 +106,7 @@ impl Game {
 
     /// A valid target for Undead Global `SeaMist`: either an unblocked productive tile
     /// touched by `player`'s settlement (pays 2x harvest) OR a productive non-structure
-    /// tile touched by an enemy settlement (applies a 2-round Mire-Curse block).
+    /// tile touched by an enemy settlement (applies a 2-round Sea-Mist harvest block & curse).
     pub fn is_sea_mist_tile(&self, player: PlayerId, tile: TileId) -> bool {
         if self.is_luck_tile(player, tile) {
             return true;
@@ -305,7 +305,7 @@ impl Game {
                     let last_round = self.round + balance::FROST_ROUNDS - 1;
                     self.enchantments.push(Enchantment {
                         tile,
-                        spell: Spell::MireCurse,
+                        spell: Spell::SeaMist,
                         caster: player,
                         last_round,
                     });
@@ -432,7 +432,7 @@ impl Game {
 
         let in_tile_range = |t: TileId| t == unit.tile || self.board.are_adjacent(unit.tile, t);
         match (spell, target) {
-            (Spell::Frost | Spell::Bounty | Spell::MireCurse, MageSpellTarget::Tile(t)) => {
+            (Spell::Frost | Spell::Bounty, MageSpellTarget::Tile(t)) => {
                 if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
                     return Err(RuleError::NotAdjacent);
                 }
@@ -441,7 +441,7 @@ impl Game {
                 }
                 Ok(())
             }
-            (Spell::HexWard | Spell::Ward | Spell::FogShroud, MageSpellTarget::Tile(t)) => {
+            (Spell::HexWard | Spell::GraveHex | Spell::Ward | Spell::FogShroud, MageSpellTarget::Tile(t)) => {
                 if t.index() >= self.board.tiles.len() || !in_tile_range(t) {
                     return Err(RuleError::NotAdjacent);
                 }
@@ -734,8 +734,8 @@ impl Game {
         Ok(())
     }
 
-    /// Turn-start tick for Undead `MireCurse`: deals `MIRE_CURSE_DAMAGE` to any
-    /// non-ally living unit starting its turn on a cursed tile.
+    /// Turn-start tick for Undead `SeaMist` enemy-tile curse: deals `MIRE_CURSE_DAMAGE` to any
+    /// non-ally living unit starting its turn on a Sea-Mist cursed tile.
     pub(super) fn apply_mire_curse_tick(&mut self, player: PlayerId) {
         let victims: Vec<(UnitId, PlayerId, TileId)> = self
             .units
@@ -743,7 +743,7 @@ impl Game {
             .filter(|u| u.owner == player && !u.kind.is_undead())
             .filter_map(|u| {
                 let e = self.enchantment_at(u.tile)?;
-                if e.spell == Spell::MireCurse && !self.are_allies(e.caster, player) {
+                if e.spell == Spell::SeaMist && !self.are_allies(e.caster, player) {
                     Some((u.id, e.caster, u.tile))
                 } else {
                     None

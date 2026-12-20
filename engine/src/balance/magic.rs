@@ -43,7 +43,7 @@ pub const fn spell_mana_cost(spell: Spell) -> u32 {
         Spell::SummonWolf => 2,
         Spell::SummonGiant => 5,
         // Undead Necromancer
-        Spell::MireCurse => 2,
+        Spell::GraveHex => 2,
         Spell::CallWraith => 3,
         Spell::RaiseSeaColossus => 5,
         Spell::Siphon => 2,
@@ -59,9 +59,9 @@ pub const LUCK_MULTIPLIER: u32 = 2;
 pub const WINDFALL_MAX_TILES: usize = 6;
 /// Food harvested per bonus +1 Mana during Undead `TideReap`.
 pub const TIDE_REAP_FOOD_PER_MANA: u32 = 2;
-/// Rounds a frost or mire-curse enchantment blocks a tile.
+/// Rounds a frost or sea-mist curse enchantment blocks a tile.
 pub const FROST_ROUNDS: u32 = 2;
-/// Damage dealt to non-ally living units starting their turn on a `MireCurse` tile.
+/// Damage dealt to non-ally living units starting their turn on a `SeaMist` cursed tile.
 pub const MIRE_CURSE_DAMAGE: u32 = 1;
 /// Rounds a bounty enchantment doubles a tile's yield.
 pub const BOUNTY_ROUNDS: u32 = 2;

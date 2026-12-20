@@ -186,7 +186,8 @@ fn necromancer_spawns_solo_ramps_two_until_four_then_one_to_eight_and_never_adop
     assert_eq!(wraith_count, 1, "Salt-Crypt should let Necromancer auto-raise 1 Wraith once >= 2 (2 -> 3)");
     assert_eq!(g.necro_retinue_used(necro), 3, "2 Skeletons + 1 Wraith = 3 retinue minions");
 
-    // 4. When `necro` dies away from a Barrow/Bonekeep, its orphaned Skeleton is NEVER adopted by another Necromancer!
+    // 4. When `necro` dies, another friendly Necromancer within 1 tile keeps its Skeleton safe;
+    //    moving away from every friendly Necromancer makes it Unbound (1 grace turn, then crumbles)!
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     unit_mut(&mut g, necro).tile = far_tile;
     unit_mut(&mut g, first_skel_id).tile = far_tile;
@@ -200,20 +201,25 @@ fn necromancer_spawns_solo_ramps_two_until_four_then_one_to_eight_and_never_adop
     assert!(g.unit(necro).is_none(), "master Necromancer died");
     assert!(g.unit(other_necro).is_some(), "second Necromancer is right there on far_tile");
     assert!(
-        g.is_unbound_minion(g.unit(first_skel_id).unwrap()),
-        "Orphaned Skeleton away from a Barrow/Bonekeep must stay Unbound and never be adopted by another Necromancer"
+        !g.is_unbound_minion(g.unit(first_skel_id).unwrap()),
+        "Any friendly Necromancer within 1 tile must keep the Skeleton safe from decay"
     );
-    // 1st turn Unbound = 1-turn grace period (survives at 1 HP); 2nd turn Unbound = crumbles!
+    // Once `other_necro` leaves (>1 tile away), the orphaned Skeleton becomes Unbound, gets 1 grace turn, then crumbles.
+    unit_mut(&mut g, other_necro).tile = t0;
+    assert!(
+        g.is_unbound_minion(g.unit(first_skel_id).unwrap()),
+        "Orphaned Skeleton outside 1 tile of every friendly Necromancer must be Unbound"
+    );
     g.apply(P1, Action::EndTurn, &mut rng).unwrap();
     assert_eq!(
         g.unit(first_skel_id).unwrap().hp,
         1,
-        "Orphaned 1 HP Skeleton survives its 1-turn decay grace period"
+        "Unbound 1 HP Skeleton survives its 1-turn decay grace period"
     );
     full_round_back_to(&mut g, P0, &mut rng);
     assert!(
         g.unit(first_skel_id).is_none(),
-        "Orphaned Skeleton crumbles after its 1-turn grace period even beside another Necromancer"
+        "Unbound Skeleton crumbles after its 1-turn grace period when away from all Necromancers"
     );
 
     // 5. Unfunded Necromancer (0 Iron / 0 Mana) halts auto-spawning instead of dying.
@@ -378,8 +384,8 @@ fn fallen_bones_drop_on_all_deaths_auto_rise_at_end_of_turn_within_one_tile_and_
         .unwrap();
 
     let necro = spawn_unit(&mut g, P0, UnitKind::Necromancer, t0);
-    // Lv 1 Necromancer only knows Mire-Curse (Raise Skeleton spell was removed).
-    assert_eq!(g.unit(necro).unwrap().known_spells(), vec![Spell::MireCurse]);
+    // Lv 1 Necromancer knows Grave Hex (single-tile Undead ward akin to Human Hex Ward).
+    assert_eq!(g.unit(necro).unwrap().known_spells(), vec![Spell::GraveHex]);
 
     let killer = spawn_unit(&mut g, P0, UnitKind::Wraith, t0);
     let civilian = spawn_unit(&mut g, P1, UnitKind::Villager, t1);
@@ -912,4 +918,47 @@ fn orphaned_skeleton_anchors_at_barrow_or_bonekeep_and_crumbles_immediately_if_i
     assert!(g.unit(skel).is_none(), "Tomb Guard must crumble immediately upon leaving Barrow-adjacent tiles");
     assert!(g.bone_pile_at(off_b).is_none(), "Crumbling Tomb Guard must not drop a Bone Pile");
     assert!(events_since(&g, seq).iter().any(|e| matches!(e, Event::MinionDecayed { unit, destroyed: true, .. } if *unit == skel)));
+}
+
+#[test]
+fn grave_hex_acts_as_undead_single_tile_ward_with_soul_toll() {
+    let mut g = undead_vs_human_game();
+    let mut rng = Rng::new(103);
+    let t0 = TileId(0);
+    let t1 = g.board.tile(t0).neighbors[0];
+    let t2 = g.board.tile(t1).neighbors.iter().copied().find(|&t| t != t0).unwrap();
+
+    // Even barren tiles are valid Grave Hex targets (matching Human Hex Ward).
+    g.board.tiles[t1.index()].barren = true;
+
+    let necro = spawn_unit(&mut g, P0, UnitKind::Necromancer, t0);
+    let enemy_archer = spawn_unit(&mut g, P1, UnitKind::Archer, t1);
+    let enemy_knight = spawn_unit(&mut g, P1, UnitKind::Knight, t2);
+    g.players[0].resources = res(0, 0, 0, 0, 2);
+
+    assert_eq!(Spell::GraveHex.mana_cost(), balance::spell_mana_cost(Spell::HexWard));
+    assert!(Spell::GraveHex.is_ward());
+    assert!(!Spell::GraveHex.is_area_ward());
+
+    // Casting Grave Hex on t1 costs 2 Mana, strikes the 2 HP Archer immediately (killing it for +1 Soul Toll Mana!),
+    // and leaves a single-tile ward for 2 rounds.
+    g.apply(
+        P0,
+        Action::CastMageSpell { unit: necro, spell: Spell::GraveHex, target: MageSpellTarget::Tile(t1) },
+        &mut rng,
+    )
+    .unwrap();
+    assert!(g.unit(enemy_archer).is_none(), "Grave Hex must deal 2 dmg immediately to enemies on the tile");
+    assert_eq!(g.players[0].resources.mana, 1, "Grave Hex kill must grant +1 Mana via Soul Toll");
+    assert_eq!(g.enchantment_at(t1).map(|e| e.spell), Some(Spell::GraveHex));
+
+    // Enemy Knight stepping onto the Grave Hex takes 2 ward damage (clear the Archer's Bone Pile first so the Necromancer doesn't raise a blocker on t1).
+    g.bone_piles.clear();
+    g.apply(P0, Action::EndTurn, &mut rng).unwrap();
+    g.apply(P1, Action::MoveUnit { unit: enemy_knight, to: t1 }, &mut rng).unwrap();
+    assert_eq!(
+        g.unit(enemy_knight).unwrap().hp,
+        balance::KNIGHT_HP - balance::WARD_DAMAGE,
+        "Enemy entering Grave Hex must take WARD_DAMAGE"
+    );
 }

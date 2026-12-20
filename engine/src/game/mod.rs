@@ -646,7 +646,9 @@ pub enum Spell {
     SummonWolf,
     SummonGiant,
     // Undead Necromancer base spells (Lv 1)
-    MireCurse,
+    /// Single-tile necrotic hex ward (Lv 1 Undead Necromancer): deals `WARD_DAMAGE` to enemy units & bandits on or entering that tile.
+    #[serde(alias = "mire_curse")]
+    GraveHex,
     // Undead Grave-Keeper branch (Lv 2 / Lv 3)
     KnitBone,
     FogShroud,
@@ -679,7 +681,7 @@ impl Spell {
         Spell::Shatter,
         Spell::SummonWolf,
         Spell::SummonGiant,
-        Spell::MireCurse,
+        Spell::GraveHex,
         Spell::KnitBone,
         Spell::FogShroud,
         Spell::Siphon,
@@ -704,7 +706,7 @@ impl Spell {
         Spell::Shatter,
         Spell::SummonWolf,
         Spell::SummonGiant,
-        Spell::MireCurse,
+        Spell::GraveHex,
         Spell::KnitBone,
         Spell::FogShroud,
         Spell::Siphon,
@@ -730,7 +732,7 @@ impl Spell {
             Spell::TideReap
             | Spell::SeaMist
             | Spell::PressGang
-            | Spell::MireCurse
+            | Spell::GraveHex
             | Spell::KnitBone
             | Spell::FogShroud
             | Spell::Siphon
@@ -752,10 +754,10 @@ impl Spell {
     }
 
     pub fn is_ward(self) -> bool {
-        matches!(self, Spell::HexWard | Spell::Ward | Spell::FogShroud)
+        matches!(self, Spell::HexWard | Spell::GraveHex | Spell::Ward | Spell::FogShroud)
     }
 
-    /// True for area-of-effect 7-tile wards (`Ward`, `FogShroud`); false for single-tile `HexWard`.
+    /// True for area-of-effect 7-tile wards (`Ward`, `FogShroud`); false for single-tile wards (`HexWard`, `GraveHex`).
     pub fn is_area_ward(self) -> bool {
         matches!(self, Spell::Ward | Spell::FogShroud)
     }
@@ -779,7 +781,7 @@ impl Spell {
     }
 
     pub fn stops(self) -> bool {
-        matches!(self, Spell::Frost | Spell::MireCurse)
+        matches!(self, Spell::Frost | Spell::SeaMist)
     }
 
     pub fn doubles(self) -> bool {
@@ -788,9 +790,9 @@ impl Spell {
 
     pub fn duration_rounds(self) -> Option<u32> {
         match self {
-            Spell::Frost | Spell::MireCurse => Some(balance::FROST_ROUNDS),
+            Spell::Frost | Spell::SeaMist => Some(balance::FROST_ROUNDS),
             Spell::Bounty => Some(balance::BOUNTY_ROUNDS),
-            Spell::Ward | Spell::HexWard | Spell::FogShroud => Some(balance::WARD_ROUNDS),
+            Spell::Ward | Spell::HexWard | Spell::GraveHex | Spell::FogShroud => Some(balance::WARD_ROUNDS),
             _ => None,
         }
     }
@@ -812,7 +814,7 @@ impl Spell {
             Spell::Shatter => "Shatter",
             Spell::SummonWolf => "Summon Wolf",
             Spell::SummonGiant => "Summon Giant",
-            Spell::MireCurse => "Mire-Curse",
+            Spell::GraveHex => "Grave Hex",
             Spell::KnitBone => "Knit Bone",
             Spell::FogShroud => "Fog-Shroud",
             Spell::Siphon => "Siphon",
@@ -1059,7 +1061,7 @@ impl Unit {
     pub fn known_spells(&self) -> Vec<Spell> {
         let mut spells = match self.kind {
             UnitKind::Mage => vec![Spell::HexWard, Spell::Bounty],
-            UnitKind::Necromancer => vec![Spell::MireCurse],
+            UnitKind::Necromancer => vec![Spell::GraveHex],
             _ => return Vec::new(),
         };
         if let Some(branch) = self.mage_branch {
@@ -1645,7 +1647,7 @@ impl Action {
             | Action::MoveUnits { .. } => true,
             Action::CastSpell { spell, .. } => !matches!(spell, Spell::Lure | Spell::PressGang),
             Action::CastMageSpell { spell, .. } => {
-                matches!(spell, Spell::Frost | Spell::HexWard | Spell::Bounty | Spell::Mend | Spell::MireCurse | Spell::KnitBone)
+                matches!(spell, Spell::Frost | Spell::HexWard | Spell::GraveHex | Spell::Bounty | Spell::Mend | Spell::KnitBone)
             }
             _ => false,
         }
@@ -2164,31 +2166,29 @@ impl Game {
     }
 
     /// True when a tethered Undead minion (`Skeleton` or Necromancer-raised `Wraith`) is unbound and will decay:
-    /// - Minions raised by a specific Necromancer must stay within active tether radius (`1` tile)
-    ///   of **that** Necromancer; if that Necromancer dies, they become `Orphaned` and are never adopted by another.
-    /// - Orphaned Skeletons that reach a tile touching a friendly Barrow or Bonekeep anchor there and stop decaying
-    ///   (stepping off a Barrow/Bonekeep-adjacent tile immediately crumbles them).
-    /// - Independent minions (e.g. from `PressGang`) stay bound while within tether radius of any friendly Necromancer.
+    /// - Safe whenever within active tether radius (`1` tile) of **any** friendly Necromancer.
+    /// - Orphaned Skeletons outside Necromancer tether that reach a tile touching a friendly Barrow or Bonekeep
+    ///   anchor there as permanent Tomb Guards (stepping off without a nearby Necromancer immediately crumbles them).
     pub fn is_unbound_minion(&self, unit: &Unit) -> bool {
         if !unit.kind.is_tethered_minion() || unit.is_spell_summon() {
             return false;
         }
         let radius = self.necro_tether_radius();
-        match unit.recruit_origin {
-            Some(RecruitOrigin::Necromancer(master_id)) => !self.unit(master_id).is_some_and(|n| {
-                n.owner == unit.owner
-                    && n.kind == UnitKind::Necromancer
-                    && self.board.tile_hex_distance(unit.tile, n.tile) <= radius
-            }),
-            Some(RecruitOrigin::Orphaned) => {
-                !(unit.kind == UnitKind::Skeleton && self.is_barrow_or_bonekeep_adjacent(unit.owner, unit.tile))
-            }
-            _ => !self.units.iter().any(|n| {
-                n.owner == unit.owner
-                    && n.kind == UnitKind::Necromancer
-                    && self.board.tile_hex_distance(unit.tile, n.tile) <= radius
-            }),
+        let near_necro = self.units.iter().any(|n| {
+            n.owner == unit.owner
+                && n.kind == UnitKind::Necromancer
+                && self.board.tile_hex_distance(unit.tile, n.tile) <= radius
+        });
+        if near_necro {
+            return false;
         }
+        if unit.recruit_origin == Some(RecruitOrigin::Orphaned)
+            && unit.kind == UnitKind::Skeleton
+            && self.is_barrow_or_bonekeep_adjacent(unit.owner, unit.tile)
+        {
+            return false;
+        }
+        true
     }
 
     pub fn robber(&self, id: RobberId) -> Option<&Robber> {
@@ -2512,8 +2512,13 @@ impl Game {
                 && (u.settlement_anchored || self.is_barrow_or_bonekeep_adjacent(player, u.tile));
             (u.tile, new_anchor, new_ap, u.kind.can_collect_items(), anchored, orphaned_skel)
         };
+        let to_near_necro = self.units.iter().any(|n| {
+            n.owner == player
+                && n.kind == UnitKind::Necromancer
+                && self.board.tile_hex_distance(to, n.tile) <= self.necro_tether_radius()
+        });
         let to_is_sanctuary = is_orphaned_skel && self.is_barrow_or_bonekeep_adjacent(player, to);
-        let left_sanctuary = was_anchored_skel && !to_is_sanctuary;
+        let left_sanctuary = was_anchored_skel && !to_is_sanctuary && !to_near_necro;
         let clears_bone_pile = !self.is_undead(player) && self.bone_pile_at(to).is_some();
         let locks_move =
             self.warded_against(to, player)

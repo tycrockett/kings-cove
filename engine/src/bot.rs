@@ -1524,19 +1524,11 @@ fn best_mage_spell(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Opti
     for spell in unit.known_spells() {
         for target in g.mage_spell_targets(stakes.me, unit.id, spell) {
             let score = match (spell, target) {
-                (Spell::Frost | Spell::MireCurse, MageSpellTarget::Tile(t)) => {
+                (Spell::Frost, MageSpellTarget::Tile(t)) => {
                     if g.enchantment_at(t).is_some() || g.is_tile_harvest_blocked(t) {
                         0
                     } else {
-                        let living_bonus = if spell == Spell::MireCurse {
-                            g.units_at(t)
-                                .filter(|u| !g.are_allies(u.owner, stakes.me) && !u.kind.is_undead())
-                                .count() as i64
-                                * 10
-                        } else {
-                            0
-                        };
-                        stakes.harm(g, t) + living_bonus
+                        stakes.harm(g, t)
                     }
                 }
                 (Spell::Bounty, MageSpellTarget::Tile(t)) => {
@@ -1599,7 +1591,7 @@ fn best_mage_spell(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Opti
                 (Spell::Mend | Spell::KnitBone, MageSpellTarget::Road(e)) => {
                     repair_target_value(g, stakes.me, RepairTarget::Road(e)) / 2
                 }
-                (Spell::HexWard, MageSpellTarget::Tile(t)) => {
+                (Spell::HexWard | Spell::GraveHex, MageSpellTarget::Tile(t)) => {
                     if g.wards_over(t).any(|e| g.are_allies(e.caster, stakes.me)) {
                         0
                     } else {

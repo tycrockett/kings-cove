@@ -1931,7 +1931,7 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
         }
         Event::MireCurseStruck { tile, damage, .. } => {
             let at = piece_pos(g, tile);
-            vec![a(1200.0, AnimKind::Float { at, color: 0x1c6b48, label: format!("Mire -{damage}") })]
+            vec![a(1200.0, AnimKind::Float { at, color: 0x1e607a, label: format!("Mist -{damage}") })]
         }
         Event::MinionDecayed { tile, damage, destroyed, .. } => {
             let at = piece_pos(g, tile);
@@ -3806,16 +3806,29 @@ fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
                 .stroke();
             p = text_at(p, "!", (dec.0, dec.1 + 0.01 * scale * S), 0.11 * scale * S, 0xffffff, 900, px1);
         }
-        // Unsupplied indicator (-1 combat damage) when spawner is unfunded, paused, no influence, or destroyed.
+        // "Drained" pill on unfunded Necromancers (matching special buildings' "Unfunded" pill) or `-1` unsupplied badge on combat units.
         if g.is_unit_unsupplied(u) {
-            let deg = (at.0 + 1.12 * ur, at.1 + 0.50 * ur);
-            p = circle(p, deg, 0.10 * scale * S)
-                .fill_color(hex(palette::DANGER))
-                .fill()
-                .stroke_color(hex(0xffffff))
-                .line_width(1.2 * px1)
-                .stroke();
-            p = text_at(p, "-1", (deg.0, deg.1 + 0.01 * scale * S), 0.095 * scale * S, 0xffffff, 900, px1);
+            if u.kind == UnitKind::Necromancer {
+                let badge_txt = "Drained";
+                let by = at.1 - 1.72 * ur;
+                let bw = (badge_txt.chars().count() as f32 * 6.0 + 10.0) * px1;
+                p = art::rrect(p, (at.0, by), bw, 15.0 * px1, 7.5 * px1)
+                    .fill_color(hex(palette::WARM))
+                    .fill()
+                    .stroke_color(hex(0xffffff))
+                    .line_width(1.2 * px1)
+                    .stroke();
+                p = text_at(p, badge_txt, (at.0, by + 0.4 * px1), 9.0 * px1, 0xffffff, 800, px1);
+            } else {
+                let deg = (at.0 + 1.12 * ur, at.1 + 0.50 * ur);
+                p = circle(p, deg, 0.10 * scale * S)
+                    .fill_color(hex(palette::DANGER))
+                    .fill()
+                    .stroke_color(hex(0xffffff))
+                    .line_width(1.2 * px1)
+                    .stroke();
+                p = text_at(p, "-1", (deg.0, deg.1 + 0.01 * scale * S), 0.095 * scale * S, 0xffffff, 900, px1);
+            }
         }
         if my_turn && u.owner == s.seat && u.action_ready && u.blockade.is_none() {
             let show_action = u.kind.attack_range() > 0
@@ -4861,7 +4874,7 @@ fn cast_spell_anim(mut p: Painter, g: &Game, tile: TileId, spell: Spell, t: f32,
     let e = ease_out(t);
     let (_, deep, glow) = art::spell_colors(spell);
     match spell {
-        Spell::Frost | Spell::MireCurse => {
+        Spell::Frost => {
             // Jagged ice cracks spider-webbing out from the tile center to all 6 corners.
             let corners = hex_points(c, S * 0.95);
             let crack_k = ease_out(phase(t, 0.0, 0.5));
@@ -5995,9 +6008,14 @@ fn enchanted_tile(mut p: Painter, g: &Game, e: &Enchantment, tile: TileId, now: 
             p = rising_motes(p, c, t, seed, 0xffe066);
             p = twinkles(p, c, t, seed, 0xffffff);
         }
-        Spell::MireCurse => {
-            p = poly(p, &outline).fill_color(hexa(fill, 0.42 + 0.14 * pulse)).fill();
-            p = rising_motes(p, c, t, seed, 0x52d68a);
+        Spell::SeaMist => {
+            p = poly(p, &outline).fill_color(hexa(fill, 0.40 + 0.14 * pulse)).fill();
+            p = rising_motes(p, c, t, seed, 0x7dd3fc);
+            p = twinkles(p, c, t, seed, 0x99f6e4);
+        }
+        Spell::GraveHex => {
+            p = poly(p, &outline).fill_color(hexa(glow, 0.28 + 0.14 * pulse)).fill();
+            p = rising_motes(p, c, t, seed, 0x4ae0b5);
             p = twinkles(p, c, t, seed, 0x99f6e4);
         }
         Spell::HexWard | Spell::Ward | Spell::FogShroud => {

@@ -5469,8 +5469,11 @@ impl AppState {
                             match spell {
                                 Spell::Frost => "The frost melts",
                                 Spell::HexWard => "The hex ward fades",
+                                Spell::GraveHex => "The grave hex fades",
+                                Spell::SeaMist => "The sea-mist clears",
                                 Spell::Bounty => "Bounty ended",
                                 Spell::Ward => "The ward fades",
+                                Spell::FogShroud => "The fog-shroud lifts",
                                 _ => "Spell faded",
                             },
                             800.0,
@@ -6989,14 +6992,16 @@ fn apply_visual_event(g: &mut Game, event: &Event, after: &Game) {
             }
         }
         Event::SpellCast { player, spell, ref tiles } => {
-            if matches!(spell, Spell::Frost | Spell::HexWard | Spell::Bounty | Spell::Ward | Spell::MireCurse | Spell::FogShroud) {
+            if matches!(spell, Spell::Frost | Spell::HexWard | Spell::GraveHex | Spell::Bounty | Spell::Ward | Spell::SeaMist | Spell::FogShroud) {
                 for &tile in tiles {
-                    apply_visual_enchantment(g, after, player, spell, tile);
+                    if spell != Spell::SeaMist || after.enchantment_at(tile).is_some_and(|e| e.spell == Spell::SeaMist) {
+                        apply_visual_enchantment(g, after, player, spell, tile);
+                    }
                 }
             }
         }
         Event::MageSpellCast { player, spell, target: MageSpellTarget::Tile(tile), .. } => {
-            if matches!(spell, Spell::Frost | Spell::HexWard | Spell::Bounty | Spell::Ward | Spell::MireCurse | Spell::FogShroud) {
+            if matches!(spell, Spell::Frost | Spell::HexWard | Spell::GraveHex | Spell::Bounty | Spell::Ward | Spell::FogShroud) {
                 apply_visual_enchantment(g, after, player, spell, tile);
             }
         }
