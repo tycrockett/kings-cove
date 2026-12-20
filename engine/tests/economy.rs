@@ -96,8 +96,9 @@ fn round_one_harvests_all_adjacent_tiles_immediately_after_setup() {
     assert_eq!(g.round, 1);
     assert_eq!(g.current, P0);
 
-    // Compute exact expected Round 1 harvest for P0 (starting Town + starting Outpost).
-    let mut expected_p0 = balance::STARTING_RESOURCES;
+    // Compute exact expected Round 1 harvest for P0 (starting Town + starting Outpost),
+    // applying Round 1's seasonal production modifier to each resource's total.
+    let mut raw_harvest = Resources::ZERO;
     for (i, b) in g.buildings.iter().enumerate() {
         let Some(b) = b else { continue };
         if b.owner != P0 {
@@ -108,8 +109,13 @@ fn round_one_harvests_all_adjacent_tiles_immediately_after_setup() {
                 continue;
             }
             let res = g.board.tile(tile).resource;
-            *expected_p0.get_mut(res) += g.tile_yield_for(P0, tile, b.kind);
+            *raw_harvest.get_mut(res) += g.tile_yield_for(P0, tile, b.kind);
         }
+    }
+    let mods = g.seasonal_modifiers();
+    let mut expected_p0 = balance::STARTING_RESOURCES;
+    for r in Resource::TRADEABLE {
+        *expected_p0.get_mut(r) += mods.apply_production(r, raw_harvest.get(r));
     }
     expected_p0.mana += balance::BASE_MANA_INCOME;
     expected_p0.food = expected_p0
@@ -775,22 +781,35 @@ fn economy_projection_matches_actual_begin_turn_execution_bit_for_bit() {
     // 1. Exact stockpile equality!
     assert_eq!(g.players[1].resources, proj.projected_stockpile);
 
-    // 2. Exact produced tiles match!
-    let actual_produced: Vec<(TileId, Resource, u32)> = evs
-        .iter()
-        .filter_map(|e| match *e {
-            Event::Produced { player: P1, tile, resource, amount } => Some((tile, resource, amount)),
-            _ => None,
-        })
-        .collect();
-    let projected_produced: Vec<(TileId, Resource, u32)> = proj
-        .production
-        .tiles
-        .iter()
-        .filter(|t| t.amount > 0)
-        .map(|t| (t.tile, t.resource, t.amount))
-        .collect();
-    assert_eq!(actual_produced, projected_produced);
+    // 2. Exact produced resource totals match (base tiles + structures + seasonal_delta == actual harvest events)!
+    let mut actual_produced = Resources::ZERO;
+    for e in &evs {
+        match *e {
+            Event::Produced { player: P1, resource, amount, .. }
+            | Event::StructurePaid { player: P1, resource, amount, .. } => {
+                *actual_produced.get_mut(resource) += amount;
+            }
+            _ => {}
+        }
+    }
+    let mut projected_base = Resources::ZERO;
+    for t in &proj.production.tiles {
+        if !t.blocked && t.amount > 0 {
+            *projected_base.get_mut(t.resource) += t.amount;
+        }
+    }
+    for s in &proj.production.structures {
+        if let Some(r) = s.resource {
+            *projected_base.get_mut(r) += s.amount;
+        }
+    }
+    for r in Resource::TRADEABLE {
+        assert_eq!(actual_produced.get(r), proj.production.total.get(r));
+        assert_eq!(
+            projected_base.get(r) as i32 + proj.production.seasonal_delta.get(r),
+            proj.production.total.get(r) as i32
+        );
+    }
 
     // 3. Exact unfunded building list match!
     let actual_unfunded: Vec<TileId> = g

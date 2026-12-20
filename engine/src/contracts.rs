@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    game::{BuildingKind, RuleError, StructureKind, Target, TileBuildingKind, UnitKind},
+    game::{BuildingKind, RuleError, Season, SeasonalEvent, StructureKind, Target, TileBuildingKind, UnitKind},
     types::{PlayerId, RecurringTradeId, Resource, Resources, TileId, UnitId, VertexId},
 };
 
@@ -231,6 +231,8 @@ pub struct StructureIncomeProjection {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProductionBreakdown {
     pub total: Resources,
+    #[serde(default)]
+    pub seasonal_delta: ResourceDelta,
     pub passive_mana: u32,
     pub tiles: Vec<TileHarvestProjection>,
     pub structures: Vec<StructureIncomeProjection>,
@@ -327,6 +329,13 @@ pub enum ResourceProductionSource {
         amount: u32,
         /// True for Mines whose output randomly rolls Iron or Stone (excluded from deterministic total).
         random_pool: bool,
+    },
+    SeasonalModifier {
+        season: Season,
+        #[serde(default)]
+        event: Option<SeasonalEvent>,
+        delta_pct: i32,
+        delta: i32,
     },
 }
 

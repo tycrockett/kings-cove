@@ -9,9 +9,10 @@
 //! - Deterministic execution & multiplayer synchronization
 
 use kings_cove_engine::{
-    Action, Board, Building, BuildingKind, Event, Game, Phase, PlayerId, RecruitOrigin, RecruitSource, Resource,
-    Resources, Rng, Robber, RobberId, Season, SeasonalEvent, SeasonalModifiers, StarvationWarning,
-    Target, TileBuilding, TileBuildingKind, TileId, Unit, UnitId, UnitKind, VertexId,
+    Action, ActiveSeasonalEvent, Board, Building, BuildingKind, Event, Game, Phase, PlayerId, RecruitOrigin,
+    RecruitSource, Resource, ResourceProductionSource, Resources, Rng, Robber, RobberId, Season, SeasonalEvent,
+    SeasonalModifiers, StarvationWarning, Structure, StructureKind, Target, TileBuilding, TileBuildingKind, TileId,
+    Unit, UnitId, UnitKind, VertexId,
     balance::{self, MapSize, Settings},
 };
 
@@ -194,8 +195,21 @@ fn spring_modifiers_and_safe_expiration_without_removing_existing_units() {
     let p1_v = g.board.vertices.iter().map(|v| v.id).find(|&v| v != v_town && !g.settlement_nearby(v)).unwrap();
     place_town(&mut g, P1, p1_v);
 
-    // 1. Spring Food production +25%: Town base 2 -> 3 Food!
-    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 3);
+    // 1. Spring Food production +25% applied to resource total (base tile yield remains 2).
+    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 2);
+    let raw_food: u32 = g
+        .board
+        .vertex(v_town)
+        .tiles
+        .iter()
+        .copied()
+        .filter(|&t| g.board.tile(t).is_productive() && g.board.tile(t).resource == Resource::Food)
+        .map(|t| g.tile_yield_for(P0, t, BuildingKind::Town))
+        .sum();
+    let spring_eco = g.economy_projection(P0);
+    let expected_spring_food = balance::apply_production_pct(raw_food, balance::SPRING_FOOD_PRODUCTION_PCT);
+    assert_eq!(spring_eco.production.total.food, expected_spring_food);
+    assert_eq!(spring_eco.production.seasonal_delta.food, expected_spring_food as i32 - raw_food as i32);
 
     // 2. Spring construction costs -10%: strictly cheaper than base costs, never zeroing a required resource.
     let spring_road = g.road_cost();
@@ -260,7 +274,9 @@ fn spring_modifiers_and_safe_expiration_without_removing_existing_units() {
     // Construction costs & Food production also revert cleanly to normal in Summer.
     assert_eq!(g.road_cost(), balance::ROAD_COST);
     assert_eq!(g.outpost_cost(), balance::OUTPOST_COST);
-    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 2);
+    let summer_eco = g.economy_projection(P0);
+    assert_eq!(summer_eco.production.total.food, raw_food);
+    assert_eq!(summer_eco.production.seasonal_delta.food, 0);
 }
 
 #[test]
@@ -300,16 +316,48 @@ fn summer_autumn_and_winter_modifiers_apply_accurately() {
     assert_eq!(g.tile_building_upkeep_effective(TileBuildingKind::Arcanum).food, 1);
     assert_eq!(g.unit_upkeep_effective(UnitKind::Knight).food, 0);
     assert_eq!(g.unit_upkeep_effective(UnitKind::Villager).food, 0);
-    // Normal production: Town yields 2 on both Food & Wood.
+    // Normal production: base Town yields 2 on both Food & Wood, with 0 seasonal delta in Summer.
     assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 2);
     assert_eq!(g.tile_yield_for(P0, wood_tile, BuildingKind::Town), 2);
+    let raw_food_p0: u32 = g
+        .board
+        .vertex(v_p0)
+        .tiles
+        .iter()
+        .copied()
+        .filter(|&t| g.board.tile(t).is_productive() && g.board.tile(t).resource == Resource::Food)
+        .map(|t| g.tile_yield_for(P0, t, BuildingKind::Town))
+        .sum();
+    let raw_wood_p0: u32 = g
+        .board
+        .vertex(v_p0)
+        .tiles
+        .iter()
+        .copied()
+        .filter(|&t| g.board.tile(t).is_productive() && g.board.tile(t).resource == Resource::Wood)
+        .map(|t| g.tile_yield_for(P0, t, BuildingKind::Town))
+        .sum();
+    let summer_eco = g.economy_projection(P0);
+    assert_eq!(summer_eco.production.total.food, raw_food_p0);
+    assert_eq!(summer_eco.production.total.wood, raw_wood_p0);
+    assert_eq!(summer_eco.production.seasonal_delta.food, 0);
+    assert_eq!(summer_eco.production.seasonal_delta.wood, 0);
 
-    // ----- Autumn: Food +25%, Wood +25% -----
+    // ----- Autumn: Food +25%, Wood +25% applied to resource totals -----
     g.set_season(Season::Autumn, 10);
-    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 3); // 2 * 1.25 = 2.5 -> 3
-    assert_eq!(g.tile_yield_for(P0, wood_tile, BuildingKind::Town), 3); // 2 * 1.25 = 2.5 -> 3
-    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::City), 4); // 3 * 1.25 = 3.75 -> 4
-    assert_eq!(g.tile_yield_for(P0, wood_tile, BuildingKind::City), 4); // 3 * 1.25 = 3.75 -> 4
+    assert_eq!(g.seasonal_modifiers().apply_production(Resource::Food, 2), 3); // 2 * 1.25 = 2.5 -> 3
+    assert_eq!(g.seasonal_modifiers().apply_production(Resource::Wood, 2), 3); // 2 * 1.25 = 2.5 -> 3
+    assert_eq!(g.seasonal_modifiers().apply_production(Resource::Food, 3), 4); // 3 * 1.25 = 3.75 -> 4
+    assert_eq!(g.seasonal_modifiers().apply_production(Resource::Wood, 3), 4); // 3 * 1.25 = 3.75 -> 4
+    let autumn_eco = g.economy_projection(P0);
+    assert_eq!(
+        autumn_eco.production.total.food,
+        balance::apply_production_pct(raw_food_p0, balance::AUTUMN_FOOD_PRODUCTION_PCT)
+    );
+    assert_eq!(
+        autumn_eco.production.total.wood,
+        balance::apply_production_pct(raw_wood_p0, balance::AUTUMN_WOOD_PRODUCTION_PCT)
+    );
     assert_eq!(g.unit_max_ap(UnitKind::Knight), 2);
     assert_eq!(g.unit_max_ap(UnitKind::Archer), 3);
     assert_eq!(g.unit_max_ap(UnitKind::Mage), 2);
@@ -318,14 +366,18 @@ fn summer_autumn_and_winter_modifiers_apply_accurately() {
     assert_eq!(g.unit_max_ap(UnitKind::Wolf), 3);
     assert_eq!(g.unit_max_ap(UnitKind::Giant), 1);
 
-    // ----- Winter: Food -60%, Food consumption +50%, Unit movement -1 (min 1) -----
+    // ----- Winter: Food -40%, Food consumption +25%, Unit movement -1 (min 1) -----
     g.set_season(Season::Winter, 2);
     g.players[0].resources = balance::res(20, 20, 40, 20);
     finish_round(&mut g, &mut rng);
     assert_eq!(g.season.active_event, None);
-    assert_eq!(g.tile_yield_for(P0, food_tile, BuildingKind::Town), 1); // 2 * 0.4 = 0.8 -> 1
-    assert_eq!(g.tile_building_upkeep_effective(TileBuildingKind::Armory).food, 3); // 2 * 1.5 = 3
-    assert_eq!(g.tile_building_upkeep_effective(TileBuildingKind::Arcanum).food, 3); // 2 * 1.5 = 3
+    let winter_eco = g.economy_projection(P0);
+    assert_eq!(
+        winter_eco.production.total.food,
+        balance::apply_production_pct(raw_food_p0, balance::WINTER_FOOD_PRODUCTION_PCT)
+    );
+    assert_eq!(g.tile_building_upkeep_effective(TileBuildingKind::Armory).food, 3); // 2 * 1.25 = 2.5 -> 3
+    assert_eq!(g.tile_building_upkeep_effective(TileBuildingKind::Arcanum).food, 3); // 2 * 1.25 = 2.5 -> 3
     assert_eq!(g.unit_upkeep_effective(UnitKind::Knight).food, 0);
     // Movement -1 applies across the whole roster (never below MIN_UNIT_MOVEMENT = 1):
     // Villager/Archer/Wolf 3 -> 2, Knight/Mage 2 -> 1, Ram/Giant 1 -> 1.
@@ -685,4 +737,138 @@ fn deterministic_and_synchronized_across_clients() {
     assert_eq!(redacted.season.approaching, g_a.season.approaching);
     assert_eq!(redacted.season.active_event, g_a.season.active_event);
     assert_eq!(redacted.seasonal_modifiers(), g_a.seasonal_modifiers());
+}
+
+#[test]
+fn seasonal_production_applies_to_resource_totals_and_matches_harvest() {
+    let mut rng = Rng::new(77);
+    let mut g = playing_game(2);
+    // Find an interior vertex touching 3 tiles and turn all 3 into Wheat (Food).
+    let v_tri = g.board.vertices.iter().find(|v| v.tiles.len() == 3).unwrap().id;
+    let tri_tiles = g.board.vertex(v_tri).tiles.clone();
+    for t in &mut g.board.tiles {
+        t.rich = false;
+        t.barren = false;
+        t.plains = false;
+        t.resource = Resource::Stone;
+    }
+    for &t in &tri_tiles {
+        g.board.tiles[t.index()].resource = Resource::Food;
+    }
+    g.buildings[v_tri.index()] = Some(Building::new(P0, BuildingKind::Outpost));
+    let v_p1 = g.board.vertices.iter().map(|v| v.id).find(|&v| v != v_tri && !g.settlement_nearby(v)).unwrap();
+    place_town(&mut g, P1, v_p1);
+
+    // 1. Outpost surrounded by 3 Wheat tiles (raw = 3) in normal Winter (-40%):
+    //    apply(3, -40) = (180 + 49) / 100 = 2 Food (seasonal_delta = -1).
+    g.set_season(Season::Winter, 2);
+    g.season.active_event = None;
+    g.players[0].resources = Resources::ZERO;
+    let eco_winter = g.economy_projection(P0);
+    assert_eq!(eco_winter.production.total.food, 2);
+    assert_eq!(eco_winter.production.seasonal_delta.food, -1);
+    let bd_winter = g.resource_breakdown_from(P0, &eco_winter, Resource::Food);
+    assert!(bd_winter.production_sources.contains(&ResourceProductionSource::SeasonalModifier {
+        season: Season::Winter,
+        event: None,
+        delta_pct: balance::WINTER_FOOD_PRODUCTION_PCT,
+        delta: -1,
+    }));
+
+    // Actual turn-start harvest matches projection bit-for-bit and Event::Produced sums to 2.
+    g.current = P1;
+    let seq = g.event_seq;
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.players[0].resources, eco_winter.projected_stockpile);
+    let produced_food: u32 = g
+        .events
+        .iter()
+        .filter(|e| e.seq > seq)
+        .filter_map(|e| match e.event {
+            Event::Produced { player: P0, resource: Resource::Food, amount, .. } => Some(amount),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(produced_food, 2);
+
+    // 2. Harsh Winter (-40% + -25% = -65%) on the same 3-wheat Outpost:
+    //    Per-tile rounding would yield 0+0+0 = 0; total rounding yields apply(3, -65) = 1!
+    g.robbers.clear();
+    g.set_season(Season::Winter, 2);
+    g.season.active_event = Some(ActiveSeasonalEvent {
+        event: SeasonalEvent::HarshWinter,
+        started_round: g.round,
+        rounds_remaining: 3,
+        total_rounds: 3,
+    });
+    g.players[0].resources = Resources::ZERO;
+    let eco_harsh = g.economy_projection(P0);
+    assert_eq!(eco_harsh.production.total.food, 1);
+    assert_eq!(eco_harsh.production.seasonal_delta.food, -2);
+    let bd_harsh = g.resource_breakdown_from(P0, &eco_harsh, Resource::Food);
+    assert!(bd_harsh.production_sources.contains(&ResourceProductionSource::SeasonalModifier {
+        season: Season::Winter,
+        event: Some(SeasonalEvent::HarshWinter),
+        delta_pct: -65,
+        delta: -2,
+    }));
+    g.current = P1;
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.players[0].resources, eco_harsh.projected_stockpile);
+    assert_eq!(g.players[0].resources.food, 1);
+
+    // 3. Upgrading the 3-wheat Outpost to a Town in normal Winter (-40%):
+    //    raw = 6 -> apply(6, -40) = 4 Food gross (-1 Town Winter upkeep = +3 net), strictly better than Outpost (+2).
+    g.robbers.clear();
+    g.buildings[v_tri.index()] = Some(Building::new(P0, BuildingKind::Town));
+    g.set_season(Season::Winter, 2);
+    g.season.active_event = None;
+    g.players[0].resources = Resources::ZERO;
+    let eco_town = g.economy_projection(P0);
+    assert_eq!(eco_town.production.total.food, 4);
+    assert_eq!(eco_town.production.seasonal_delta.food, -2);
+    assert_eq!(eco_town.net_income.food, 3);
+    g.current = P1;
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.players[0].resources, eco_town.projected_stockpile);
+
+    // 4. Spring (+25% Food) on 2 Town-adjacent Wheat tiles (raw = 4):
+    //    Total rounding yields true +25% = 5 Food (not 3+3 = 6).
+    g.robbers.clear();
+    g.board.tiles[tri_tiles[2].index()].resource = Resource::Wood;
+    g.set_season(Season::Spring, 2);
+    g.season.active_event = None;
+    g.players[0].resources = Resources::ZERO;
+    let eco_spring = g.economy_projection(P0);
+    assert_eq!(eco_spring.production.total.food, 5);
+    assert_eq!(eco_spring.production.seasonal_delta.food, 1);
+    g.current = P1;
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.players[0].resources, eco_spring.projected_stockpile);
+
+    // 5. Autumn (+25% Wood) pooling Forest tile (raw 2) + held Lumber Mill (raw 1) = raw 3 -> 4 Wood total.
+    g.robbers.clear();
+    let mill_tile = g.board.tile_ids().find(|&t| !tri_tiles.contains(&t)).unwrap();
+    g.structures.push(Structure { tile: mill_tile, kind: StructureKind::LumberMill, owner: Some(P0), capturing: None });
+    g.set_season(Season::Autumn, 2);
+    g.season.active_event = None;
+    g.players[0].resources = Resources::ZERO;
+    let eco_autumn = g.economy_projection(P0);
+    assert_eq!(eco_autumn.production.total.wood, 4);
+    assert_eq!(eco_autumn.production.seasonal_delta.wood, 1);
+    g.current = P1;
+    let seq = g.event_seq;
+    g.apply(P1, Action::EndTurn, &mut rng).unwrap();
+    assert_eq!(g.players[0].resources, eco_autumn.projected_stockpile);
+    let wood_events: u32 = g
+        .events
+        .iter()
+        .filter(|e| e.seq > seq)
+        .filter_map(|e| match e.event {
+            Event::Produced { player: P0, resource: Resource::Wood, amount, .. }
+            | Event::StructurePaid { player: P0, resource: Resource::Wood, amount, .. } => Some(amount),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(wood_events, 4);
 }

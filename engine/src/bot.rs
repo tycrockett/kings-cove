@@ -1964,17 +1964,19 @@ fn cast_global_spell(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng
     };
 
     let faction = g.faction_of(player);
+    let mods = g.seasonal_modifiers();
     for t in g.board.tile_ids() {
         if g.is_luck_tile(player, t) {
-            let yield_here: i64 = g
+            let raw_here: u32 = g
                 .board
                 .tile(t)
                 .vertices
                 .iter()
                 .filter_map(|&v| g.building(v))
                 .filter(|b| b.owner == player)
-                .map(|b| i64::from(g.tile_yield_for(player, t, b.kind) * balance::LUCK_MULTIPLIER))
+                .map(|b| g.tile_yield_for(player, t, b.kind) * balance::LUCK_MULTIPLIER)
                 .sum();
+            let yield_here = i64::from(mods.apply_production(g.board.tile(t).resource, raw_here));
             if faction == Faction::Undead {
                 consider(Spell::SeaMist, &[t], yield_here * 3);
             } else {
@@ -2014,16 +2016,21 @@ fn cast_global_spell(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng
     }
     // Score Windfall / Tide-Reap by actual resource yield produced across up to WINDFALL_MAX_TILES tiles.
     let eco = g.economy_projection(player);
-    let mut tile_yields: Vec<u32> = eco
+    let mut tile_yields: Vec<(Resource, u32)> = eco
         .production
         .tiles
         .iter()
         .filter(|t| !t.blocked && t.amount > 0)
-        .map(|t| t.amount)
+        .map(|t| (t.resource, t.amount))
         .collect();
-    tile_yields.sort_by(|a, b| b.cmp(a));
+    tile_yields.sort_by(|a, b| b.1.cmp(&a.1));
     tile_yields.truncate(balance::WINDFALL_MAX_TILES);
-    let windfall_total: u32 = tile_yields.into_iter().sum();
+    let mut windfall_raw = Resources::ZERO;
+    for (r, amt) in tile_yields {
+        *windfall_raw.get_mut(r) += amt;
+    }
+    let windfall_total: u32 =
+        Resource::TRADEABLE.into_iter().map(|r| mods.apply_production(r, windfall_raw.get(r))).sum();
     if faction == Faction::Undead {
         consider(Spell::TideReap, &[], i64::from(windfall_total) * 3);
     } else {

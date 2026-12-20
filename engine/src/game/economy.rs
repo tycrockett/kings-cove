@@ -11,7 +11,8 @@ use crate::{
     },
     game::{
         Action, Blockade, Building, BuildingKind, Event, Game, HarvestBlock, MageSpellTarget, RecruitSource, Road,
-        Season, Spell, StarvationWarning, Structure, StructureKind, TileBuilding, TileBuildingKind, Unit, UnitKind,
+        Season, SeasonalModifiers, Spell, StarvationWarning, Structure, StructureKind, TileBuilding, TileBuildingKind,
+        Unit, UnitKind,
     },
     rng::Rng,
     types::{PlayerId, Resource, Resources, TileId, UnitId, VertexId},
@@ -37,6 +38,41 @@ fn summon_collapse_damage(kind: UnitKind) -> u32 {
         UnitKind::SeaColossus => balance::SEA_COLOSSUS_MANA_COLLAPSE_DAMAGE,
         _ => 0,
     }
+}
+
+/// Deterministically distributes a seasonally adjusted resource total across
+/// contributing sources proportionally to their base `weights` (Hamilton /
+/// largest-remainder method, tie-breaking by lowest index).
+/// Guarantees `sum(out) == target` when `sum(weights) > 0`, and `weights[i] == 0 => out[i] == 0`.
+pub(super) fn allocate_seasonal_total(weights: &[u32], target: u32) -> Vec<u32> {
+    let total_w: u64 = weights.iter().map(|&w| u64::from(w)).sum();
+    if total_w == 0 || target == 0 {
+        return vec![0; weights.len()];
+    }
+    let target_u64 = u64::from(target);
+    if total_w == target_u64 {
+        return weights.to_vec();
+    }
+    let mut out = vec![0u32; weights.len()];
+    let mut remainders: Vec<(u64, usize)> = Vec::with_capacity(weights.len());
+    let mut assigned: u64 = 0;
+    for (i, &w) in weights.iter().enumerate() {
+        if w == 0 {
+            continue;
+        }
+        let num = u64::from(w) * target_u64;
+        let q = num / total_w;
+        let r = num % total_w;
+        out[i] = q as u32;
+        assigned += q;
+        remainders.push((r, i));
+    }
+    remainders.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let leftover = (target_u64 - assigned) as usize;
+    for &(_, idx) in remainders.iter().take(leftover) {
+        out[idx] += 1;
+    }
+    out
 }
 
 impl Game {
@@ -108,9 +144,9 @@ impl Game {
         }
     }
 
-    /// Resources harvested from `tile` by a building of `kind` (accounting for
-    /// Rich tile — Towns & Castles only — Bounty, and active seasonal production modifiers,
-    /// without player-specific ring bonuses).
+    /// Base resources harvested from `tile` by a building of `kind` (accounting for
+    /// Rich tile — Towns & Castles only — and Bounty, before player-specific ring
+    /// bonuses and per-resource seasonal production totals).
     pub fn tile_yield(&self, tile: TileId, kind: BuildingKind) -> u32 {
         if !self.board.tile(tile).is_productive() {
             return 0;
@@ -126,13 +162,12 @@ impl Game {
         } else {
             1
         };
-        let raw = rich_base * bounty_mult;
-        self.seasonal_modifiers().apply_production(self.board.tile(tile).resource, raw)
+        rich_base * bounty_mult
     }
 
-    /// Resources harvested from `tile` by `player`'s building of `kind`,
-    /// applying the exact deterministic formula:
-    /// `seasonal((rich_base + ring_bonus) * bounty_mult)`.
+    /// Base resources harvested from `tile` by `player`'s building of `kind`,
+    /// before per-resource seasonal production totals:
+    /// `(rich_base + ring_bonus) * bounty_mult`.
     pub fn tile_yield_for(&self, player: PlayerId, tile: TileId, kind: BuildingKind) -> u32 {
         if !self.board.tile(tile).is_productive() {
             return 0;
@@ -153,8 +188,7 @@ impl Game {
         } else {
             1
         };
-        let raw = (rich_base + ring_bonus) * bounty_mult;
-        self.seasonal_modifiers().apply_production(self.board.tile(tile).resource, raw)
+        (rich_base + ring_bonus) * bounty_mult
     }
 
     /// Turn-start distributed harvesting & held-structure income (runs starting Round 1).
@@ -197,6 +231,63 @@ impl Game {
         }
 
         produced.sort_by_key(|(t, _)| *t);
+
+        // Owned neutral structures (Shrines, Mines, and Lumber Mills), sorted deterministically by TileId.
+        // Structures pay their owner even after units leave, unless contested by an enemy unit or robber.
+        let mut held: Vec<Structure> = self
+            .structures
+            .iter()
+            .copied()
+            .filter(|s| s.owner == Some(player) && !self.structure_contested_for(s.tile, player))
+            .collect();
+        held.sort_by_key(|s| s.tile);
+
+        // Apply seasonal production modifiers to each resource's total production
+        // (tiles + deterministic structures such as Lumber Mills), then allocate the
+        // adjusted total deterministically back across contributing sources.
+        let mods = self.seasonal_modifiers();
+        let mut mill_payouts: Vec<(TileId, u32)> = held
+            .iter()
+            .filter(|s| s.kind == StructureKind::LumberMill)
+            .map(|s| (s.tile, balance::MILL_YIELD))
+            .collect();
+        for r in Resource::TRADEABLE {
+            if mods.production_pct_for(r) == 0 {
+                continue;
+            }
+            let tile_indices: Vec<usize> = produced
+                .iter()
+                .enumerate()
+                .filter(|(_, (t, amt))| *amt > 0 && self.board.tile(*t).resource == r)
+                .map(|(idx, _)| idx)
+                .collect();
+            let mill_count = if r == Resource::Wood { mill_payouts.len() } else { 0 };
+            if tile_indices.is_empty() && mill_count == 0 {
+                continue;
+            }
+            let mut weights: Vec<u32> = Vec::with_capacity(tile_indices.len() + mill_count);
+            for &idx in &tile_indices {
+                weights.push(produced[idx].1);
+            }
+            if r == Resource::Wood {
+                for &(_, amt) in &mill_payouts {
+                    weights.push(amt);
+                }
+            }
+            let raw_total: u32 = weights.iter().copied().sum();
+            let adjusted_total = mods.apply_production(r, raw_total);
+            let allocated = allocate_seasonal_total(&weights, adjusted_total);
+            for (slot, &idx) in tile_indices.iter().enumerate() {
+                produced[idx].1 = allocated[slot];
+            }
+            if r == Resource::Wood {
+                let offset = tile_indices.len();
+                for (slot, entry) in mill_payouts.iter_mut().enumerate() {
+                    entry.1 = allocated[offset + slot];
+                }
+            }
+        }
+
         for (tile, amount) in produced {
             if amount == 0 {
                 continue;
@@ -209,15 +300,6 @@ impl Game {
         // Passive mana generation (flat +1/turn, capped at mana_capacity).
         self.generate_mana(player);
 
-        // Owned neutral structures (Shrines, Mines, and Lumber Mills), sorted deterministically by TileId.
-        // Structures pay their owner even after units leave, unless contested by an enemy unit or robber.
-        let mut held: Vec<Structure> = self
-            .structures
-            .iter()
-            .copied()
-            .filter(|s| s.owner == Some(player) && !self.structure_contested_for(s.tile, player))
-            .collect();
-        held.sort_by_key(|s| s.tile);
         for Structure { kind, tile, .. } in held {
             let (resource, amount) = match kind {
                 StructureKind::Shrine => (Resource::Mana, balance::SHRINE_YIELD),
@@ -226,9 +308,12 @@ impl Game {
                 }
                 StructureKind::LumberMill => (
                     Resource::Wood,
-                    self.seasonal_modifiers().apply_production(Resource::Wood, balance::MILL_YIELD),
+                    mill_payouts.iter().find(|(t, _)| *t == tile).map_or(balance::MILL_YIELD, |&(_, amt)| amt),
                 ),
             };
+            if amount == 0 {
+                continue;
+            }
             *self.players[player.index()].resources.get_mut(resource) += amount;
             self.log(Event::StructurePaid { player, tile, kind, resource, amount });
         }
@@ -545,16 +630,25 @@ impl Game {
                     });
                 }
                 StructureKind::LumberMill => {
-                    let mill_yield = self.seasonal_modifiers().apply_production(Resource::Wood, balance::MILL_YIELD);
-                    *production.total.get_mut(Resource::Wood) += mill_yield;
+                    *production.total.get_mut(Resource::Wood) += balance::MILL_YIELD;
                     production.structures.push(StructureIncomeProjection {
                         tile,
                         kind,
                         resource: Some(Resource::Wood),
-                        amount: mill_yield,
+                        amount: balance::MILL_YIELD,
                     });
                 }
             }
+        }
+
+        // Apply seasonal production modifiers to each tradeable resource's total
+        // (matching `harvest_turn` so projection and payout stay 100% identical).
+        let mods = self.seasonal_modifiers();
+        for r in Resource::TRADEABLE {
+            let raw = production.total.get(r);
+            let adj = mods.apply_production(r, raw);
+            *production.total.get_mut(r) = adj;
+            *production.seasonal_delta.get_mut(r) = adj as i32 - raw as i32;
         }
 
         // Passive mana income (flat +1/turn, capped at mana_capacity).
@@ -797,6 +891,20 @@ impl Game {
                     random_pool: true,
                 });
             }
+        }
+        let mods = self.seasonal_modifiers();
+        let delta_pct = mods.production_pct_for(resource);
+        let seasonal_delta = eco.production.seasonal_delta.get(resource);
+        let raw_total = (total_production as i32 - seasonal_delta).max(0) as u32;
+        if delta_pct != 0 && (raw_total > 0 || seasonal_delta != 0) {
+            let base_season_pct = SeasonalModifiers::compute(self.season.current, None).production_pct_for(resource);
+            let event = self.season.active_event.map(|e| e.event).filter(|_| base_season_pct != delta_pct);
+            production_sources.push(ResourceProductionSource::SeasonalModifier {
+                season: self.season.current,
+                event,
+                delta_pct,
+                delta: seasonal_delta,
+            });
         }
 
         let total_consumption = eco.upkeep.total.get(resource);

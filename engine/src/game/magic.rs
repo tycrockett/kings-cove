@@ -8,7 +8,7 @@ use crate::{
         BuildingKind, Enchantment, Event, Game, MageBranch, MageSpellTarget, RepairTarget, RuleError, Spell,
         TileBuildingKind, Unit, UnitKind,
     },
-    types::{PlayerId, Resources, TileId, UnitId},
+    types::{PlayerId, Resource, Resources, TileId, UnitId},
 };
 
 impl Game {
@@ -226,6 +226,28 @@ impl Game {
                     per_tile.truncate(balance::WINDFALL_MAX_TILES);
                 }
                 per_tile.sort_by_key(|(t, _)| *t);
+                let mods = self.seasonal_modifiers();
+                for r in Resource::TRADEABLE {
+                    if mods.production_pct_for(r) == 0 {
+                        continue;
+                    }
+                    let idxs: Vec<usize> = per_tile
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (t, amt))| *amt > 0 && self.board.tile(*t).resource == r)
+                        .map(|(i, _)| i)
+                        .collect();
+                    if idxs.is_empty() {
+                        continue;
+                    }
+                    let weights: Vec<u32> = idxs.iter().map(|&i| per_tile[i].1).collect();
+                    let raw_total: u32 = weights.iter().copied().sum();
+                    let adj_total = mods.apply_production(r, raw_total);
+                    let allocated = super::economy::allocate_seasonal_total(&weights, adj_total);
+                    for (slot, &i) in idxs.iter().enumerate() {
+                        per_tile[i].1 = allocated[slot];
+                    }
+                }
                 for (tile, amount) in per_tile {
                     if amount == 0 {
                         continue;
@@ -245,14 +267,15 @@ impl Game {
             Spell::Luck => {
                 let tile = tiles[0];
                 let resource = self.board.tile(tile).resource;
-                let mut amount = 0u32;
+                let mut raw = 0u32;
                 for &v in &self.board.tile(tile).vertices {
                     if let Some(b) = self.building(v)
                         && b.owner == player
                     {
-                        amount += self.tile_yield_for(player, tile, b.kind) * balance::LUCK_MULTIPLIER;
+                        raw += self.tile_yield_for(player, tile, b.kind) * balance::LUCK_MULTIPLIER;
                     }
                 }
+                let amount = self.seasonal_modifiers().apply_production(resource, raw);
                 if amount > 0 {
                     *self.players[player.index()].resources.get_mut(resource) += amount;
                     self.log(Event::Produced { player, tile, resource, amount });
@@ -262,14 +285,15 @@ impl Game {
                 let tile = tiles[0];
                 if self.is_luck_tile(player, tile) {
                     let resource = self.board.tile(tile).resource;
-                    let mut amount = 0u32;
+                    let mut raw = 0u32;
                     for &v in &self.board.tile(tile).vertices {
                         if let Some(b) = self.building(v)
                             && b.owner == player
                         {
-                            amount += self.tile_yield_for(player, tile, b.kind) * balance::LUCK_MULTIPLIER;
+                            raw += self.tile_yield_for(player, tile, b.kind) * balance::LUCK_MULTIPLIER;
                         }
                     }
+                    let amount = self.seasonal_modifiers().apply_production(resource, raw);
                     if amount > 0 {
                         *self.players[player.index()].resources.get_mut(resource) += amount;
                         self.log(Event::Produced { player, tile, resource, amount });

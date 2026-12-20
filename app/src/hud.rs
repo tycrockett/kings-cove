@@ -9,7 +9,7 @@ use std::rc::Rc;
 use kings_cove_engine::{
     Action, ActionEconomyImpact, Blockade, BlockerReason, BuildingKind, Event, Faction, Game, Phase, PlayerId,
     RepairTarget, Resource, ResourceConsumptionSource, ResourceDelta, ResourceProductionSource, Resources, Season,
-    SetupPlacing, Target, TileBuildingKind, TileId, UnitId, UnitKind, VictoryReason, balance,
+    SeasonalModifiers, SetupPlacing, Target, TileBuildingKind, TileId, UnitId, UnitKind, VictoryReason, balance,
 };
 use kings_cove_protocol::{Reaction, SentReaction};
 use nsh_core::{LayoutCurve, LayoutTransition, MouseEvent, TouchPhase, element::TouchEvent, prelude::*};
@@ -2212,6 +2212,25 @@ fn resource_breakdown_popover(app: AppState) -> impl IntoElement {
                             .justify_between()
                             .gap(px(6.0))
                             .child(label(title, 11.5, palette::INK).flex_1())
+                            .child(bold(val, 11.5, col)),
+                    );
+                }
+                ResourceProductionSource::SeasonalModifier { season, event, delta_pct, delta } => {
+                    let sign = if delta_pct > 0 { "+" } else { "" };
+                    let base_season_pct = SeasonalModifiers::compute(season, None).production_pct_for(r);
+                    let desc = match event {
+                        Some(ev) if base_season_pct == 0 => format!("{} ({sign}{delta_pct}%)", ev.name()),
+                        Some(ev) => format!("{} · {} ({sign}{delta_pct}%)", season.name(), ev.name()),
+                        None => format!("{} ({sign}{delta_pct}%)", season.name()),
+                    };
+                    let (val, col) = format_delta(delta);
+                    prod_rows.push(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(label(desc, 11.5, palette::INK).flex_1())
                             .child(bold(val, 11.5, col)),
                     );
                 }
