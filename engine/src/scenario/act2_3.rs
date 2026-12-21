@@ -220,8 +220,8 @@ pub(super) fn build_episode_6(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_settlement(&mut game, PlayerId(2), exp_cairn, BuildingKind::Town);
     helpers::place_tile_building(&mut game, PlayerId(2), TileId(11), TileBuildingKind::RuneVault);
     let exp_necro = helpers::place_unit(&mut game, PlayerId(2), UnitKind::Necromancer, TileId(11));
-    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(12), exp_necro);
-    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(12), exp_necro);
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(11), exp_necro);
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(11), exp_necro);
 
     game.players[0].resources = balance::res_mana(10, 8, 12, 6, 4);
     game.players[1].resources = balance::res_mana(7, 6, 10, 5, 3);
@@ -455,8 +455,8 @@ pub(super) fn build_episode_9(player_name: &str) -> (Game, ScenarioState) {
     helpers::lay_road_path(&mut game, PlayerId(2), shrine_vertex, shrine_anchor);
     helpers::place_tile_building(&mut game, PlayerId(2), TileId(11), TileBuildingKind::RuneVault);
     let s_necro = helpers::place_unit(&mut game, PlayerId(2), UnitKind::Necromancer, TileId(11));
-    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(9), s_necro);
-    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(9), s_necro);
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(11), s_necro);
+    helpers::place_tethered_minion(&mut game, PlayerId(2), UnitKind::Skeleton, TileId(11), s_necro);
 
     game.players[0].resources = balance::res_mana(10, 10, 12, 8, 6);
     game.players[1].resources = balance::res_mana(10, 10, 10, 8, 4);

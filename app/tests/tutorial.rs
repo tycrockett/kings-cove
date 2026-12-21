@@ -247,13 +247,24 @@ fn chapter_3_introduces_bailiff_orm_supports_skip_and_replays_from_menu() {
         "expected Gilded Charter affiliation: {orm_texts:?}"
     );
 
+    // Final beat in Chapter 3 must say "To Battle →" (never "Begin Tutorial →").
+    app.press("id:story-cutscene-next").unwrap();
+    app.wait_for("To Battle →").unwrap();
+
     // Skip immediately dismisses the cutscene into gameplay.
     app.press("id:story-cutscene-skip").unwrap();
     app.wait_for("Upgrade to a Castle").unwrap();
 
-    // Replaying the scene from the in-game Menu re-opens Chapter 3's intro from beat 1.
+    // Replaying the scene from the in-game Menu re-opens Chapter 3's intro from beat 1,
+    // and the menu avoids the word "tutorial" outside Chapter 1.
     app.press("Menu").unwrap();
     app.wait_for("Story scene").unwrap();
+    let ch3_menu = screen_texts(&app);
+    assert!(ch3_menu.iter().any(|t| t == "Resume chapter"), "expected Resume chapter in Ch 3 menu: {ch3_menu:?}");
+    assert!(
+        !ch3_menu.iter().any(|t| t.to_ascii_lowercase().contains("tutorial")),
+        "Chapter 3 menu must not mention tutorial: {ch3_menu:?}"
+    );
     app.press("id:menu-replay-story-scene").unwrap();
     app.wait_for("Chapter 3 · Frostfall Keep").unwrap();
     app.wait_for("1 / 4").unwrap();

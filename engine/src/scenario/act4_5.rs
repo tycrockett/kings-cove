@@ -1,11 +1,11 @@
 //! Chapters 10–15 — Act IV (*Breaking the Leash*) & Act V (*The Rising Tide*),
 //! playable **Undead (*The Salt-Bound*)** campaign:
 //! - **Ch 10 (*The Salt-Grave* — Undead Guide)**: Wake up Undead free of Cassian's leash; learn Tollhouse,
-//!   Rune-Vault Necromancers, tethered Skeletons, 5-unit stacking, Fallen Bones & Soul Toll vs. Captain Skegg.
+//!   Rune-Vault Necromancers, Pied Piper Skeleton herding, 7-unit stacking, Fallen Bones & Soul Toll vs. Captain Skegg.
 //! - **Ch 11 (*The Bone-Caller's Shoal*)**: Free Maren, deploy Bone Slingers & Bone-Catapults vs. Cassian's Drowned Corsair.
 //! - **Ch 12 (*Breaking the Anchor*)**: Shatter the Anchor-Warden's 3 Sea-Chain Bastions to seize Cassian's entire Undead army.
 //! - **Ch 13 (*Ghosts on the Jetty*)**: Mistaken-identity battle — Undead You vs. Living Halvar in Winter fog before he recognizes you!
-//! - **Ch 14 (*The Gilded Bastion*)**: Locked Summer (*Dried Mist* 1-tile tether) assault on Cassian's sunlit citadel.
+//! - **Ch 14 (*The Gilded Bastion*)**: Locked Summer (*Dried Mist*: -1 MP, Barrow/Bonekeep upkeep, paused regen) assault on Cassian's sunlit citadel.
 //! - **Ch 15 (*King's Cove, Undying*)**: Grand 2v2 Finale — Your Undead Army + Living Halvar vs. Lord Cassian & Admiral Valen!
 
 use crate::{
@@ -63,7 +63,7 @@ pub(super) fn build_episode_10(player_name: &str) -> (Game, ScenarioState) {
             ("Captain Skegg", TeamId::from_index(1), PlayerColor::Purple, Faction::Undead),
         ],
     );
-    // Lock Autumn (calm underworld mist — Drowned Ground regen + 2-tile Command Tether active!).
+    // Lock Autumn (calm underworld mist — full movement and Drowned Ground regen active!).
     game.lock_season(Season::Autumn);
     game.robbers_quiet_until = 999;
 
@@ -85,8 +85,8 @@ pub(super) fn build_episode_10(player_name: &str) -> (Game, ScenarioState) {
     helpers::place_settlement(&mut game, RIVAL_SEAT, s_barrow, BuildingKind::Town);
     helpers::lay_road_path(&mut game, RIVAL_SEAT, s_cairn, s_barrow);
     let skegg_necro = helpers::place_unit(&mut game, RIVAL_SEAT, UnitKind::Necromancer, TileId(12));
-    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(10), skegg_necro);
-    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(10), skegg_necro);
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(12), skegg_necro);
+    helpers::place_tethered_minion(&mut game, RIVAL_SEAT, UnitKind::Skeleton, TileId(12), skegg_necro);
 
     game.players[HUMAN_SEAT.index()].resources = balance::res_mana(8, 9, 6, 5, 2);
     game.players[RIVAL_SEAT.index()].resources = balance::res_mana(4, 4, 3, 4, 2);
@@ -121,7 +121,7 @@ pub(super) fn episode_10_guidance(state: &ScenarioState, game: &Game) -> Scenari
         ScenarioObjective { id: "ch10_toll".into(), title: "Build a Tollhouse".into(), done: has_tollhouse },
         ScenarioObjective { id: "ch10_offer".into(), title: "Use Tide-Offering (3 Food → +1 Mana)".into(), done: used_offering },
         ScenarioObjective { id: "ch10_vault".into(), title: "Build a Rune-Vault (+2 Mana & Necromancer)".into(), done: has_vault },
-        ScenarioObjective { id: "ch10_horde".into(), title: "Raise a Necromancer & Tethered Skeleton".into(), done: has_necro && has_minion },
+        ScenarioObjective { id: "ch10_horde".into(), title: "Raise a Necromancer & Skeleton".into(), done: has_necro && has_minion },
         ScenarioObjective { id: "ch10_win".into(), title: "Seize Captain Skegg's Shipyard".into(), done: won },
     ];
     let total = objectives.len();
@@ -220,8 +220,8 @@ pub(super) fn episode_10_guidance(state: &ScenarioState, game: &Game) -> Scenari
             step: 3,
             total_steps: total,
             title: "Build a Rune-Vault".into(),
-            detail: "Rune-Vaults generate +2 Mana/turn and raise solo Necromancers who auto-summon Skeletons.".into(),
-            guide_line: "Unlike the living, we don't build barracks—we raise Necromancers from Rune-Vaults! Each Necromancer starts with 2 Skeletons, then raises 1 per turn up to 8 on a 1-tile tether.".into(),
+            detail: "Rune-Vaults generate +2 Mana/turn, heal adjacent Necromancers, and raise solo Necromancers who auto-summon Skeletons.".into(),
+            guide_line: "Unlike the living, we don't build barracks—we raise Necromancers from Rune-Vaults! Each Necromancer auto-raises 1 Skeleton per turn onto his own hex (up to 6 carried) and carries them along when he moves.".into(),
             guide_speaker: ScenarioSpeaker::TorstenUndead,
             hint: spot.map(|t| ScenarioHint {
                 target: ScenarioHintTarget::Tile(t),
@@ -239,14 +239,14 @@ pub(super) fn episode_10_guidance(state: &ScenarioState, game: &Game) -> Scenari
             total_steps: total,
             title: if has_necro { "Raise Your First Skeleton".into() } else { "Raise Your First Necromancer".into() },
             detail: if has_necro {
-                "Your Necromancer spawns solo—end turn and he'll auto-raise a tethered Skeleton (stack up to 5 per tile!).".into()
+                "Your Necromancer spawns solo—end turn and he'll auto-raise a Skeleton onto his hex (stack up to 7 per tile!).".into()
             } else {
                 "End your turn so your Rune-Vault raises a solo Necromancer (costs 1 Iron + 1 Mana/turn upkeep).".into()
             },
             guide_line: if has_necro {
-                "There's your Necromancer! He raises 2 Skeletons while under 2, then 1 per turn up to 8—plus fallen living bones within 1 tile rise at turn end. Keep minions within 1 tile, or retreat orphaned Skeletons to a Barrow/Bonekeep!".into()
+                "There's your Necromancer! He raises 1 Skeleton per turn onto his hex (up to 6 carried) and carries them when he moves—adjacent solo Skeletons pull in at turn end, while abandoned ones go feral and wander! Fallen living or Necromancer bones within 1 tile also auto-rise.".into()
             } else {
-                "End your turn and let the Rune-Vault wake our first Necromancer. We can stack up to 5 Salt-Bound units on a single hex!".into()
+                "End your turn and let the Rune-Vault wake our first Necromancer. We can stack up to 7 Salt-Bound units on a single hex!".into()
             },
             guide_speaker: ScenarioSpeaker::TorstenUndead,
             hint: Some(ScenarioHint {
@@ -272,8 +272,8 @@ pub(super) fn episode_10_guidance(state: &ScenarioState, game: &Game) -> Scenari
         step: 5,
         total_steps: total,
         title: "Seize Captain Skegg's Shipyard".into(),
-        detail: "March your Necromancer with your Skeletons (kills grant Soul Toll Mana & drop Fallen Bones!).".into(),
-        guide_line: "Keep your Necromancer right behind your Skeletons—frontline bones even shield him from melee cleave! Smash Skegg's Cairn and Barrow.".into(),
+        detail: "March your Necromancer and Skeletons together (kills grant Soul Toll Mana & drop Fallen Bones!).".into(),
+        guide_line: "March your Necromancer and Skeletons together as a warband—frontline bones shield him from melee cleave, and he can spend a full turn to Heal back to full HP! Smash Skegg's Cairn and Barrow.".into(),
         guide_speaker: ScenarioSpeaker::TorstenUndead,
         hint,
         objectives,
@@ -490,7 +490,7 @@ pub(super) fn build_episode_14(player_name: &str) -> (Game, ScenarioState) {
             ("Lord Cassian", TeamId::from_index(1), PlayerColor::Red, Faction::Human),
         ],
     );
-    // Locked High Summer: Dried Mist! Tether shrinks to 1 tile & Drowned Ground pauses regen!
+    // Locked High Summer: Dried Mist! Undead suffer -1 MP, Barrow/Bonekeep upkeep, and paused Drowned Ground regen!
     game.lock_season(Season::Summer);
 
     // Player beachhead: Bonekeep + Barrow + Rune-Vault + Salt-Crypt + Wreck-Yard + Lv 3 Hex-Weaver Maren!
@@ -737,7 +737,7 @@ pub(super) fn observe_act4_5_events(state: &mut ScenarioState, events: &[Event])
                     bark = state.trigger_bark(
                         "ch14_dried_mist",
                         ScenarioSpeaker::MarenUndead,
-                        "High Summer slows our dead (-1 MP), adds Barrow/Bonekeep upkeep, and slows spawning to 1/turn—keep tight formations and use Fallen Bones!",
+                        "High Summer slows our dead (-1 MP), adds Barrow/Bonekeep upkeep, and pauses Drowned Ground healing—keep your Skeletons with our Necromancers and raise Fallen Bones!",
                     ).or(bark);
                 }
                 if state.id == ScenarioId::Episode15 && *round == 2 {

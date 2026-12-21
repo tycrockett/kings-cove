@@ -757,8 +757,16 @@ pub fn winner(app: AppState) -> impl IntoElement {
                     );
 
                 let is_scenario = app.is_local_scenario();
+                let active_scenario = app.active_scenario.get();
+                let is_ep1 = active_scenario == Some(kings_cove_engine::ScenarioId::Episode1);
                 let owns_game = app.account.with(|a| a.as_ref().is_some_and(|a| a.owns_game));
-                let scenario_banner = is_scenario.then(|| {
+                let scenario_banner = active_scenario.map(|sid| {
+                    let profile = crate::tutorial::npc_profile_in(sid.guide_speaker(), Some(sid));
+                    let quote = if is_ep1 {
+                        "“King's Cove is yours—you're ready for the islands! Jump into a match with friends or replay anytime.”"
+                    } else {
+                        sid.epilogue()
+                    };
                     view()
                         .w_full()
                         .px(px(14.0))
@@ -768,9 +776,9 @@ pub fn winner(app: AppState) -> impl IntoElement {
                         .border_1()
                         .border_color(hexa(palette::GOLD, 0.55))
                         .gap(px(4.0))
-                        .child(bold("Old Torsten · Harbor Quartermaster", 12.0, palette::INK))
+                        .child(bold(format!("{} · {}", profile.name, profile.occupation), 12.0, palette::INK))
                         .child(
-                            text("“King's Cove is yours—you're ready for the islands! Jump into a match with friends or replay anytime.”")
+                            text(quote)
                                 .text_size(px(13.0))
                                 .text_color(hex(palette::INK)),
                         )
@@ -810,8 +818,14 @@ pub fn winner(app: AppState) -> impl IntoElement {
                     let from_tutorial = app.scenario_from_tutorial.get();
                     footer_btns = footer_btns
                         .child(
-                            pill("Replay tutorial", palette::GO, 0xffffff, true, move || app.restart_scenario())
-                                .flex_1(),
+                            pill(
+                                if is_ep1 { "Replay tutorial" } else { "Replay chapter" },
+                                palette::GO,
+                                0xffffff,
+                                true,
+                                move || app.restart_scenario(),
+                            )
+                            .flex_1(),
                         )
                         .child(
                             pill(
@@ -1380,6 +1394,7 @@ pub fn menu(app: AppState) -> impl IntoElement {
                                 .child(canvas(move || art::close_icon(Painter::new(), 14.0, palette::INK)).size(px(14.0))),
                         );
 
+                    let is_ep1 = scenario_id == Some(kings_cove_engine::ScenarioId::Episode1);
                     let resume_btn = view()
                         .w_full()
                         .min_h(px(40.0))
@@ -1397,7 +1412,17 @@ pub fn menu(app: AppState) -> impl IntoElement {
                             sound::play(Cue::Tap, 0.3, 1.0);
                             app.menu.set(Menu::Closed);
                         })
-                        .child(bold(if is_scenario { "Resume tutorial" } else { "Resume match" }, 14.5, 0xffffff));
+                        .child(bold(
+                            if is_ep1 {
+                                "Resume tutorial"
+                            } else if is_scenario {
+                                "Resume chapter"
+                            } else {
+                                "Resume match"
+                            },
+                            14.5,
+                            0xffffff,
+                        ));
 
                     let bracket_btn = (is_tournament && has_game).then(|| {
                         view()
@@ -1603,7 +1628,6 @@ pub fn menu(app: AppState) -> impl IntoElement {
                     });
 
                     let exit_section = if is_scenario {
-                        let is_ep1 = app.active_scenario.get() == Some(kings_cove_engine::ScenarioId::Episode1);
                         view()
                             .w_full()
                             .gap(px(5.0))

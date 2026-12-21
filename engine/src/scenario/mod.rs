@@ -158,7 +158,7 @@ impl ScenarioId {
             Self::Episode7 => "Summer Offensive · Valen & Bound Undead",
             Self::Episode8 => "Allied Ambush · Vanguard & Undead Host",
             Self::Episode9 => "Evacuate 5 Rounds · Shatter the Shrine",
-            Self::Episode10 => "Rise from the Deep · Necromancers & Tether",
+            Self::Episode10 => "Rise from the Deep · Necromancers & Herding",
             Self::Episode11 => "Maren Returns · Bone Slingers & Bone-Catapults",
             Self::Episode12 => "Break the 3 Chains · Seize the Army",
             Self::Episode13 => "Mistaken Foe · Undead You vs. Halvar",
@@ -172,12 +172,12 @@ impl ScenarioId {
         if self.chapter_number() <= 9 { Faction::Human } else { Faction::Undead }
     }
 
-    /// True for Chapters 1–3 (the Tutorial Trilogy).
+    /// True only for Chapter 1 (*Saltwind Cove*), the standalone interactive tutorial.
     pub const fn is_tutorial(self) -> bool {
-        self.chapter_number() <= 3
+        matches!(self, Self::Episode1)
     }
 
-    /// True for heavily guided onboarding chapters (Tutorials I–III + Ch 10 Undead Guide).
+    /// True for heavily guided onboarding chapters (Chapters 1–3 + Ch 10 Undead Guide).
     pub const fn is_guided(self) -> bool {
         matches!(self, Self::Episode1 | Self::Episode2 | Self::Episode3 | Self::Episode10)
     }
@@ -211,7 +211,7 @@ impl ScenarioId {
             Self::Episode11 => "The blast freed my mind too. Use Bone Slingers from your Salt-Crypt and Bone-Catapults from a Wreck-Yard to break Cassian's bound Corsair.",
             Self::Episode12 => "The Anchor-Warden guards the three iron sea-chains binding Cassian's undead army. Shatter all three Sea-Chain bastions to take control of his legion.",
             Self::Episode13 => "We're back on the surface beside Halvar's rebel jetty. He thinks we died at King's Cove and mistakes us for Cassian's army—break his line so he'll listen.",
-            Self::Episode14 => "Halvar is rallying every living ship to meet us at King's Cove. First, assault Cassian's sunlit southern fortress—watch your 1-tile Summer tether.",
+            Self::Episode14 => "Halvar is rallying every living ship to meet us at King's Cove. First, assault Cassian's sunlit southern fortress—High Summer slows our dead (-1 MP), taxes Barrows, and pauses Drowned Ground healing.",
             Self::Episode15 => "Living Halvar sails on our north flank while we unleash Cassian's own undead army from the south. Defeat Cassian and Valen to free King's Cove.",
         }
     }
@@ -873,6 +873,7 @@ mod tests {
         assert_eq!(ScenarioId::ALL.len(), 15);
         for (idx, id) in ScenarioId::ALL.into_iter().enumerate() {
             assert_eq!(id.chapter_number() as usize, idx + 1);
+            assert_eq!(id.is_tutorial(), id == ScenarioId::Episode1, "only Chapter 1 should be marked tutorial");
             let expected_faction = if idx < 9 { Faction::Human } else { Faction::Undead };
             assert_eq!(id.faction(), expected_faction, "chapter {} faction mismatch", idx + 1);
             assert_eq!(ScenarioId::from_slug(id.slug()), Some(id));
