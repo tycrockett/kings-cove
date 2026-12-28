@@ -433,9 +433,12 @@ fn lobby_island_settings_collapsed_by_default_updates_summary_and_hides_controls
         let _ = by_test_id(&nodes, row_id);
     }
 
-    // Update Size -> L, Shape -> Hex, Shrines -> Few -> summary updates dynamically!
+    // Update Size -> L, Shape -> Isles -> Hex, Shrines -> Few -> summary updates dynamically!
     app.press("id:setting-size-l").unwrap();
     app.wait_for("Large · Wild · No special sites").unwrap();
+    app.press("id:setting-shape-isles").unwrap();
+    app.wait_for("Large · Isles · No special sites").unwrap();
+    assert_eq!(state.lock().unwrap().settings.map_shape, MapShape::Isles);
     app.press("id:setting-shape-hex").unwrap();
     app.wait_for("Large · Hex · No special sites").unwrap();
     app.press("id:setting-shrines-few").unwrap();

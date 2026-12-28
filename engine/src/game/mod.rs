@@ -1862,6 +1862,10 @@ pub struct Game {
     pub spider_webs: Vec<SpiderWeb>,
     #[serde(default)]
     pub earth_cracks: Vec<EarthCrack>,
+    /// Per-player starting home island tiles on [`MapShape::Isles`] (indexed by `PlayerId::index()`).
+    /// Empty on shapes without locked starting islands (`Wild`, `Hex`).
+    #[serde(default)]
+    pub home_islands: Vec<Vec<TileId>>,
     #[serde(default)]
     pub enchantments: Vec<Enchantment>,
     #[serde(default)]
@@ -1939,8 +1943,13 @@ impl Game {
         rng: &mut Rng,
     ) -> Game {
         let settings = settings.sanitized();
-        let board = Board::layout(settings.map_size, settings.map_shape, rng);
+        let (board, mut home_islands) =
+            Board::layout_for_players(settings.map_size, settings.map_shape, names.len(), rng);
+        if !home_islands.is_empty() {
+            rng.shuffle(&mut home_islands);
+        }
         let mut game = Game::with_board_teams_colors_and_factions(names, teams, colors, factions, board);
+        game.home_islands = home_islands;
         game.win_condition = settings.win_condition;
         let tiles = game.board.tiles.len();
         let mut kinds = Vec::new();
@@ -1951,7 +1960,16 @@ impl Game {
         let barren: Vec<TileId> = game.structures.iter().map(|s| s.tile).collect();
         game.board.deal_out(&barren, rng);
         let free: Vec<TileId> = game.board.tile_ids().filter(|&t| game.structure_at(t).is_none()).collect();
-        if let Some(tile) = rng.pick(&free) {
+        let central_free: Vec<TileId> = if game.home_islands.is_empty() {
+            Vec::new()
+        } else {
+            free.iter()
+                .copied()
+                .filter(|t| !game.home_islands.iter().any(|isl| isl.contains(t)))
+                .collect()
+        };
+        let bandit_pool = if central_free.is_empty() { &free } else { &central_free };
+        if let Some(tile) = rng.pick(bandit_pool) {
             let id = RobberId(game.next_id());
             game.robbers.push(Robber::bandit(id, tile));
         }
@@ -2041,6 +2059,7 @@ impl Game {
             stone_giants_quiet_until: 0,
             spider_webs: Vec::new(),
             earth_cracks: Vec::new(),
+            home_islands: Vec::new(),
             enchantments: Vec::new(),
             items: Vec::new(),
             bone_piles: Vec::new(),
@@ -2612,6 +2631,24 @@ impl Game {
         !matches!(self.phase, Phase::Finished { .. }) && self.current == player && !self.is_inactive_player(player)
     }
 
+    /// The locked starting home island tiles for `player` (empty on unrestricted shapes).
+    pub fn home_island(&self, player: PlayerId) -> &[TileId] {
+        self.home_islands.get(player.index()).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// True when `v` is allowed as a setup building site for `player` under any
+    /// home-island restriction (always true when `home_islands` is empty).
+    pub fn is_setup_vertex_on_home_island(&self, player: PlayerId, v: VertexId) -> bool {
+        let home = self.home_island(player);
+        home.is_empty() || self.board.vertex(v).tiles.iter().any(|t| home.contains(t))
+    }
+
+    /// True when `e` touches `player`'s locked home island (always true when unrestricted).
+    pub fn is_setup_edge_on_home_island(&self, player: PlayerId, e: EdgeId) -> bool {
+        let home = self.home_island(player);
+        home.is_empty() || self.board.edge(e).tiles.iter().any(|t| home.contains(t))
+    }
+
     pub fn setup_vertices(&self, player: PlayerId) -> Vec<VertexId> {
         match self.phase {
             Phase::Setup { step, placing: SetupPlacing::Building } if self.current == player => {
@@ -2622,6 +2659,7 @@ impl Game {
                     .map(|v| v.id)
                     .filter(|&v| {
                         self.building(v).is_none()
+                            && self.is_setup_vertex_on_home_island(player, v)
                             && !(town && self.settlement_nearby(v))
                             && self.board.vertex(v).edges.iter().any(|&e| self.road(e).is_none())
                     })
@@ -2634,7 +2672,14 @@ impl Game {
     pub fn setup_edges(&self, player: PlayerId) -> Vec<EdgeId> {
         match self.phase {
             Phase::Setup { placing: SetupPlacing::Road { from }, .. } if self.current == player => {
-                self.board.vertex(from).edges.iter().copied().filter(|&e| self.road(e).is_none()).collect()
+                let free: Vec<EdgeId> =
+                    self.board.vertex(from).edges.iter().copied().filter(|&e| self.road(e).is_none()).collect();
+                if self.home_island(player).is_empty() {
+                    return free;
+                }
+                let on_home: Vec<EdgeId> =
+                    free.iter().copied().filter(|&e| self.is_setup_edge_on_home_island(player, e)).collect();
+                if on_home.is_empty() { free } else { on_home }
             }
             _ => Vec::new(),
         }
@@ -3200,6 +3245,9 @@ impl Game {
         if self.building(v).is_some() {
             return Err(RuleError::VertexTaken);
         }
+        if !self.is_setup_vertex_on_home_island(player, v) {
+            return Err(RuleError::InvalidTarget);
+        }
         let kind = self.setup_building_kind(step);
         if kind.is_settlement() && self.settlement_nearby(v) {
             return Err(RuleError::SettlementTooClose);
@@ -3231,6 +3279,9 @@ impl Game {
         }
         if !self.board.edge(e).vertices.contains(&from) {
             return Err(RuleError::NotConnected);
+        }
+        if !self.setup_edges(player).contains(&e) {
+            return Err(RuleError::InvalidTarget);
         }
         self.roads[e.index()] = Some(Road { owner: player, hp: balance::ROAD_HP });
         self.log(Event::BuiltRoad { player, edge: e });

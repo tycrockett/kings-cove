@@ -1092,7 +1092,20 @@ fn upgrade_mages(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng) {
     mages.sort();
     for id in mages {
         let Some(u) = g.unit(id) else { continue };
-        let branch = if u.level == 1 { Some(style.preferred_branch(u.kind.faction())) } else { None };
+        let branch = if u.level == 1 {
+            let pref = style.preferred_branch(u.kind.faction());
+            let already_has_pref = g
+                .units
+                .iter()
+                .any(|o| o.owner == player && o.kind == u.kind && o.mage_branch == Some(pref));
+            let siege_branch = match u.kind.faction() {
+                Faction::Human => MageBranch::Battlemage,
+                Faction::Undead => MageBranch::HexWeaver,
+            };
+            Some(if already_has_pref { siege_branch } else { pref })
+        } else {
+            None
+        };
         let _ = g.apply(player, Action::UpgradeMage { unit: id, branch }, rng);
     }
 }
@@ -1540,7 +1553,48 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
                 Some(Action::MoveUnit { unit: unit.id, to })
             }
         }
-        None => None,
+        None => {
+            // Avoid traffic-jamming narrow causeways or full 3-unit stacks when idle:
+            // if this unit has no action/goal this turn and is crowding a full tile or
+            // sitting on a 1-wide bridge (<= 2 neighbors), step aside to a roomier neighbor.
+            if unit.ap > 0
+                && !unit.attacked_this_turn
+                && !g.structure_at(unit.tile).is_some_and(|_| !g.structure_owned_by_ally(unit.tile, stakes.me))
+            {
+                let max_stack = balance::max_units_per_tile(g.faction_of(stakes.me));
+                let here_count = g.units_at(unit.tile).filter(|u| g.are_allies(u.owner, stakes.me)).count();
+                let on_choke = g.board.tile(unit.tile).neighbors.len() <= 2;
+                let non_combat_crowd = !unit.kind.is_military() && here_count >= 2;
+                if here_count >= max_stack || on_choke || non_combat_crowd {
+                    let reachable = g.move_distances(stakes.me, unit.id);
+                    let spent = unit.move_anchor.map_or(0, |a| a.ap_at_origin.saturating_sub(unit.ap));
+                    if let Some(aside) = g
+                        .board
+                        .tile(unit.tile)
+                        .neighbors
+                        .iter()
+                        .copied()
+                        .filter(|&n| {
+                            let n_occ = g.units_at(n).filter(|u| g.are_allies(u.owner, stakes.me)).count();
+                            let n_deg = g.board.tile(n).neighbors.len();
+                            reachable.get(&n).is_some_and(|&d| d > spent)
+                                && !g.warded_against(n, stakes.me)
+                                && g.spider_web_at(n).is_none()
+                                && ((on_choke && n_deg > 2 && n_occ + 1 < max_stack)
+                                    || (here_count >= 2 && n_occ + 1 < here_count))
+                        })
+                        .max_by_key(|&n| {
+                            let occ = g.units_at(n).filter(|u| g.are_allies(u.owner, stakes.me)).count();
+                            let deg = g.board.tile(n).neighbors.len();
+                            (deg > 2, usize::MAX - occ, deg)
+                        })
+                    {
+                        return Some(Action::MoveUnit { unit: unit.id, to: aside });
+                    }
+                }
+            }
+            None
+        }
     }
 }
 
@@ -1843,12 +1897,21 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
             }
         }
     }
+    let offensive_caster = unit.kind.is_caster()
+        && (unit.knows_spell(Spell::Bolt)
+            || unit.knows_spell(Spell::Shatter)
+            || unit.knows_spell(Spell::Siphon)
+            || unit.knows_spell(Spell::RuinTide));
     let effective_unit_dmg = if unit.kind == UnitKind::Necromancer && necro_carried > 0 {
         necro_carried
+    } else if offensive_caster {
+        2
     } else {
         unit.kind.unit_damage()
     };
     let effective_range = if unit.kind == UnitKind::Necromancer && necro_carried > 0 {
+        1
+    } else if offensive_caster {
         1
     } else {
         unit.kind.attack_range()
@@ -1918,7 +1981,7 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
             };
             let struct_bonus = if r.kind.raids_tiles() { structure_bonus(g.structure_at(r.tile)) } else { 0 };
             let bounty_bonus = match r.kind {
-                crate::RobberKind::Bandit => 0,
+                crate::RobberKind::Bandit => 6,
                 crate::RobberKind::Spider => 6,
                 crate::RobberKind::StoneGiant => 8,
             };
@@ -1937,25 +2000,48 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
 }
 
 fn routes_for_group(g: &Game, owner: PlayerId, group: &[UnitId], from: TileId) -> Vec<Option<(u32, TileId)>> {
-    let open = |t: TileId| {
-        g.can_stack_count_on(owner, group, group.len(), t, true)
-            && !g.warded_against(t, owner)
-            && g.spider_web_at(t).is_none()
+    // Weighted shortest-path search (Dijkstra): clean tiles cost 1, while legal
+    // hazards (enemy wards, spider webs) incur a high detour penalty rather than
+    // acting as impassable walls so bots still cross warded 1–2 wide causeways
+    // when no clean detour exists.
+    let step_cost = |t: TileId| -> Option<u32> {
+        if !g.can_stack_count_on(owner, group, group.len(), t, true) {
+            return None;
+        }
+        let mut cost = 1u32;
+        if g.warded_against(t, owner) {
+            cost += 5;
+        }
+        if g.spider_web_at(t).is_some() {
+            cost += 6;
+        }
+        Some(cost)
     };
-    let mut routes = vec![None; g.board.tiles.len()];
-    let mut queue = std::collections::VecDeque::new();
+    let mut routes: Vec<Option<(u32, TileId)>> = vec![None; g.board.tiles.len()];
+    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(u32, usize, TileId)>> =
+        std::collections::BinaryHeap::new();
     for &n in &g.board.tile(from).neighbors {
-        if open(n) && !g.are_tiles_separated_by_crack(from, n) {
-            routes[n.index()] = Some((1, n));
-            queue.push_back(n);
+        if !g.are_tiles_separated_by_crack(from, n)
+            && let Some(c) = step_cost(n)
+        {
+            routes[n.index()] = Some((c, n));
+            heap.push(std::cmp::Reverse((c, n.index(), n)));
         }
     }
-    while let Some(t) = queue.pop_front() {
-        let (dist, first) = routes[t.index()].expect("queued tiles are routed");
+    while let Some(std::cmp::Reverse((dist, t_idx, first))) = heap.pop() {
+        let t = TileId(t_idx as u16);
+        if routes[t_idx].is_some_and(|(best, _)| dist > best) {
+            continue;
+        }
         for &n in &g.board.tile(t).neighbors {
-            if n != from && routes[n.index()].is_none() && open(n) && !g.are_tiles_separated_by_crack(t, n) {
-                routes[n.index()] = Some((dist + 1, first));
-                queue.push_back(n);
+            if n == from || g.are_tiles_separated_by_crack(t, n) {
+                continue;
+            }
+            let Some(sc) = step_cost(n) else { continue };
+            let next_d = dist.saturating_add(sc);
+            if routes[n.index()].is_none_or(|(best, _)| next_d < best) {
+                routes[n.index()] = Some((next_d, first));
+                heap.push(std::cmp::Reverse((next_d, n.index(), first)));
             }
         }
     }

@@ -174,9 +174,32 @@ impl Board {
 
     /// The tiles of an island of `size` and `shape`, every tile normal Wood.
     pub fn layout(size: MapSize, shape: MapShape, rng: &mut Rng) -> Board {
+        Board::layout_for_players(size, shape, 2, rng).0
+    }
+
+    /// The tiles of a map of `size`, `shape`, and `players`, plus per-island
+    /// home tile lists for shapes that lock players to starting islands
+    /// ([`MapShape::Isles`]); empty for [`MapShape::Wild`] and [`MapShape::Hex`].
+    pub fn layout_for_players(
+        size: MapSize,
+        shape: MapShape,
+        players: usize,
+        rng: &mut Rng,
+    ) -> (Board, Vec<Vec<TileId>>) {
         match shape {
-            MapShape::Wild => Board::from_coords(wild_coords(size.tiles(), rng)),
-            MapShape::Hex => Board::hexagon(size.radius()),
+            MapShape::Wild => (Board::from_coords(wild_coords(size.tiles(), rng)), Vec::new()),
+            MapShape::Hex => (Board::hexagon(size.radius()), Vec::new()),
+            MapShape::Isles => {
+                let (coords, island_coords) = isles_coords(size, players, rng);
+                let index_of: BTreeMap<(i32, i32), TileId> =
+                    coords.iter().enumerate().map(|(i, &c)| (c, TileId(i as u16))).collect();
+                let board = Board::from_coords(coords);
+                let home_islands = island_coords
+                    .into_iter()
+                    .map(|island| island.into_iter().filter_map(|c| index_of.get(&c).copied()).collect())
+                    .collect();
+                (board, home_islands)
+            }
         }
     }
 
@@ -522,4 +545,384 @@ fn connected_without(cells: &BTreeSet<(i32, i32)>, skip: (i32, i32)) -> bool {
         }
     }
     seen.len() + 1 == cells.len()
+}
+
+const SQRT_3_OVER_2: f64 = 0.866_025_403_784_438_6;
+
+fn phys_pos((q, r): (i32, i32)) -> (f64, f64) {
+    (q as f64 + 0.5 * r as f64, r as f64 * SQRT_3_OVER_2)
+}
+
+fn smoothed_noise(origin: (i32, i32), reach: i32, rng: &mut Rng) -> BTreeMap<(i32, i32), f64> {
+    let area: BTreeSet<(i32, i32)> = hex_area(reach).into_iter().map(|(q, r)| (origin.0 + q, origin.1 + r)).collect();
+    let mut height: BTreeMap<(i32, i32), f64> = area.iter().map(|&c| (c, rng.below(1000) as f64)).collect();
+    for _ in 0..2 {
+        height = area
+            .iter()
+            .map(|&c| {
+                let around: Vec<f64> =
+                    std::iter::once(c).chain(neighbors_of(c)).filter_map(|n| height.get(&n).copied()).collect();
+                (c, around.iter().sum::<f64>() / around.len() as f64)
+            })
+            .collect();
+    }
+    let lo = height.values().copied().fold(f64::MAX, f64::min);
+    let hi = height.values().copied().fold(f64::MIN, f64::max);
+    let span = hi - lo;
+    height.into_iter().map(|(c, v)| (c, if span > 0.0 { (v - lo) / span } else { 0.5 })).collect()
+}
+
+fn fill_enclosed_lakes(cells: &mut BTreeSet<(i32, i32)>, origin: (i32, i32), reach: i32) {
+    let start = (origin.0 + reach + 1, origin.1);
+    let mut sea = BTreeSet::from([start]);
+    let mut queue = VecDeque::from([start]);
+    while let Some(c) = queue.pop_front() {
+        for nb in neighbors_of(c) {
+            if hex_distance((nb.0 - origin.0, nb.1 - origin.1)) <= reach + 1 && !cells.contains(&nb) && sea.insert(nb) {
+                queue.push_back(nb);
+            }
+        }
+    }
+    let lakes: Vec<(i32, i32)> = hex_area(reach)
+        .into_iter()
+        .map(|(q, r)| (origin.0 + q, origin.1 + r))
+        .filter(|c| !cells.contains(c) && !sea.contains(c))
+        .collect();
+    cells.extend(lakes);
+}
+
+fn any_neighbor_in(c: (i32, i32), set: &BTreeSet<(i32, i32)>) -> bool {
+    neighbors_of(c).any(|nb| set.contains(&nb))
+}
+
+/// Generates an Isles archipelago: a rich, organic central hub connected to
+/// `players` (2–4) compact private organic home islands via 2-wide, 2-hex-long
+/// causeways separated by open water so islands never fuse.
+fn isles_coords(size: MapSize, players: usize, rng: &mut Rng) -> (Vec<(i32, i32)>, Vec<Vec<(i32, i32)>>) {
+    let players = players.clamp(balance::MIN_PLAYERS, balance::MAX_PLAYERS);
+    let (hub_target, island_target) = match size {
+        MapSize::ExtraSmall => (10usize, 5usize),
+        MapSize::Small => (15, 6),
+        MapSize::Medium => (22, 7),
+        MapSize::Large => (30, 9),
+        MapSize::ExtraLarge => (40, 11),
+    };
+
+    // 1. Build a compact, slightly organic central hub starting from the 7-tile core.
+    let hub_reach = {
+        let mut r = 2;
+        while 3 * r * r + 3 * r + 1 < hub_target as i32 * 2 {
+            r += 1;
+        }
+        r + 2
+    };
+    let hub_noise = smoothed_noise((0, 0), hub_reach, rng);
+    let mut hub: BTreeSet<(i32, i32)> = hex_area(1).into_iter().collect();
+    let hub_score = |c: (i32, i32)| -> f64 {
+        let (x, y) = phys_pos(c);
+        let dist = x.hypot(y);
+        let n = hub_noise.get(&c).copied().unwrap_or(0.5);
+        1.6 * n - dist
+    };
+    while hub.len() < hub_target {
+        let mut coast: Vec<(i32, i32)> = hub
+            .iter()
+            .flat_map(|&c| neighbors_of(c))
+            .filter(|c| !hub.contains(c) && hub_noise.contains_key(c))
+            .collect();
+        coast.sort();
+        coast.dedup();
+        let Some(&next) = coast.iter().max_by(|a, b| hub_score(**a).total_cmp(&hub_score(**b)).then(b.cmp(a))) else {
+            break;
+        };
+        hub.insert(next);
+    }
+    fill_enclosed_lakes(&mut hub, (0, 0), hub_reach);
+    while hub.len() > hub_target {
+        let mut removable: Vec<(i32, i32)> = hub
+            .iter()
+            .copied()
+            .filter(|&c| hex_distance(c) > 1 && connected_without(&hub, c))
+            .collect();
+        removable.sort_by(|a, b| hub_score(*a).total_cmp(&hub_score(*b)).then(a.cmp(b)));
+        let Some(cut) = removable.into_iter().next() else { break };
+        hub.remove(&cut);
+    }
+
+    // 2. Pick evenly spaced outward rays, rotated randomly in 60-degree hex steps.
+    let rot_deg = (rng.below(6) as f64) * 60.0;
+    let angles_deg: Vec<f64> = match players {
+        2 => vec![rot_deg, rot_deg + 180.0],
+        3 => vec![rot_deg, rot_deg + 120.0, rot_deg + 240.0],
+        _ => vec![rot_deg, rot_deg + 90.0, rot_deg + 180.0, rot_deg + 270.0],
+    };
+    let rays: Vec<(f64, f64)> = angles_deg
+        .into_iter()
+        .map(|deg| {
+            let rad = deg.to_radians();
+            (rad.cos(), rad.sin())
+        })
+        .collect();
+
+    // 3. Place one 2-wide, 2-hex-long causeway per player ray.
+    let mut bridges_s1: Vec<BTreeSet<(i32, i32)>> = vec![BTreeSet::new(); players];
+    let mut bridges_s2: Vec<BTreeSet<(i32, i32)>> = vec![BTreeSet::new(); players];
+    let mut all_bridge_tiles: BTreeSet<(i32, i32)> = BTreeSet::new();
+
+    for (i, &(ux, uy)) in rays.iter().enumerate() {
+        let along = |c: (i32, i32)| -> f64 {
+            let (x, y) = phys_pos(c);
+            x * ux + y * uy
+        };
+        let perp = |c: (i32, i32)| -> f64 {
+            let (x, y) = phys_pos(c);
+            (x * uy - y * ux).abs()
+        };
+
+        // Step 1: adjacent to hub, well-aligned with ray, separated from prior bridges.
+        let mut s1_cands: Vec<(i32, i32)> = hub
+            .iter()
+            .flat_map(|&c| neighbors_of(c))
+            .filter(|&c| !hub.contains(&c) && !all_bridge_tiles.contains(&c) && !any_neighbor_in(c, &all_bridge_tiles))
+            .collect();
+        s1_cands.sort();
+        s1_cands.dedup();
+        let near_ray: Vec<(i32, i32)> = s1_cands.iter().copied().filter(|&c| perp(c) <= 1.15).collect();
+        let s1_pool = if near_ray.is_empty() { &s1_cands } else { &near_ray };
+        let b1_primary = *s1_pool
+            .iter()
+            .max_by(|a, b| {
+                let sa = along(**a) - 0.65 * perp(**a);
+                let sb = along(**b) - 0.65 * perp(**b);
+                sa.total_cmp(&sb).then(b.cmp(a))
+            })
+            .expect("bridge step 1 candidate");
+
+        // Step 2: adjacent to b1_primary, NOT touching hub, separated from prior bridges.
+        let s2_cands: Vec<(i32, i32)> = neighbors_of(b1_primary)
+            .filter(|&c| {
+                !hub.contains(&c)
+                    && !any_neighbor_in(c, &hub)
+                    && !all_bridge_tiles.contains(&c)
+                    && !any_neighbor_in(c, &all_bridge_tiles)
+            })
+            .collect();
+        let b2_primary = *s2_cands
+            .iter()
+            .max_by(|a, b| {
+                let sa = along(**a) - 0.8 * perp(**a);
+                let sb = along(**b) - 0.8 * perp(**b);
+                sa.total_cmp(&sb).then(b.cmp(a))
+            })
+            .expect("bridge step 2 candidate");
+
+        bridges_s1[i].insert(b1_primary);
+        bridges_s2[i].insert(b2_primary);
+
+        // Widen into a clean 2-wide parallel causeway whenever open-water separation allows.
+        let mut wide_pairs: Vec<((i32, i32), (i32, i32))> = Vec::new();
+        for b1e in neighbors_of(b1_primary) {
+            if b1e == b2_primary
+                || hub.contains(&b1e)
+                || !any_neighbor_in(b1e, &hub)
+                || all_bridge_tiles.contains(&b1e)
+                || any_neighbor_in(b1e, &all_bridge_tiles)
+            {
+                continue;
+            }
+            for b2e in neighbors_of(b2_primary) {
+                if b2e == b1_primary
+                    || b2e == b1e
+                    || hub.contains(&b2e)
+                    || any_neighbor_in(b2e, &hub)
+                    || !neighbors_of(b1e).any(|n| n == b2e)
+                    || all_bridge_tiles.contains(&b2e)
+                    || any_neighbor_in(b2e, &all_bridge_tiles)
+                {
+                    continue;
+                }
+                wide_pairs.push((b1e, b2e));
+            }
+        }
+        if let Some(&(b1e, b2e)) = wide_pairs.iter().min_by(|(a1, a2), (b1, b2)| {
+            let pa = perp(*a1) + perp(*a2);
+            let pb = perp(*b1) + perp(*b2);
+            pa.total_cmp(&pb).then(a1.cmp(b1))
+        }) {
+            bridges_s1[i].insert(b1e);
+            bridges_s2[i].insert(b2e);
+        }
+
+        all_bridge_tiles.extend(bridges_s1[i].iter().copied());
+        all_bridge_tiles.extend(bridges_s2[i].iter().copied());
+    }
+
+    // 4. Seed each player's home island on the outer side of its bridge and grow
+    //    all islands round-robin with a strict 1-water-tile separation buffer.
+    let mut islands: Vec<BTreeSet<(i32, i32)>> = vec![BTreeSet::new(); players];
+    let mut island_landings: Vec<(i32, i32)> = Vec::with_capacity(players);
+    let mut island_centers: Vec<(f64, f64)> = Vec::with_capacity(players);
+    let mut island_noises: Vec<BTreeMap<(i32, i32), f64>> = Vec::with_capacity(players);
+    let r_est = ((island_target as f64) / 3.0).sqrt();
+    let island_reach = r_est.ceil() as i32 + 5;
+
+    for (i, &(ux, uy)) in rays.iter().enumerate() {
+        let along = |c: (i32, i32)| -> f64 {
+            let (x, y) = phys_pos(c);
+            x * ux + y * uy
+        };
+        let perp = |c: (i32, i32)| -> f64 {
+            let (x, y) = phys_pos(c);
+            (x * uy - y * ux).abs()
+        };
+
+        let mut land_cands: Vec<(i32, i32)> = bridges_s2[i]
+            .iter()
+            .flat_map(|&c| neighbors_of(c))
+            .filter(|&c| {
+                !hub.contains(&c)
+                    && !any_neighbor_in(c, &hub)
+                    && !all_bridge_tiles.contains(&c)
+                    && !any_neighbor_in(c, &bridges_s1[i])
+                    && (0..players).all(|j| {
+                        j == i
+                            || (!any_neighbor_in(c, &bridges_s1[j])
+                                && !any_neighbor_in(c, &bridges_s2[j])
+                                && !islands[j].contains(&c)
+                                && !any_neighbor_in(c, &islands[j]))
+                    })
+            })
+            .collect();
+        land_cands.sort();
+        land_cands.dedup();
+        let landing = *land_cands
+            .iter()
+            .max_by(|a, b| {
+                let ta = neighbors_of(**a).filter(|n| bridges_s2[i].contains(n)).count();
+                let tb = neighbors_of(**b).filter(|n| bridges_s2[i].contains(n)).count();
+                let sa = (ta as f64) * 3.0 + along(**a) - 0.7 * perp(**a);
+                let sb = (tb as f64) * 3.0 + along(**b) - 0.7 * perp(**b);
+                sa.total_cmp(&sb).then(b.cmp(a))
+            })
+            .expect("island landing tile");
+
+        islands[i].insert(landing);
+        island_landings.push(landing);
+        let (lx, ly) = phys_pos(landing);
+        island_centers.push((lx + ux * r_est, ly + uy * r_est));
+        island_noises.push(smoothed_noise(landing, island_reach, rng));
+    }
+
+    let is_legal_for_island = |c: (i32, i32),
+                               i: usize,
+                               hub: &BTreeSet<(i32, i32)>,
+                               bridges_s1: &[BTreeSet<(i32, i32)>],
+                               bridges_s2: &[BTreeSet<(i32, i32)>],
+                               all_bridge_tiles: &BTreeSet<(i32, i32)>,
+                               islands: &[BTreeSet<(i32, i32)>]|
+     -> bool {
+        if hub.contains(&c) || all_bridge_tiles.contains(&c) || islands[i].contains(&c) {
+            return false;
+        }
+        if any_neighbor_in(c, hub) || any_neighbor_in(c, &bridges_s1[i]) {
+            return false;
+        }
+        for j in 0..islands.len() {
+            if j == i {
+                continue;
+            }
+            if islands[j].contains(&c)
+                || any_neighbor_in(c, &islands[j])
+                || any_neighbor_in(c, &bridges_s1[j])
+                || any_neighbor_in(c, &bridges_s2[j])
+            {
+                return false;
+            }
+        }
+        true
+    };
+
+    // Grow islands round-robin so neighboring islands claim balanced organic coastlines.
+    loop {
+        let mut grew_any = false;
+        for i in 0..players {
+            if islands[i].len() >= island_target {
+                continue;
+            }
+            let (cx, cy) = island_centers[i];
+            let noise = &island_noises[i];
+            let mut coast: Vec<(i32, i32)> = islands[i]
+                .iter()
+                .flat_map(|&c| neighbors_of(c))
+                .filter(|&c| is_legal_for_island(c, i, &hub, &bridges_s1, &bridges_s2, &all_bridge_tiles, &islands))
+                .collect();
+            coast.sort();
+            coast.dedup();
+            let score = |c: (i32, i32)| -> f64 {
+                let (x, y) = phys_pos(c);
+                let dist = (x - cx).hypot(y - cy);
+                let n = noise.get(&c).copied().unwrap_or(0.5);
+                let adj = neighbors_of(c).filter(|nb| islands[i].contains(nb)).count().min(3) as f64;
+                2.1 * n - dist + 0.35 * adj
+            };
+            if let Some(&next) = coast.iter().max_by(|a, b| score(**a).total_cmp(&score(**b)).then(b.cmp(a))) {
+                islands[i].insert(next);
+                grew_any = true;
+            }
+        }
+        if !grew_any {
+            break;
+        }
+    }
+
+    // Fill any 1-tile water pockets completely enclosed by a single home island.
+    for i in 0..players {
+        let pockets: Vec<(i32, i32)> = islands[i]
+            .iter()
+            .flat_map(|&c| neighbors_of(c))
+            .filter(|&c| {
+                is_legal_for_island(c, i, &hub, &bridges_s1, &bridges_s2, &all_bridge_tiles, &islands)
+                    && neighbors_of(c).all(|nb| islands[i].contains(&nb))
+            })
+            .collect();
+        for p in pockets {
+            islands[i].insert(p);
+        }
+        let landing = island_landings[i];
+        let (cx, cy) = island_centers[i];
+        while islands[i].len() > island_target {
+            let mut cuts: Vec<(i32, i32)> = islands[i]
+                .iter()
+                .copied()
+                .filter(|&c| c != landing && connected_without(&islands[i], c))
+                .collect();
+            cuts.sort_by(|a, b| {
+                let da = (phys_pos(*a).0 - cx).hypot(phys_pos(*a).1 - cy);
+                let db = (phys_pos(*b).0 - cx).hypot(phys_pos(*b).1 - cy);
+                db.total_cmp(&da).then(a.cmp(b))
+            });
+            let Some(cut) = cuts.into_iter().next() else { break };
+            islands[i].remove(&cut);
+        }
+    }
+
+    // 5. Merge all regions and centre the archipelago on the world origin.
+    let mut all: BTreeSet<(i32, i32)> = BTreeSet::new();
+    all.extend(hub.iter().copied());
+    all.extend(all_bridge_tiles.iter().copied());
+    for island in &islands {
+        all.extend(island.iter().copied());
+    }
+    let (sx, sy) = all.iter().fold((0, 0), |(sx, sy), &(q, r)| (sx + 2 * q + r, sy + 3 * r));
+    let count = all.len() as f64;
+    let dr = (-(sy as f64) / count / 3.0).round() as i32;
+    let dq = ((-(sx as f64) / count - dr as f64) / 2.0).round() as i32;
+
+    let coords: Vec<(i32, i32)> =
+        all.into_iter().map(|(q, r)| (q + dq, r + dr)).collect::<BTreeSet<_>>().into_iter().collect();
+    let shifted_islands: Vec<Vec<(i32, i32)>> = islands
+        .into_iter()
+        .map(|isl| isl.into_iter().map(|(q, r)| (q + dq, r + dr)).collect())
+        .collect();
+    (coords, shifted_islands)
 }

@@ -101,8 +101,8 @@ impl MapSize {
     }
 }
 
-/// The island's outline, chosen in the lobby. Either way it has the
-/// size's number of tiles.
+/// The island's outline, chosen in the lobby. Wild and Hex have the size's
+/// exact tile count; Isles scales with player count and size.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MapShape {
@@ -112,15 +112,19 @@ pub enum MapShape {
     /// Rings of tiles around a centre tile: a hexagon.
     #[serde(alias = "classic")]
     Hex,
+    /// One compact private home island per player, each linked to a larger
+    /// central hub by a 2-wide, 2-hex-long causeway.
+    Isles,
 }
 
 impl MapShape {
-    pub const ALL: [MapShape; 2] = [MapShape::Wild, MapShape::Hex];
+    pub const ALL: [MapShape; 3] = [MapShape::Wild, MapShape::Hex, MapShape::Isles];
 
     pub const fn label(self) -> &'static str {
         match self {
             MapShape::Wild => "Wild",
             MapShape::Hex => "Hex",
+            MapShape::Isles => "Isles",
         }
     }
 }

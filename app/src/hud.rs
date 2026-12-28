@@ -985,10 +985,12 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
         },
         Phase::Setup { step, placing } if g.current == seat => match placing {
             SetupPlacing::Building => {
-                format!(
-                    "Tap a glowing spot for your starting {}",
-                    g.setup_building_kind(step).name_for(g.faction_of(seat))
-                )
+                let kind_name = g.setup_building_kind(step).name_for(g.faction_of(seat));
+                if g.home_island(seat).is_empty() {
+                    format!("Tap a glowing spot for your starting {kind_name}")
+                } else {
+                    format!("Tap a glowing spot on your home island for your starting {kind_name}")
+                }
             }
             SetupPlacing::Road { .. } => "Tap a glowing edge for a road beside it".to_owned(),
         },

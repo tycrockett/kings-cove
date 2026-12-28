@@ -3116,6 +3116,7 @@ pub fn draw_ground(s: &Scene, skip: &[TileId], skip_roads: &[EdgeId]) -> Painter
     // Pass 2: static territory borders & chunky flagstone roads (strictly behind rocks, trees, buildings, units).
     // Rendered in 3 passes (ink foundation -> player-colored bed -> chunky flagstones) so
     // connected roads merge seamlessly at corners and junctions.
+    p = draw_setup_home_islands(p, s, px1);
     p = draw_buildable_regions(p, s, px1);
     let visible_roads = g.roads.iter().enumerate().filter_map(|(i, road)| {
         let road = road.as_ref()?;
@@ -3404,6 +3405,71 @@ fn stroke_perimeter_stripes(
         }
     }
     p.stroke_color(color).line_width(width).line_cap(LineCap::Round).line_join(LineJoin::Round).stroke()
+}
+
+/// During `Phase::Setup` on [`MapShape::Isles`], outlines each player's locked
+/// starting home island in their player color so everyone can immediately see
+/// which island belongs to whom.
+fn draw_setup_home_islands(mut p: Painter, s: &Scene, px1: f32) -> Painter {
+    let g = s.game;
+    if !matches!(g.phase, Phase::Setup { .. }) || g.home_islands.is_empty() {
+        return p;
+    }
+    let offset = anim_secs(s.now) * 0.24 * S;
+    for (idx, tiles) in g.home_islands.iter().enumerate() {
+        if tiles.is_empty() {
+            continue;
+        }
+        let owner = PlayerId(idx as u8);
+        let loops = region_perimeter_loops(g, tiles, 0.025 * S);
+        if loops.is_empty() {
+            continue;
+        }
+        let is_mine = !s.spectating && owner == s.seat;
+        let is_active = g.current == owner;
+        let alpha = if is_mine && is_active {
+            0.94
+        } else if is_mine {
+            0.66
+        } else if is_active {
+            0.55
+        } else {
+            0.34
+        };
+        let col = palette::player_in(g, owner);
+        let stripe_col = if palette::ink_on(col) == palette::INK {
+            palette::shade(col, 0.7)
+        } else {
+            palette::lighten(col, 0.58)
+        };
+        for pts in &loops {
+            if !pts.iter().any(|&pt| on_screen(s, pt, S)) {
+                continue;
+            }
+            p = poly(p, pts)
+                .stroke_color(hexa(0x16181c, alpha * 0.72))
+                .line_width((if is_mine { 6.2 } else { 4.8 }) * px1)
+                .line_join(LineJoin::Round)
+                .stroke();
+            p = poly(p, pts)
+                .stroke_color(hexa(col, alpha))
+                .line_width((if is_mine { 3.9 } else { 2.8 }) * px1)
+                .line_join(LineJoin::Round)
+                .stroke();
+            if is_mine {
+                p = stroke_perimeter_stripes(
+                    p,
+                    pts,
+                    0.44 * S,
+                    0.18 * S,
+                    if is_active { offset } else { 0.0 },
+                    hexa(stripe_col, alpha * 0.74),
+                    2.1 * px1,
+                );
+            }
+        }
+    }
+    p
 }
 
 /// Outlines the outer perimeter of the local player's buildable tile regions in

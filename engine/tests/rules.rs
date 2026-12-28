@@ -35,7 +35,14 @@ fn board_topology_and_rich_tiles_are_balanced() {
         for &shape in &MapShape::ALL {
             let mut rng = Rng::new(42);
             let board = Board::generate(size, shape, &mut rng);
-            assert_eq!(board.tiles.len(), size.tiles(), "{size:?} {shape:?}");
+            match shape {
+                MapShape::Wild | MapShape::Hex => {
+                    assert_eq!(board.tiles.len(), size.tiles(), "{size:?} {shape:?}");
+                }
+                MapShape::Isles => {
+                    assert!(board.tiles.len() >= balance::MIN_PRODUCTIVE_TILES, "{size:?} {shape:?}");
+                }
+            }
             assert!(board.rich_balanced(), "rich tiles never touch on {size:?} {shape:?}");
         }
     }

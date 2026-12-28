@@ -1403,7 +1403,15 @@ mod tests {
                 let game = view.game.as_ref().unwrap();
                 assert!(view.random);
                 assert!(MapSize::for_players(players).contains(&view.settings.map_size), "{players} players");
-                assert_eq!(game.board.tiles.len(), view.settings.map_size.tiles());
+                match view.settings.map_shape {
+                    MapShape::Wild | MapShape::Hex => {
+                        assert_eq!(game.board.tiles.len(), view.settings.map_size.tiles());
+                    }
+                    MapShape::Isles => {
+                        assert_eq!(game.home_islands.len(), players);
+                        assert!(game.board.tiles.len() >= balance::MIN_PRODUCTIVE_TILES);
+                    }
+                }
                 let tiles = game.board.tiles.len();
                 let structures = view.settings.shrines.count(tiles)
                     + view.settings.mines.count(tiles)
