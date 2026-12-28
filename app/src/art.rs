@@ -9,7 +9,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use kings_cove_engine::{BuildingKind, Faction, Resource, Season, Spell, TileBuildingKind, UnitKind};
+use kings_cove_engine::{BuildingKind, Faction, Resource, RobberKind, Season, Spell, TileBuildingKind, UnitKind};
 use nsh_core::{
     canvas::{CanvasGradient, CanvasTextAlign, CanvasTextBaseline, LineCap, LineJoin},
     prelude::*,
@@ -1534,39 +1534,48 @@ pub fn season_icon(mut p: Painter, season: Season, (cx, cy): (f32, f32), r: f32)
 /// Tiny Swords Warrior (Knight): chibi steel-helmed knight with sweeping
 /// faction plume, cel-shaded armor & tunic, round shield on left and raised
 /// gleaming broadsword on right.
-pub fn knight(p: Painter, (x, y): (f32, f32), color: u32, r: f32, line: f32) -> Painter {
-    let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r);
+/// Animated standing Knight: planted boots, steady heroic breathe, fluttering
+/// helmet plume, and counter-phase shield & broadsword sway.
+pub fn knight_animated(p: Painter, (x, y): (f32, f32), color: u32, r: f32, line: f32, time: f32) -> Painter {
+    let active = if time == 0.0 { 0.0 } else { 1.0 };
+    let bob = active * (time * 2.8).sin() * 0.048 * r;
+    let arm = active * (time * 2.8 + 1.1).sin() * 0.055 * r;
+    let plume_sway = active * (time * 3.8 + 0.5).sin() * 0.065 * r;
+    let base = |dx: f32, dy: f32| (x + dx * r, y + dy * r);
+    let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+    let sword = |dx: f32, dy: f32| (x + dx * r, y + dy * r + arm);
+    let shield = |dx: f32, dy: f32| (x + dx * r, y + dy * r - arm * 0.7);
     let lw = (line * 1.1).max(0.25);
     let dark = palette::shade(color, 0.70);
     let lit = palette::lighten(color, 0.22);
 
-    let mut p = ground_shadow(p, at(0.0, 1.02), 1.02 * r);
+    let mut p = ground_shadow(p, base(0.0, 1.02), 1.02 * r);
     p = ink_pen(p, lw);
 
     // Raised broadsword behind right arm.
     let blade = [
-        at(0.58, 0.14),
-        at(0.78, -0.82),
-        at(0.94, -1.02),
-        at(1.04, -0.78),
-        at(0.84, 0.18),
+        sword(0.58, 0.14),
+        sword(0.78, -0.82),
+        sword(0.94, -1.02),
+        sword(1.04, -0.78),
+        sword(0.84, 0.18),
     ];
     p = poly(p, &blade)
-        .fill_style(vgrad(y - r, y + 0.2 * r, 0xf8fbff, 0xa8bacb))
+        .fill_style(vgrad(y - r + arm, y + 0.2 * r + arm, 0xf8fbff, 0xa8bacb))
         .fill()
         .stroke();
     // Golden sword crossguard & pommel.
-    p = poly(p, &[at(0.46, 0.08), at(0.98, 0.22), at(0.94, 0.36), at(0.42, 0.22)])
+    p = poly(p, &[sword(0.46, 0.08), sword(0.98, 0.22), sword(0.94, 0.36), sword(0.42, 0.22)])
         .fill_color(hex(palette::GOLD))
         .fill()
         .stroke();
 
-    // Cute chunky boots.
-    p = rrect(p, at(-0.26, 0.86), 0.36 * r, 0.28 * r, 0.10 * r)
+    // Cute chunky boots planted on the ground.
+    p = rrect(p, base(-0.26, 0.86), 0.36 * r, 0.28 * r, 0.10 * r)
         .fill_color(hex(0x4a311c))
         .fill()
         .stroke();
-    p = rrect(p, at(0.24, 0.86), 0.36 * r, 0.28 * r, 0.10 * r)
+    p = rrect(p, base(0.24, 0.86), 0.36 * r, 0.28 * r, 0.10 * r)
         .fill_color(hex(0x4a311c))
         .fill()
         .stroke();
@@ -1590,23 +1599,31 @@ pub fn knight(p: Painter, (x, y): (f32, f32), color: u32, r: f32, line: f32) -> 
         .fill()
         .stroke();
 
-    // Sweeping faction helmet crest/plume behind helmet.
+    // Sweeping faction helmet crest/plume fluttering gently behind helmet.
     let plume = [
         at(-0.08, -0.94),
-        at(-0.42, -1.24),
-        at(-0.78, -0.98),
-        at(-0.56, -0.64),
+        (x - 0.42 * r - plume_sway * 0.4, y - 1.24 * r + bob + plume_sway * 0.5),
+        (x - 0.78 * r - plume_sway, y - 0.98 * r + bob + plume_sway * 0.6),
+        (x - 0.56 * r - plume_sway * 0.5, y - 0.64 * r + bob + plume_sway * 0.3),
         at(-0.14, -0.66),
     ];
     p = poly(p, &plume).fill_color(hex(color)).fill();
-    p = poly(p, &[at(-0.14, -0.92), at(-0.42, -1.16), at(-0.62, -0.96), at(-0.34, -0.84)])
-        .fill_color(hex(lit))
-        .fill();
+    p = poly(
+        p,
+        &[
+            at(-0.14, -0.92),
+            (x - 0.42 * r - plume_sway * 0.4, y - 1.16 * r + bob + plume_sway * 0.5),
+            (x - 0.62 * r - plume_sway * 0.7, y - 0.96 * r + bob + plume_sway * 0.5),
+            at(-0.34, -0.84),
+        ],
+    )
+    .fill_color(hex(lit))
+    .fill();
     p = poly(p, &plume).stroke();
 
     // Big chibi steel dome helmet.
     p = circle(p, at(0.0, -0.34), 0.56 * r)
-        .fill_style(vgrad(y - 0.9 * r, y + 0.22 * r, 0xf2f7fc, 0x9aaaba))
+        .fill_style(vgrad(y - 0.9 * r + bob, y + 0.22 * r + bob, 0xf2f7fc, 0x9aaaba))
         .fill()
         .stroke();
     // Helmet specular highlight.
@@ -1621,16 +1638,16 @@ pub fn knight(p: Painter, (x, y): (f32, f32), color: u32, r: f32, line: f32) -> 
     p = circle(p, at(0.20, -0.26), 0.075 * r).fill_color(hex(0xfff6d6)).fill();
 
     // Chunky round steel-rimmed faction shield held on the left.
-    p = circle(p, at(-0.64, 0.34), 0.44 * r)
+    p = circle(p, shield(-0.64, 0.34), 0.44 * r)
         .fill_color(hex(0xdce5ee))
         .fill()
         .stroke();
-    p = circle(p, at(-0.64, 0.34), 0.31 * r)
+    p = circle(p, shield(-0.64, 0.34), 0.31 * r)
         .fill_color(hex(color))
         .fill()
         .stroke();
     // Central gold boss on shield.
-    circle(p, at(-0.64, 0.34), 0.11 * r)
+    circle(p, shield(-0.64, 0.34), 0.11 * r)
         .fill_color(hex(palette::GOLD))
         .fill()
         .stroke()
@@ -2456,20 +2473,31 @@ pub fn bear_trap(mut p: Painter, (x, y): (f32, f32), r: f32, snap: f32, line: f3
 /// hood, bright glowing gold eyes above a crimson mask, leather belt & stolen
 /// coin sack, raising a gleaming curved dagger.
 pub fn bandit(p: Painter, (x, y): (f32, f32), u: f32, line: f32) -> Painter {
-    let at = |dx: f32, dy: f32| (x + dx * u, y + dy * u);
-    let pt = |dx: f32, dy: f32| point(px(x + dx * u), px(y + dy * u));
-    let lw = (line * 1.15).max(0.25);
-    let cloak = vgrad(y - 1.15 * u, y + u, 0x5c534c, 0x2a2524);
+    bandit_animated(p, (x, y), u, line, 0.0)
+}
 
-    let mut p = ground_shadow(p, at(0.0, 1.02), 0.96 * u);
+/// Animated standing Bandit: grounded cloak hem, shifty crouch breathe, and
+/// out-of-phase glinting curved dagger.
+pub fn bandit_animated(p: Painter, (x, y): (f32, f32), u: f32, line: f32, time: f32) -> Painter {
+    let active = if time == 0.0 { 0.0 } else { 1.0 };
+    let bob = active * (time * 3.1).sin() * 0.048 * u;
+    let arm = active * (time * 3.1 + 1.2).sin() * 0.065 * u;
+    let base = |dx: f32, dy: f32| (x + dx * u, y + dy * u);
+    let at = |dx: f32, dy: f32| (x + dx * u, y + dy * u + bob);
+    let pt = |dx: f32, dy: f32| point(px(x + dx * u), px(y + dy * u + bob));
+    let dag = |dx: f32, dy: f32| (x + dx * u, y + dy * u + arm);
+    let lw = (line * 1.15).max(0.25);
+    let cloak = vgrad(y - 1.15 * u + bob, y + u, 0x5c534c, 0x2a2524);
+
+    let mut p = ground_shadow(p, base(0.0, 1.02), 0.96 * u);
     p = ink_pen(p, lw);
 
     // Raised curved steel dagger behind right shoulder.
-    p = poly(p, &[at(0.56, 0.04), at(0.72, 0.12), at(1.08, -0.68), at(0.84, -0.46)])
-        .fill_style(vgrad(y - 0.68 * u, y + 0.12 * u, 0xf8fbff, 0x9aaaba))
+    p = poly(p, &[dag(0.56, 0.04), dag(0.72, 0.12), dag(1.08, -0.68), dag(0.84, -0.46)])
+        .fill_style(vgrad(y - 0.68 * u + arm, y + 0.12 * u + arm, 0xf8fbff, 0x9aaaba))
         .fill()
         .stroke();
-    let (g0, g1) = (at(0.48, -0.06), at(0.84, 0.12));
+    let (g0, g1) = (dag(0.48, -0.06), dag(0.84, 0.12));
     p = p
         .stroke_color(hex(palette::GOLD))
         .line_width((0.12 * u).max(1.5))
@@ -2479,13 +2507,13 @@ pub fn bandit(p: Painter, (x, y): (f32, f32), u: f32, line: f32) -> Painter {
         .stroke();
     p = ink_pen(p, lw);
 
-    // Flaring hooded outlaw cloak.
+    // Flaring hooded outlaw cloak (hem stays grounded while shoulders breathe).
     p = p
         .begin_path()
-        .move_to(x - 0.42 * u, y - 0.25 * u)
-        .bezier_curve_to(pt(-0.56, 0.25), pt(-0.74, 0.65), pt(-0.82, 1.0))
+        .move_to(x - 0.42 * u, y - 0.25 * u + bob)
+        .bezier_curve_to(pt(-0.56, 0.25), point(px(x - 0.74 * u), px(y + 0.65 * u)), point(px(x - 0.82 * u), px(y + u)))
         .line_to(x + 0.82 * u, y + u)
-        .bezier_curve_to(pt(0.74, 0.65), pt(0.56, 0.25), pt(0.42, -0.25))
+        .bezier_curve_to(point(px(x + 0.74 * u), px(y + 0.65 * u)), pt(0.56, 0.25), pt(0.42, -0.25))
         .close_path()
         .fill_style(cloak.clone())
         .fill()
@@ -2501,12 +2529,12 @@ pub fn bandit(p: Painter, (x, y): (f32, f32), u: f32, line: f32) -> Painter {
         .fill()
         .stroke();
     p = circle(p, at(-0.32, 0.64), 0.20 * u)
-        .fill_style(vgrad(y + 0.44 * u, y + 0.84 * u, 0xd4a456, 0x825a26))
+        .fill_style(vgrad(y + 0.44 * u + bob, y + 0.84 * u + bob, 0xd4a456, 0x825a26))
         .fill()
         .stroke();
 
     // Arm & gloved fist gripping the dagger.
-    let (s0, s1) = (at(0.32, -0.08), at(0.60, 0.14));
+    let (s0, s1) = (at(0.32, -0.08), dag(0.60, 0.14));
     p = p
         .stroke_color(hex(palette::INK))
         .line_width(0.24 * u + 2.0 * lw)
@@ -2518,12 +2546,12 @@ pub fn bandit(p: Painter, (x, y): (f32, f32), u: f32, line: f32) -> Painter {
         .line_width(0.22 * u)
         .stroke();
     p = ink_pen(p, lw);
-    p = circle(p, at(0.64, 0.14), 0.13 * u).fill_color(hex(0xe8b98a)).fill().stroke();
+    p = circle(p, dag(0.64, 0.14), 0.13 * u).fill_color(hex(0xe8b98a)).fill().stroke();
 
     // Big chibi peaked outlaw hood.
     p = p
         .begin_path()
-        .move_to(x - 0.56 * u, y - 0.16 * u)
+        .move_to(x - 0.56 * u, y - 0.16 * u + bob)
         .bezier_curve_to(pt(-0.64, -0.82), pt(-0.24, -1.14), pt(0.22, -1.20))
         .bezier_curve_to(pt(0.36, -0.96), pt(0.64, -0.74), pt(0.56, -0.16))
         .quadratic_curve_to(pt(0.0, 0.04), pt(-0.56, -0.16))
@@ -2536,7 +2564,7 @@ pub fn bandit(p: Painter, (x, y): (f32, f32), u: f32, line: f32) -> Painter {
     p = ellipse(p, at(0.0, -0.48), 0.34 * u, 0.31 * u, 0.0).fill_color(hex(0x13161f)).fill();
     p = p
         .begin_path()
-        .move_to(x - 0.30 * u, y - 0.44 * u)
+        .move_to(x - 0.30 * u, y - 0.44 * u + bob)
         .quadratic_curve_to(pt(0.0, -0.34), pt(0.30, -0.44))
         .quadratic_curve_to(pt(0.24, -0.22), pt(0.0, -0.18))
         .quadratic_curve_to(pt(-0.24, -0.22), pt(-0.30, -0.44))
@@ -2545,6 +2573,366 @@ pub fn bandit(p: Painter, (x, y): (f32, f32), u: f32, line: f32) -> Painter {
         .fill();
     p = ellipse(p, at(-0.12, -0.56), 0.08 * u, 0.045 * u, 0.18).fill_color(hex(0xffe04a)).fill();
     ellipse(p, at(0.12, -0.56), 0.08 * u, 0.045 * u, -0.18).fill_color(hex(0xffe04a)).fill()
+}
+
+/// Tiny Swords-inspired Giant Spider: bulbous plum-obsidian abdomen with crimson
+/// dorsal markings, 8 animated articulated legs with chunky dark ink outlines,
+/// 4 glowing red-amber eyes, and gleaming curved mandibles.
+pub fn spider(p: Painter, (x, y): (f32, f32), u: f32, line: f32, time: f32) -> Painter {
+    let bob = (time * 4.2).sin() * 0.05 * u;
+    let at = |dx: f32, dy: f32| (x + dx * u, y + dy * u + bob);
+    let lw = (line * 1.12).max(0.25);
+
+    let mut p = ground_shadow(p, (x, y + 0.86 * u), 1.24 * u);
+
+    // 8 articulated legs (4 left, 4 right), animated with a subtle skitter phase.
+    let leg_specs: [(f32, f32, f32, f32, f32, f32); 4] = [
+        // (root_y, knee_x, knee_y, foot_x, foot_y, phase)
+        (-0.22, 0.78, -0.78, 1.24, -0.18, 0.0),
+        (-0.04, 0.96, -0.44, 1.40, 0.34, 1.4),
+        (0.12, 0.94, 0.02, 1.30, 0.78, 2.8),
+        (0.26, 0.74, 0.44, 1.02, 1.02, 4.2),
+    ];
+    for &(ry, kx, ky, fx, fy, ph) in &leg_specs {
+        for side in [-1.0_f32, 1.0_f32] {
+            let step = (time * 5.4 + ph + if side < 0.0 { 0.0 } else { PI }).sin();
+            let k_lift = step.max(0.0) * 0.12 * u;
+            let f_lift = step.max(0.0) * 0.09 * u;
+            let r_pt = (x + side * 0.30 * u, y + ry * u + bob);
+            let k_pt = (x + side * kx * u, y + ky * u - k_lift + bob * 0.6);
+            let f_pt = (x + side * fx * u, y + fy * u - f_lift);
+            // Outer ink casing
+            p = p
+                .stroke_color(hex(palette::INK))
+                .line_width((0.20 * u + 2.0 * lw).max(2.6))
+                .line_cap(LineCap::Round)
+                .line_join(LineJoin::Round)
+                .begin_path()
+                .move_to(r_pt.0, r_pt.1)
+                .line_to(k_pt.0, k_pt.1)
+                .line_to(f_pt.0, f_pt.1)
+                .stroke();
+            // Chitin leg fill
+            p = p
+                .stroke_color(hex(0x3a2a47))
+                .line_width((0.14 * u).max(1.4))
+                .begin_path()
+                .move_to(r_pt.0, r_pt.1)
+                .line_to(k_pt.0, k_pt.1)
+                .line_to(f_pt.0, f_pt.1)
+                .stroke();
+            // Knee highlight dot
+            p = circle(p, k_pt, 0.055 * u).fill_color(hex(0x6c5385)).fill();
+        }
+    }
+
+    p = ink_pen(p, lw);
+
+    // Bulbous back abdomen (raised slightly behind cephalothorax).
+    let abd_grad = vgrad(y - 1.15 * u, y + 0.30 * u, 0x563d6e, 0x20152b);
+    p = ellipse(p, at(0.0, -0.34), 0.72 * u, 0.62 * u, 0.0).fill_style(abd_grad).fill().stroke();
+    // Glossy dorsal cel highlight + crimson hourglass emblem.
+    p = ellipse(p, at(-0.22, -0.58), 0.22 * u, 0.12 * u, -0.45).fill_color(hexa(0xcab5e6, 0.32)).fill();
+    p = poly(
+        p,
+        &[
+            at(0.0, -0.66),
+            at(0.18, -0.46),
+            at(0.05, -0.34),
+            at(0.16, -0.18),
+            at(0.0, -0.08),
+            at(-0.16, -0.18),
+            at(-0.05, -0.34),
+            at(-0.18, -0.46),
+        ],
+    )
+    .fill_color(hex(0xd93848))
+    .fill();
+
+    // Front cephalothorax / head tucked forward.
+    let head_grad = vgrad(y - 0.15 * u, y + 0.68 * u, 0x443257, 0x1a1124);
+    p = ellipse(p, at(0.0, 0.24), 0.48 * u, 0.36 * u, 0.0).fill_style(head_grad).fill().stroke();
+
+    // Curved ivory fangs / mandibles.
+    for side in [-1.0_f32, 1.0_f32] {
+        p = poly(
+            p,
+            &[
+                at(side * 0.16, 0.44),
+                at(side * 0.30, 0.56),
+                at(side * 0.18, 0.78),
+                at(side * 0.08, 0.58),
+            ],
+        )
+        .fill_color(hex(0xf4efe1))
+        .fill()
+        .stroke();
+    }
+
+    // 4 gleaming crimson-amber spider eyes.
+    p = circle(p, at(-0.14, 0.24), 0.11 * u).fill_color(hex(0xff3b3b)).fill().stroke();
+    p = circle(p, at(0.14, 0.24), 0.11 * u).fill_color(hex(0xff3b3b)).fill().stroke();
+    p = circle(p, at(-0.30, 0.18), 0.065 * u).fill_color(hex(0xffb830)).fill().stroke();
+    p = circle(p, at(0.30, 0.18), 0.065 * u).fill_color(hex(0xffb830)).fill().stroke();
+    // Specular eye glints
+    p = circle(p, at(-0.17, 0.20), 0.035 * u).fill_color(hex(0xfff5d6)).fill();
+    circle(p, at(0.11, 0.20), 0.035 * u).fill_color(hex(0xfff5d6)).fill()
+}
+
+/// Massive mossy Stone Giant / Earthshaker: carved granite monolith torso,
+/// glowing amber seismic runes, mossy shoulder tufts, sunken brow eyes, and
+/// heavy hovering boulder fists ready to split the earth.
+pub fn stone_giant(p: Painter, (x, y): (f32, f32), u: f32, line: f32, time: f32) -> Painter {
+    let rumble = (time * 2.4).sin() * 0.05 * u;
+    let fist_bob = (time * 2.4 + 1.1).sin() * 0.07 * u;
+    let at = |dx: f32, dy: f32| (x + dx * u, y + dy * u + rumble);
+    let lw = (line * 1.18).max(0.28);
+
+    let mut p = ground_shadow(p, (x, y + 1.04 * u), 1.38 * u);
+    p = ink_pen(p, lw);
+
+    let stone_body = vgrad(y - 1.30 * u, y + 1.05 * u, 0xa8afb8, 0x525a66);
+    let stone_dark = vgrad(y - 0.60 * u, y + 1.05 * u, 0x7a828f, 0x3b414c);
+    let stone_light = vgrad(y - 1.35 * u, y - 0.10 * u, 0xcbd2db, 0x848d99);
+
+    // Pillar legs planted wide.
+    for side in [-1.0_f32, 1.0_f32] {
+        p = poly(
+            p,
+            &[
+                (x + side * 0.16 * u, y + 0.32 * u),
+                (x + side * 0.64 * u, y + 0.36 * u),
+                (x + side * 0.72 * u, y + 1.00 * u),
+                (x + side * 0.18 * u, y + 1.02 * u),
+            ],
+        )
+        .fill_style(stone_dark.clone())
+        .fill()
+        .stroke();
+    }
+
+    // Massive trapezoidal granite torso.
+    p = poly(
+        p,
+        &[
+            at(-0.88, -0.56),
+            at(-0.56, -0.96),
+            at(0.56, -0.96),
+            at(0.88, -0.56),
+            at(0.66, 0.44),
+            at(-0.66, 0.44),
+        ],
+    )
+    .fill_style(stone_body)
+    .fill()
+    .stroke();
+
+    // Faceted chest bevel highlight + mossy shoulder plates.
+    p = poly(p, &[at(-0.52, -0.90), at(0.52, -0.90), at(0.68, -0.52), at(-0.68, -0.52)])
+        .fill_style(stone_light.clone())
+        .fill()
+        .stroke();
+    // Moss tufts on top shoulders.
+    p = ellipse(p, at(-0.58, -0.82), 0.28 * u, 0.13 * u, -0.25).fill_color(hex(0x4f8a3e)).fill().stroke();
+    p = ellipse(p, at(0.54, -0.84), 0.24 * u, 0.11 * u, 0.22).fill_color(hex(0x5c9e47)).fill().stroke();
+
+    // Glowing amber seismic rune cracks carved into chest.
+    let rune_pulse = 0.72 + 0.28 * (time * 3.2).sin();
+    p = p
+        .stroke_color(hexa(0xffaa2b, rune_pulse))
+        .line_width((0.11 * u).max(1.5))
+        .line_cap(LineCap::Round)
+        .line_join(LineJoin::Round)
+        .begin_path()
+        .move_to(x - 0.30 * u, y - 0.30 * u + rumble)
+        .line_to(x, y - 0.06 * u + rumble)
+        .line_to(x + 0.30 * u, y - 0.30 * u + rumble)
+        .move_to(x, y - 0.06 * u + rumble)
+        .line_to(x, y + 0.28 * u + rumble)
+        .stroke();
+    p = circle(p, at(0.0, -0.06), 0.13 * u)
+        .fill_color(hexa(0xffe066, rune_pulse))
+        .fill();
+
+    // Heavy granite boulder head tucked into shoulders.
+    p = ink_pen(p, lw);
+    p = poly(
+        p,
+        &[
+            at(-0.44, -1.24),
+            at(0.44, -1.24),
+            at(0.52, -0.78),
+            at(0.32, -0.58),
+            at(-0.32, -0.58),
+            at(-0.52, -0.78),
+        ],
+    )
+    .fill_style(stone_light)
+    .fill()
+    .stroke();
+    // Shadowed eye visor & glowing amber eyes.
+    p = rrect(p, at(0.0, -0.90), 0.66 * u, 0.22 * u, 0.05 * u).fill_color(hex(0x1f242c)).fill();
+    p = ellipse(p, at(-0.16, -0.90), 0.10 * u, 0.06 * u, 0.10).fill_color(hex(0xffcc33)).fill();
+    p = ellipse(p, at(0.16, -0.90), 0.10 * u, 0.06 * u, -0.10).fill_color(hex(0xffcc33)).fill();
+
+    // Oversized boulder fists hanging low on each side (hovering/bobbing).
+    for side in [-1.0_f32, 1.0_f32] {
+        let fx = x + side * 0.96 * u;
+        let fy = y + 0.18 * u + fist_bob;
+        p = poly(
+            p,
+            &[
+                (fx - 0.32 * u, fy - 0.42 * u),
+                (fx + 0.32 * u, fy - 0.42 * u),
+                (fx + 0.38 * u, fy + 0.18 * u),
+                (fx + 0.20 * u, fy + 0.44 * u),
+                (fx - 0.20 * u, fy + 0.44 * u),
+                (fx - 0.38 * u, fy + 0.18 * u),
+            ],
+        )
+        .fill_style(stone_dark.clone())
+        .fill()
+        .stroke();
+        // Glowing knuckle crack
+        p = p
+            .stroke_color(hexa(0xffb833, 0.78 * rune_pulse))
+            .line_width((0.065 * u).max(1.1))
+            .begin_path()
+            .move_to(fx - 0.16 * u, fy + 0.12 * u)
+            .line_to(fx + 0.16 * u, fy + 0.12 * u)
+            .stroke();
+        p = ink_pen(p, lw);
+    }
+    p
+}
+
+/// Dispatches neutral creature rendering by `RobberKind`.
+pub fn robber_piece(p: Painter, kind: RobberKind, at: (f32, f32), u: f32, line: f32, time: f32) -> Painter {
+    match kind {
+        RobberKind::Bandit => bandit_animated(p, at, u, line, time),
+        RobberKind::Spider => spider(p, at, u * 1.08, line, time),
+        RobberKind::StoneGiant => stone_giant(p, at, u * 1.24, line, time),
+    }
+}
+
+/// Radial silk spider web stretched across a hex tile (shows subtle wear as HP drops).
+pub fn spider_web(mut p: Painter, (x, y): (f32, f32), r: f32, line: f32, hp_ratio: f32) -> Painter {
+    let ratio = hp_ratio.clamp(0.1, 1.0);
+    // Soft translucent silk wash on the ground.
+    p = ellipse(p, (x, y), r * 0.90, r * 0.74, 0.0)
+        .fill_color(hexa(0xf4f7ff, 0.22 * ratio + 0.08))
+        .fill();
+
+    let spokes = 8usize;
+    let spoke_pt = |i: usize, rad: f32| -> (f32, f32) {
+        let a = i as f32 * TAU / spokes as f32 + 0.22;
+        (x + a.cos() * r * rad, y + a.sin() * r * rad * 0.80)
+    };
+
+    // Subtle dark backing for crisp readability over snow/sand/grass.
+    p = p
+        .stroke_color(hexa(palette::INK, 0.34))
+        .line_width((line * 1.9).max(2.2))
+        .line_cap(LineCap::Round)
+        .begin_path();
+    for i in 0..spokes {
+        let end = spoke_pt(i, 0.92);
+        p = p.move_to(x, y).line_to(end.0, end.1);
+    }
+    p = p.stroke();
+
+    // Bright silk spokes.
+    p = p
+        .stroke_color(hexa(0xf8fbff, 0.86))
+        .line_width((line * 1.05).max(1.25))
+        .begin_path();
+    for i in 0..spokes {
+        let end = spoke_pt(i, 0.92);
+        p = p.move_to(x, y).line_to(end.0, end.1);
+    }
+    p = p.stroke();
+
+    // Three concentric scalloped silk rings (skip some strands as the web gets damaged).
+    let rings: [f32; 3] = [0.28, 0.56, 0.82];
+    for (ri, &ring_r) in rings.iter().enumerate() {
+        p = p
+            .stroke_color(hexa(0xeef6ff, 0.82 - ri as f32 * 0.08))
+            .line_width((line * (0.95 - ri as f32 * 0.12)).max(1.0))
+            .begin_path();
+        for i in 0..spokes {
+            if ratio < 0.7 && (i + ri) % 4 == 0 {
+                continue;
+            }
+            if ratio < 0.4 && (i + ri) % 2 == 1 {
+                continue;
+            }
+            let a = spoke_pt(i, ring_r);
+            let b = spoke_pt((i + 1) % spokes, ring_r);
+            let mid = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+            // Sag slightly inward toward center for authentic orb-weaver curves.
+            let ctrl = (x + (mid.0 - x) * 0.82, y + (mid.1 - y) * 0.82);
+            p = p.move_to(a.0, a.1).quadratic_curve_to(point(px(ctrl.0), px(ctrl.1)), point(px(b.0), px(b.1)));
+        }
+        p = p.stroke();
+    }
+
+    // Tiny glossy dewdrop beads on the silk.
+    for i in (0..spokes).step_by(2) {
+        let d = spoke_pt(i, 0.56);
+        p = circle(p, d, (r * 0.045).max(1.4)).fill_color(hexa(0xffffff, 0.92)).fill();
+    }
+    p
+}
+
+/// Silk stasis cocoon wrapped around a webbed unit, plus a crisp remaining-turns badge.
+pub fn unit_cocoon(mut p: Painter, (x, y): (f32, f32), u: f32, line: f32, turns: u8) -> Painter {
+    let lw = (line * 0.95).max(1.1);
+    // Anchor silk strands pinning the unit to the ground.
+    p = p
+        .stroke_color(hexa(0xf5f9ff, 0.82))
+        .line_width(lw)
+        .line_cap(LineCap::Round)
+        .begin_path()
+        .move_to(x - 0.72 * u, y + 0.10 * u)
+        .line_to(x - 1.18 * u, y + 0.88 * u)
+        .move_to(x + 0.72 * u, y + 0.10 * u)
+        .line_to(x + 1.18 * u, y + 0.88 * u)
+        .move_to(x - 0.58 * u, y - 0.30 * u)
+        .line_to(x - 1.05 * u, y + 0.56 * u)
+        .move_to(x + 0.58 * u, y - 0.30 * u)
+        .line_to(x + 1.05 * u, y + 0.56 * u)
+        .stroke();
+
+    // Translucent cocoon shell over the unit.
+    p = ellipse(p, (x, y + 0.08 * u), 0.84 * u, 0.94 * u, 0.0)
+        .fill_color(hexa(0xeef6ff, 0.50))
+        .fill()
+        .stroke_color(hexa(0xdce8f7, 0.92))
+        .line_width(lw * 1.2)
+        .stroke();
+
+    // Crisscross silk bands wrapped tightly around the cocoon.
+    p = p
+        .stroke_color(hexa(0xffffff, 0.88))
+        .line_width(lw * 1.1)
+        .begin_path()
+        .move_to(x - 0.74 * u, y - 0.24 * u)
+        .line_to(x + 0.74 * u, y + 0.16 * u)
+        .move_to(x + 0.74 * u, y - 0.24 * u)
+        .line_to(x - 0.74 * u, y + 0.16 * u)
+        .move_to(x - 0.68 * u, y + 0.22 * u)
+        .line_to(x + 0.68 * u, y + 0.54 * u)
+        .move_to(x + 0.68 * u, y + 0.22 * u)
+        .line_to(x - 0.68 * u, y + 0.54 * u)
+        .stroke();
+
+    // Crisp stasis turn counter badge in upper-right corner.
+    let bx = x + 0.68 * u;
+    let by = y - 0.74 * u;
+    let br = 0.36 * u;
+    p = ink_pen(p, (lw * 0.9).max(1.0));
+    p = circle(p, (bx, by), br).fill_color(hex(0x4c3575)).fill().stroke();
+    text_at(p, &turns.to_string(), (bx, by + 0.02 * u), br * 1.35, 0xffffff, 800, 1.0)
 }
 
 /// Chunky Tiny Swords wooden treasure chest with iron bands & gold lock clasp.
@@ -2826,31 +3214,49 @@ pub fn final_stand_shield(p: Painter, (x, y): (f32, f32), r: f32, line: f32) -> 
 
 /// Draws any Tiny Swords chibi unit piece centered at `(x, y)` with radius `r`.
 pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r: f32, line: f32) -> Painter {
-    let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r);
+    unit_piece_animated(p, (x, y), kind, color, r, line, 0.0)
+}
+
+/// Draws any Tiny Swords chibi unit piece with a tailored living standing/idle animation
+/// (grounded feet/wheels + breathing bob + secondary prop/cape/weapon/magic motion).
+pub fn unit_piece_animated(
+    p: Painter,
+    (x, y): (f32, f32),
+    kind: UnitKind,
+    color: u32,
+    r: f32,
+    line: f32,
+    time: f32,
+) -> Painter {
+    let active = if time == 0.0 { 0.0 } else { 1.0 };
+    let base = |dx: f32, dy: f32| (x + dx * r, y + dy * r);
     let lw = (line * 1.1).max(0.25);
     let dark = palette::shade(color, 0.70);
     let lit = palette::lighten(color, 0.20);
     let skin = 0xf7d0ad;
 
     match kind {
-        UnitKind::Knight => knight(p, (x, y), color, r, line),
+        UnitKind::Knight => knight_animated(p, (x, y), color, r, line, time),
         UnitKind::Archer => {
-            // Tiny Swords chibi Archer: feathered faction hood, expressive face,
-            // tunic with quiver strap, and chunky curved wooden bow + nocked arrow.
-            let mut p = ground_shadow(p, at(0.0, 0.98), r * 1.0);
+            // Planted boots, steady archer breathe, swaying feather, taut bow draw.
+            let bob = active * (time * 3.0).sin() * 0.046 * r;
+            let draw = active * (time * 2.4 + 0.8).sin() * 0.055 * r;
+            let feather = active * (time * 4.0).sin() * 0.05 * r;
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 0.98), r * 1.0);
             p = ink_pen(p, lw);
             // Quiver poking behind left shoulder.
             p = poly(p, &[at(-0.78, -0.26), at(-0.50, -0.34), at(-0.32, 0.30), at(-0.62, 0.34)])
                 .fill_color(hex(0x7c4a24))
                 .fill()
                 .stroke();
-            // Boots.
-            p = rrect(p, at(-0.28, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x4a311c)).fill().stroke();
-            p = rrect(p, at(0.18, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x4a311c)).fill().stroke();
+            // Boots planted.
+            p = rrect(p, base(-0.28, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x4a311c)).fill().stroke();
+            p = rrect(p, base(0.18, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x4a311c)).fill().stroke();
             // Ranger cloak / tunic.
-            let cloak = [at(-0.64, 0.84), at(-0.48, -0.04), at(0.34, -0.04), at(0.46, 0.84)];
+            let cloak = [base(-0.64, 0.84), at(-0.48, -0.04), at(0.34, -0.04), base(0.46, 0.84)];
             p = poly(p, &cloak).fill_color(hex(color)).fill();
-            p = poly(p, &[at(0.0, -0.04), at(0.34, -0.04), at(0.46, 0.84), at(0.06, 0.84)])
+            p = poly(p, &[at(0.0, -0.04), at(0.34, -0.04), base(0.46, 0.84), base(0.06, 0.84)])
                 .fill_color(hex(dark))
                 .fill();
             p = poly(p, &cloak).stroke();
@@ -2858,7 +3264,7 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
             p = circle(p, at(-0.08, -0.38), r * 0.44).fill_color(hex(skin)).fill().stroke();
             p = circle(p, at(-0.02, -0.34), r * 0.065).fill_color(hex(palette::INK)).fill();
             p = circle(p, at(0.20, -0.34), r * 0.065).fill_color(hex(palette::INK)).fill();
-            // Pointed Tiny Swords ranger hood + gold feather plume.
+            // Pointed Tiny Swords ranger hood + swaying gold feather plume.
             let hood = [
                 at(-0.56, -0.18),
                 at(-0.54, -0.74),
@@ -2869,56 +3275,78 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 at(-0.34, -0.16),
             ];
             p = poly(p, &hood).fill_color(hex(color)).fill().stroke();
-            p = poly(p, &[at(-0.34, -0.82), at(-0.78, -1.08), at(-0.38, -0.58)])
-                .fill_color(hex(palette::GOLD))
-                .fill()
-                .stroke();
-            // Chunky wooden recurve bow on right.
+            p = poly(
+                p,
+                &[at(-0.34, -0.82), (x - 0.78 * r - feather, y - 1.08 * r + bob + feather * 0.5), at(-0.38, -0.58)],
+            )
+            .fill_color(hex(palette::GOLD))
+            .fill()
+            .stroke();
+            // Chunky wooden recurve bow on right, breathing & flexing gently.
+            let by = y + bob * 0.8;
             let bow = |p: Painter| {
                 p.begin_path()
-                    .move_to(x + 0.34 * r, y - 0.86 * r)
-                    .quadratic_curve_to(point(px(x + 1.12 * r), px(y)), point(px(x + 0.34 * r), px(y + 0.86 * r)))
+                    .move_to(x + 0.34 * r, by - 0.86 * r)
+                    .quadratic_curve_to(point(px(x + 1.12 * r + draw * 0.4), px(by)), point(px(x + 0.34 * r), px(by + 0.86 * r)))
             };
             p = bow(p).stroke_color(hex(palette::INK)).line_width((lw * 2.5).max(3.2)).stroke();
             p = bow(p).stroke_color(hex(0x9e622e)).line_width((lw * 1.4).max(1.8)).stroke();
-            // Taut cream bowstring.
+            // Taut cream bowstring pulling slightly.
             p = p
                 .stroke_color(hex(0xfffaf0))
                 .line_width((lw * 0.7).max(1.0))
                 .begin_path()
-                .move_to(x + 0.34 * r, y - 0.84 * r)
-                .line_to(x + 0.14 * r, y)
-                .line_to(x + 0.34 * r, y + 0.84 * r)
+                .move_to(x + 0.34 * r, by - 0.84 * r)
+                .line_to(x + 0.14 * r - draw, by)
+                .line_to(x + 0.34 * r, by + 0.84 * r)
                 .stroke();
-            // Arrow shaft + bright steel arrowhead.
+            // Arrow shaft + bright steel arrowhead sliding subtly with bowstring.
             p = p
                 .stroke_color(hex(0x523015))
                 .line_width((lw * 1.1).max(1.4))
                 .begin_path()
-                .move_to(x + 0.08 * r, y)
-                .line_to(x + 1.00 * r, y)
+                .move_to(x + 0.08 * r - draw, by)
+                .line_to(x + 1.00 * r - draw * 0.8, by)
                 .stroke();
             p = ink_pen(p, lw * 0.85);
-            poly(p, &[at(0.84, -0.20), at(1.22, 0.0), at(0.84, 0.20)])
-                .fill_color(hex(0xf0f6fc))
-                .fill()
-                .stroke()
+            poly(
+                p,
+                &[
+                    (x + 0.84 * r - draw * 0.8, by - 0.20 * r),
+                    (x + 1.22 * r - draw * 0.8, by),
+                    (x + 0.84 * r - draw * 0.8, by + 0.20 * r),
+                ],
+            )
+            .fill_color(hex(0xf0f6fc))
+            .fill()
+            .stroke()
         }
         UnitKind::Scout => {
-            // Tiny Swords nimble Explorer/Outrider: tilted feathered cap, billowing
-            // faction cape, golden neckerchief, boots & gleaming brass spyglass.
-            let mut p = ground_shadow(p, at(0.0, 0.96), r * 0.96);
+            // Nimble eager bounce, billowing cape, bobbing feather, scanning spyglass.
+            let bob = active * (time * 3.8).sin() * 0.055 * r;
+            let cape = active * (time * 4.2 + 0.7).sin() * 0.08 * r;
+            let scan = active * (time * 2.2 + 1.0).sin() * 0.07 * r;
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 0.96), r * 0.96);
             p = ink_pen(p, lw);
-            // Sweeping cape behind.
-            p = poly(p, &[at(-0.34, -0.08), at(-0.88, 0.76), at(-0.42, 0.84), at(0.0, 0.10)])
-                .fill_color(hex(dark))
-                .fill()
-                .stroke();
-            // Boots.
-            p = rrect(p, at(-0.22, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x4a311c)).fill().stroke();
-            p = rrect(p, at(0.24, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x4a311c)).fill().stroke();
+            // Sweeping cape billowing behind.
+            p = poly(
+                p,
+                &[
+                    at(-0.34, -0.08),
+                    (x - 0.88 * r - cape, y + 0.76 * r + cape * 0.35),
+                    (x - 0.42 * r - cape * 0.5, y + 0.84 * r),
+                    at(0.0, 0.10),
+                ],
+            )
+            .fill_color(hex(dark))
+            .fill()
+            .stroke();
+            // Boots planted.
+            p = rrect(p, base(-0.22, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x4a311c)).fill().stroke();
+            p = rrect(p, base(0.24, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x4a311c)).fill().stroke();
             // Faction tunic.
-            let tunic = [at(-0.56, 0.82), at(-0.40, -0.06), at(0.42, -0.06), at(0.54, 0.82)];
+            let tunic = [base(-0.56, 0.82), at(-0.40, -0.06), at(0.42, -0.06), base(0.54, 0.82)];
             p = poly(p, &tunic).fill_color(hex(color)).fill().stroke();
             // Bright gold scarf.
             p = poly(p, &[at(-0.44, -0.04), at(0.46, -0.04), at(0.32, 0.22), at(-0.52, 0.22)])
@@ -2929,48 +3357,64 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
             p = circle(p, at(0.0, -0.38), r * 0.43).fill_color(hex(skin)).fill().stroke();
             p = circle(p, at(-0.04, -0.34), r * 0.065).fill_color(hex(palette::INK)).fill();
             p = circle(p, at(0.20, -0.34), r * 0.065).fill_color(hex(palette::INK)).fill();
-            // Jaunty tilted scout cap + cream feather plume.
+            // Jaunty tilted scout cap + waving cream feather plume.
             p = poly(p, &[at(-0.56, -0.44), at(-0.12, -0.96), at(0.54, -0.64), at(0.38, -0.42)])
                 .fill_color(hex(dark))
                 .fill()
                 .stroke();
-            p = poly(p, &[at(-0.28, -0.78), at(-0.88, -1.10), at(-0.38, -0.56)])
-                .fill_color(hex(0xfff3a8))
+            p = poly(
+                p,
+                &[at(-0.28, -0.78), (x - 0.88 * r - cape * 0.7, y - 1.10 * r + bob + cape * 0.4), at(-0.38, -0.56)],
+            )
+            .fill_color(hex(0xfff3a8))
+            .fill()
+            .stroke();
+            // Brass spyglass gently scanning the horizon.
+            p = poly(
+                p,
+                &[
+                    at(0.26, -0.14),
+                    (x + 1.08 * r, y - 0.46 * r + bob + scan),
+                    (x + 1.16 * r, y - 0.20 * r + bob + scan),
+                    at(0.34, 0.08),
+                ],
+            )
+            .fill_color(hex(0xe8a828))
+            .fill()
+            .stroke();
+            circle(p, (x + 1.12 * r, y - 0.33 * r + bob + scan), r * 0.14)
+                .fill_color(hex(0x8ee2ff))
                 .fill()
-                .stroke();
-            // Brass spyglass aimed forward with blue lens glint.
-            p = poly(p, &[at(0.26, -0.14), at(1.08, -0.46), at(1.16, -0.20), at(0.34, 0.08)])
-                .fill_color(hex(0xe8a828))
-                .fill()
-                .stroke();
-            circle(p, at(1.12, -0.33), r * 0.14).fill_color(hex(0x8ee2ff)).fill().stroke()
+                .stroke()
         }
         UnitKind::Villager => {
-            // Iconic Tiny Swords Pawn! Chibi worker with wide straw hat, faction
-            // tunic, leather apron, and chunky wooden mallet over shoulder.
-            let mut p = ground_shadow(p, at(0.0, 0.98), r * 0.98);
+            // Sturdy cheerful breathe, straw hat bob, wooden mallet gently hefting over shoulder.
+            let bob = active * (time * 3.1).sin() * 0.048 * r;
+            let heft = active * (time * 3.1 + 1.0).sin() * 0.075 * r;
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 0.98), r * 0.98);
             p = ink_pen(p, lw);
-            // Wooden mallet / hammer resting over right shoulder.
+            // Wooden mallet / hammer gently hefting over right shoulder.
             p = p
                 .stroke_color(hex(palette::INK))
                 .line_width(0.20 * r + lw)
                 .begin_path()
-                .move_to(x + 0.30 * r, y + 0.36 * r)
-                .line_to(x + 0.84 * r, y - 0.56 * r)
+                .move_to(x + 0.30 * r, y + 0.36 * r + bob)
+                .line_to(x + 0.84 * r, y - 0.56 * r + heft)
                 .stroke()
                 .stroke_color(hex(0x8f5626))
                 .line_width(0.14 * r)
                 .stroke();
             p = ink_pen(p, lw);
-            p = rrect(p, at(0.84, -0.58), 0.50 * r, 0.34 * r, 0.08 * r)
+            p = rrect(p, (x + 0.84 * r, y - 0.58 * r + heft), 0.50 * r, 0.34 * r, 0.08 * r)
                 .fill_color(hex(0xb8c6d4))
                 .fill()
                 .stroke();
-            // Boots.
-            p = rrect(p, at(-0.24, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x52341c)).fill().stroke();
-            p = rrect(p, at(0.24, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x52341c)).fill().stroke();
+            // Boots planted.
+            p = rrect(p, base(-0.24, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x52341c)).fill().stroke();
+            p = rrect(p, base(0.24, 0.84), 0.30 * r, 0.24 * r, 0.08 * r).fill_color(hex(0x52341c)).fill().stroke();
             // Faction tunic & brown apron.
-            let tunic = [at(-0.62, 0.82), at(-0.44, -0.04), at(0.44, -0.04), at(0.62, 0.82)];
+            let tunic = [base(-0.62, 0.82), at(-0.44, -0.04), at(0.44, -0.04), base(0.62, 0.82)];
             p = poly(p, &tunic).fill_color(hex(color)).fill().stroke();
             p = rrect(p, at(0.0, 0.44), 0.54 * r, 0.66 * r, 0.10 * r)
                 .fill_color(hex(0x966032))
@@ -2995,67 +3439,77 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 .stroke()
         }
         UnitKind::Mage => {
-            // Tiny Swords Wizard/Monk: wide-brimmed pointed wizard hat with gold
-            // band, glowing arcane eyes in brim shadow, flowing faction robe,
-            // and wooden staff topped with a luminous faceted crystal orb.
-            let mut p = ground_shadow(p, at(0.0, 1.00), r * 1.04);
+            // Slow arcane breathe, swaying hat tip, hovering & pulsing crystal orb.
+            let bob = active * (time * 2.5).sin() * 0.046 * r;
+            let orb_bob = active * (time * 3.4 + 0.9).sin() * 0.075 * r;
+            let pulse = 0.78 + 0.22 * active * (time * 4.0).sin();
+            let tip_sway = active * (time * 2.5 + 0.6).sin() * 0.055 * r;
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 1.00), r * 1.04);
             p = ink_pen(p, lw);
-            // Flowing faction robe with gold hem trim.
-            let robe = [at(-0.74, 0.90), at(-0.42, -0.08), at(0.40, -0.08), at(0.70, 0.90)];
+            // Flowing faction robe with grounded gold hem trim.
+            let robe = [base(-0.74, 0.90), at(-0.42, -0.08), at(0.40, -0.08), base(0.70, 0.90)];
             p = poly(p, &robe).fill_color(hex(color)).fill();
-            p = poly(p, &[at(0.04, -0.08), at(0.40, -0.08), at(0.70, 0.90), at(0.12, 0.90)])
+            p = poly(p, &[at(0.04, -0.08), at(0.40, -0.08), base(0.70, 0.90), base(0.12, 0.90)])
                 .fill_color(hex(dark))
                 .fill();
-            p = poly(p, &[at(-0.70, 0.74), at(0.66, 0.74), at(0.70, 0.90), at(-0.74, 0.90)])
+            p = poly(p, &[base(-0.70, 0.74), base(0.66, 0.74), base(0.70, 0.90), base(-0.74, 0.90)])
                 .fill_color(hex(palette::GOLD))
                 .fill();
             p = poly(p, &robe).stroke();
             // Shadowed face under hat brim with glowing cyan eyes.
             p = circle(p, at(0.0, -0.22), r * 0.36).fill_color(hex(0x1b2030)).fill().stroke();
-            p = circle(p, at(-0.12, -0.20), r * 0.075).fill_color(hex(0x8ce8ff)).fill();
-            p = circle(p, at(0.12, -0.20), r * 0.075).fill_color(hex(0x8ce8ff)).fill();
+            p = circle(p, at(-0.12, -0.20), r * 0.075).fill_color(hexa(0x8ce8ff, pulse)).fill();
+            p = circle(p, at(0.12, -0.20), r * 0.075).fill_color(hexa(0x8ce8ff, pulse)).fill();
             // Pointed faction wizard hat with gold band.
             p = ellipse(p, at(0.0, -0.40), r * 0.76, r * 0.20, 0.0)
                 .fill_color(hex(dark))
                 .fill()
                 .stroke();
-            let cone = [at(-0.46, -0.40), at(0.12, -1.24), at(0.46, -0.40)];
+            let cone = [at(-0.46, -0.40), (x + 0.12 * r + tip_sway, y - 1.24 * r + bob), at(0.46, -0.40)];
             p = poly(p, &cone).fill_color(hex(color)).fill();
-            p = poly(p, &[at(-0.42, -0.40), at(-0.08, -1.02), at(-0.18, -0.40)])
-                .fill_color(hex(lit))
-                .fill();
+            p = poly(
+                p,
+                &[at(-0.42, -0.40), (x - 0.08 * r + tip_sway * 0.7, y - 1.02 * r + bob), at(-0.18, -0.40)],
+            )
+            .fill_color(hex(lit))
+            .fill();
             p = poly(p, &cone).stroke();
             p = rrect(p, at(0.0, -0.46), 0.78 * r, 0.14 * r, 0.05 * r)
                 .fill_color(hex(palette::GOLD))
                 .fill()
                 .stroke();
-            // Gnarled wooden staff + glowing cyan crystal orb on right.
+            // Gnarled wooden staff + hovering glowing cyan crystal orb on right.
             p = p
                 .stroke_color(hex(palette::INK))
                 .line_width((lw * 2.3).max(3.0))
                 .begin_path()
                 .move_to(x + 0.76 * r, y + 0.88 * r)
-                .line_to(x + 0.76 * r, y - 0.56 * r)
+                .line_to(x + 0.76 * r, y - 0.56 * r + bob * 0.7)
                 .stroke()
                 .stroke_color(hex(0x854e24))
                 .line_width((lw * 1.2).max(1.5))
                 .stroke();
             p = ink_pen(p, lw * 0.95);
-            p = circle(p, at(0.76, -0.72), r * 0.34).fill_color(hexa(0x8ce8ff, 0.35)).fill();
-            p = circle(p, at(0.76, -0.72), r * 0.25)
-                .fill_style(vgrad(y - 0.96 * r, y - 0.48 * r, 0xe8fbff, 0x2e82e6))
+            let orb_c = (x + 0.76 * r, y - 0.72 * r + orb_bob);
+            p = circle(p, orb_c, r * (0.32 + 0.08 * pulse)).fill_color(hexa(0x8ce8ff, 0.34 * pulse)).fill();
+            p = circle(p, orb_c, r * 0.25)
+                .fill_style(vgrad(orb_c.1 - 0.24 * r, orb_c.1 + 0.24 * r, 0xe8fbff, 0x2e82e6))
                 .fill()
                 .stroke();
-            circle(p, at(0.68, -0.80), r * 0.075).fill_color(hex(0xffffff)).fill()
+            circle(p, (orb_c.0 - 0.08 * r, orb_c.1 - 0.08 * r), r * 0.075).fill_color(hex(0xffffff)).fill()
         }
         UnitKind::BatteringRam => {
-            // Chunky Tiny Swords medieval timber siege carriage with iron ram head.
-            let mut p = ground_shadow(p, at(0.0, 0.94), r * 1.26);
+            // Grounded spoked wheels, timber canopy creaking slightly, suspended ram log swaying in its chains!
+            let creak = active * (time * 2.1).sin() * 0.032 * r;
+            let swing = active * (time * 2.8 + 0.7).sin() * 0.085 * r;
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + creak);
+            let mut p = ground_shadow(p, base(0.0, 0.94), r * 1.26);
             p = ink_pen(p, lw);
             // Sloped shingled timber roof canopy.
             let roof = [at(-1.00, 0.44), at(-0.68, -0.66), at(0.68, -0.66), at(1.00, 0.44)];
             p = poly(p, &roof)
-                .fill_style(vgrad(y - 0.66 * r, y + 0.44 * r, 0xb8783a, 0x6b3f18))
+                .fill_style(vgrad(y - 0.66 * r + creak, y + 0.44 * r + creak, 0xb8783a, 0x6b3f18))
                 .fill()
                 .stroke();
             // Faction war banner draped across canopy.
@@ -3063,36 +3517,46 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 .fill_color(hex(color))
                 .fill()
                 .stroke();
-            // Iron-sheathed ram beam protruding right.
-            p = rrect(p, at(0.24, 0.28), r * 1.56, r * 0.34, r * 0.08)
+            // Iron-sheathed ram beam gently swaying forward & back on its rope sling.
+            p = rrect(p, (x + 0.24 * r + swing, y + 0.28 * r + creak * 0.5), r * 1.56, r * 0.34, r * 0.08)
                 .fill_color(hex(0x8c5626))
                 .fill()
                 .stroke();
             // Fierce iron ram head cap.
-            p = rrect(p, at(0.96, 0.28), r * 0.40, r * 0.44, r * 0.12)
+            p = rrect(p, (x + 0.96 * r + swing, y + 0.28 * r + creak * 0.5), r * 0.40, r * 0.44, r * 0.12)
                 .fill_style(vgrad(y + 0.06 * r, y + 0.50 * r, 0xf2f7fc, 0x8e9fae))
                 .fill()
                 .stroke();
-            // Heavy spoked wooden wheels with iron hub.
+            // Heavy spoked wooden wheels planted on the ground.
             for wx in [-0.52, 0.48] {
-                p = circle(p, at(wx, 0.64), r * 0.32).fill_color(hex(0x6e4320)).fill().stroke();
-                p = circle(p, at(wx, 0.64), r * 0.12).fill_color(hex(0xc4d0dc)).fill().stroke();
+                p = circle(p, base(wx, 0.64), r * 0.32).fill_color(hex(0x6e4320)).fill().stroke();
+                p = circle(p, base(wx, 0.64), r * 0.12).fill_color(hex(0xc4d0dc)).fill().stroke();
             }
             p
         }
         UnitKind::Wolf => {
-            // Full-body Tiny Swords chibi War-Wolf with spiky ruff, pointed ears,
-            // bright amber eyes & faction war scarf!
-            let mut p = ground_shadow(p, at(0.0, 0.90), r * 1.04);
+            // Planted paws, alert panting chest heave, wagging bushy tail, perking head.
+            let bob = active * (time * 4.2).sin() * 0.048 * r;
+            let wag = active * (time * 6.5).sin() * 0.12 * r;
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 0.90), r * 1.04);
             p = ink_pen(p, lw);
-            // Bushy tail curving behind on left.
-            p = poly(p, &[at(-0.46, 0.32), at(-1.04, -0.02), at(-0.92, 0.46), at(-0.42, 0.58)])
-                .fill_color(hex(0x8c9aa8))
-                .fill()
-                .stroke();
-            // Paws.
-            p = rrect(p, at(-0.34, 0.78), 0.34 * r, 0.26 * r, 0.10 * r).fill_color(hex(0xdce5ee)).fill().stroke();
-            p = rrect(p, at(0.32, 0.78), 0.34 * r, 0.26 * r, 0.10 * r).fill_color(hex(0xdce5ee)).fill().stroke();
+            // Bushy tail wagging behind on left.
+            p = poly(
+                p,
+                &[
+                    at(-0.46, 0.32),
+                    (x - 1.04 * r - wag * 0.4, y - 0.02 * r + bob - wag),
+                    (x - 0.92 * r - wag * 0.3, y + 0.46 * r + bob - wag * 0.5),
+                    at(-0.42, 0.58),
+                ],
+            )
+            .fill_color(hex(0x8c9aa8))
+            .fill()
+            .stroke();
+            // Paws planted.
+            p = rrect(p, base(-0.34, 0.78), 0.34 * r, 0.26 * r, 0.10 * r).fill_color(hex(0xdce5ee)).fill().stroke();
+            p = rrect(p, base(0.32, 0.78), 0.34 * r, 0.26 * r, 0.10 * r).fill_color(hex(0xdce5ee)).fill().stroke();
             // Muscular crouching body.
             p = ellipse(p, at(-0.04, 0.34), 0.70 * r, 0.46 * r, 0.0)
                 .fill_color(hex(0xa8b6c4))
@@ -3124,13 +3588,15 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
             circle(p, at(0.22, -0.20), 0.09 * r).fill_color(hex(0xffc938)).fill().stroke()
         }
         UnitKind::Giant => {
-            // Towering Tiny Swords Mountain Colossus/Ogre with horned brow,
-            // faction sash & massive iron-studded tree-trunk club.
-            let mut p = ground_shadow(p, at(0.0, 1.06), r * 1.32);
+            // Heavy Stone-Giant-style slow titanic rumble + out-of-phase club heft!
+            let bob = active * (time * 2.2).sin() * 0.052 * r;
+            let club = active * (time * 2.2 + 1.1).sin() * 0.08 * r;
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 1.06), r * 1.32);
             p = ink_pen(p, lw * 1.05);
-            // Stumpy boots/feet.
-            p = rrect(p, at(-0.36, 0.88), 0.46 * r, 0.30 * r, 0.10 * r).fill_color(hex(0x4a311c)).fill().stroke();
-            p = rrect(p, at(0.36, 0.88), 0.46 * r, 0.30 * r, 0.10 * r).fill_color(hex(0x4a311c)).fill().stroke();
+            // Stumpy boots/feet planted.
+            p = rrect(p, base(-0.36, 0.88), 0.46 * r, 0.30 * r, 0.10 * r).fill_color(hex(0x4a311c)).fill().stroke();
+            p = rrect(p, base(0.36, 0.88), 0.46 * r, 0.30 * r, 0.10 * r).fill_color(hex(0x4a311c)).fill().stroke();
             // Broad cel-shaded torso & shoulders.
             let shoulders = [
                 at(-0.88, 0.86),
@@ -3141,7 +3607,7 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 at(0.88, 0.86),
             ];
             p = poly(p, &shoulders)
-                .fill_style(vgrad(y - 0.70 * r, y + 0.86 * r, 0xd9a672, 0x8f5d32))
+                .fill_style(vgrad(y - 0.70 * r + bob, y + 0.86 * r + bob, 0xd9a672, 0x8f5d32))
                 .fill()
                 .stroke();
             // Bold faction war sash & belt.
@@ -3175,53 +3641,73 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
             // Fierce eyes.
             p = circle(p, at(-0.14, -0.74), r * 0.065).fill_color(hex(palette::INK)).fill();
             p = circle(p, at(0.14, -0.74), r * 0.065).fill_color(hex(palette::INK)).fill();
-            // Heavy iron-studded wooden club held on right.
-            p = rrect(p, at(0.94, 0.02), r * 0.36, r * 1.44, r * 0.16)
-                .fill_style(vgrad(y - 0.7 * r, y + 0.7 * r, 0x8f5626, 0x4f2c12))
+            // Heavy iron-studded wooden club hefting out of phase on right.
+            p = rrect(p, (x + 0.94 * r, y + 0.02 * r + club), r * 0.36, r * 1.44, r * 0.16)
+                .fill_style(vgrad(y - 0.7 * r + club, y + 0.7 * r + club, 0x8f5626, 0x4f2c12))
                 .fill()
                 .stroke();
-            p = rrect(p, at(0.94, -0.44), r * 0.42, r * 0.18, r * 0.05)
+            p = rrect(p, (x + 0.94 * r, y - 0.44 * r + club), r * 0.42, r * 0.18, r * 0.05)
                 .fill_color(hex(0xc4d0dc))
                 .fill()
                 .stroke();
-            circle(p, at(0.94, -0.14), r * 0.08).fill_color(hex(0xe4edf5)).fill().stroke()
+            circle(p, (x + 0.94 * r, y - 0.14 * r + club), r * 0.08).fill_color(hex(0xe4edf5)).fill().stroke()
         }
         // ----- Undead (The Salt-Bound) Units -----
         UnitKind::Thrall => {
-            // Hooded drowned harbor laborer carrying a driftwood repair mallet.
-            let mut p = ground_shadow(p, at(0.0, 0.96), r * 0.94);
+            // Grounded robe hem, eerie slow sway, pulsing sea-teal eyes, rocking driftwood mallet.
+            let bob = active * (time * 2.6).sin() * 0.045 * r;
+            let heft = active * (time * 2.6 + 1.1).sin() * 0.07 * r;
+            let pulse = 0.76 + 0.24 * active * (time * 3.5).sin();
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 0.96), r * 0.94);
             p = ink_pen(p, lw);
-            let robe = [at(-0.58, 0.86), at(-0.46, -0.06), at(0.46, -0.06), at(0.58, 0.86)];
+            let robe = [base(-0.58, 0.86), at(-0.46, -0.06), at(0.46, -0.06), base(0.58, 0.86)];
             p = poly(p, &robe).fill_color(hex(color)).fill();
-            p = poly(p, &[at(0.02, -0.06), at(0.46, -0.06), at(0.58, 0.86), at(0.06, 0.86)])
+            p = poly(p, &[at(0.02, -0.06), at(0.46, -0.06), base(0.58, 0.86), base(0.06, 0.86)])
                 .fill_color(hex(dark))
                 .fill();
             p = poly(p, &robe).stroke();
             // Pale skull face tucked under weathered hood.
             p = circle(p, at(0.0, -0.36), r * 0.42).fill_color(hex(0xebe5d5)).fill().stroke();
-            p = poly(p, &[at(-0.54, -0.16), at(-0.46, -0.78), at(0.0, -1.02), at(0.46, -0.78), at(0.54, -0.16), at(0.32, -0.44), at(-0.32, -0.44)])
-                .fill_color(hex(0x3a4b57))
-                .fill()
-                .stroke();
-            p = circle(p, at(-0.14, -0.34), r * 0.075).fill_color(hex(0x5ef2d6)).fill();
-            p = circle(p, at(0.14, -0.34), r * 0.075).fill_color(hex(0x5ef2d6)).fill();
-            // Driftwood repair mallet.
+            p = poly(
+                p,
+                &[
+                    at(-0.54, -0.16),
+                    at(-0.46, -0.78),
+                    at(0.0, -1.02),
+                    at(0.46, -0.78),
+                    at(0.54, -0.16),
+                    at(0.32, -0.44),
+                    at(-0.32, -0.44),
+                ],
+            )
+            .fill_color(hex(0x3a4b57))
+            .fill()
+            .stroke();
+            p = circle(p, at(-0.14, -0.34), r * 0.075).fill_color(hexa(0x5ef2d6, pulse)).fill();
+            p = circle(p, at(0.14, -0.34), r * 0.075).fill_color(hexa(0x5ef2d6, pulse)).fill();
+            // Driftwood repair mallet rocking gently.
             p = p
                 .stroke_color(hex(0x6b5340))
                 .line_width((lw * 1.4).max(1.8))
                 .begin_path()
-                .move_to(x + 0.48 * r, y + 0.68 * r)
-                .line_to(x + 0.82 * r, y - 0.50 * r)
+                .move_to(x + 0.48 * r, y + 0.68 * r + bob)
+                .line_to(x + 0.82 * r, y - 0.50 * r + heft)
                 .stroke();
             p = ink_pen(p, lw * 0.9);
-            rrect(p, at(0.84, -0.52), 0.56 * r, 0.30 * r, 0.08 * r)
+            rrect(p, (x + 0.84 * r, y - 0.52 * r + heft), 0.56 * r, 0.30 * r, 0.08 * r)
                 .fill_color(hex(0x94a3b0))
                 .fill()
                 .stroke()
         }
         UnitKind::LanternShade => {
-            // Floating spectral harbor-light scout carrying a glowing sea-teal lantern.
-            let mut p = ground_shadow(p, at(0.0, 1.02), r * 0.80);
+            // Spectral float (entire wisp hovers above its shadow!) + swaying pulsing lantern.
+            let hover = active * (time * 3.0).sin() * 0.095 * r;
+            let lant = active * (time * 3.0 + 1.2).sin() * 0.08 * r;
+            let pulse = 0.72 + 0.28 * active * (time * 4.2).sin();
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + hover);
+            let shadow_s = 1.0 - active * (time * 3.0).sin() * 0.09;
+            let mut p = ground_shadow(p, base(0.0, 1.02), r * 0.80 * shadow_s);
             p = ink_pen(p, lw);
             let wisp = [
                 at(0.0, -0.96),
@@ -3234,53 +3720,70 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 at(-0.56, -0.26),
             ];
             p = poly(p, &wisp).fill_color(hex(color)).fill().stroke();
-            p = circle(p, at(-0.14, -0.32), r * 0.085).fill_color(hex(0x7efce4)).fill();
-            p = circle(p, at(0.14, -0.32), r * 0.085).fill_color(hex(0x7efce4)).fill();
-            // Glowing brass-and-mist harbor lantern.
-            p = circle(p, at(0.74, 0.04), r * 0.34).fill_color(hexa(0x5ef2d6, 0.35)).fill();
-            p = rrect(p, at(0.74, 0.04), 0.36 * r, 0.48 * r, 0.10 * r)
+            p = circle(p, at(-0.14, -0.32), r * 0.085).fill_color(hexa(0x7efce4, pulse)).fill();
+            p = circle(p, at(0.14, -0.32), r * 0.085).fill_color(hexa(0x7efce4, pulse)).fill();
+            // Glowing brass-and-mist harbor lantern bobbing out of phase.
+            let lc = (x + 0.74 * r, y + 0.04 * r + lant);
+            p = circle(p, lc, r * (0.30 + 0.10 * pulse)).fill_color(hexa(0x5ef2d6, 0.36 * pulse)).fill();
+            p = rrect(p, lc, 0.36 * r, 0.48 * r, 0.10 * r)
                 .fill_color(hex(0x5ef2d6))
                 .fill()
                 .stroke();
-            rrect(p, at(0.74, -0.24), 0.44 * r, 0.14 * r, 0.05 * r)
+            rrect(p, (lc.0, lc.1 - 0.28 * r), 0.44 * r, 0.14 * r, 0.05 * r)
                 .fill_color(hex(0x3a4854))
                 .fill()
                 .stroke()
         }
         UnitKind::Skeleton => {
-            // Chibi Salt-Bound Skeleton warrior: ivory skull, ribcage, faction buckler & cutlass.
-            let mut p = ground_shadow(p, at(0.0, 0.98), r * 0.98);
+            // Lively bony bob, rocking buckler & notched cutlass, flickering teal eyes.
+            let bob = active * (time * 3.6).sin() * 0.052 * r;
+            let arm = active * (time * 3.6 + 1.2).sin() * 0.068 * r;
+            let pulse = 0.75 + 0.25 * active * (time * 5.0).sin();
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 0.98), r * 0.98);
             p = ink_pen(p, lw);
             // Ivory ribcage torso over dark tunic.
             p = rrect(p, at(0.0, 0.30), 0.92 * r, 0.88 * r, 0.22 * r).fill_color(hex(0x28343d)).fill().stroke();
             for dy in [0.06, 0.26, 0.46] {
                 p = rrect(p, at(0.0, dy), 0.64 * r, 0.11 * r, 0.04 * r).fill_color(hex(0xf2ede0)).fill();
             }
-            // Round faction buckler on left.
-            p = circle(p, at(-0.62, 0.28), r * 0.42).fill_color(hex(color)).fill().stroke();
-            p = circle(p, at(-0.62, 0.28), r * 0.18).fill_color(hex(0xe8e2d2)).fill().stroke();
+            // Round faction buckler on left swaying opposite cutlass.
+            p = circle(p, (x - 0.62 * r, y + 0.28 * r - arm * 0.7), r * 0.42).fill_color(hex(color)).fill().stroke();
+            p = circle(p, (x - 0.62 * r, y + 0.28 * r - arm * 0.7), r * 0.18).fill_color(hex(0xe8e2d2)).fill().stroke();
             // Notched cutlass on right.
-            p = poly(p, &[at(0.56, 0.30), at(0.98, -0.78), at(1.16, -0.58), at(0.76, 0.36)])
-                .fill_color(hex(0xdce6f0))
-                .fill()
-                .stroke();
+            p = poly(
+                p,
+                &[
+                    (x + 0.56 * r, y + 0.30 * r + arm),
+                    (x + 0.98 * r, y - 0.78 * r + arm),
+                    (x + 1.16 * r, y - 0.58 * r + arm),
+                    (x + 0.76 * r, y + 0.36 * r + arm),
+                ],
+            )
+            .fill_color(hex(0xdce6f0))
+            .fill()
+            .stroke();
             // Chibi skull + jaw + sea-teal eyes.
             p = circle(p, at(0.0, -0.44), r * 0.48).fill_color(hex(0xf5f1e6)).fill().stroke();
             p = rrect(p, at(0.0, -0.06), 0.48 * r, 0.22 * r, 0.06 * r).fill_color(hex(0xe8e2d2)).fill().stroke();
             p = circle(p, at(-0.17, -0.44), r * 0.11).fill_color(hex(palette::INK)).fill();
             p = circle(p, at(0.17, -0.44), r * 0.11).fill_color(hex(palette::INK)).fill();
-            p = circle(p, at(-0.17, -0.44), r * 0.055).fill_color(hex(0x5ef2d6)).fill();
-            p = circle(p, at(0.17, -0.44), r * 0.055).fill_color(hex(0x5ef2d6)).fill();
+            p = circle(p, at(-0.17, -0.44), r * 0.055).fill_color(hexa(0x5ef2d6, pulse)).fill();
+            p = circle(p, at(0.17, -0.44), r * 0.055).fill_color(hexa(0x5ef2d6, pulse)).fill();
             // Faction headband / tattered helm band.
             rrect(p, at(0.0, -0.76), 0.78 * r, 0.18 * r, 0.06 * r).fill_color(hex(color)).fill().stroke()
         }
         UnitKind::Necromancer => {
-            // Salt-Bound sea-witch / bone-caller: horned cowl, dark faction robes, glowing soul-staff.
-            let mut p = ground_shadow(p, at(0.0, 0.98), r * 1.0);
+            // Grounded dark robe hem, slow ominous breathe, pulsing hovering soul orb.
+            let bob = active * (time * 2.4).sin() * 0.048 * r;
+            let orb_bob = active * (time * 3.2 + 0.9).sin() * 0.08 * r;
+            let pulse = 0.74 + 0.26 * active * (time * 3.8).sin();
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 0.98), r * 1.0);
             p = ink_pen(p, lw);
-            let robe = [at(-0.68, 0.88), at(-0.46, -0.06), at(0.46, -0.06), at(0.66, 0.88)];
+            let robe = [base(-0.68, 0.88), at(-0.46, -0.06), at(0.46, -0.06), base(0.66, 0.88)];
             p = poly(p, &robe).fill_color(hex(color)).fill();
-            p = poly(p, &[at(0.0, -0.06), at(0.46, -0.06), at(0.66, 0.88), at(0.08, 0.88)])
+            p = poly(p, &[at(0.0, -0.06), at(0.46, -0.06), base(0.66, 0.88), base(0.08, 0.88)])
                 .fill_color(hex(dark))
                 .fill();
             p = poly(p, &robe).stroke();
@@ -3291,25 +3794,36 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 .stroke();
             // Shadowed cowl with twin bone horns & glowing violet-teal eyes.
             p = circle(p, at(0.0, -0.42), r * 0.44).fill_color(hex(0x1f2b33)).fill().stroke();
-            p = poly(p, &[at(-0.34, -0.76), at(-0.72, -1.20), at(-0.14, -0.84)]).fill_color(hex(0xf2ede0)).fill().stroke();
-            p = poly(p, &[at(0.34, -0.76), at(0.72, -1.20), at(0.14, -0.84)]).fill_color(hex(0xf2ede0)).fill().stroke();
-            p = circle(p, at(-0.15, -0.40), r * 0.085).fill_color(hex(0x5ef2d6)).fill();
-            p = circle(p, at(0.15, -0.40), r * 0.085).fill_color(hex(0x5ef2d6)).fill();
-            // Gnarled driftwood staff topped with glowing soul orb.
+            p = poly(p, &[at(-0.34, -0.76), at(-0.72, -1.20), at(-0.14, -0.84)])
+                .fill_color(hex(0xf2ede0))
+                .fill()
+                .stroke();
+            p = poly(p, &[at(0.34, -0.76), at(0.72, -1.20), at(0.14, -0.84)])
+                .fill_color(hex(0xf2ede0))
+                .fill()
+                .stroke();
+            p = circle(p, at(-0.15, -0.40), r * 0.085).fill_color(hexa(0x5ef2d6, pulse)).fill();
+            p = circle(p, at(0.15, -0.40), r * 0.085).fill_color(hexa(0x5ef2d6, pulse)).fill();
+            // Gnarled driftwood staff topped with glowing hovering soul orb.
             p = p
                 .stroke_color(hex(0x5a4636))
                 .line_width((lw * 1.4).max(1.8))
                 .begin_path()
                 .move_to(x + 0.72 * r, y + 0.86 * r)
-                .line_to(x + 0.78 * r, y - 0.68 * r)
+                .line_to(x + 0.78 * r, y - 0.68 * r + bob * 0.6)
                 .stroke();
             p = ink_pen(p, lw * 0.85);
-            p = circle(p, at(0.78, -0.78), r * 0.32).fill_color(hexa(0x5ef2d6, 0.35)).fill();
-            circle(p, at(0.78, -0.78), r * 0.22).fill_color(hex(0x7efce4)).fill().stroke()
+            let oc = (x + 0.78 * r, y - 0.78 * r + orb_bob);
+            p = circle(p, oc, r * (0.30 + 0.10 * pulse)).fill_color(hexa(0x5ef2d6, 0.36 * pulse)).fill();
+            circle(p, oc, r * 0.22).fill_color(hex(0x7efce4)).fill().stroke()
         }
         UnitKind::BoneCatapult => {
-            // Wheeled driftwood siege cart with curved ribcage sling arm & glowing cursed boulder.
-            let mut p = ground_shadow(p, at(0.0, 0.94), r * 1.15);
+            // Grounded wheels, creaking bone arm rocking slightly, pulsing cursed stone payload.
+            let creak = active * (time * 2.2).sin() * 0.03 * r;
+            let arm_rock = active * (time * 2.6 + 0.8).sin() * 0.075 * r;
+            let pulse = 0.76 + 0.24 * active * (time * 3.8).sin();
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + creak);
+            let mut p = ground_shadow(p, base(0.0, 0.94), r * 1.15);
             p = ink_pen(p, lw);
             // Catapult chassis.
             p = rrect(p, at(0.0, 0.32), 1.72 * r, 0.56 * r, 0.14 * r)
@@ -3321,37 +3835,65 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 .fill_color(hex(color))
                 .fill()
                 .stroke();
-            // Curved pale bone throwing arm.
-            p = poly(p, &[at(-0.18, 0.18), at(0.68, -0.78), at(0.84, -0.60), at(0.06, 0.22)])
-                .fill_color(hex(0xf2ede0))
-                .fill()
-                .stroke();
-            // Glowing cursed sea-stone payload in sling.
-            p = circle(p, at(0.84, -0.78), r * 0.30).fill_color(hex(0x5ef2d6)).fill().stroke();
-            // Twin spoked wheels.
+            // Curved pale bone throwing arm gently rocking.
+            p = poly(
+                p,
+                &[
+                    at(-0.18, 0.18),
+                    (x + 0.68 * r + arm_rock * 0.5, y - 0.78 * r + creak + arm_rock),
+                    (x + 0.84 * r + arm_rock * 0.5, y - 0.60 * r + creak + arm_rock),
+                    at(0.06, 0.22),
+                ],
+            )
+            .fill_color(hex(0xf2ede0))
+            .fill()
+            .stroke();
+            // Glowing cursed sea-stone payload pulsing in sling.
+            let sc = (x + 0.84 * r + arm_rock * 0.5, y - 0.78 * r + creak + arm_rock);
+            p = circle(p, sc, r * (0.34 + 0.07 * pulse)).fill_color(hexa(0x5ef2d6, 0.28 * pulse)).fill();
+            p = circle(p, sc, r * 0.30).fill_color(hex(0x5ef2d6)).fill().stroke();
+            // Twin spoked wheels planted.
             for dx in [-0.54, 0.54] {
-                p = circle(p, at(dx, 0.68), r * 0.32).fill_color(hex(0x3a4854)).fill().stroke();
-                p = circle(p, at(dx, 0.68), r * 0.13).fill_color(hex(0xebe5d5)).fill();
+                p = circle(p, base(dx, 0.68), r * 0.32).fill_color(hex(0x3a4854)).fill().stroke();
+                p = circle(p, base(dx, 0.68), r * 0.13).fill_color(hex(0xebe5d5)).fill();
             }
             p
         }
         UnitKind::RisenCrewman => {
-            // Compact risen sailor rising from pale mist with rusted blade.
-            let mut p = ground_shadow(p, at(0.0, 0.92), r * 0.85);
+            // Bobbing out of pulsing sea-teal mist with rusted cutlass swaying out of phase.
+            let bob = active * (time * 3.2).sin() * 0.062 * r;
+            let arm = active * (time * 3.2 + 1.1).sin() * 0.07 * r;
+            let pulse = 0.75 + 0.25 * active * (time * 4.0).sin();
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 0.92), r * 0.85);
             p = ink_pen(p, lw);
-            p = ellipse(p, at(0.0, 0.72), r * 0.66, r * 0.26, 0.0).fill_color(hexa(0x5ef2d6, 0.45)).fill();
+            p = ellipse(p, base(0.0, 0.72), r * (0.64 + 0.06 * pulse), r * 0.26, 0.0)
+                .fill_color(hexa(0x5ef2d6, 0.45 * pulse))
+                .fill();
             p = rrect(p, at(0.0, 0.26), 0.78 * r, 0.74 * r, 0.18 * r).fill_color(hex(color)).fill().stroke();
             p = circle(p, at(0.0, -0.34), r * 0.42).fill_color(hex(0xebe5d5)).fill().stroke();
-            p = circle(p, at(-0.14, -0.34), r * 0.08).fill_color(hex(0x5ef2d6)).fill();
-            p = circle(p, at(0.14, -0.34), r * 0.08).fill_color(hex(0x5ef2d6)).fill();
-            poly(p, &[at(0.46, 0.24), at(0.86, -0.50), at(0.98, -0.34), at(0.62, 0.34)])
-                .fill_color(hex(0xc4d0dc))
-                .fill()
-                .stroke()
+            p = circle(p, at(-0.14, -0.34), r * 0.08).fill_color(hexa(0x5ef2d6, pulse)).fill();
+            p = circle(p, at(0.14, -0.34), r * 0.08).fill_color(hexa(0x5ef2d6, pulse)).fill();
+            poly(
+                p,
+                &[
+                    (x + 0.46 * r, y + 0.24 * r + arm),
+                    (x + 0.86 * r, y - 0.50 * r + arm),
+                    (x + 0.98 * r, y - 0.34 * r + arm),
+                    (x + 0.62 * r, y + 0.34 * r + arm),
+                ],
+            )
+            .fill_color(hex(0xc4d0dc))
+            .fill()
+            .stroke()
         }
         UnitKind::BoneSlinger => {
-            // Salt-Bound skeletal marksman: tattered faction hood, bone-quiver, curved rib-bow & glowing teal bone-bolt.
-            let mut p = ground_shadow(p, at(0.0, 0.98), r * 0.96);
+            // Skeletal archer breathe, bone-bow & glowing teal bolt flexing taut, flickering eyes.
+            let bob = active * (time * 3.1).sin() * 0.048 * r;
+            let draw = active * (time * 2.5 + 0.9).sin() * 0.058 * r;
+            let pulse = 0.75 + 0.25 * active * (time * 4.4).sin();
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 0.98), r * 0.96);
             p = ink_pen(p, lw);
             // Bone-quiver behind left shoulder.
             p = poly(p, &[at(-0.78, -0.26), at(-0.50, -0.34), at(-0.34, 0.30), at(-0.62, 0.34)])
@@ -3360,10 +3902,10 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 .stroke();
             p = circle(p, at(-0.68, -0.38), r * 0.10).fill_color(hex(0xf2ede0)).fill().stroke();
             p = circle(p, at(-0.54, -0.42), r * 0.10).fill_color(hex(0xf2ede0)).fill().stroke();
-            // Tattered faction ranger cloak over dark tunic & exposed ribs.
-            let cloak = [at(-0.64, 0.86), at(-0.46, -0.04), at(0.34, -0.04), at(0.46, 0.86)];
+            // Tattered faction ranger cloak over dark tunic & exposed ribs (grounded hem).
+            let cloak = [base(-0.64, 0.86), at(-0.46, -0.04), at(0.34, -0.04), base(0.46, 0.86)];
             p = poly(p, &cloak).fill_color(hex(color)).fill();
-            p = poly(p, &[at(0.0, -0.04), at(0.34, -0.04), at(0.46, 0.86), at(0.06, 0.86)])
+            p = poly(p, &[at(0.0, -0.04), at(0.34, -0.04), base(0.46, 0.86), base(0.06, 0.86)])
                 .fill_color(hex(dark))
                 .fill();
             p = poly(p, &cloak).stroke();
@@ -3374,8 +3916,8 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
             p = circle(p, at(-0.06, -0.38), r * 0.43).fill_color(hex(0xf5f1e6)).fill().stroke();
             p = circle(p, at(-0.02, -0.36), r * 0.095).fill_color(hex(palette::INK)).fill();
             p = circle(p, at(0.20, -0.36), r * 0.095).fill_color(hex(palette::INK)).fill();
-            p = circle(p, at(-0.02, -0.36), r * 0.05).fill_color(hex(0x5ef2d6)).fill();
-            p = circle(p, at(0.20, -0.36), r * 0.05).fill_color(hex(0x5ef2d6)).fill();
+            p = circle(p, at(-0.02, -0.36), r * 0.05).fill_color(hexa(0x5ef2d6, pulse)).fill();
+            p = circle(p, at(0.20, -0.36), r * 0.05).fill_color(hexa(0x5ef2d6, pulse)).fill();
             let hood = [
                 at(-0.56, -0.16),
                 at(-0.54, -0.74),
@@ -3387,10 +3929,11 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
             ];
             p = poly(p, &hood).fill_color(hex(color)).fill().stroke();
             // Curved ivory bone rib-bow on right.
+            let by = y + bob * 0.8;
             let bow = |p: Painter| {
                 p.begin_path()
-                    .move_to(x + 0.36 * r, y - 0.86 * r)
-                    .quadratic_curve_to(point(px(x + 1.12 * r), px(y)), point(px(x + 0.36 * r), px(y + 0.86 * r)))
+                    .move_to(x + 0.36 * r, by - 0.86 * r)
+                    .quadratic_curve_to(point(px(x + 1.12 * r + draw * 0.4), px(by)), point(px(x + 0.36 * r), px(by + 0.86 * r)))
             };
             p = bow(p).stroke_color(hex(palette::INK)).line_width((lw * 2.5).max(3.2)).stroke();
             p = bow(p).stroke_color(hex(0xf2ede0)).line_width((lw * 1.4).max(1.8)).stroke();
@@ -3399,55 +3942,69 @@ pub fn unit_piece(p: Painter, (x, y): (f32, f32), kind: UnitKind, color: u32, r:
                 .stroke_color(hex(0x7efce4))
                 .line_width((lw * 0.7).max(1.0))
                 .begin_path()
-                .move_to(x + 0.36 * r, y - 0.84 * r)
-                .line_to(x + 0.14 * r, y)
-                .line_to(x + 0.36 * r, y + 0.84 * r)
+                .move_to(x + 0.36 * r, by - 0.84 * r)
+                .line_to(x + 0.14 * r - draw, by)
+                .line_to(x + 0.36 * r, by + 0.84 * r)
                 .stroke();
             // Bone-shaft bolt + glowing teal shard tip.
             p = p
                 .stroke_color(hex(0xebe5d5))
                 .line_width((lw * 1.1).max(1.4))
                 .begin_path()
-                .move_to(x + 0.08 * r, y)
-                .line_to(x + 0.98 * r, y)
+                .move_to(x + 0.08 * r - draw, by)
+                .line_to(x + 0.98 * r - draw * 0.8, by)
                 .stroke();
             p = ink_pen(p, lw * 0.85);
-            poly(p, &[at(0.84, -0.20), at(1.22, 0.0), at(0.84, 0.20)])
-                .fill_color(hex(0x5ef2d6))
-                .fill()
-                .stroke()
+            poly(
+                p,
+                &[
+                    (x + 0.84 * r - draw * 0.8, by - 0.20 * r),
+                    (x + 1.22 * r - draw * 0.8, by),
+                    (x + 0.84 * r - draw * 0.8, by + 0.20 * r),
+                ],
+            )
+            .fill_color(hex(0x5ef2d6))
+            .fill()
+            .stroke()
         }
         UnitKind::SeaColossus => {
-            // Towering bone-and-driftwood sea-leviathan titan with glowing ribcage core & heavy anchor.
-            let mut p = ground_shadow(p, at(0.0, 1.06), r * 1.24);
+            // Titanic rumble (matching Stone Giant!), pulsing sea-teal ribcage core & hefting anchor-club.
+            let bob = active * (time * 2.2).sin() * 0.054 * r;
+            let club = active * (time * 2.2 + 1.1).sin() * 0.08 * r;
+            let pulse = 0.72 + 0.28 * active * (time * 3.4).sin();
+            let at = |dx: f32, dy: f32| (x + dx * r, y + dy * r + bob);
+            let mut p = ground_shadow(p, base(0.0, 1.06), r * 1.24);
             p = ink_pen(p, lw);
             let torso = [
-                at(-0.88, 0.88),
+                base(-0.88, 0.88),
                 at(-0.98, -0.36),
                 at(-0.46, -0.78),
                 at(0.46, -0.78),
                 at(0.98, -0.36),
-                at(0.88, 0.88),
+                base(0.88, 0.88),
             ];
             p = poly(p, &torso).fill_color(hex(0x465866)).fill().stroke();
             // Faction shoulder plates.
             p = circle(p, at(-0.74, -0.34), r * 0.34).fill_color(hex(color)).fill().stroke();
             p = circle(p, at(0.74, -0.34), r * 0.34).fill_color(hex(dark)).fill().stroke();
-            // Glowing sea-teal core framed by ivory ribs.
+            // Glowing pulsing sea-teal core framed by ivory ribs.
+            p = circle(p, at(0.0, 0.16), r * (0.36 + 0.06 * pulse))
+                .fill_color(hexa(0x5ef2d6, 0.30 * pulse))
+                .fill();
             p = circle(p, at(0.0, 0.16), r * 0.36).fill_color(hex(0x5ef2d6)).fill().stroke();
             for dy in [-0.04, 0.16, 0.36] {
                 p = rrect(p, at(0.0, dy), 0.96 * r, 0.12 * r, 0.04 * r).fill_color(hex(0xf2ede0)).fill().stroke();
             }
             // Horned skull crown.
             p = circle(p, at(0.0, -0.78), r * 0.40).fill_color(hex(0xf5f1e6)).fill().stroke();
-            p = circle(p, at(-0.14, -0.78), r * 0.085).fill_color(hex(0x5ef2d6)).fill();
-            p = circle(p, at(0.14, -0.78), r * 0.085).fill_color(hex(0x5ef2d6)).fill();
-            // Massive anchor-club on right.
-            p = rrect(p, at(0.96, 0.04), r * 0.34, r * 1.40, r * 0.12)
+            p = circle(p, at(-0.14, -0.78), r * 0.085).fill_color(hexa(0x5ef2d6, pulse)).fill();
+            p = circle(p, at(0.14, -0.78), r * 0.085).fill_color(hexa(0x5ef2d6, pulse)).fill();
+            // Massive anchor-club hefting slowly on right.
+            p = rrect(p, (x + 0.96 * r, y + 0.04 * r + club), r * 0.34, r * 1.40, r * 0.12)
                 .fill_color(hex(0x3a4954))
                 .fill()
                 .stroke();
-            rrect(p, at(0.96, -0.46), r * 0.56, r * 0.20, r * 0.06)
+            rrect(p, (x + 0.96 * r, y - 0.46 * r + club), r * 0.56, r * 0.20, r * 0.06)
                 .fill_color(hex(0x94a8b8))
                 .fill()
                 .stroke()
@@ -3854,6 +4411,8 @@ pub enum Glyph {
     Hold,
     Chest,
     Shrine,
+    Creature(RobberKind),
+    SpiderWeb,
 }
 
 /// Draws a Fallen Bones battlefield pile (crossed ivory bones, weathered skull & faint teal glow).
@@ -3909,6 +4468,8 @@ pub fn glyph(p: Painter, glyph: Glyph, color: u32, w: f32, h: f32) -> Painter {
         Glyph::Spellbook => spellbook(p, w, h),
         Glyph::Chest => chest(p, (c.0, h * 0.56), h * 0.40, 1.25),
         Glyph::Shrine => shrine(p, (c.0, h * 0.58), h * 0.27, palette::GOLD, 1.25),
+        Glyph::Creature(kind) => robber_piece(p, kind, (c.0, h * 0.56), h * 0.30, 1.2, 0.0),
+        Glyph::SpiderWeb => spider_web(p, c, h * 0.44, 1.2, 1.0),
         Glyph::Trade => {
             let arrow = |p: Painter, y: f32, dir: f32, col: u32| {
                 let (x0, x1) = if dir > 0.0 { (w * 0.18, w * 0.82) } else { (w * 0.82, w * 0.18) };

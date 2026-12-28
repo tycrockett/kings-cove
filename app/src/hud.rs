@@ -584,9 +584,29 @@ pub fn describe_for(names: &[String], factions: &[Faction], e: &Event) -> Option
         Event::ItemVanished { .. } => "An item vanished".to_owned(),
         Event::ItemStolen { .. } => "A bandit took an item".to_owned(),
         Event::SpellFaded { spell, .. } => format!("The {} faded", spell.name()),
-        Event::RobberRelocated { player, .. } => format!("{} lured a bandit", n(*player)),
-        Event::RobberWandered { .. } => "A bandit wandered".to_owned(),
-        Event::RobberSpawned { .. } => "A bandit appeared".to_owned(),
+        Event::RobberRelocated { player, .. } => format!("{} lured a roaming creature", n(*player)),
+        Event::RobberWandered { .. } => "A roaming creature wandered".to_owned(),
+        Event::RobberSpawned { .. } => "A roaming creature appeared".to_owned(),
+        Event::SpiderWebSpun { .. } => "A Giant Spider spun a sticky web".to_owned(),
+        Event::SpiderWebDamaged { damage, hp_left, .. } => {
+            format!("A spider web took {damage} dmg ({hp_left} HP left)")
+        }
+        Event::SpiderWebDestroyed { by, .. } => match by {
+            Some(p) => format!("{} cleared a spider web", n(*p)),
+            None => "A spider web was cleared".to_owned(),
+        },
+        Event::SpiderWebFaded { .. } => "A spider web faded away".to_owned(),
+        Event::UnitWebbed { player, turns, .. } => {
+            format!("{}'s unit got stuck in a spider web ({turns} turns)", n(*player))
+        }
+        Event::UnitFreedFromWeb { player, .. } => format!("{}'s unit broke free from a spider web", n(*player)),
+        Event::StoneGiantStomped { edges, .. } => {
+            format!("A Stone Giant stomped, splitting {} tile edges!", edges.len())
+        }
+        Event::EarthCrackShrunk { rounds_remaining, .. } => {
+            format!("A seismic crack narrowed ({rounds_remaining} rounds left)")
+        }
+        Event::EarthCrackSealed { .. } => "A seismic crack sealed shut".to_owned(),
         Event::StructureTaken { player, kind, .. } => {
             format!("{} claimed a {} ({})", n(*player), kind.name(), rules::structure_gain(*kind))
         }
@@ -1071,6 +1091,11 @@ fn prompt(app: AppState, g: &Game, seat: PlayerId, names: &[String]) -> Option<S
                 }
             }
             Mode::Unit(u) => match g.unit_context(seat, u) {
+                Some(ctx) if ctx.unit.is_webbed() => format!(
+                    "{} is webbed ({}t left · stasis: cannot move, attack, or be attacked)",
+                    rules::unit_title(ctx.unit.kind),
+                    ctx.unit.webbed_turns
+                ),
                 Some(ctx) => match ctx.unit.blockade {
                     Some(Blockade::Holding) => {
                         format!("{} holds a blockade: lift it below to free the unit", rules::unit_title(ctx.unit.kind))
@@ -1188,13 +1213,18 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                         ""
                     };
                     let unb = if g.is_feral_skeleton(u) { " [feral]" } else { "" };
+                    let web = if u.is_webbed() {
+                        format!(" [webbed {}t · stasis]", u.webbed_turns)
+                    } else {
+                        String::new()
+                    };
                     s += &format!(
-                        " · {}'s {}{lv} ({}/{} HP){blockade}{deg}{unb}{}",
+                        " · {}'s {}{lv} ({}/{} HP){blockade}{deg}{unb}{web}{}",
                         n(u.owner),
                         u.kind.name(),
                         u.hp,
                         u.max_hp(),
-                        if u.ready() { "" } else { " (resting)" }
+                        if u.is_webbed() || u.ready() { "" } else { " (resting)" }
                     );
                 }
             }
@@ -1212,7 +1242,21 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
                 s += &format!(" · Diseased (-{} HP/t living · ends after round {})", balance::DISEASED_TILE_DAMAGE, dt.last_round);
             }
             if let Some(ref r) = ctx.robber {
-                s += &format!(" · bandit ({}/{} HP, blocks tile)", r.hp, balance::ROBBER_HP);
+                let role = match r.kind {
+                    kings_cove_engine::RobberKind::Bandit => "blocks tile",
+                    kings_cove_engine::RobberKind::Spider => "Autumn weaver · spins webs",
+                    kings_cove_engine::RobberKind::StoneGiant => "Summer earthshaker · immune to Lure & Press-Gang",
+                };
+                s += &format!(" · {} ({}/{} HP, {role})", r.kind.title(), r.hp, r.max_hp());
+            }
+            if let Some(w) = ctx.spider_web {
+                s += &format!(
+                    " · Spider Web ({}/{} HP · traps entering units for {}t · ends after round {})",
+                    w.hp,
+                    balance::SPIDER_WEB_HP,
+                    balance::SPIDER_WEB_STUCK_TURNS,
+                    w.last_round
+                );
             }
             if let Some(e) = ctx.enchantment {
                 s += &format!(" · {} (ends after round {})", e.spell.name(), e.last_round);
@@ -1275,9 +1319,13 @@ fn inspect_text(g: &Game, seat: PlayerId, names: &[String], i: Inspect) -> Strin
         }
         Inspect::Edge(e) => {
             let ctx = g.edge_context(seat, e);
-            match ctx.road {
-                Some(r) => format!("{}'s road ({}/{} HP)", n(r.owner), r.hp, ctx.max_hp),
-                None => "Open edge".to_owned(),
+            if let Some((rem, total)) = ctx.crack_rounds {
+                format!("Seismic crack ({rem}/{total} rounds left · blocks movement, melee & roads)")
+            } else {
+                match ctx.road {
+                    Some(r) => format!("{}'s road ({}/{} HP)", n(r.owner), r.hp, ctx.max_hp),
+                    None => "Open edge".to_owned(),
+                }
             }
         }
     }
@@ -3046,14 +3094,14 @@ fn attack_target_tile(g: &Game, target: Target) -> Option<TileId> {
     match target {
         Target::Robber(r) => g.robber(r).map(|r| r.tile),
         Target::Unit(u) => g.unit(u).map(|u| u.tile),
-        Target::TileBuilding(t) => Some(t),
+        Target::TileBuilding(t) | Target::SpiderWeb(t) => Some(t),
         Target::Building(_) | Target::Road(_) => None,
     }
 }
 
 fn short_tile_target_label(g: &Game, target: Target) -> String {
     match target {
-        Target::Robber(_) => "Bandit".to_owned(),
+        Target::Robber(r) => g.robber(r).map(|r| r.kind.title()).unwrap_or("Bandit").to_owned(),
         Target::Unit(u) => g.unit(u).map(|u| rules::unit_title(u.kind).to_owned()).unwrap_or_else(|| "Unit".to_owned()),
         Target::TileBuilding(t) => g
             .tile_building(t)
@@ -3064,6 +3112,7 @@ fn short_tile_target_label(g: &Game, target: Target) -> String {
             .map(|b| rules::building_title_for(b.kind, g.faction_of(b.owner)).to_owned())
             .unwrap_or_else(|| "Building".to_owned()),
         Target::Road(_) => "Road".to_owned(),
+        Target::SpiderWeb(_) => "Spider Web".to_owned(),
     }
 }
 
@@ -3111,7 +3160,7 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                     })
                     .unwrap_or_default();
                 let can_move_tile = match target {
-                    Target::TileBuilding(tile) if g.can_move(mv.seat, u, tile).is_ok() => {
+                    Target::TileBuilding(tile) | Target::SpiderWeb(tile) if g.can_move(mv.seat, u, tile).is_ok() => {
                         Some((tile, g.warded_against(tile, mv.seat)))
                     }
                     _ => None,
@@ -3234,7 +3283,9 @@ fn inline_confirm_bar(app: AppState, vertical: bool) -> Option<View> {
                     })
                     .unwrap_or_default();
                 let can_move_tile = match target {
-                    Target::TileBuilding(to) if crate::board::plan_group_move(g, mv.seat, tile, filter, to).is_some() => {
+                    Target::TileBuilding(to) | Target::SpiderWeb(to)
+                        if crate::board::plan_group_move(g, mv.seat, tile, filter, to).is_some() =>
+                    {
                         Some((to, g.warded_against(to, mv.seat)))
                     }
                     _ => None,
@@ -3807,6 +3858,38 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
                 }
                 Inspect::Tile(tile) => {
                     let ctx = g.tile_context(seat, tile);
+                    if let Some(ref r) = ctx.robber {
+                        let desc = match r.kind {
+                            kings_cove_engine::RobberKind::Bandit => {
+                                "Blocks tile production · steals items & seizes structures"
+                            }
+                            kings_cove_engine::RobberKind::Spider => {
+                                "Autumn weaver · spins 10 HP stasis webs between players"
+                            }
+                            kings_cove_engine::RobberKind::StoneGiant => {
+                                "Summer earthshaker · splits tile edges · immune to Lure & Press-Gang"
+                            }
+                        };
+                        cards.push(status_chip(
+                            format!("{} ({}/{} HP)", r.kind.title(), r.hp, r.max_hp()),
+                            desc.to_owned(),
+                            Glyph::Creature(r.kind),
+                            palette::INK,
+                            vertical,
+                        ));
+                    }
+                    if let Some(w) = ctx.spider_web {
+                        cards.push(status_chip(
+                            format!("Spider Web ({}/{} HP)", w.hp, balance::SPIDER_WEB_HP),
+                            format!(
+                                "Traps entering units in {}t stasis · attack or cast spell to clear",
+                                balance::SPIDER_WEB_STUCK_TURNS
+                            ),
+                            Glyph::SpiderWeb,
+                            0x5c3c8a,
+                            vertical,
+                        ));
+                    }
                     if let Some(st) = ctx.spawner_status {
                         cards.push(
                             status_chip(
@@ -4028,7 +4111,15 @@ fn contextual_inspect_actions(app: AppState, inspect: Inspect, vertical: bool) -
                 }
                 Inspect::Edge(edge) => {
                     let ctx = g.edge_context(seat, edge);
-                    if let Some(opt) = ctx.build_road {
+                    if let Some((rem, total)) = ctx.crack_rounds {
+                        cards.push(status_chip(
+                            format!("Seismic Crack ({rem}/{total} rounds)"),
+                            "Blocks movement, melee attacks & roads · seals gradually".to_owned(),
+                            Glyph::Creature(kings_cove_engine::RobberKind::StoneGiant),
+                            0x9a5b2c,
+                            vertical,
+                        ));
+                    } else if let Some(opt) = ctx.build_road {
                         let body = view()
                             .items_stretch()
                             .gap(px(4.0))

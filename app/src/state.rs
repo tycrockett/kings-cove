@@ -6412,6 +6412,13 @@ fn event_focus_tile(g: &Game, event: &Event) -> Option<TileId> {
         | Event::BlockadeLifting { tile, .. }
         | Event::RobberKilled { tile, .. }
         | Event::RobberSpawned { tile, .. }
+        | Event::SpiderWebSpun { tile, .. }
+        | Event::SpiderWebDamaged { tile, .. }
+        | Event::SpiderWebDestroyed { tile, .. }
+        | Event::SpiderWebFaded { tile }
+        | Event::UnitWebbed { tile, .. }
+        | Event::UnitFreedFromWeb { tile, .. }
+        | Event::StoneGiantStomped { tile, .. }
         | Event::StructureTaken { tile, .. }
         | Event::StructureSeized { tile, .. }
         | Event::WardStruck { tile, .. }
@@ -6943,8 +6950,69 @@ fn apply_visual_event(g: &mut Game, event: &Event, after: &Game) {
         }
         Event::RobberSpawned { robber, tile } => {
             if !g.robbers.iter().any(|r| r.id == robber) {
-                g.robbers.push(Robber { id: robber, tile, hp: balance::ROBBER_HP, frozen_through_round: 0 });
+                let spawned = after
+                    .robbers
+                    .iter()
+                    .find(|r| r.id == robber)
+                    .cloned()
+                    .unwrap_or_else(|| Robber::bandit(robber, tile));
+                g.robbers.push(spawned);
             }
+        }
+        Event::SpiderWebSpun { tile, last_round, .. } => {
+            if !g.spider_webs.iter().any(|w| w.tile == tile) {
+                g.spider_webs.push(kings_cove_engine::SpiderWeb {
+                    tile,
+                    hp: balance::SPIDER_WEB_HP,
+                    last_round,
+                });
+            }
+        }
+        Event::SpiderWebDamaged { tile, hp_left, .. } => {
+            if let Some(w) = g.spider_webs.iter_mut().find(|w| w.tile == tile) {
+                w.hp = hp_left;
+            }
+        }
+        Event::SpiderWebDestroyed { tile, .. } | Event::SpiderWebFaded { tile } => {
+            g.spider_webs.retain(|w| w.tile != tile);
+        }
+        Event::UnitWebbed { unit, tile, turns, .. } => {
+            g.spider_webs.retain(|w| w.tile != tile);
+            if let Some(u) = g.units.iter_mut().find(|u| u.id == unit) {
+                u.webbed_turns = turns;
+                u.ap = 0;
+                u.action_ready = false;
+            }
+        }
+        Event::UnitFreedFromWeb { unit, .. } => {
+            if let Some(u) = g.units.iter_mut().find(|u| u.id == unit) {
+                u.webbed_turns = 0;
+            }
+        }
+        Event::StoneGiantStomped { crack_id, ref edges, .. } => {
+            if !g.earth_cracks.iter().any(|c| c.id == crack_id) {
+                let crack = after
+                    .earth_cracks
+                    .iter()
+                    .find(|c| c.id == crack_id)
+                    .cloned()
+                    .unwrap_or(kings_cove_engine::EarthCrack {
+                        id: crack_id,
+                        edges: edges.clone(),
+                        created_round: g.round,
+                        total_rounds: balance::EARTH_CRACK_DURATION_ROUNDS,
+                        rounds_remaining: balance::EARTH_CRACK_DURATION_ROUNDS,
+                    });
+                g.earth_cracks.push(crack);
+            }
+        }
+        Event::EarthCrackShrunk { crack_id, rounds_remaining, .. } => {
+            if let Some(c) = g.earth_cracks.iter_mut().find(|c| c.id == crack_id) {
+                c.rounds_remaining = rounds_remaining;
+            }
+        }
+        Event::EarthCrackSealed { crack_id, .. } => {
+            g.earth_cracks.retain(|c| c.id != crack_id);
         }
         Event::RobberWandered { robber, to, .. } | Event::RobberRelocated { robber, to, .. } => {
             if let Some(r) = g.robbers.iter_mut().find(|r| r.id == robber) {

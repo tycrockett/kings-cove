@@ -112,7 +112,7 @@ pub fn spell_summary(spell: Spell) -> String {
     match spell {
         Spell::Windfall => "Every corner building immediately harvests all adjacent unblocked tiles.".to_owned(),
         Spell::Luck => format!("Immediately harvest {}× from one unblocked tile touching your buildings.", balance::LUCK_MULTIPLIER),
-        Spell::Lure => "Relocate any bandit to any free tile (frozen through this round).".to_owned(),
+        Spell::Lure => "Relocate any bandit or spider to any free tile (frozen through this round; Stone Giants are immune).".to_owned(),
         Spell::TideReap => format!(
             "Immediately harvests up to {} tiles and gains +1 Mana per {} Food reaped.",
             balance::WINDFALL_MAX_TILES,
@@ -123,7 +123,7 @@ pub fn spell_summary(spell: Spell) -> String {
             balance::LUCK_MULTIPLIER,
             balance::FROST_ROUNDS,
         ),
-        Spell::PressGang => "Converts any roaming bandit on the map into a loyal Skeleton Warrior.".to_owned(),
+        Spell::PressGang => "Converts any roaming bandit or spider into a loyal Skeleton Warrior (Stone Giants are immune).".to_owned(),
         Spell::Frost => format!("Blocks a tile's harvest for {} rounds.", balance::FROST_ROUNDS),
         Spell::HexWard => format!(
             "Places a single-tile ward dealing {} dmg to enemy units & bandits on or entering that tile for {} rounds.",
@@ -205,16 +205,16 @@ pub fn spell_hint(spell: Spell, picked_first: bool) -> String {
     match (spell, picked_first) {
         (Spell::Luck, _) => "Tap a tile touching your building for Luck".to_owned(),
         (Spell::SeaMist, _) => "Tap your tile (2× harvest) or an enemy tile (curse & block)".to_owned(),
-        (Spell::PressGang, _) => "Tap any bandit to turn it into a loyal Skeleton".to_owned(),
-        (Spell::Lure, false) => "Tap the bandit to lure".to_owned(),
+        (Spell::PressGang, _) => "Tap any bandit or spider to turn it into a loyal Skeleton".to_owned(),
+        (Spell::Lure, false) => "Tap the bandit or spider to lure".to_owned(),
         (Spell::Lure, true) => "Tap a free tile to lure it to".to_owned(),
         (Spell::Windfall | Spell::TideReap, _) => String::new(),
         (Spell::Frost | Spell::HexWard | Spell::GraveHex | Spell::Bounty | Spell::Ward | Spell::FogShroud, _) => {
             format!("Tap your tile or an adjacent tile for {}", spell.name())
         }
         (Spell::Mend | Spell::KnitBone, _) => "Tap a damaged friendly unit, building, or road in range".to_owned(),
-        (Spell::Bolt | Spell::Siphon, _) => "Tap an adjacent enemy unit or bandit".to_owned(),
-        (Spell::Shatter | Spell::RuinTide, _) => "Tap an adjacent enemy unit, bandit, building, or road".to_owned(),
+        (Spell::Bolt | Spell::Siphon, _) => "Tap an adjacent enemy unit, creature, or empty spider web".to_owned(),
+        (Spell::Shatter | Spell::RuinTide, _) => "Tap an adjacent enemy unit, creature, web, building, or road".to_owned(),
         (Spell::RaiseDead, _) => "Tap the Necromancer's tile to raise Skeletons".to_owned(),
         (
             Spell::SummonWolf
@@ -401,7 +401,7 @@ pub fn recurring_skip_label(reason: RecurringSkipReason) -> &'static str {
 /// Concise label for a combat target, using authoritative engine state.
 pub fn target_label(g: &Game, names: &[String], target: Target) -> String {
     match target {
-        Target::Robber(_) => "Bandit".to_owned(),
+        Target::Robber(r) => g.robber(r).map(|r| r.kind.title()).unwrap_or("Bandit").to_owned(),
         Target::Unit(u) => g
             .unit(u)
             .map(|u| format!("{}'s {}", player_name(names, u.owner), unit_title(u.kind)))
@@ -418,6 +418,7 @@ pub fn target_label(g: &Game, names: &[String], target: Target) -> String {
             .tile_building(t)
             .map(|tb| format!("{}'s {}", player_name(names, tb.owner), tile_building_title(tb.kind)))
             .unwrap_or_else(|| "Building".to_owned()),
+        Target::SpiderWeb(_) => "Spider Web".to_owned(),
     }
 }
 
@@ -936,16 +937,16 @@ pub fn rulebook() -> Vec<Section> {
     ));
 
     pages.push(page(
-        "Seasons, Events & Bandits",
+        "Seasons, Events & Roaming Creatures",
         Some(Glyph::Shrine),
         None,
         vec![
             format!("Seasons cycle globally (Spring → Summer → Autumn → Winter), each lasting a hidden {}-{} full rounds with a warning as the next season approaches.", balance::SEASON_MIN_ROUNDS, balance::SEASON_MAX_ROUNDS),
             format!("Spring (Growth): {}.", season_brief(Season::Spring)),
-            format!("Summer (Conquest): {}.", season_brief(Season::Summer)),
-            format!("Autumn (Harvest): {}.", season_brief(Season::Autumn)),
+            format!("Summer (Conquest): {}. Stone Giants ({} HP) spawn in Summer, roam midfield, and stomp to split 3–4 tile edges apart for {} rounds (impassable, blocks melee & roads; heals gradually). Immune to Lure & Press-Gang.", season_brief(Season::Summer), balance::STONE_GIANT_HP, balance::EARTH_CRACK_DURATION_ROUNDS),
+            format!("Autumn (Harvest): {}. Giant Spiders ({} HP) spawn in Autumn and spin {} HP webs between players ({} rounds). Entering a web stops movement and cocoons units for {} turns (stasis: cannot move, attack, or be attacked). Empty webs can be attacked or blasted with spells.", season_brief(Season::Autumn), balance::SPIDER_HP, balance::SPIDER_WEB_HP, balance::SPIDER_WEB_DURATION_ROUNDS, balance::SPIDER_WEB_STUCK_TURNS),
             format!("Winter (Survival): {}.", season_brief(Season::Winter)),
-            format!("Defeating bandits yields +{} resources. Units only suffer starvation attrition when their Food upkeep cannot be met — never solely because it is Winter.", balance::ROBBER_BOUNTY_AMOUNT),
+            format!("Defeating roaming creatures awards bounties (+{} res for Bandits, {} for Spiders, {} for Stone Giants). Units only suffer starvation attrition when Food upkeep cannot be met.", balance::ROBBER_BOUNTY_AMOUNT, balance::SPIDER_BOUNTY, balance::STONE_GIANT_BOUNTY),
         ],
     ));
 

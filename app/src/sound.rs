@@ -251,7 +251,11 @@ pub fn cue_for(event: &Event) -> Option<(Cue, f32, f32)> {
         | Event::ManaGenerated { .. } => (Cue::Magic, 0.55, 1.0),
         Event::ItemFound { kind: ItemKind::Trap, .. } => (Cue::Omen, 0.7, 1.0),
         Event::ItemFound { .. } | Event::StructureTaken { .. } => (Cue::Item, 0.6, 1.0),
-        Event::RobberRelocated { .. } | Event::RobberSpawned { .. } => (Cue::Omen, 0.6, 1.0),
+        Event::RobberRelocated { .. }
+        | Event::RobberSpawned { .. }
+        | Event::StoneGiantStomped { .. }
+        | Event::UnitWebbed { .. } => (Cue::Omen, 0.65, 1.0),
+        Event::SpiderWebSpun { .. } | Event::SpiderWebDestroyed { .. } => (Cue::Build, 0.4, 0.85),
         Event::Traded { .. }
         | Event::BankTraded { .. }
         | Event::RecurringTradeEstablished { .. }

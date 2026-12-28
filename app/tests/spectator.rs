@@ -228,7 +228,9 @@ fn last_player_end_turn_recenters_shows_end_of_round_ui_without_spectator_follow
     bk.ap = 2;
     bk.action_ready = true;
     before.units.push(bk);
-    before.robbers.push(Robber { id: RobberId(70), tile: t_robber, hp: 3, frozen_through_round: 0 });
+    let mut r = Robber::bandit(RobberId(70), t_robber);
+    r.hp = 3;
+    before.robbers.push(r);
 
     let mut after = before.clone();
     after.apply(PlayerId(1), Action::MoveUnit { unit: bot_uid, to: bot_nb }, &mut rng).unwrap();

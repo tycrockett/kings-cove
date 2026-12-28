@@ -1,13 +1,15 @@
 //! The board: where pieces sit on screen, what a tap there means, how it is
 //! drawn, and the pinch, pan and tap gestures over it.
 
+use std::cell::RefCell;
 use std::f32::consts::{PI, TAU};
 use std::time::Duration;
 
 use kings_cove_engine::{
     Action, Blockade, BuildingKind, CombatPreview, EdgeId, Enchantment, Event, Game, InactiveReason, ItemKind,
-    MageSpellTarget, Phase, PlayerId, RepairTarget, Resource, Resources, RobberId, ScenarioHintTarget, SeasonalEvent,
-    SetupPlacing, Spell, StructureKind, Target, TileBuildingKind, TileId, UnitId, UnitKind, VertexId, balance,
+    MageSpellTarget, Phase, PlayerId, RepairTarget, Resource, Resources, RobberId, ScenarioHintTarget,
+    SeasonalEvent, SetupPlacing, Spell, StructureKind, Target, TileBuildingKind, TileId, UnitId, UnitKind, VertexId,
+    balance,
 };
 use kings_cove_protocol::{ActivityKind, TurnActivity};
 use nsh_core::{
@@ -142,7 +144,52 @@ fn lattice(x: i32, y: i32) -> (f32, f32) {
     (x as f32 * HALF_SQRT3 * S, y as f32 * 0.5 * S * PERSP_Y)
 }
 
-pub fn tile_pos(g: &Game, t: TileId) -> (f32, f32) {
+#[derive(Clone)]
+struct CrackAnimOverride {
+    crack_id: u32,
+    edges: Vec<EdgeId>,
+    openness: f32,
+}
+
+thread_local! {
+    static CRACK_ANIM_OVERRIDES: RefCell<Vec<CrackAnimOverride>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with live `EarthSplit` animation openness overrides applied to `tile_pos` / `vertex_pos`
+/// so the ground layer and foreground pieces split & heal in exact lockstep.
+fn with_crack_anims<R>(anims: &[Anim], now: f64, f: impl FnOnce() -> R) -> R {
+    let mut overrides = Vec::new();
+    for a in anims {
+        if a.now_or_pending(now)
+            && let AnimKind::EarthSplit { crack_id, edges, from_open, to_open } = &a.kind
+        {
+            let t = a.t(now);
+            let k = if *to_open > *from_open {
+                let s = ease_out(t);
+                let bounce = (t * PI).sin() * 0.14 * (1.0 - t);
+                (s + bounce).clamp(0.0, 1.15)
+            } else {
+                ease_in_out(t)
+            };
+            let openness = (*from_open + (*to_open - *from_open) * k).max(0.0);
+            overrides.push(CrackAnimOverride { crack_id: *crack_id, edges: edges.clone(), openness });
+        }
+    }
+    if overrides.is_empty() {
+        return f();
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            CRACK_ANIM_OVERRIDES.with(|cell| cell.borrow_mut().clear());
+        }
+    }
+    CRACK_ANIM_OVERRIDES.with(|cell| *cell.borrow_mut() = overrides);
+    let _guard = Guard;
+    f()
+}
+
+fn base_tile_pos(g: &Game, t: TileId) -> (f32, f32) {
     if t.index() >= g.board.tiles.len() {
         return (0.0, 0.0);
     }
@@ -150,11 +197,173 @@ pub fn tile_pos(g: &Game, t: TileId) -> (f32, f32) {
     lattice(x, y)
 }
 
-pub fn vertex_pos(g: &Game, v: VertexId) -> (f32, f32) {
+fn base_vertex_pos(g: &Game, v: VertexId) -> (f32, f32) {
     let Some(v) = g.board.vertices.get(v.index()) else {
         return (0.0, 0.0);
     };
     lattice(v.x, v.y)
+}
+
+/// Active crack chains paired with their current visual openness (`0.0..=1.15`).
+fn active_crack_chains(g: &Game) -> Vec<(u32, Vec<EdgeId>, f32)> {
+    let mut out: Vec<(u32, Vec<EdgeId>, f32)> = Vec::new();
+    CRACK_ANIM_OVERRIDES.with(|cell| {
+        let overrides = cell.borrow();
+        for c in &g.earth_cracks {
+            let open = overrides
+                .iter()
+                .rev()
+                .find(|o| o.crack_id == c.id)
+                .map(|o| o.openness)
+                .unwrap_or_else(|| {
+                    if c.total_rounds == 0 {
+                        0.0
+                    } else {
+                        (c.rounds_remaining as f32 / c.total_rounds as f32).clamp(0.0, 1.0)
+                    }
+                });
+            if open > 0.004 && !c.edges.is_empty() {
+                out.push((c.id, c.edges.clone(), open));
+            }
+        }
+        for o in overrides.iter() {
+            if o.openness > 0.004 && !out.iter().any(|(id, _, _)| *id == o.crack_id) && !o.edges.is_empty() {
+                out.push((o.crack_id, o.edges.clone(), o.openness));
+            }
+        }
+    });
+    out
+}
+
+/// Current visual openness (`0.0..=1.15`) of `edge` across active cracks & live animations.
+fn edge_visual_crack_openness(g: &Game, edge: EdgeId) -> f32 {
+    active_crack_chains(g)
+        .into_iter()
+        .filter(|(_, edges, _)| edges.contains(&edge))
+        .map(|(_, _, open)| open)
+        .fold(0.0_f32, f32::max)
+}
+
+/// Number of visually cracked edges incident to `v`.
+fn vertex_visual_crack_degree(g: &Game, v: VertexId) -> usize {
+    let Some(vertex) = g.board.vertices.get(v.index()) else {
+        return 0;
+    };
+    vertex.edges.iter().filter(|&&e| edge_visual_crack_openness(g, e) > 0.004).count()
+}
+
+/// Exact pulled corners (`6` points) of tile `t` at hex radius `r`, keeping all uncracked
+/// edges 100% flush with their neighbors while pulling cracked edges cleanly inward.
+fn tile_cracked_corners(g: &Game, t: TileId, r: f32) -> [(f32, f32); 6] {
+    let c = base_tile_pos(g, t);
+    let base = hex_points(c, r);
+    if active_crack_chains(g).is_empty() || t.index() >= g.board.tiles.len() {
+        return base;
+    }
+    let tile = g.board.tile(t);
+    std::array::from_fn(|i| {
+        let e_prev = tile.edges[(i + 5) % 6];
+        let e_next = tile.edges[i];
+        let o_prev = edge_visual_crack_openness(g, e_prev);
+        let o_next = edge_visual_crack_openness(g, e_next);
+        if o_prev <= 0.004 && o_next <= 0.004 {
+            return base[i];
+        }
+        let v = tile.vertices[i];
+        let deg = vertex_visual_crack_degree(g, v);
+        if o_prev > 0.004 && o_next > 0.004 {
+            // Concave interior bend corner: pull cleanly inward toward tile center.
+            let open = o_prev.max(o_next);
+            let dx = c.0 - base[i].0;
+            let dy = c.1 - base[i].1;
+            let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+            let pull = 0.21 * S * open;
+            (base[i].0 + dx / len * pull, base[i].1 + dy / len * pull)
+        } else if deg >= 2 {
+            // Convex side of an interior bend: pull along the shared uncracked edge so both
+            // adjacent tiles on this side stay 100% flush with zero water leak!
+            let open = o_prev.max(o_next);
+            let other = if o_prev <= 0.004 { base[(i + 5) % 6] } else { base[(i + 1) % 6] };
+            let dx = other.0 - base[i].0;
+            let dy = other.1 - base[i].1;
+            let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+            let pull = 0.155 * S * open;
+            (base[i].0 + dx / len * pull, base[i].1 + dy / len * pull)
+        } else {
+            // Crack tip vertex: stay pinned so the crack tapers cleanly to a sharp V-point.
+            base[i]
+        }
+    })
+}
+
+/// Exact fractured rim polyline (from corner `k` to corner `(k + 1) % 6`) along one side of tile `t`.
+/// Uncracked sides return `[p0, p1]`; cracked sides bow cleanly inward with subtle rock jags.
+fn tile_edge_rim(g: &Game, t: TileId, k: usize, r: f32) -> Vec<(f32, f32)> {
+    let corners = tile_cracked_corners(g, t, r);
+    let p0 = corners[k];
+    let p1 = corners[(k + 1) % 6];
+    let tile = g.board.tile(t);
+    let edge = tile.edges[k];
+    let open = edge_visual_crack_openness(g, edge);
+    if open <= 0.004 {
+        return vec![p0, p1];
+    }
+    let c = base_tile_pos(g, t);
+    let base = hex_points(c, r);
+    let b0 = base[k];
+    let b1 = base[(k + 1) % 6];
+    let mid_b = ((b0.0 + b1.0) * 0.5, (b0.1 + b1.1) * 0.5);
+    let in_dx = c.0 - mid_b.0;
+    let in_dy = c.1 - mid_b.1;
+    let in_len = (in_dx * in_dx + in_dy * in_dy).sqrt().max(1e-4);
+    let (nx, ny) = (in_dx / in_len, in_dy / in_len);
+
+    // Check whether each endpoint is already pulled (interior bend) or pinned (tip).
+    let pulled0 = dist(p0, b0) > 0.02 * S;
+    let pulled1 = dist(p1, b1) > 0.02 * S;
+    let seed = (edge.0 as u32).wrapping_mul(73) ^ (t.0 as u32).wrapping_mul(19);
+
+    let mut pts = Vec::with_capacity(5);
+    pts.push(p0);
+    for step in 1..4 {
+        let frac = step as f32 / 4.0;
+        let chord = lerp(p0, p1, frac);
+        // Add smooth inward bow whenever at least one end is pinned at a tip so the chasm
+        // opens wide immediately past the tip and stays uniform along the middle.
+        let end_blend = (1.0 - frac) * if pulled0 { 0.0 } else { 1.0 } + frac * if pulled1 { 0.0 } else { 1.0 };
+        let bow = (frac * PI).sin() * 0.145 * S * open * end_blend.max(0.18);
+        let jag = (hash01(seed ^ (step as u32 * 97)) - 0.5) * 0.042 * S * open.min(1.0);
+        let push = bow + jag;
+        pts.push((chord.0 + nx * push, chord.1 + ny * push));
+    }
+    pts.push(p1);
+    pts
+}
+
+/// Complete tile ground polygon (6 points for normal tiles; subdivided along cracked sides).
+fn tile_hex_outline(g: &Game, t: TileId, r: f32) -> Vec<(f32, f32)> {
+    let c = base_tile_pos(g, t);
+    if active_crack_chains(g).is_empty() || t.index() >= g.board.tiles.len() {
+        return hex_points(c, r).to_vec();
+    }
+    let tile = g.board.tile(t);
+    if !tile.edges.iter().any(|&e| edge_visual_crack_openness(g, e) > 0.004) {
+        return hex_points(c, r).to_vec();
+    }
+    let mut out = Vec::with_capacity(18);
+    for k in 0..6 {
+        let rim = tile_edge_rim(g, t, k, r);
+        out.extend_from_slice(&rim[..rim.len() - 1]);
+    }
+    out
+}
+
+pub fn tile_pos(g: &Game, t: TileId) -> (f32, f32) {
+    base_tile_pos(g, t)
+}
+
+pub fn vertex_pos(g: &Game, v: VertexId) -> (f32, f32) {
+    base_vertex_pos(g, v)
 }
 
 pub fn edge_ends(g: &Game, e: EdgeId) -> ((f32, f32), (f32, f32)) {
@@ -536,7 +745,7 @@ fn target_spot(g: &Game, target: Target) -> Option<Spot> {
         Target::Unit(u) => Spot::Tile(g.unit(u)?.tile),
         Target::Building(v) => Spot::Vertex(v),
         Target::Road(e) => Spot::Edge(e),
-        Target::TileBuilding(t) => Spot::Tile(t),
+        Target::TileBuilding(t) | Target::SpiderWeb(t) => Spot::Tile(t),
     })
 }
 
@@ -547,6 +756,7 @@ fn target_world_pos(g: &Game, target: Target) -> Option<(f32, f32)> {
         Target::Building(v) => vertex_pos(g, v),
         Target::Road(e) => edge_mid(g, e),
         Target::TileBuilding(t) => tile_building_pos(g, t),
+        Target::SpiderWeb(t) => tile_pos(g, t),
     })
 }
 
@@ -1194,7 +1404,12 @@ pub fn options(g: &Game, seat: PlayerId, mode: Mode) -> Vec<Opt> {
                         confirming: false,
                     };
                     match spell {
-                        Spell::Lure => g.robbers.iter().map(|r| pick(r.tile)).collect(),
+                        Spell::Lure => g
+                            .robbers
+                            .iter()
+                            .filter(|r| r.kind.affected_by_lure_and_press_gang())
+                            .map(|r| pick(r.tile))
+                            .collect(),
                         _ => Vec::new(),
                     }
                 }
@@ -1568,6 +1783,8 @@ pub enum AnimKind {
     ShrineFlare { tile: TileId, color: u32, snuffed: bool },
     /// Road zip-laying from its connected end to its far end.
     RoadBuild { edge: EdgeId, from_vertex: VertexId, color: u32 },
+    /// Tectonic earth fracture opening on Stone Giant stomp or gradually closing each round.
+    EarthSplit { crack_id: u32, edges: Vec<EdgeId>, from_open: f32, to_open: f32 },
     /// Building squash-and-stretch drop-in with Tiny Swords dust puffs.
     BuildDrop { vertex: VertexId, kind: BuildingKind, color: u32 },
     /// Specialist tile building construction dust cloud (`FX_DUST2` + `FX_DUST1`).
@@ -1843,11 +2060,96 @@ pub fn anims_for(g: &Game, event: &Event, start: f64) -> Vec<Anim> {
             a(1300.0, AnimKind::Float { at: piece_pos(g, tile), color: color(player), label: format!("{}!", kind.name()) }),
         ],
         Event::RobberSpawned { tile, .. } => vec![a(800.0, AnimKind::Pop { at: piece_pos(g, tile), color: 0x222222 })],
+        Event::SpiderWebSpun { tile, .. } => vec![
+            a(650.0, AnimKind::Pop { at: tile_pos(g, tile), color: 0xe8eef8 }),
+            a(1150.0, AnimKind::Float { at: tile_pos(g, tile), color: 0x6b4c9a, label: "Web spun!".to_owned() }),
+        ],
+        Event::SpiderWebDamaged { tile, damage, .. } => vec![
+            a(450.0, AnimKind::Burst { at: tile_pos(g, tile), heavy: false }),
+            a(1000.0, AnimKind::Float { at: tile_pos(g, tile), color: palette::DANGER, label: format!("-{damage} HP") }),
+        ],
+        Event::SpiderWebDestroyed { tile, .. } => vec![
+            a(620.0, AnimKind::Burst { at: tile_pos(g, tile), heavy: false }),
+            a(1150.0, AnimKind::Float { at: tile_pos(g, tile), color: palette::GO, label: "Web cleared!".to_owned() }),
+        ],
+        Event::SpiderWebFaded { tile } => vec![a(550.0, AnimKind::Pop { at: tile_pos(g, tile), color: 0xdce6f5 })],
+        Event::UnitWebbed { tile, turns, .. } => vec![
+            a(700.0, AnimKind::Pop { at: piece_pos(g, tile), color: 0x6b4c9a }),
+            a(
+                1250.0,
+                AnimKind::Float {
+                    at: piece_pos(g, tile),
+                    color: 0x5c3c8a,
+                    label: format!("Webbed ({turns}t)!"),
+                },
+            ),
+        ],
+        Event::UnitFreedFromWeb { tile, .. } => vec![
+            a(600.0, AnimKind::Pop { at: piece_pos(g, tile), color: palette::GO }),
+            a(1100.0, AnimKind::Float { at: piece_pos(g, tile), color: palette::GO, label: "Freed!".to_owned() }),
+        ],
+        Event::StoneGiantStomped { tile, crack_id, ref edges, .. } => {
+            let mut v = vec![
+                a(
+                    760.0,
+                    AnimKind::EarthSplit { crack_id, edges: edges.clone(), from_open: 0.0, to_open: 1.0 },
+                ),
+                a(800.0, AnimKind::Burst { at: piece_pos(g, tile), heavy: true }),
+                a(
+                    1350.0,
+                    AnimKind::Float {
+                        at: tile_pos(g, tile),
+                        color: 0xb45309,
+                        label: "Earth Split!".to_owned(),
+                    },
+                ),
+            ];
+            for &e in edges {
+                v.push(a(620.0, AnimKind::Burst { at: edge_mid(g, e), heavy: false }));
+            }
+            v
+        }
+        Event::EarthCrackShrunk { crack_id, ref edges, rounds_remaining, total_rounds } => {
+            let total = total_rounds.max(1) as f32;
+            let from_open = ((rounds_remaining + 1) as f32 / total).clamp(0.0, 1.0);
+            let to_open = (rounds_remaining as f32 / total).clamp(0.0, 1.0);
+            vec![a(600.0, AnimKind::EarthSplit { crack_id, edges: edges.clone(), from_open, to_open })]
+        }
+        Event::EarthCrackSealed { crack_id, ref edges } => {
+            let from_open = 1.0 / balance::EARTH_CRACK_DURATION_ROUNDS.max(1) as f32;
+            let mut v = vec![a(650.0, AnimKind::EarthSplit { crack_id, edges: edges.clone(), from_open, to_open: 0.0 })];
+            if let Some(&e) = edges.first() {
+                v.push(a(
+                    1050.0,
+                    AnimKind::Float { at: edge_mid(g, e), color: palette::MUTED, label: "Crack sealed".to_owned() },
+                ));
+            }
+            v
+        }
         Event::UnitMoved { unit, from, to, .. } => {
-            vec![a(
-                200.0,
-                AnimKind::Slide { piece: Piece::Unit(unit), from: piece_pos(g, from), to: piece_pos(g, to) },
-            )]
+            // Follow the actual shortest crack-respecting hex path so multi-step detours
+            // visibly walk around seismic cracks instead of sliding straight over them.
+            let path = crack_respecting_tile_path(g, from, to);
+            if path.len() <= 2 {
+                vec![a(
+                    200.0,
+                    AnimKind::Slide { piece: Piece::Unit(unit), from: piece_pos(g, from), to: piece_pos(g, to) },
+                )]
+            } else {
+                let leg_ms = 165.0;
+                path.windows(2)
+                    .enumerate()
+                    .map(|(idx, w)| Anim {
+                        start: start + idx as f64 * leg_ms,
+                        dur: leg_ms,
+                        kind: AnimKind::Slide {
+                            piece: Piece::Unit(unit),
+                            from: piece_pos(g, w[0]),
+                            to: piece_pos(g, w[1]),
+                        },
+                    })
+                    .collect()
+            }
         }
         Event::RobberWandered { robber, from, to } | Event::RobberRelocated { robber, from, to, .. } => {
             vec![a(
@@ -2485,6 +2787,249 @@ fn draw_road_segments(
     p
 }
 
+/// Shortest hex tile path from `from` to `to` avoiding active seismic cracks (used to chain
+/// multi-hop `AnimKind::Slide` legs so units visibly detour around cracks).
+fn crack_respecting_tile_path(g: &Game, from: TileId, to: TileId) -> Vec<TileId> {
+    if from == to || from.index() >= g.board.tiles.len() || to.index() >= g.board.tiles.len() {
+        return vec![from, to];
+    }
+    if g.board.are_adjacent(from, to) && !g.are_tiles_separated_by_crack(from, to) {
+        return vec![from, to];
+    }
+    let mut prev: Vec<Option<TileId>> = vec![None; g.board.tiles.len()];
+    let mut visited = vec![false; g.board.tiles.len()];
+    let mut queue = std::collections::VecDeque::new();
+    visited[from.index()] = true;
+    queue.push_back(from);
+    while let Some(cur) = queue.pop_front() {
+        if cur == to {
+            break;
+        }
+        for &nb in &g.board.tile(cur).neighbors {
+            if visited[nb.index()] || g.are_tiles_separated_by_crack(cur, nb) {
+                continue;
+            }
+            // Prefer unoccupied tiles along intermediate steps when possible.
+            if nb != to && g.robber_at(nb).is_some() {
+                continue;
+            }
+            visited[nb.index()] = true;
+            prev[nb.index()] = Some(cur);
+            queue.push_back(nb);
+        }
+    }
+    if !visited[to.index()] {
+        return vec![from, to];
+    }
+    let mut path = vec![to];
+    let mut cur = to;
+    while let Some(p) = prev[cur.index()] {
+        path.push(p);
+        cur = p;
+        if cur == from {
+            break;
+        }
+    }
+    path.reverse();
+    path
+}
+
+/// Renders deep 2.5D Stone Giant earth fractures strictly inside the exact separated rims
+/// between cracked tiles — zero water leaks on uncracked neighbors, seamless mitered bends,
+/// extruded 2.5D rock cliff walls, and glowing amber seismic energy when freshly split.
+fn draw_earth_cracks(mut p: Painter, s: &Scene, px1: f32) -> Painter {
+    let g = s.game;
+    let chains = active_crack_chains(g);
+    if chains.is_empty() {
+        return p;
+    }
+    let cliff_col = palette::mix(0x8c5530, 0x6f8394, s.theme.snow);
+    let cliff_dark = palette::shade(cliff_col, 0.62);
+    let wall_lip = palette::shade(cliff_col, 0.42);
+    let r_hex = S * 0.96;
+
+    for (crack_id, edges, open) in chains {
+        let open_clamped = open.clamp(0.0, 1.15);
+
+        struct EdgeSeg {
+            edge: EdgeId,
+            top_lip: Vec<(f32, f32)>,
+            bot_lip: Vec<(f32, f32)>,
+            seed: u32,
+        }
+
+        let mut segs: Vec<EdgeSeg> = Vec::with_capacity(edges.len());
+        for (ei, &e) in edges.iter().enumerate() {
+            let Some(edge) = g.board.edges.get(e.index()) else { continue };
+            if edge.tiles.len() < 2 {
+                continue;
+            }
+            let (ta, tb) = (edge.tiles[0], edge.tiles[1]);
+            let mid = lerp(base_tile_pos(g, ta), base_tile_pos(g, tb), 0.5);
+            if !on_screen(s, mid, 1.4 * S) {
+                continue;
+            }
+            let Some(ka) = g.board.tile(ta).edges.iter().position(|&x| x == e) else { continue };
+            let Some(kb) = g.board.tile(tb).edges.iter().position(|&x| x == e) else { continue };
+
+            let lip_a = tile_edge_rim(g, ta, ka, r_hex);
+            let mut lip_b = tile_edge_rim(g, tb, kb, r_hex);
+            if dist(lip_a[0], lip_b[0]) > dist(lip_a[0], *lip_b.last().unwrap()) {
+                lip_b.reverse();
+            }
+
+            let a_avg_y = lip_a.iter().map(|pt| pt.1).sum::<f32>() / lip_a.len() as f32;
+            let b_avg_y = lip_b.iter().map(|pt| pt.1).sum::<f32>() / lip_b.len() as f32;
+            let (top_lip, bot_lip) = if a_avg_y <= b_avg_y { (lip_a, lip_b) } else { (lip_b, lip_a) };
+            let seed = crack_id.wrapping_mul(31) ^ (ei as u32).wrapping_mul(17) ^ e.0 as u32;
+            segs.push(EdgeSeg { edge: e, top_lip, bot_lip, seed });
+        }
+
+        // Collect miter corner triangles for interior bend vertices where 2 cracked edges meet.
+        let mut bend_tris: Vec<[(f32, f32); 3]> = Vec::new();
+        let mut seen_bends: Vec<VertexId> = Vec::new();
+        for seg in &segs {
+            let Some(edge) = g.board.edges.get(seg.edge.index()) else { continue };
+            for &v in &edge.vertices {
+                if seen_bends.contains(&v) {
+                    continue;
+                }
+                let incident_cracked = edges
+                    .iter()
+                    .filter(|&&ce| g.board.edges.get(ce.index()).is_some_and(|ed| ed.vertices.contains(&v)))
+                    .count();
+                if incident_cracked >= 2 {
+                    seen_bends.push(v);
+                    if let Some(vertex) = g.board.vertices.get(v.index()) {
+                        let pts: Vec<(f32, f32)> = vertex
+                            .tiles
+                            .iter()
+                            .filter_map(|&t| {
+                                let ci = g.board.tile(t).vertices.iter().position(|&tv| tv == v)?;
+                                Some(tile_cracked_corners(g, t, r_hex)[ci])
+                            })
+                            .collect();
+                        if pts.len() == 3 {
+                            bend_tris.push([pts[0], pts[1], pts[2]]);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 1: Continuous dark rocky abyssal chasm floor across all edges + mitered bend corners.
+        for seg in &segs {
+            let mut chasm_poly = seg.top_lip.clone();
+            chasm_poly.extend(seg.bot_lip.iter().rev().copied());
+            p = poly(p, &chasm_poly).fill_color(hex(0x11151d)).fill();
+        }
+        for tri in &bend_tris {
+            p = poly(p, tri).fill_color(hex(0x11151d)).fill();
+        }
+
+        // Pass 2: Extruded 2.5D stratified rock cliff wall on the north/upper lip of every edge.
+        let wall_frac = (0.46 * open_clamped.min(1.0)).clamp(0.18, 0.50);
+        for seg in &segs {
+            let n = seg.top_lip.len();
+            let mut cliff_poly = seg.top_lip.clone();
+            for i in (0..n).rev() {
+                let d = lerp(seg.top_lip[i], seg.bot_lip[i], wall_frac);
+                cliff_poly.push((d.0, d.1 + 0.025 * S * open_clamped.min(1.0)));
+            }
+            p = poly(p, &cliff_poly).fill_color(hex(cliff_col)).fill();
+
+            let mut strata_poly = Vec::with_capacity(n * 2);
+            for i in 0..n {
+                strata_poly.push(lerp(seg.top_lip[i], seg.bot_lip[i], wall_frac * 0.52));
+            }
+            for i in (0..n).rev() {
+                let d = lerp(seg.top_lip[i], seg.bot_lip[i], wall_frac);
+                strata_poly.push((d.0, d.1 + 0.025 * S * open_clamped.min(1.0)));
+            }
+            p = poly(p, &strata_poly).fill_color(hex(cliff_dark)).fill();
+
+            // Subtle vertical rock strata cracks on the cliff face.
+            p = p
+                .stroke_color(hexa(wall_lip, 0.72))
+                .line_width((1.15 * px1).max(0.9))
+                .begin_path();
+            for i in 1..(n - 1) {
+                let a = seg.top_lip[i];
+                let b = lerp(seg.top_lip[i], seg.bot_lip[i], wall_frac);
+                p = p.move_to(a.0, a.1).line_to(b.0, b.1);
+            }
+            p = p.stroke();
+        }
+        // Miter cliff cap on the upper corner of each bend so there is no gap between cliff walls.
+        for tri in &bend_tris {
+            let mut sorted = *tri;
+            sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let top = sorted[0];
+            let mid_l = lerp(top, sorted[1], wall_frac);
+            let mid_r = lerp(top, sorted[2], wall_frac);
+            p = poly(p, &[top, mid_l, mid_r]).fill_color(hex(cliff_col)).fill();
+        }
+
+        // Pass 3: Subtle warm amber seismic fissure energy deep in the trench when freshly stomped.
+        if open_clamped > 0.58 {
+            let glow_a = ((open_clamped - 0.58) * 1.15).clamp(0.0, 0.48);
+            for seg in &segs {
+                let n = seg.top_lip.len();
+                p = p
+                    .stroke_color(hexa(0xffa928, glow_a))
+                    .line_width((2.0 * px1).max(1.4))
+                    .line_cap(LineCap::Round)
+                    .line_join(LineJoin::Round)
+                    .begin_path();
+                for i in 0..n {
+                    let c = lerp(seg.top_lip[i], seg.bot_lip[i], 0.66);
+                    p = if i == 0 { p.move_to(c.0, c.1) } else { p.line_to(c.0, c.1) };
+                }
+                p = p.stroke();
+            }
+        }
+
+        // Pass 4: Crisp dark-ink fractured rock rims + subtle angular stone splinters.
+        let ink_w = (2.0 * px1).max(1.4);
+        for seg in &segs {
+            for lip in [&seg.top_lip, &seg.bot_lip] {
+                p = p
+                    .stroke_color(hex(palette::INK))
+                    .line_width(ink_w)
+                    .line_cap(LineCap::Round)
+                    .line_join(LineJoin::Round)
+                    .begin_path()
+                    .move_to(lip[0].0, lip[0].1);
+                for &pt in &lip[1..] {
+                    p = p.line_to(pt.0, pt.1);
+                }
+                p = p.stroke();
+            }
+            // Tiny angular fractured stone chips along the fissure floor.
+            for r_i in 0..2u32 {
+                let idx = if r_i == 0 { 1 } else { 3 };
+                let pt = lerp(seg.top_lip[idx], seg.bot_lip[idx], 0.72);
+                let h = hash01(seg.seed ^ (r_i * 43 + 7));
+                let sz = (0.028 + h * 0.018) * S * open_clamped.min(1.0);
+                if sz > 1.0 * px1 {
+                    p = poly(
+                        p,
+                        &[
+                            (pt.0 - sz, pt.1 + sz * 0.3),
+                            (pt.0 - sz * 0.2, pt.1 - sz * 0.8),
+                            (pt.0 + sz, pt.1 - sz * 0.1),
+                            (pt.0 + sz * 0.3, pt.1 + sz * 0.7),
+                        ],
+                    )
+                    .fill_color(hex(cliff_dark))
+                    .fill();
+                }
+            }
+        }
+    }
+    p
+}
+
 /// The bottom layer, which changes only with the game and the camera: the
 /// sea, the beach and every tile but those in `skip` (and roads in `skip_roads`).
 pub fn draw_ground(s: &Scene, skip: &[TileId], skip_roads: &[EdgeId]) -> Painter {
@@ -2566,6 +3111,8 @@ pub fn draw_ground(s: &Scene, skip: &[TileId], skip_roads: &[EdgeId]) -> Painter
     for &t in &drawn_tiles {
         p = tile_ground(p, g, t, px1, theme);
     }
+    // Pass 1b: deep 2.5D Stone Giant earth fractures carved between shifted tiles.
+    p = draw_earth_cracks(p, s, px1);
     // Pass 2: static territory borders & chunky flagstone roads (strictly behind rocks, trees, buildings, units).
     // Rendered in 3 passes (ink foundation -> player-colored bed -> chunky flagstones) so
     // connected roads merge seamlessly at corners and junctions.
@@ -3461,7 +4008,7 @@ fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
             target_world_pos(g, target).map(|at| {
                 let r = match target {
                     Target::Road(_) => 0.26 * S,
-                    Target::TileBuilding(_) => 0.34 * S,
+                    Target::TileBuilding(_) | Target::SpiderWeb(_) => 0.34 * S,
                     _ => 0.38 * S,
                 };
                 (at, r)
@@ -3780,6 +4327,21 @@ fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
         }
     }
 
+    // Unoccupied Spider Webs stretched across hex tiles (with HP bar if damaged & rounds badge).
+    for web in &g.spider_webs {
+        let c = tile_pos(g, web.tile);
+        if !on_screen(s, c, S) {
+            continue;
+        }
+        let hp_ratio = web.hp as f32 / balance::SPIDER_WEB_HP.max(1) as f32;
+        p = art::spider_web(p, c, 0.78 * S, (1.5 * px1).max(1.2), hp_ratio);
+        let left = (web.last_round + 1).saturating_sub(g.round);
+        p = count_badge(p, (c.0 + 0.44 * S, c.1 - 0.30 * S * PERSP_Y), left, 0x4c3575, px1);
+        if web.hp < balance::SPIDER_WEB_HP {
+            p = art::hp_bar(p, (c.0, c.1 + 0.40 * S * PERSP_Y), web.hp, balance::SPIDER_WEB_HP, 0.42 * S, 0.080 * S);
+        }
+    }
+
     // Fallen Bones piles waiting for a Necromancer to raise (or a living unit to clear).
     for bp in &g.bone_piles {
         let at = (tile_pos(g, bp.tile).0 - 0.24 * S, tile_pos(g, bp.tile).1 + 0.04 * S * PERSP_Y);
@@ -3831,14 +4393,15 @@ fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
             let (hit_off, hit_flash) = target_hit_reaction(s.anims, s.now, r.tile, None);
             let at = (base_at.0 + hit_off.0, base_at.1 + hit_off.1);
             let br = 0.255 * S;
-            p = art::bandit(p, at, br, 0.095 * br);
+            p = art::robber_piece(p, r.kind, at, br, 0.095 * br, anim_secs(s.now) + r.id.0 as f32 * 0.7);
             if hit_flash > 0.02 {
                 p = circle(p, (at.0, at.1 - 0.1 * br), br * 0.92)
                     .fill_color(hexa(0xffffff, 0.55 * hit_flash))
                     .fill();
             }
-            if r.hp < balance::ROBBER_HP {
-                p = art::hp_bar(p, (at.0, at.1 + 0.32 * S), r.hp, balance::ROBBER_HP, 0.38 * S, 0.080 * S);
+            let max_hp = r.max_hp();
+            if r.hp < max_hp {
+                p = art::hp_bar(p, (at.0, at.1 + 0.34 * S), r.hp, max_hp, 0.40 * S, 0.080 * S);
             }
         }
     }
@@ -3903,7 +4466,7 @@ fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
             if u.kind != UnitKind::Skeleton {
                 selected_move_badges.push((movement_badge_pos(at, ur), u.ap, ur));
             }
-        } else if my_turn && u.owner == s.seat && u.ap > 0 && u.blockade.is_none() {
+        } else if my_turn && u.owner == s.seat && u.ap > 0 && u.blockade.is_none() && !u.is_webbed() {
             ready_boot_badges.push((movement_boot_pos(at, ur), ur));
         }
         // Kick up Tiny Swords footstep dust behind sliding units.
@@ -3931,7 +4494,11 @@ fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
                 .scale(pose_scale.0, pose_scale.1)
                 .translate(-draw_at.0, -draw_at.1);
         }
-        p = art::unit_piece(p, draw_at, u.kind, palette::player_in(g, u.owner), ur, 0.095 * ur);
+        let idle_t = if u.is_webbed() { 0.0 } else { anim_secs(s.now) + u.id.0 as f32 * 1.17 };
+        p = art::unit_piece_animated(p, draw_at, u.kind, palette::player_in(g, u.owner), ur, 0.095 * ur, idle_t);
+        if u.is_webbed() {
+            p = art::unit_cocoon(p, draw_at, ur, 0.095 * ur, u.webbed_turns);
+        }
         if hit_flash > 0.02 {
             p = circle(p, (draw_at.0, draw_at.1 - 0.06 * ur), ur * 0.92)
                 .fill_color(hexa(0xffffff, 0.55 * hit_flash))
@@ -4184,7 +4751,8 @@ fn draw_pieces_onto(p: Painter, s: &Scene) -> Painter {
             | AnimKind::RoadBuild { .. }
             | AnimKind::BuildDrop { .. }
             | AnimKind::Slide { .. }
-            | AnimKind::UnitAppear { .. } => p,
+            | AnimKind::UnitAppear { .. }
+            | AnimKind::EarthSplit { .. } => p,
         };
     }
     p.restore()
@@ -4235,7 +4803,7 @@ fn tile_ground(mut p: Painter, g: &Game, t: TileId, px1: f32, theme: palette::Se
     } else {
         theme.tile_color(tile.resource)
     };
-    let outline = hex_points(c, S * 0.96);
+    let outline = tile_hex_outline(g, t, S * 0.96);
     let use_sprite_ground = barren || plains || matches!(tile.resource, Resource::Food | Resource::Mana);
     p = poly(p.save(), &outline).clip();
     // Always paint the cel-shaded biome base underneath so terrain hexes never
@@ -4291,12 +4859,12 @@ fn tile_ground(mut p: Painter, g: &Game, t: TileId, px1: f32, theme: palette::Se
     p = p.restore();
     if theme.snow > 0.02 {
         // Soft frosty rim highlight so snowy tiles stay crisp and readable.
-        p = poly(p, &hex_points(c, S * 0.91))
+        p = poly(p, &tile_hex_outline(g, t, S * 0.91))
             .stroke_color(hexa(0xf4fbff, 0.45 * theme.snow))
             .line_width(2.6 * px1)
             .stroke();
     }
-    p = poly(p, &hex_points(c, S * 0.90))
+    p = poly(p, &tile_hex_outline(g, t, S * 0.90))
         .stroke_color(hexa(0xffffff, 0.22))
         .line_width(2.0 * px1)
         .line_join(LineJoin::Round)
@@ -7477,6 +8045,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
             let roads: Vec<Option<(u8, u32)>> = g.roads.iter().map(|r| r.as_ref().map(|r| (r.owner.0, r.hp))).collect();
             let buildings: Vec<Option<(u8, u8)>> =
                 g.buildings.iter().map(|b| b.as_ref().map(|b| (b.owner.0, b.kind as u8))).collect();
+            let cracks: Vec<(u32, u32)> = g.earth_cracks.iter().map(|c| (c.id, c.rounds_remaining)).collect();
             (
                 v.code.clone(),
                 g.season.current,
@@ -7489,6 +8058,7 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                 tile_buildings,
                 roads,
                 buildings,
+                cracks,
             )
         })
     });
@@ -7500,6 +8070,20 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         };
         let elapsed = (app.clock.get() - start).max(0.0);
         Some((elapsed / 100.0).floor() as u32)
+    });
+    // Smoothly redraw `ground` while an `EarthSplit` tectonic crack animation is running (0 redraws/sec idle).
+    let crack_ground_tick = computed(move || {
+        let has_split = app
+            .anims
+            .with(|anims| anims.iter().any(|a| matches!(a.kind, AnimKind::EarthSplit { .. })));
+        if !has_split {
+            return None;
+        }
+        let now = app.clock.get();
+        let active = app
+            .anims
+            .with_untracked(|anims| anims.iter().any(|a| a.now_or_pending(now) && matches!(a.kind, AnimKind::EarthSplit { .. })));
+        active.then(|| (now / 33.0).floor() as u64)
     });
     // Precompute buildable-territory perimeter loops only when `view` changes.
     let perimeter_loops = computed(move || {
@@ -7624,34 +8208,39 @@ pub fn board_view(app: AppState) -> impl IntoElement {
         let _ = app.ground_sprites_ready.get();
         ground_key.with(|_| ());
         let step = season_ground_tick.get();
+        let _crack_step = crack_ground_tick.get();
         let now = if step.is_some() { app.clock.get_untracked() } else { app.clock.get_untracked() };
         let mode = app.mode.get_untracked();
         let spectating = app.is_spectating();
-        perimeter_loops.with(|perimeter| {
-            jelly.with(|skip| {
-                building_roads.with(|skip_roads| {
-                    app.with_display_game_untracked(now, |v, g| {
-                        let theme = app.current_season_theme(g.season.current, now);
-                        drawn.get().map(|cam| {
-                            draw_ground(
-                                &Scene {
-                                    theme,
-                                    mode,
-                                    spectating,
-                                    perimeter: Some(perimeter),
-                                    ..Scene::bare(g, v.seat, cam, (w, h))
-                                },
-                                skip,
-                                skip_roads,
-                            )
+        app.anims.with_untracked(|anims| {
+            with_crack_anims(anims, now, || {
+                perimeter_loops.with(|perimeter| {
+                    jelly.with(|skip| {
+                        building_roads.with(|skip_roads| {
+                            app.with_display_game_untracked(now, |v, g| {
+                                let theme = app.current_season_theme(g.season.current, now);
+                                drawn.get().map(|cam| {
+                                    draw_ground(
+                                        &Scene {
+                                            theme,
+                                            mode,
+                                            spectating,
+                                            perimeter: Some(perimeter),
+                                            ..Scene::bare(g, v.seat, cam, (w, h))
+                                        },
+                                        skip,
+                                        skip_roads,
+                                    )
+                                })
+                            })
+                            .flatten()
+                            .unwrap_or_else(|| {
+                                let (pad_x, pad_y) = overscan((w, h));
+                                Painter::new()
+                                    .fill_color(hex(palette::TABLE))
+                                    .fill_rect(0.0, 0.0, w + 2.0 * pad_x, h + 2.0 * pad_y)
+                            })
                         })
-                    })
-                    .flatten()
-                    .unwrap_or_else(|| {
-                        let (pad_x, pad_y) = overscan((w, h));
-                        Painter::new()
-                            .fill_color(hex(palette::TABLE))
-                            .fill_rect(0.0, 0.0, w + 2.0 * pad_x, h + 2.0 * pad_y)
                     })
                 })
             })
@@ -7732,12 +8321,14 @@ pub fn board_view(app: AppState) -> impl IntoElement {
                         group_attack_plan: cached_plan.as_ref(),
                         ..base
                     };
-                    let mut p = draw_spells_onto(Painter::new(), &scene);
-                    p = draw_pieces_onto(p, &scene);
-                    if let Some(target) = tutorial_target {
-                        p = draw_tutorial_highlight_onto(p, &scene, target, now);
-                    }
-                    Some(p)
+                    with_crack_anims(anims, now, || {
+                        let mut p = draw_spells_onto(Painter::new(), &scene);
+                        p = draw_pieces_onto(p, &scene);
+                        if let Some(target) = tutorial_target {
+                            p = draw_tutorial_highlight_onto(p, &scene, target, now);
+                        }
+                        Some(p)
+                    })
                 })
                 .flatten()
             })
@@ -9553,9 +10144,11 @@ mod tests {
         let robber_tile = nbs[3];
         g_lure.robbers.push(kings_cove_engine::Robber {
             id: kings_cove_engine::RobberId(1),
+            kind: kings_cove_engine::RobberKind::Bandit,
             tile: robber_tile,
             hp: 3,
             frozen_through_round: 0,
+            ability_ready_round: 0,
         });
         let lure1_opts = options(&g_lure, PlayerId(0), Mode::Cast(Spell::Lure, None));
         assert!(!lure1_opts.is_empty());
@@ -10302,5 +10895,100 @@ mod tests {
         let s_saves = spells.ops.iter().filter(|op| matches!(op, CanvasOp::Save)).count();
         let s_restores = spells.ops.iter().filter(|op| matches!(op, CanvasOp::Restore)).count();
         assert_eq!(s_saves, s_restores, "unbalanced save/restore in draw_spells");
+    }
+
+    #[test]
+    fn spider_stone_giant_webs_and_tectonic_cracks_render_and_separate_tiles() {
+        use kings_cove_engine::{EarthCrack, Robber, RobberKind, SpiderWeb, Unit};
+        use nsh_core::canvas::CanvasOp;
+
+        let mut g = playing_game();
+        let center = TileId(9);
+        let nbs = g.board.tile(center).neighbors.clone();
+        let e0 = g.shared_edge(center, nbs[0]).unwrap();
+        let e1 = g
+            .board
+            .vertex(g.board.edge(e0).vertices[0])
+            .edges
+            .iter()
+            .copied()
+            .find(|&e| e != e0 && g.board.edge(e).tiles.len() == 2)
+            .unwrap();
+
+        let ka = g.board.tile(center).edges.iter().position(|&e| e == e0).unwrap();
+        let kb = g.board.tile(nbs[0]).edges.iter().position(|&e| e == e0).unwrap();
+        let rim_mid = |pts: &[(f32, f32)]| {
+            if pts.len() == 2 { lerp(pts[0], pts[1], 0.5) } else { pts[pts.len() / 2] }
+        };
+        let rim_gap = |game: &Game| {
+            let la = tile_edge_rim(game, center, ka, S * 0.96);
+            let lb = tile_edge_rim(game, nbs[0], kb, S * 0.96);
+            dist(rim_mid(&la), rim_mid(&lb))
+        };
+        let base_gap = rim_gap(&g);
+        let uncracked_before = tile_pos(&g, nbs[3]);
+
+        // Add Spider, Stone Giant, Spider Web, cocooned Unit, and active EarthCrack.
+        g.robbers.push(Robber::new(RobberId(10), RobberKind::Spider, nbs[1], 10));
+        g.robbers.push(Robber::new(RobberId(11), RobberKind::StoneGiant, nbs[2], 10));
+        g.spider_webs.push(SpiderWeb { tile: nbs[3], hp: 6, last_round: 5 });
+        let mut trapped = Unit::new(UnitId(55), PlayerId(0), UnitKind::Knight, nbs[4]);
+        trapped.webbed_turns = 2;
+        g.units.push(trapped);
+        g.earth_cracks.push(EarthCrack {
+            id: 77,
+            edges: vec![e0, e1],
+            created_round: 1,
+            total_rounds: 5,
+            rounds_remaining: 5,
+        });
+
+        let split_gap_full = rim_gap(&g);
+        assert!(
+            split_gap_full > base_gap + 0.16 * S,
+            "Cracked tile rims must visibly separate: base={base_gap:.2}, split={split_gap_full:.2}"
+        );
+        assert_eq!(
+            tile_pos(&g, nbs[3]),
+            uncracked_before,
+            "Uncracked surrounding tiles must never shift apart or leak water"
+        );
+
+        // Multi-step move around a crack emits chained Slide legs that detour instead of crossing the crack.
+        let detour = crack_respecting_tile_path(&g, center, nbs[0]);
+        assert!(detour.len() >= 3, "Path across cracked edge must detour around crack: {detour:?}");
+        for w in detour.windows(2) {
+            assert!(!g.are_tiles_separated_by_crack(w[0], w[1]), "Detour leg must never cross a crack");
+        }
+
+        // Gradual per-turn healing narrows the separation monotonically.
+        g.earth_cracks[0].rounds_remaining = 2;
+        let split_gap_partial = rim_gap(&g);
+        assert!(
+            split_gap_partial > base_gap && split_gap_partial < split_gap_full,
+            "Partially healed crack should sit strictly between full split and sealed"
+        );
+
+        // Verify draw_ground and draw_pieces render cleanly with balanced save/restore during EarthSplit anim.
+        let cam = Camera::fit(&g, (0.0, 0.0, 820.0, 820.0));
+        let anim = Anim {
+            start: 100.0,
+            dur: 760.0,
+            kind: AnimKind::EarthSplit { crack_id: 77, edges: vec![e0, e1], from_open: 0.0, to_open: 1.0 },
+        };
+        let mut scene = Scene::bare(&g, PlayerId(0), cam, (820.0, 820.0));
+        scene.anims = std::slice::from_ref(&anim);
+        scene.now = 450.0;
+        with_crack_anims(scene.anims, scene.now, || {
+            let ground = draw_ground(&scene, &[], &[]).finish();
+            let g_saves = ground.ops.iter().filter(|op| matches!(op, CanvasOp::Save)).count();
+            let g_restores = ground.ops.iter().filter(|op| matches!(op, CanvasOp::Restore)).count();
+            assert_eq!(g_saves, g_restores, "unbalanced save/restore in draw_ground with earth cracks");
+
+            let pieces = draw_pieces(&scene).finish();
+            let p_saves = pieces.ops.iter().filter(|op| matches!(op, CanvasOp::Save)).count();
+            let p_restores = pieces.ops.iter().filter(|op| matches!(op, CanvasOp::Restore)).count();
+            assert_eq!(p_saves, p_restores, "unbalanced save/restore in draw_pieces with spider/giant/web/cocoon");
+        });
     }
 }
