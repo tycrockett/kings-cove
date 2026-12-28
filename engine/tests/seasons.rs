@@ -668,7 +668,7 @@ fn winter_bandits_spawn_more_raid_harvested_tiles_respect_hard_cap_and_pay_bount
         .tile_ids()
         .find(|&t| t != food_tile && !g2.board.are_adjacent(t, food_tile) && !g2.is_harvested_resource_tile(t))
         .unwrap();
-    g2.robbers.push(Robber { id: RobberId(99), tile: far_tile, hp: balance::ROBBER_HP, frozen_through_round: 0 });
+    g2.robbers.push(Robber::bandit(RobberId(99), far_tile));
     let mut rng2 = Rng::new(88);
     let mut reached_harvested = false;
     for _ in 0..4 {

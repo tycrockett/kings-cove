@@ -69,6 +69,9 @@ impl Game {
         if self.road(e).is_some() {
             return Err(RuleError::EdgeTaken);
         }
+        if self.is_edge_cracked(e) {
+            return Err(RuleError::EdgeCracked);
+        }
         if !self.road_connects(player, e) {
             return Err(RuleError::NotConnected);
         }

@@ -152,9 +152,11 @@ pub(super) fn build_episode_1(player_name: &str) -> (Game, ScenarioState) {
     game.next_piece_id += 1;
     game.robbers.push(Robber {
         id: robber_id,
+        kind: crate::RobberKind::Bandit,
         tile: TileId(10),
         hp: balance::ROBBER_HP,
         frozen_through_round: 999,
+        ability_ready_round: 0,
     });
     game.scripted_robber_path = vec![TileId(7), TileId(6)];
 

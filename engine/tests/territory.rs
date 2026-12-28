@@ -344,7 +344,9 @@ fn placement_blockers_barren_structure_robber_units_and_funds() {
     );
 
     // Robber blocks placement.
-    g.robbers.push(Robber { id: RobberId(1), tile: tiles[2], hp: 3, frozen_through_round: 0 });
+    let mut r = Robber::bandit(RobberId(1), tiles[2]);
+    r.hp = 3;
+    g.robbers.push(r);
     assert_eq!(g.can_build_tile_building(P0, TileBuildingKind::Armory, tiles[2]), Err(RuleError::TileOccupied));
     g.robbers.clear();
 

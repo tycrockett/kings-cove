@@ -47,7 +47,7 @@ fn spawn_unit(g: &mut Game, owner: PlayerId, kind: UnitKind, tile: TileId) -> Un
 fn spawn_robber(g: &mut Game, tile: TileId) -> RobberId {
     let id = RobberId(g.next_piece_id);
     g.next_piece_id += 1;
-    g.robbers.push(Robber { id, tile, hp: balance::ROBBER_HP, frozen_through_round: 0 });
+    g.robbers.push(Robber::bandit(id, tile));
     id
 }
 

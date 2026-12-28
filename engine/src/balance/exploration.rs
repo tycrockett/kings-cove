@@ -23,6 +23,47 @@ pub const ROBBER_SPAWN_CHANCE: (u64, u64) = (1, 2);
 pub const ROBBER_RESPAWN_ROUNDS: u32 = 2;
 pub const ROBBER_HP: u32 = 2;
 
+/// Giant Spider (Autumn roaming web-spinner).
+pub const SPIDER_HP: u32 = 3;
+pub const SPIDER_SPAWN_CHANCE: (u64, u64) = (2, 3);
+pub const SPIDER_EXTRA_SPAWN_CHANCE: (u64, u64) = (1, 3);
+pub const SPIDER_RESPAWN_ROUNDS: u32 = 3;
+/// Initial rounds a newly spawned spider roams before spinning its first web.
+pub const SPIDER_ROAM_ROUNDS: u32 = 2;
+/// Cooldown rounds between webs during Autumn (roughly once per season).
+pub const SPIDER_WEB_COOLDOWN_AUTUMN: u32 = 5;
+/// Cooldown rounds between webs outside Autumn (if a spider survives past Autumn).
+pub const SPIDER_WEB_COOLDOWN_OFFSEASON: u32 = 8;
+/// Duration in full rounds an empty spider web remains on a tile.
+pub const SPIDER_WEB_DURATION_ROUNDS: u32 = 3;
+/// HP of an unoccupied spider web when attacked or blasted by spells.
+pub const SPIDER_WEB_HP: u32 = 10;
+/// Number of turns a unit entering a spider web is cocooned (cannot move, attack, or be attacked).
+pub const SPIDER_WEB_STUCK_TURNS: u8 = 2;
+/// Bounty awarded for slaying a Giant Spider.
+pub const SPIDER_BOUNTY: Resources = res(1, 0, 1, 0);
+/// Island tile threshold above which a second Spider may roam concurrently.
+pub const LARGE_MAP_CREATURE_TILES: usize = 38;
+
+/// Stone Giant (Summer roaming earthshaker).
+pub const STONE_GIANT_HP: u32 = 6;
+pub const STONE_GIANT_SPAWN_CHANCE: (u64, u64) = (2, 3);
+pub const STONE_GIANT_EXTRA_SPAWN_CHANCE: (u64, u64) = (1, 3);
+pub const STONE_GIANT_RESPAWN_ROUNDS: u32 = 3;
+/// Initial rounds a newly spawned stone giant roams before its first stomp.
+pub const STONE_GIANT_ROAM_ROUNDS: u32 = 2;
+/// Cooldown rounds between stomps during Summer.
+pub const STONE_GIANT_STOMP_COOLDOWN_SUMMER: u32 = 4;
+/// Cooldown rounds between stomps outside Summer (if a stone giant survives past Summer).
+pub const STONE_GIANT_STOMP_COOLDOWN_OFFSEASON: u32 = 7;
+/// Full rounds a seismic crack lasts while gradually auto-repairing each round.
+pub const EARTH_CRACK_DURATION_ROUNDS: u32 = 5;
+/// Minimum and maximum contiguous interior hex edges split by one Stone Giant stomp.
+pub const EARTH_CRACK_MIN_EDGES: usize = 3;
+pub const EARTH_CRACK_MAX_EDGES: usize = 4;
+/// Bounty awarded for slaying a Stone Giant.
+pub const STONE_GIANT_BOUNTY: Resources = res(0, 2, 0, 1);
+
 /// Items.
 pub const ITEMS_PER_PLAYER: u32 = 2;
 pub const ITEM_ROUNDS: u32 = 2;

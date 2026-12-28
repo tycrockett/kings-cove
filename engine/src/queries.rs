@@ -14,8 +14,8 @@ use crate::{
     },
     game::{
         Action, BonePile, Building, BuildingKind, DiseasedTile, Enchantment, Game, Item, MageBranch, MageSpellTarget,
-        Phase, RepairTarget, Road, Robber, RuleError, SeasonalModifiers, Spell, StarvationWarning, StructureKind,
-        TileBuilding, TileBuildingKind, Unit, UnitKind,
+        Phase, RepairTarget, Road, Robber, RuleError, SeasonalModifiers, Spell, SpiderWeb, StarvationWarning,
+        StructureKind, TileBuilding, TileBuildingKind, Unit, UnitKind,
     },
     types::{EdgeId, PlayerId, Resource, Resources, TileId, UnitId, VertexId},
 };
@@ -134,6 +134,9 @@ pub struct TileContext {
     /// True when this tile is Drowned Ground for the viewer (friendly Barrow/Bonekeep influence).
     #[serde(default)]
     pub drowned_ground: bool,
+    /// Unoccupied spider web spun on this tile, if any.
+    #[serde(default)]
+    pub spider_web: Option<SpiderWeb>,
 }
 
 /// Authoritative contextual query result for tapping/inspecting a corner vertex.
@@ -158,6 +161,9 @@ pub struct EdgeContext {
     pub road: Option<Road>,
     pub max_hp: u32,
     pub build_road: Option<ActionOption<Action>>,
+    /// Remaining and total rounds if this edge is split by a Stone Giant crack.
+    #[serde(default)]
+    pub crack_rounds: Option<(u32, u32)>,
 }
 
 /// Authoritative contextual query result for a selected unit.
@@ -563,6 +569,7 @@ impl Game {
             bone_pile: self.bone_pile_at(tile).copied(),
             diseased: self.diseased_tile_at(tile).copied(),
             drowned_ground: self.is_drowned_ground(viewer, tile),
+            spider_web: self.spider_web_at(tile).copied(),
         }
     }
 
@@ -662,7 +669,12 @@ impl Game {
         } else {
             None
         };
-        EdgeContext { edge, road, max_hp: balance::ROAD_HP, build_road }
+        let crack_rounds = self
+            .earth_cracks
+            .iter()
+            .find(|c| c.edges.contains(&edge))
+            .map(|c| (c.rounds_remaining, c.total_rounds));
+        EdgeContext { edge, road, max_hp: balance::ROAD_HP, build_road, crack_rounds }
     }
 
     /// Fast check matching `UnitContext::has_remaining_actions` without cloning `Game`

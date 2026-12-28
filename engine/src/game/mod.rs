@@ -937,6 +937,103 @@ pub struct DiseasedTile {
     pub last_round: u32,
 }
 
+/// A sticky spider web spun onto a tile by a Giant Spider.
+/// Empty webs last until `last_round` (3 rounds) unless destroyed (`SPIDER_WEB_HP = 10`)
+/// or triggered by a unit stepping onto the tile (cocooning the unit for 2 turns).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpiderWeb {
+    pub tile: TileId,
+    pub hp: u32,
+    pub last_round: u32,
+}
+
+/// A seismic fissure split along a contiguous chain of 2–3 interior hex edges by a Stone Giant.
+/// Blocks movement and melee attacks across each cracked edge and prevents road construction
+/// until it gradually seals back up over `total_rounds` rounds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarthCrack {
+    pub id: u32,
+    pub edges: Vec<EdgeId>,
+    pub created_round: u32,
+    pub total_rounds: u32,
+    pub rounds_remaining: u32,
+}
+
+/// Neutral roaming creature species.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RobberKind {
+    /// Classic raider: blocks tile production, steals items, seizes structures; peaks in Winter.
+    #[default]
+    Bandit,
+    /// Autumn weaver: roams midfield and spins sticky 10-HP webs on tiles between players.
+    Spider,
+    /// Summer earthshaker: roams midfield and stomps to split 2–3 tile edges into impassable cracks.
+    StoneGiant,
+}
+
+impl RobberKind {
+    pub const fn max_hp(self) -> u32 {
+        match self {
+            RobberKind::Bandit => balance::ROBBER_HP,
+            RobberKind::Spider => balance::SPIDER_HP,
+            RobberKind::StoneGiant => balance::STONE_GIANT_HP,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            RobberKind::Bandit => "bandit",
+            RobberKind::Spider => "spider",
+            RobberKind::StoneGiant => "stone giant",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            RobberKind::Bandit => "Bandit",
+            RobberKind::Spider => "Giant Spider",
+            RobberKind::StoneGiant => "Stone Giant",
+        }
+    }
+
+    /// Only Bandits halt tile harvest production.
+    pub const fn blocks_production(self) -> bool {
+        matches!(self, RobberKind::Bandit)
+    }
+
+    /// Only Bandits steal items and seize neutral structures.
+    pub const fn raids_tiles(self) -> bool {
+        matches!(self, RobberKind::Bandit)
+    }
+
+    /// Lure and Press-Gang work on Bandits and Spiders, but NOT Stone Giants.
+    pub const fn affected_by_lure_and_press_gang(self) -> bool {
+        matches!(self, RobberKind::Bandit | RobberKind::Spider)
+    }
+
+    pub const fn kill_xp(self) -> u32 {
+        match self {
+            RobberKind::Bandit | RobberKind::Spider => balance::XP_KILL_LIGHT,
+            RobberKind::StoneGiant => balance::XP_KILL_HEAVY,
+        }
+    }
+
+    pub const fn kill_heal(self) -> u32 {
+        match self {
+            RobberKind::Bandit | RobberKind::Spider => balance::KILL_HEAL_LIGHT,
+            RobberKind::StoneGiant => balance::KILL_HEAL_HEAVY,
+        }
+    }
+
+    pub const fn soul_toll(self) -> u32 {
+        match self {
+            RobberKind::Bandit | RobberKind::Spider => balance::SOUL_TOLL_LIGHT,
+            RobberKind::StoneGiant => balance::SOUL_TOLL_HEAVY,
+        }
+    }
+}
+
 /// An exploration item lying on a tile.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
@@ -999,9 +1096,17 @@ pub struct Unit {
     pub necro_unfunded: bool,
     #[serde(default)]
     pub move_anchor: Option<MoveAnchor>,
+    /// Remaining turns trapped in spider silk stasis (cannot move, attack/cast, or be attacked).
+    #[serde(default)]
+    pub webbed_turns: u8,
 }
 
 impl Unit {
+    /// True while this unit is trapped in a spider web cocoon (stasis).
+    pub const fn is_webbed(&self) -> bool {
+        self.webbed_turns > 0
+    }
+
     /// True when this unit was conjured by a caster spell (carries spell summon Mana upkeep & dismisses if caster falls).
     pub fn is_spell_summon(&self) -> bool {
         self.kind.is_summon() || self.summoner.is_some()
@@ -1038,6 +1143,7 @@ impl Unit {
             recruit_origin: None,
             necro_unfunded: false,
             move_anchor: None,
+            webbed_turns: 0,
         }
     }
 
@@ -1087,9 +1193,42 @@ impl Unit {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Robber {
     pub id: RobberId,
+    #[serde(default)]
+    pub kind: RobberKind,
     pub tile: TileId,
     pub hp: u32,
     pub frozen_through_round: u32,
+    /// Round at or after which a Spider or Stone Giant may next use its signature ability.
+    #[serde(default)]
+    pub ability_ready_round: u32,
+}
+
+impl Robber {
+    pub fn bandit(id: RobberId, tile: TileId) -> Robber {
+        Robber {
+            id,
+            kind: RobberKind::Bandit,
+            tile,
+            hp: balance::ROBBER_HP,
+            frozen_through_round: 0,
+            ability_ready_round: 0,
+        }
+    }
+
+    pub fn new(id: RobberId, kind: RobberKind, tile: TileId, ability_ready_round: u32) -> Robber {
+        Robber {
+            id,
+            kind,
+            tile,
+            hp: kind.max_hp(),
+            frozen_through_round: 0,
+            ability_ready_round,
+        }
+    }
+
+    pub const fn max_hp(&self) -> u32 {
+        self.kind.max_hp()
+    }
 }
 
 /// Cumulative per-player match statistics tracked throughout the game for
@@ -1292,6 +1431,7 @@ pub enum Target {
     Building(VertexId),
     Road(EdgeId),
     TileBuilding(TileId),
+    SpiderWeb(TileId),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1401,6 +1541,8 @@ pub enum RuleError {
     NonTradeableResource,
     WrongFaction,
     TideOfferingAlreadyUsed,
+    UnitWebbed,
+    EdgeCracked,
 }
 
 impl fmt::Display for RuleError {
@@ -1469,6 +1611,8 @@ impl fmt::Display for RuleError {
             RuleError::NonTradeableResource => "Mana cannot be traded",
             RuleError::WrongFaction => "That belongs to another faction",
             RuleError::TideOfferingAlreadyUsed => "Tide-Offering has already been used this turn",
+            RuleError::UnitWebbed => "That unit is trapped in a spider web",
+            RuleError::EdgeCracked => "A seismic crack splits that edge",
         })
     }
 }
@@ -1558,6 +1702,15 @@ pub enum Event {
     RobberRelocated { player: PlayerId, robber: RobberId, from: TileId, to: TileId },
     RobberWandered { robber: RobberId, from: TileId, to: TileId },
     RobberSpawned { robber: RobberId, tile: TileId },
+    SpiderWebSpun { robber: RobberId, tile: TileId, last_round: u32 },
+    SpiderWebDamaged { tile: TileId, damage: u32, hp_left: u32 },
+    SpiderWebDestroyed { by: Option<PlayerId>, tile: TileId },
+    SpiderWebFaded { tile: TileId },
+    UnitWebbed { player: PlayerId, unit: UnitId, tile: TileId, turns: u8 },
+    UnitFreedFromWeb { player: PlayerId, unit: UnitId, tile: TileId },
+    StoneGiantStomped { robber: RobberId, tile: TileId, crack_id: u32, edges: Vec<EdgeId> },
+    EarthCrackShrunk { crack_id: u32, edges: Vec<EdgeId>, rounds_remaining: u32, total_rounds: u32 },
+    EarthCrackSealed { crack_id: u32, edges: Vec<EdgeId> },
     StructureTaken { player: PlayerId, unit: UnitId, tile: TileId, kind: StructureKind },
     StructureSeized { robber: RobberId, tile: TileId, kind: StructureKind },
     StructurePaid { player: PlayerId, tile: TileId, kind: StructureKind, resource: Resource, amount: u32 },
@@ -1702,6 +1855,14 @@ pub struct Game {
     #[serde(default)]
     pub robbers_quiet_until: u32,
     #[serde(default)]
+    pub spiders_quiet_until: u32,
+    #[serde(default)]
+    pub stone_giants_quiet_until: u32,
+    #[serde(default)]
+    pub spider_webs: Vec<SpiderWeb>,
+    #[serde(default)]
+    pub earth_cracks: Vec<EarthCrack>,
+    #[serde(default)]
     pub enchantments: Vec<Enchantment>,
     #[serde(default)]
     pub items: Vec<Item>,
@@ -1792,7 +1953,7 @@ impl Game {
         let free: Vec<TileId> = game.board.tile_ids().filter(|&t| game.structure_at(t).is_none()).collect();
         if let Some(tile) = rng.pick(&free) {
             let id = RobberId(game.next_id());
-            game.robbers.push(Robber { id, tile, hp: balance::ROBBER_HP, frozen_through_round: 0 });
+            game.robbers.push(Robber::bandit(id, tile));
         }
         game.season = SeasonState::new(rng);
         game
@@ -1876,6 +2037,10 @@ impl Game {
             round: 0,
             season: SeasonState::default(),
             robbers_quiet_until: 0,
+            spiders_quiet_until: 0,
+            stone_giants_quiet_until: 0,
+            spider_webs: Vec::new(),
+            earth_cracks: Vec::new(),
             enchantments: Vec::new(),
             items: Vec::new(),
             bone_piles: Vec::new(),
@@ -2243,6 +2408,47 @@ impl Game {
         self.robbers.iter().find(|r| r.tile == tile)
     }
 
+    pub fn spider_web_at(&self, tile: TileId) -> Option<&SpiderWeb> {
+        self.spider_webs.iter().find(|w| w.tile == tile)
+    }
+
+    /// The shared hex edge between two adjacent tiles, if any.
+    pub fn shared_edge(&self, a: TileId, b: TileId) -> Option<EdgeId> {
+        let ea = &self.board.tile(a).edges;
+        let eb = &self.board.tile(b).edges;
+        ea.iter().copied().find(|e| eb.contains(e))
+    }
+
+    /// True when `edge` is currently split by an active Stone Giant seismic crack.
+    pub fn is_edge_cracked(&self, edge: EdgeId) -> bool {
+        self.earth_cracks.iter().any(|c| c.edges.contains(&edge))
+    }
+
+    /// True when adjacent tiles `a` and `b` are separated by an active seismic crack.
+    pub fn are_tiles_separated_by_crack(&self, a: TileId, b: TileId) -> bool {
+        self.shared_edge(a, b).is_some_and(|e| self.is_edge_cracked(e))
+    }
+
+    /// Normalized crack openness (`0.0` = sealed, `1.0` = freshly split) for rendering
+    /// gradual per-turn healing along `edge`.
+    pub fn edge_crack_openness(&self, edge: EdgeId) -> f32 {
+        self.earth_cracks
+            .iter()
+            .filter(|c| c.edges.contains(&edge) && c.total_rounds > 0)
+            .map(|c| (c.rounds_remaining as f32 / c.total_rounds as f32).clamp(0.0, 1.0))
+            .fold(0.0_f32, f32::max)
+    }
+
+    /// Maximum simultaneous Spiders allowed on this island.
+    pub fn max_spider_cap(&self) -> u32 {
+        if self.board.tiles.len() >= balance::LARGE_MAP_CREATURE_TILES { 2 } else { 1 }
+    }
+
+    /// Maximum simultaneous Stone Giants allowed on this island.
+    pub fn max_stone_giant_cap(&self) -> u32 {
+        if self.board.tiles.len() >= balance::LARGE_MAP_CREATURE_TILES { 2 } else { 1 }
+    }
+
     pub fn enchantment_at(&self, tile: TileId) -> Option<&Enchantment> {
         self.enchantments.iter().find(|e| e.touches(tile))
     }
@@ -2296,13 +2502,13 @@ impl Game {
     pub fn structure_capturer(&self, tile: TileId) -> Option<PlayerId> {
         let st = self.structure_entry(tile)?;
         if let Some(cap) = st.capturing
-            && self.units_at(tile).any(|u| u.owner == cap)
+            && self.units_at(tile).any(|u| u.owner == cap && !u.is_webbed())
             && !st.owner.is_some_and(|o| self.are_allies(o, cap))
         {
             return Some(cap);
         }
         self.units_at(tile)
-            .find(|u| !st.owner.is_some_and(|o| self.are_allies(o, u.owner)))
+            .find(|u| !u.is_webbed() && !st.owner.is_some_and(|o| self.are_allies(o, u.owner)))
             .map(|u| u.owner)
     }
 
@@ -2313,7 +2519,8 @@ impl Game {
 
     /// True if a bandit or enemy unit is standing on `tile`, contesting `owner`'s structure harvest.
     pub fn structure_contested_for(&self, tile: TileId, owner: PlayerId) -> bool {
-        self.robber_at(tile).is_some() || self.units_at(tile).any(|u| !self.are_allies(u.owner, owner))
+        self.robber_at(tile).is_some_and(|r| r.kind.raids_tiles())
+            || self.units_at(tile).any(|u| !u.is_webbed() && !self.are_allies(u.owner, owner))
     }
 
     pub fn is_shrine(&self, tile: TileId) -> bool {
@@ -2563,18 +2770,27 @@ impl Game {
         let collects_or_tramples_feral = !preexisting_ferals.is_empty()
             && (is_necro || self.units_at(to).count() + 1 > balance::max_units_per_tile(self.faction_of(player)));
         let clears_bone_pile = !self.is_undead(player) && self.bone_pile_at(to).is_some();
+        let hits_web = self.spider_web_at(to).is_some();
         let locks_move =
-            self.warded_against(to, player)
+            hits_web
+                || self.warded_against(to, player)
                 || (can_collect && self.item_at(to).is_some())
                 || clears_bone_pile
                 || collects_or_tramples_feral;
         let u = self.units.iter_mut().find(|u| u.id == unit).expect("checked");
         u.tile = to;
-        u.ap = new_ap;
+        u.ap = if hits_web { 0 } else { new_ap };
+        if hits_web {
+            u.action_ready = false;
+        }
         u.move_anchor = if locks_move { None } else { new_anchor };
         self.crumble_overflow_feral_skeletons(player, to, &preexisting_ferals);
         self.clear_abandoned_capture(from, player);
         self.log(Event::UnitMoved { player, unit, from, to });
+        if hits_web {
+            self.snare_units_in_web(player, &[unit], to);
+            return Ok(());
+        }
         if !self.ward_hits_unit(player, unit, to) {
             return Ok(());
         }
@@ -2631,9 +2847,11 @@ impl Game {
         let clears_bone_pile = !trial.is_undead(player) && trial.bone_pile_at(to).is_some();
         let warded = trial.warded_against(to, player);
         let has_item = trial.item_at(to).is_some();
+        let hits_web = trial.spider_web_at(to).is_some();
 
         for (uid, from, new_anchor, new_ap, can_collect, is_necro) in &mover_plans {
-            let locks = warded
+            let locks = hits_web
+                || warded
                 || (*can_collect && has_item)
                 || clears_bone_pile
                 || will_overflow_feral
@@ -2641,7 +2859,10 @@ impl Game {
                 || (*is_necro && !riding_skels.is_empty());
             if let Some(u) = trial.units.iter_mut().find(|u| u.id == *uid) {
                 u.tile = to;
-                u.ap = *new_ap;
+                u.ap = if hits_web { 0 } else { *new_ap };
+                if hits_web {
+                    u.action_ready = false;
+                }
                 u.move_anchor = if locks { None } else { *new_anchor };
             }
             trial.clear_abandoned_capture(*from, player);
@@ -2651,6 +2872,10 @@ impl Game {
             if let Some(s) = trial.units.iter_mut().find(|u| u.id == sid) {
                 s.tile = to;
                 s.move_anchor = None;
+                if hits_web {
+                    s.ap = 0;
+                    s.action_ready = false;
+                }
             }
             trial.clear_abandoned_capture(from, player);
             trial.log(Event::UnitMoved { player, unit: sid, from, to });
@@ -2658,6 +2883,15 @@ impl Game {
 
         // Crumble any overflow preexisting feral Skeletons on `to` so total stays <= max_units_per_tile.
         trial.crumble_overflow_feral_skeletons(player, to, &preexisting_ferals);
+
+        if hits_web {
+            let mut trapped: Vec<UnitId> = mover_plans.iter().map(|(uid, ..)| *uid).collect();
+            trapped.extend(riding_skels.iter().map(|&(sid, _)| sid));
+            trial.snare_units_in_web(player, &trapped, to);
+            *self = trial;
+            *rng = trial_rng;
+            return Ok(());
+        }
 
         // Apply ward hits, bone pile clearing, item pickups, and structure arrival.
         let mut bone_cleared = false;
@@ -3122,14 +3356,29 @@ impl Game {
         let mods = self.seasonal_modifiers();
         let season = self.season.current;
         let faction = self.faction_of(player);
+        let mut freed_from_web: Vec<(UnitId, TileId)> = Vec::new();
         for unit in self.units.iter_mut().filter(|u| u.owner == player) {
-            unit.ap = mods.apply_unit_movement_for(unit.base_max_ap(), season, faction);
-            unit.action_ready = true;
+            if unit.webbed_turns > 0 {
+                unit.webbed_turns -= 1;
+                if unit.webbed_turns == 0 {
+                    freed_from_web.push((unit.id, unit.tile));
+                }
+            }
+            if unit.webbed_turns > 0 {
+                unit.ap = 0;
+                unit.action_ready = false;
+            } else {
+                unit.ap = mods.apply_unit_movement_for(unit.base_max_ap(), season, faction);
+                unit.action_ready = true;
+            }
             unit.attacked_this_turn = false;
             unit.cast_this_turn = false;
             unit.move_anchor = None;
         }
         self.log(Event::TurnStarted { player, round: self.round });
+        for (unit, tile) in freed_from_web {
+            self.log(Event::UnitFreedFromWeb { player, unit, tile });
+        }
 
         if self.check_koth_turn_start_victory(player) {
             return;
@@ -3151,6 +3400,7 @@ impl Game {
     pub fn end_round(&mut self, rng: &mut Rng) {
         let round = self.round;
         self.settle_recurring_trades();
+        self.expire_webs_and_cracks(round);
         self.advance_bandits(rng);
         self.expire_enchantments();
         self.expire_disease_and_bone_piles(round);

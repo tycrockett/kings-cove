@@ -59,7 +59,7 @@ fn unit_mut(g: &mut Game, id: UnitId) -> &mut Unit {
 fn spawn_robber(g: &mut Game, tile: TileId) -> RobberId {
     let id = RobberId(g.next_piece_id);
     g.next_piece_id += 1;
-    g.robbers.push(Robber { id, tile, hp: balance::ROBBER_HP, frozen_through_round: 0 });
+    g.robbers.push(Robber::bandit(id, tile));
     id
 }
 
@@ -142,6 +142,7 @@ fn necromancer_spawns_solo_ramps_two_until_four_then_one_to_eight_and_never_adop
     g.buildings[v0.index()] = Some(Building::new(P0, BuildingKind::Town)); // Barrow -> Drowned Ground at t0
     g.tile_buildings[t0.index()] = Some(TileBuilding::new(P0, TileBuildingKind::RuneVault));
     g.season.current = Season::Autumn;
+    g.robbers_quiet_until = 99;
     g.players[0].resources = res(10, 10, 10, 10, 5);
 
     // 1. Rune-Vault spawns a SOLO 3 HP Necromancer at end of turn (0 Skeletons on its birth turn!).
@@ -241,6 +242,7 @@ fn necromancer_spawns_one_per_turn_up_to_six_and_wandering_skeletons_count_towar
     let v0 = g.board.tile(t0).vertices[0];
     g.buildings[v0.index()] = Some(Building::new(P0, BuildingKind::Town));
     g.season.current = Season::Autumn;
+    g.robbers_quiet_until = 99;
 
     let necro = spawn_unit(&mut g, P0, UnitKind::Necromancer, t0);
     // Place 2 wandering feral Skeletons far away: they count toward the 6 * 1 = 6 cap!
@@ -298,6 +300,7 @@ fn rune_vault_heals_adjacent_necromancers_one_hp_per_turn_even_in_summer() {
 
     // In Autumn on Drowned Ground away from Rune-Vault, Necromancer still only heals via Rune-Vault.
     g.season.current = Season::Autumn;
+    g.robbers_quiet_until = 99;
     g.players[0].resources = res(10, 10, 10, 10, 10);
     full_round_back_to(&mut g, P0, &mut rng);
     assert_eq!(g.unit(necro_adj).unwrap().hp, 3, "Rune-Vault heals +1 HP per turn (not +2)");
@@ -325,6 +328,7 @@ fn pied_piper_auto_pull_feral_skeletons_and_summer_dried_mist_weakness() {
 
     // Before end of turn, both solo Skeletons are Feral (neither shares a tile with `necro`).
     g.season.current = Season::Autumn;
+    g.robbers_quiet_until = 99;
     assert_eq!(g.necro_pull_radius(), 1);
     assert!(g.is_feral_skeleton(g.unit(skel_adj).unwrap()));
     assert!(g.is_feral_skeleton(g.unit(skel_far).unwrap()));
@@ -381,6 +385,7 @@ fn fallen_bones_drop_on_all_deaths_auto_rise_at_end_of_turn_within_one_tile_and_
 
     g.players[0].resources = res(10, 10, 10, 10, 0);
     g.season.current = Season::Autumn;
+    g.robbers_quiet_until = 99;
 
     // 1. Killing ANY unit (including a civilian Villager or bandit) grants +1 Mana AND drops Fallen Bones.
     g.apply(P0, Action::Attack { unit: killer, target: Target::Unit(civilian) }, &mut rng).unwrap();

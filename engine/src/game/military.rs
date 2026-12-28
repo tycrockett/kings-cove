@@ -51,6 +51,9 @@ impl Game {
 
     pub(super) fn ready_unit(&self, player: PlayerId, id: UnitId) -> Result<&Unit, RuleError> {
         let unit = self.owned_unit(player, id)?;
+        if unit.is_webbed() {
+            return Err(RuleError::UnitWebbed);
+        }
         if !unit.action_ready {
             return Err(RuleError::UnitExhausted);
         }
@@ -208,7 +211,11 @@ impl Game {
                 let mut candidates = self.board.vertex(v).tiles.clone();
                 candidates.sort();
                 candidates.dedup();
-                candidates.retain(|&t| self.can_stack_unit_on(owner, None, t) && self.item_at(t).is_none());
+                candidates.retain(|&t| {
+                    self.can_stack_unit_on(owner, None, t)
+                        && self.item_at(t).is_none()
+                        && self.spider_web_at(t).is_none()
+                });
                 candidates
                     .iter()
                     .copied()
@@ -220,14 +227,20 @@ impl Game {
                 if tb_tile.index() >= self.board.tiles.len() {
                     return None;
                 }
-                let tb_valid = self.can_stack_unit_on(owner, None, tb_tile) && self.item_at(tb_tile).is_none();
+                let tb_valid = self.can_stack_unit_on(owner, None, tb_tile)
+                    && self.item_at(tb_tile).is_none()
+                    && self.spider_web_at(tb_tile).is_none();
                 if tb_valid && !self.warded_against(tb_tile, owner) {
                     return Some(tb_tile);
                 }
                 let mut nbs = self.board.tile(tb_tile).neighbors.clone();
                 nbs.sort();
                 nbs.dedup();
-                nbs.retain(|&t| self.can_stack_unit_on(owner, None, t) && self.item_at(t).is_none());
+                nbs.retain(|&t| {
+                    self.can_stack_unit_on(owner, None, t)
+                        && self.item_at(t).is_none()
+                        && self.spider_web_at(t).is_none()
+                });
                 nbs.iter()
                     .copied()
                     .find(|&t| !self.warded_against(t, owner) && self.tile_unit_count(t) == 0)
@@ -236,7 +249,11 @@ impl Game {
                     .or_else(|| nbs.first().copied())
             }
             RecruitSource::Necromancer(necro_id) => {
-                let n_tile = self.unit(necro_id)?.tile;
+                let n = self.unit(necro_id)?;
+                if n.is_webbed() {
+                    return None;
+                }
+                let n_tile = n.tile;
                 let self_valid = self.can_stack_unit_on(owner, None, n_tile) && self.item_at(n_tile).is_none();
                 if self_valid && !self.warded_against(n_tile, owner) {
                     Some(n_tile)
@@ -428,7 +445,7 @@ impl Game {
         let mut necro_ids: Vec<UnitId> = self
             .units
             .iter()
-            .filter(|u| u.owner == owner && u.kind == UnitKind::Necromancer)
+            .filter(|u| u.owner == owner && u.kind == UnitKind::Necromancer && !u.is_webbed())
             .map(|u| u.id)
             .collect();
         necro_ids.sort();
@@ -450,7 +467,9 @@ impl Game {
                     .filter(|u| {
                         u.owner == owner
                             && u.kind == UnitKind::Skeleton
+                            && !u.is_webbed()
                             && nbs.contains(&u.tile)
+                            && !self.are_tiles_separated_by_crack(u.tile, n_tile)
                             && !self.units_at(u.tile).any(|n| n.owner == owner && n.kind == UnitKind::Necromancer)
                     })
                     .map(|u| (u.id, u.tile))
@@ -479,7 +498,7 @@ impl Game {
         let mut feral_ids: Vec<UnitId> = self
             .units
             .iter()
-            .filter(|u| u.owner == owner && self.is_feral_skeleton(u))
+            .filter(|u| u.owner == owner && !u.is_webbed() && self.is_feral_skeleton(u))
             .map(|u| u.id)
             .collect();
         feral_ids.sort();
@@ -512,10 +531,14 @@ impl Game {
                     .neighbors
                     .iter()
                     .copied()
-                    .filter(|&nb| self.can_stack_unit_on(owner, Some(sid), nb))
+                    .filter(|&nb| {
+                        self.can_stack_unit_on(owner, Some(sid), nb)
+                            && !self.are_tiles_separated_by_crack(from, nb)
+                    })
                     .collect();
                 nbs.sort();
                 if let Some(dest) = rng.pick(&nbs) {
+                    let hits_web = self.spider_web_at(dest).is_some();
                     if let Some(s) = self.units.iter_mut().find(|u| u.id == sid) {
                         s.tile = dest;
                         s.move_anchor = None;
@@ -523,6 +546,10 @@ impl Game {
                     cur_tile = dest;
                     self.clear_abandoned_capture(from, owner);
                     self.log(Event::UnitMoved { player: owner, unit: sid, from, to: dest });
+                    if hits_web {
+                        self.snare_units_in_web(owner, &[sid], dest);
+                        continue;
+                    }
                     if !self.ward_hits_unit(owner, sid, dest) {
                         continue;
                     }
@@ -541,11 +568,14 @@ impl Game {
             let adj_tiles = self.board.tile(cur_tile).neighbors.clone();
             let mut targets: Vec<FeralTarget> = Vec::new();
             for &nt in &adj_tiles {
+                if self.are_tiles_separated_by_crack(cur_tile, nt) {
+                    continue;
+                }
                 if let Some(r) = self.robber_at(nt) {
                     targets.push(FeralTarget::Bandit(r.id, nt));
                 }
                 for u in self.units_at(nt) {
-                    if !self.are_allies(u.owner, owner) {
+                    if !u.is_webbed() && !self.are_allies(u.owner, owner) {
                         targets.push(FeralTarget::EnemyUnit(u.id, nt));
                     }
                 }
@@ -559,7 +589,12 @@ impl Game {
                     }
                 }
             }
-            for t in std::iter::once(cur_tile).chain(adj_tiles.iter().copied()) {
+            for t in std::iter::once(cur_tile).chain(
+                adj_tiles
+                    .iter()
+                    .copied()
+                    .filter(|&nt| !self.are_tiles_separated_by_crack(cur_tile, nt)),
+            ) {
                 if let Some(tb) = self.tile_building(t) {
                     if !self.are_allies(tb.owner, owner) {
                         targets.push(FeralTarget::EnemyTileBuilding(t));
@@ -758,6 +793,9 @@ impl Game {
         if unit.kind == UnitKind::Skeleton {
             return Err(RuleError::InvalidTarget);
         }
+        if unit.is_webbed() {
+            return Err(RuleError::UnitWebbed);
+        }
         if unit.blockade.is_some() {
             return Err(RuleError::Blockading);
         }
@@ -799,12 +837,17 @@ impl Game {
                 if seen.contains_key(&nb) {
                     continue;
                 }
+                if self.are_tiles_separated_by_crack(cur, nb) {
+                    continue;
+                }
                 if !self.can_stack_count_on(player, group, group.len(), nb, true) {
                     continue;
                 }
                 let next_d = d + 1;
                 seen.insert(nb, next_d);
-                let stops = self.warded_against(nb, player) || (can_collect && self.item_at(nb).is_some());
+                let stops = self.spider_web_at(nb).is_some()
+                    || self.warded_against(nb, player)
+                    || (can_collect && self.item_at(nb).is_some());
                 if !stops {
                     queue.push_back((nb, next_d));
                 }
@@ -1128,6 +1171,7 @@ impl Game {
             .units_at(primary.tile)
             .filter(|u| {
                 u.id != primary_uid
+                    && !u.is_webbed()
                     && u.summoner != Some(primary_uid)
                     && !self.are_allies(u.owner, attacker.owner)
             })
@@ -1160,17 +1204,20 @@ impl Game {
                 if dist == 0 || dist > range {
                     return Err(RuleError::NotAdjacent);
                 }
+                if range == 1 && self.are_tiles_separated_by_crack(attacker.tile, robber.tile) {
+                    return Err(RuleError::NotAdjacent);
+                }
                 let (heal, toll) = if undead_attacker {
-                    (0, balance::robber_soul_toll_amount())
+                    (0, robber.kind.soul_toll())
                 } else {
-                    (balance::robber_kill_heal_amount(), 0)
+                    (robber.kind.kill_heal(), 0)
                 };
                 (
                     CombatTargetClass::UnitOrRobber,
                     robber.hp,
                     false,
                     None,
-                    balance::XP_KILL_LIGHT,
+                    robber.kind.kill_xp(),
                     heal,
                     toll,
                 )
@@ -1183,8 +1230,14 @@ impl Game {
                 if self.are_allies(other.owner, attacker.owner) {
                     return Err(RuleError::InvalidTarget);
                 }
+                if other.is_webbed() {
+                    return Err(RuleError::UnitWebbed);
+                }
                 let dist = self.board.tile_hex_distance(attacker.tile, other.tile);
                 if dist == 0 || dist > range {
+                    return Err(RuleError::NotAdjacent);
+                }
+                if range == 1 && self.are_tiles_separated_by_crack(attacker.tile, other.tile) {
                     return Err(RuleError::NotAdjacent);
                 }
                 let (heal, toll) = if undead_attacker {
@@ -1256,6 +1309,9 @@ impl Game {
                 if self.board.tile_hex_distance(attacker.tile, t) > range {
                     return Err(RuleError::NotAdjacent);
                 }
+                if range == 1 && attacker.tile != t && self.are_tiles_separated_by_crack(attacker.tile, t) {
+                    return Err(RuleError::NotAdjacent);
+                }
                 let heal = if !undead_attacker && attacker.kind == UnitKind::BatteringRam {
                     balance::RAM_RAZE_LIGHT_HEAL
                 } else {
@@ -1267,6 +1323,23 @@ impl Game {
                     0
                 };
                 (CombatTargetClass::LightStructure, tb.hp, false, None, balance::XP_DESTROY_BUILDING, heal, toll)
+            }
+            Target::SpiderWeb(t) => {
+                if attacker.kind.unit_damage() == 0 {
+                    return Err(RuleError::InvalidTarget);
+                }
+                let web = self.spider_web_at(t).ok_or(RuleError::InvalidTarget)?;
+                if self.units_at(t).next().is_some() {
+                    return Err(RuleError::InvalidTarget);
+                }
+                let dist = self.board.tile_hex_distance(attacker.tile, t);
+                if dist == 0 || dist > range {
+                    return Err(RuleError::NotAdjacent);
+                }
+                if range == 1 && self.are_tiles_separated_by_crack(attacker.tile, t) {
+                    return Err(RuleError::NotAdjacent);
+                }
+                (CombatTargetClass::UnitOrRobber, web.hp, false, None, 0, 0, 0)
             }
         };
 
@@ -1337,6 +1410,9 @@ impl Game {
         if self.is_feral_skeleton(attacker) {
             return Err(RuleError::InvalidTarget);
         }
+        if attacker.is_webbed() {
+            return Err(RuleError::UnitWebbed);
+        }
         if attacker.blockade.is_some() {
             return Err(RuleError::Blockading);
         }
@@ -1353,6 +1429,9 @@ impl Game {
         let Some(unit) = self.unit(id) else {
             return Vec::new();
         };
+        if unit.is_webbed() {
+            return Vec::new();
+        }
         let range = unit.kind.attack_range();
         if range == 0 {
             return Vec::new();
@@ -1361,6 +1440,12 @@ impl Game {
         let mut candidates: Vec<Target> = Vec::new();
         candidates.extend(self.robbers.iter().filter(|r| in_range.contains(&r.tile)).map(|r| Target::Robber(r.id)));
         candidates.extend(self.units.iter().filter(|u| in_range.contains(&u.tile)).map(|u| Target::Unit(u.id)));
+        candidates.extend(
+            self.spider_webs
+                .iter()
+                .filter(|w| in_range.contains(&w.tile) && self.units_at(w.tile).next().is_none())
+                .map(|w| Target::SpiderWeb(w.tile)),
+        );
         let mut vertices: Vec<VertexId> = Vec::new();
         let mut edges: Vec<EdgeId> = Vec::new();
         let reach_tiles =
@@ -1382,6 +1467,9 @@ impl Game {
 
     pub fn combat_preview(&self, attacker: UnitId, target: Target) -> Result<CombatPreview, RuleError> {
         let unit = self.unit(attacker).ok_or(RuleError::NoSuchUnit)?;
+        if unit.is_webbed() {
+            return Err(RuleError::UnitWebbed);
+        }
         if unit.blockade.is_some() {
             return Err(RuleError::Blockading);
         }
@@ -1399,6 +1487,9 @@ impl Game {
             let attacker = self.owned_unit(player, id)?;
             if self.is_feral_skeleton(attacker) {
                 return Err(RuleError::InvalidTarget);
+            }
+            if attacker.is_webbed() {
+                return Err(RuleError::UnitWebbed);
             }
             if attacker.blockade.is_some() {
                 return Err(RuleError::Blockading);
@@ -1463,6 +1554,11 @@ impl Game {
                 self.log(Event::UnitAttacked { attacker: player, unit: id, from: attacker_tile, to: t, damage: dmg });
                 self.damage_tile_building(player, Some(id), t, dmg);
             }
+            Target::SpiderWeb(t) => {
+                let dmg = resolved.preview.damage;
+                self.log(Event::UnitAttacked { attacker: player, unit: id, from: attacker_tile, to: t, damage: dmg });
+                self.damage_spider_web(player, t, dmg);
+            }
         }
         Ok(())
     }
@@ -1474,11 +1570,16 @@ impl Game {
         tile: TileId,
         damage: u32,
     ) {
-        let enemy_unit = self.units_at(tile).find(|u| !self.are_allies(u.owner, attacker)).map(|u| u.id);
+        let enemy_unit = self
+            .units_at(tile)
+            .find(|u| !u.is_webbed() && !self.are_allies(u.owner, attacker))
+            .map(|u| u.id);
         if let Some(uid) = enemy_unit {
             self.damage_unit(Some(attacker), attacker_unit, uid, damage);
         } else if let Some(rid) = self.robber_at(tile).map(|r| r.id) {
             self.damage_robber(attacker, attacker_unit, rid, damage);
+        } else if self.spider_web_at(tile).is_some() && self.units_at(tile).next().is_none() {
+            self.damage_spider_web(attacker, tile, damage);
         }
     }
 
@@ -1538,6 +1639,15 @@ impl Game {
         }
     }
 
+    /// Modest resource bounty granted when defeating a neutral creature of `kind` standing on `tile`.
+    pub fn robber_bounty_for(&self, kind: crate::game::RobberKind, tile: TileId) -> Resources {
+        match kind {
+            crate::game::RobberKind::Bandit => self.robber_bounty(tile),
+            crate::game::RobberKind::Spider => balance::SPIDER_BOUNTY,
+            crate::game::RobberKind::StoneGiant => balance::STONE_GIANT_BOUNTY,
+        }
+    }
+
     /// Modest resource bounty granted when defeating a bandit standing on `tile`.
     pub fn robber_bounty(&self, tile: TileId) -> Resources {
         let info = self.board.tile(tile);
@@ -1561,6 +1671,7 @@ impl Game {
     ) {
         let Some(i) = self.robbers.iter().position(|r| r.id == robber_id) else { return };
         let tile = self.robbers[i].tile;
+        let kind = self.robbers[i].kind;
         let hp_left = self.robbers[i].hp.saturating_sub(damage);
         self.robbers[i].hp = hp_left;
         if let Some(pl) = self.players.get_mut(attacker.index()) {
@@ -1569,22 +1680,32 @@ impl Game {
         self.log(Event::RobberDamaged { robber: robber_id, tile, damage, hp_left });
         if hp_left == 0 {
             self.robbers.remove(i);
-            let cooldown = self.seasonal_modifiers().robber_respawn_rounds;
-            self.robbers_quiet_until = self.round + cooldown;
-            let bounty = self.robber_bounty(tile);
+            match kind {
+                crate::game::RobberKind::Bandit => {
+                    let cooldown = self.seasonal_modifiers().robber_respawn_rounds;
+                    self.robbers_quiet_until = self.round + cooldown;
+                }
+                crate::game::RobberKind::Spider => {
+                    self.spiders_quiet_until = self.round + balance::SPIDER_RESPAWN_ROUNDS;
+                }
+                crate::game::RobberKind::StoneGiant => {
+                    self.stone_giants_quiet_until = self.round + balance::STONE_GIANT_RESPAWN_ROUNDS;
+                }
+            }
+            let bounty = self.robber_bounty_for(kind, tile);
             self.players[attacker.index()].resources.add(&bounty);
             self.log(Event::RobberKilled { by: attacker, robber: robber_id, tile, bounty });
-            if self.bone_pile_at(tile).is_none() {
+            if !matches!(kind, crate::game::RobberKind::StoneGiant) && self.bone_pile_at(tile).is_none() {
                 self.bone_piles.push(BonePile { tile, last_round: self.round + balance::BONE_PILE_DURATION });
                 self.log(Event::BonePileDropped { tile });
             }
             if let Some(killer) = attacker_unit {
-                self.award_unit_xp(killer, balance::XP_KILL_LIGHT);
+                self.award_unit_xp(killer, kind.kill_xp());
             }
             if self.is_undead(attacker) {
-                self.harvest_soul_toll(attacker, attacker_unit, tile, balance::robber_soul_toll_amount());
+                self.harvest_soul_toll(attacker, attacker_unit, tile, kind.soul_toll());
             } else if let Some(killer) = attacker_unit {
-                self.heal_unit_from_kill(killer, balance::robber_kill_heal_amount());
+                self.heal_unit_from_kill(killer, kind.kill_heal());
             }
         }
     }
@@ -1841,7 +1962,9 @@ impl Game {
         let victims: Vec<(UnitId, TileId)> = self
             .units
             .iter()
-            .filter(|u| u.owner == player && !u.kind.is_undead() && self.diseased_tile_at(u.tile).is_some())
+            .filter(|u| {
+                u.owner == player && !u.is_webbed() && !u.kind.is_undead() && self.diseased_tile_at(u.tile).is_some()
+            })
             .map(|u| (u.id, u.tile))
             .collect();
         let dmg = balance::DISEASED_TILE_DAMAGE;

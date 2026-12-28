@@ -77,7 +77,7 @@ pub(super) fn allocate_seasonal_total(weights: &[u32], target: u32) -> Vec<u32> 
 
 impl Game {
     pub(super) fn tile_harvest_blocked(&self, tile: TileId) -> Option<HarvestBlock> {
-        if self.robber_at(tile).is_some() {
+        if self.robber_at(tile).is_some_and(|r| r.kind.blocks_production()) {
             Some(HarvestBlock::Robber)
         } else if let Some(u) = self.units_at(tile).find(|u| u.blockade.is_some()) {
             Some(HarvestBlock::Blockade(u.owner))

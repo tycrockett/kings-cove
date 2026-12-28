@@ -21,11 +21,12 @@ pub use contracts::{
     StructureIncomeProjection, TileHarvestProjection, UnitDeficit, UnitUpkeepEntry, UpkeepBreakdown, VictoryReason,
 };
 pub use game::{
-    Action, ActiveSeasonalEvent, Answer, Blockade, BonePile, Building, BuildingKind, DiseasedTile, Enchantment, Event,
-    GAME_SCHEMA_VERSION, Game, Item, ItemKind, LoggedEvent, MageBranch, MageSpellTarget, MoveAnchor, Phase, Player,
-    PlayerStats, RecurringTrade, RecurringTradeProposal, RepairTarget, Road, Robber, RuleError, Season, SeasonState,
-    SeasonalEvent, SeasonalModifiers, SetupPlacing, Spell, StarvationWarning, Structure, StructureKind, Target,
-    TileBuilding, TileBuildingKind, TradeOffer, Unit, UnitKind, suggest_offer,
+    Action, ActiveSeasonalEvent, Answer, Blockade, BonePile, Building, BuildingKind, DiseasedTile, EarthCrack,
+    Enchantment, Event, GAME_SCHEMA_VERSION, Game, Item, ItemKind, LoggedEvent, MageBranch, MageSpellTarget,
+    MoveAnchor, Phase, Player, PlayerStats, RecurringTrade, RecurringTradeProposal, RepairTarget, Road, Robber,
+    RobberKind, RuleError, Season, SeasonState, SeasonalEvent, SeasonalModifiers, SetupPlacing, Spell, SpiderWeb,
+    StarvationWarning, Structure, StructureKind, Target, TileBuilding, TileBuildingKind, TradeOffer, Unit, UnitKind,
+    suggest_offer,
 };
 pub use queries::{
     EdgeContext, GlobalSpellOption, MageSpellOption, MageUpgradeContext, PlayerHudSummary, SpawnerStatus, TileContext,

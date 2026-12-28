@@ -302,7 +302,9 @@ fn blocking_precedence_robber_over_blockade_over_frost_emits_once_per_tile() {
     }
 
     // t_robber: Robber + Blockade + Frost -> Robber wins.
-    g.robbers.push(Robber { id: RobberId(1), tile: t_robber, hp: balance::ROBBER_HP, frozen_through_round: 10 });
+    let mut r = Robber::bandit(RobberId(1), t_robber);
+    r.frozen_through_round = 10;
+    g.robbers.push(r);
     let mut blockader_a = Unit::new(UnitId(10), P0, UnitKind::Knight, t_robber);
     blockader_a.blockade = Some(Blockade::Holding);
     g.units.push(blockader_a);
@@ -731,7 +733,9 @@ fn economy_projection_matches_actual_begin_turn_execution_bit_for_bit() {
     g.enchantments.push(Enchantment { tile: TileId(0), spell: Spell::Bounty, caster: P1, last_round: 10 });
 
     // Block TileId(1) with a Robber and TileId(2) with Frost.
-    g.robbers.push(Robber { id: RobberId(1), tile: TileId(1), hp: balance::ROBBER_HP, frozen_through_round: 10 });
+    let mut r = Robber::bandit(RobberId(1), TileId(1));
+    r.frozen_through_round = 10;
+    g.robbers.push(r);
     g.enchantments.push(Enchantment { tile: TileId(2), spell: Spell::Frost, caster: P0, last_round: 10 });
 
     // Held LumberMill on barren TileId(4) (+1 Wood).

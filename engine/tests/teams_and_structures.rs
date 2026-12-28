@@ -166,7 +166,7 @@ fn enemy_or_bandit_can_steal_unguarded_structure() {
 
     // Now P0 Lures a bandit onto P1's unguarded Mill -> bandit immediately seizes it!
     let bandit_start = g.board.tile(t2).neighbors.iter().copied().find(|&t| t != t1 && !g.occupied(t)).unwrap();
-    g.robbers.push(Robber { id: RobberId(50), tile: bandit_start, hp: balance::ROBBER_HP, frozen_through_round: 0 });
+    g.robbers.push(Robber::bandit(RobberId(50), bandit_start));
     g.players[0].resources.mana = 10;
     let seq = g.event_seq;
     g.apply(P0, Action::CastSpell { spell: Spell::Lure, tiles: vec![bandit_start, t1] }, &mut rng).unwrap();

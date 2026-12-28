@@ -53,7 +53,7 @@ fn spawn_unit(g: &mut Game, owner: PlayerId, kind: UnitKind, tile: TileId, ap: u
 fn spawn_robber(g: &mut Game, tile: TileId) -> RobberId {
     let id = RobberId(g.next_piece_id);
     g.next_piece_id += 1;
-    g.robbers.push(Robber { id, tile, hp: balance::ROBBER_HP, frozen_through_round: 0 });
+    g.robbers.push(Robber::bandit(id, tile));
     id
 }
 
@@ -84,6 +84,7 @@ fn target_hp(g: &Game, target: Target) -> Option<u32> {
         Target::Building(v) => g.building(v).map(|b| b.hp),
         Target::Road(e) => g.road(e).map(|r| r.hp),
         Target::TileBuilding(t) => g.tile_building(t).map(|tb| tb.hp),
+        Target::SpiderWeb(t) => g.spider_web_at(t).map(|w| w.hp),
     }
 }
 
@@ -1954,7 +1955,9 @@ fn archer_recruits_from_archery_range_matches_knight_speed_and_attacks_up_to_two
     let enemy_d3 = spawn_unit(&mut g, P1, UnitKind::Knight, dist3, 0);
     let robber_d2 = RobberId(g.next_piece_id);
     g.next_piece_id += 1;
-    g.robbers.push(Robber { id: robber_d2, tile: dist2_b, hp: balance::ROBBER_HP, frozen_through_round: 99 });
+    let mut r = Robber::bandit(robber_d2, dist2_b);
+    r.frozen_through_round = 99;
+    g.robbers.push(r);
     place_tile_building(&mut g, dist2_c, P1, TileBuildingKind::Armory, None);
 
     // Enemy Town on a vertex touching `dist1` (but NOT `center`) -> in range (distance 2)!

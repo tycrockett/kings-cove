@@ -1249,7 +1249,7 @@ fn safe_retreat_tile(g: &Game, me: PlayerId, unit: &Unit, prefer_range_for: Opti
     let spent = unit.move_anchor.map_or(0, |a| a.ap_at_origin.saturating_sub(unit.ap));
     let mut best_tile: Option<(i64, TileId)> = None;
     for (tile, dist) in g.move_distances(me, unit.id) {
-        if dist <= spent || g.warded_against(tile, me) {
+        if dist <= spent || g.warded_against(tile, me) || g.spider_web_at(tile).is_some() {
             continue;
         }
         let min_enemy = enemy_melee
@@ -1351,14 +1351,19 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
         let preview = g.combat_preview(unit.id, target).ok();
         match target {
             Target::Robber(r) => g.robber(r).map_or(0, |r| {
-                let own_yield = stakes.own(g, r.tile);
+                let own_yield = if r.kind.blocks_production() { stakes.own(g, r.tile) } else { 0 };
                 let winter_bonus = if winter_raids && own_yield > 0 {
                     if g.board.tile(r.tile).resource == Resource::Food { 30 } else { 18 }
                 } else {
                     0
                 };
+                let creature_bonus = match r.kind {
+                    crate::RobberKind::Bandit => structure_bonus(g.structure_at(r.tile)) + 4,
+                    crate::RobberKind::Spider => 8,
+                    crate::RobberKind::StoneGiant => 10,
+                };
                 let kill_bonus = if preview.as_ref().is_some_and(|p| p.destroys_target) { 12 } else { 0 };
-                own_yield + structure_bonus(g.structure_at(r.tile)) + winter_bonus + kill_bonus + 4
+                own_yield + creature_bonus + winter_bonus + kill_bonus
             }),
             Target::Unit(u) => {
                 let Some(enemy) = g.unit(u) else { return 0 };
@@ -1420,6 +1425,7 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
                 w * 5 + destroy_bonus
             }),
             Target::Road(e) => g.road(e).map_or(0, |r| stakes.weights[r.owner.index()]),
+            Target::SpiderWeb(_) => 2,
         }
     };
     let targets = g.attack_targets(stakes.me, unit.id);
@@ -1448,7 +1454,7 @@ fn unit_order(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Option<Ac
                         !g.are_allies(tb.owner, stakes.me) && stakes.weights[tb.owner.index()] > 0
                     }),
                     Target::Robber(r) => g.robber(r).is_some_and(|rb| stakes.own(g, rb.tile) > 0),
-                    Target::Road(_) => false,
+                    Target::Road(_) | Target::SpiderWeb(_) => false,
                 })
         });
         if has_ready_strike {
@@ -1904,15 +1910,24 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
     if effective_unit_dmg > 0 && !unit.attacked_this_turn {
         let winter_raids = g.seasonal_modifiers().bandits_winter_active;
         for r in &g.robbers {
-            let own_yield = stakes.own(g, r.tile);
+            let own_yield = if r.kind.blocks_production() { stakes.own(g, r.tile) } else { 0 };
             let winter_bonus = if winter_raids && own_yield > 0 {
                 if g.board.tile(r.tile).resource == Resource::Food { 28 } else { 16 }
             } else {
                 0
             };
-            let worth = 2 * own_yield + structure_bonus(g.structure_at(r.tile)) + winter_bonus;
+            let struct_bonus = if r.kind.raids_tiles() { structure_bonus(g.structure_at(r.tile)) } else { 0 };
+            let bounty_bonus = match r.kind {
+                crate::RobberKind::Bandit => 0,
+                crate::RobberKind::Spider => 6,
+                crate::RobberKind::StoneGiant => 8,
+            };
+            let worth = 2 * own_yield + struct_bonus + winter_bonus + bounty_bonus;
             if worth > 0 {
                 for t in g.board.tiles_in_range(r.tile, effective_range) {
+                    if effective_range == 1 && g.are_tiles_separated_by_crack(t, r.tile) {
+                        continue;
+                    }
                     list.push((t, worth));
                 }
             }
@@ -1922,11 +1937,15 @@ fn goals(g: &Game, stakes: &Stakes, style: Style, unit: &Unit) -> Vec<(TileId, i
 }
 
 fn routes_for_group(g: &Game, owner: PlayerId, group: &[UnitId], from: TileId) -> Vec<Option<(u32, TileId)>> {
-    let open = |t: TileId| g.can_stack_count_on(owner, group, group.len(), t, true) && !g.warded_against(t, owner);
+    let open = |t: TileId| {
+        g.can_stack_count_on(owner, group, group.len(), t, true)
+            && !g.warded_against(t, owner)
+            && g.spider_web_at(t).is_none()
+    };
     let mut routes = vec![None; g.board.tiles.len()];
     let mut queue = std::collections::VecDeque::new();
     for &n in &g.board.tile(from).neighbors {
-        if open(n) {
+        if open(n) && !g.are_tiles_separated_by_crack(from, n) {
             routes[n.index()] = Some((1, n));
             queue.push_back(n);
         }
@@ -1934,7 +1953,7 @@ fn routes_for_group(g: &Game, owner: PlayerId, group: &[UnitId], from: TileId) -
     while let Some(t) = queue.pop_front() {
         let (dist, first) = routes[t.index()].expect("queued tiles are routed");
         for &n in &g.board.tile(t).neighbors {
-            if n != from && routes[n.index()].is_none() && open(n) {
+            if n != from && routes[n.index()].is_none() && open(n) && !g.are_tiles_separated_by_crack(t, n) {
                 routes[n.index()] = Some((dist + 1, first));
                 queue.push_back(n);
             }
@@ -2043,9 +2062,9 @@ fn cast_global_spell(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng
             consider(Spell::SeaMist, &[t], stakes.harm(g, t));
         }
     }
-    if !g.robbers.is_empty() {
+    if g.robbers.iter().any(|r| r.kind.affected_by_lure_and_press_gang()) {
         if faction == Faction::Undead {
-            for r in &g.robbers {
+            for r in g.robbers.iter().filter(|r| r.kind.affected_by_lure_and_press_gang()) {
                 let score = stakes.own(g, r.tile) + structure_bonus(g.structure_at(r.tile)) + 26;
                 consider(Spell::PressGang, &[r.tile], score);
             }
@@ -2064,7 +2083,7 @@ fn cast_global_spell(g: &mut Game, player: PlayerId, style: Style, rng: &mut Rng
             let free: Vec<TileId> = g.board.tile_ids().filter(|&t| !g.occupied(t)).collect();
             if let Some(to) = best(&free, |&t| lure_dest_score(t)) {
                 let to_score = lure_dest_score(to).0;
-                for r in &g.robbers {
+                for r in g.robbers.iter().filter(|r| r.kind.affected_by_lure_and_press_gang()) {
                     let from_score = lure_dest_score(r.tile).0;
                     consider(Spell::Lure, &[r.tile, to], 2 * (to_score - from_score));
                 }

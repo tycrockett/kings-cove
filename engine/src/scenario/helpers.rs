@@ -161,7 +161,14 @@ pub fn place_structure(g: &mut Game, tile: TileId, kind: StructureKind, owner: O
 pub fn place_robber(g: &mut Game, tile: TileId, frozen_through_round: u32) -> RobberId {
     let id = RobberId(g.next_piece_id);
     g.next_piece_id += 1;
-    g.robbers.push(Robber { id, tile, hp: balance::ROBBER_HP, frozen_through_round });
+    g.robbers.push(Robber {
+        id,
+        kind: crate::RobberKind::Bandit,
+        tile,
+        hp: balance::ROBBER_HP,
+        frozen_through_round,
+        ability_ready_round: 0,
+    });
     id
 }
 
